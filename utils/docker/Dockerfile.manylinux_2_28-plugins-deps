@@ -1,4 +1,4 @@
-ARG BASE_IMAGE="wasmedge/wasmedge:manylinux_2_28_x86_64"
+ARG BASE_IMAGE="wasmedge/wasmedge:manylinux_2_28_x86_64@sha256:5c026b700eb6fe3994535da527d0c29f9fc7e5c20017d19a4ea7c749d3ad66dd"
 FROM ${BASE_IMAGE} AS base
 
 WORKDIR /root

@@ -25,6 +25,9 @@ target "x86_64-plugins" {
   contexts  = {
     "wasmedge/wasmedge:manylinux_2_28_x86_64"= "target:x86_64"
   }
+  args      = {
+    BASE_IMAGE = "wasmedge/wasmedge:manylinux_2_28_x86_64"
+  }
 }
 
 target "aarch64" {
@@ -32,7 +35,7 @@ target "aarch64" {
   platforms = ["linux/arm64"]
   tags      = ["wasmedge/wasmedge:manylinux_2_28_aarch64"]
   args      = {
-    BASE_IMAGE   = "quay.io/pypa/manylinux_2_28_aarch64",
+    BASE_IMAGE   = "quay.io/pypa/manylinux_2_28_aarch64:2026.12.03-1@sha256:01a8d5028c95d9911c7f820d0948cf51ab3f20a6894486e3f1759d8c2744f634",
     LLVM_TARGETS = "AArch64;BPF",
     LLVM_TRIPLE  = "aarch64-redhat-linux-gnu"
   }

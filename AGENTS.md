@@ -364,8 +364,9 @@ approval:
   `build/` (`-r .` scans it and fails once the tree is configured)
 - The codespell command below, which mirrors `misc-linters.yml` and skips
   `thirdparty/` and the changelog thank-you lists on purpose; use the
-  `codespell==2.4.1` that workflow pins, since older releases lack
-  `--ignore-multiline-regex` and the `2>/dev/null` hides that error
+  version pinned in `.github/requirements/codespell.txt` (currently 2.4.3),
+  since older releases lack `--ignore-multiline-regex` and the
+  `2>/dev/null` hides that error
 - `npx commitlint --from <base> --to HEAD --verbose` with the packages
   `commitlint.yml` installs, where `<base>` is the fetched PR target such as
   `origin/master` or `origin/0.17.x`; CI lints only the PR commits, and a

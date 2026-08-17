@@ -256,9 +256,7 @@ Expect<AST::Instruction> Executor::enterFunction(
     }
 
     // Push returns back to the stack.
-    for (auto &R : Rets) {
-      StackMgr.push(std::move(R));
-    }
+    StackMgr.pushSpan(Rets);
 
     // Pop the frame and return its resume point.
     return StackMgr.popFrame();
@@ -340,7 +338,7 @@ Expect<AST::Instruction> Executor::enterFunction(
       }
       auto &TagInst = *PendingExn.TagInst;
       const auto *ExnInst = PendingExn.Inst;
-      StackMgr.pushValVec(PendingExn.getPayload());
+      StackMgr.pushSpan(PendingExn.getPayload());
       PendingExn = {};
       return throwException(StackMgr, TagInst, ResumePC, ExnInst);
     }

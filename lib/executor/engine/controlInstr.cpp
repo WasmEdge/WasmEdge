@@ -12,7 +12,7 @@ Expect<AST::Instruction> Executor::runIfElseOp(Runtime::StackManager &StackMgr,
                                                const AST::Instruction Instr,
                                                AST::Instruction PC) noexcept {
   // Get condition.
-  uint32_t Cond = StackMgr.pop().get<uint32_t>();
+  uint32_t Cond = StackMgr.pop<uint32_t>();
 
   // If non-zero, run if-statement; else, run else-statement.
   if (Cond == 0) {
@@ -46,7 +46,7 @@ Expect<AST::Instruction>
 Executor::runThrowRefOp(Runtime::StackManager &StackMgr,
                         const AST::Instruction Instr,
                         AST::Instruction PC) noexcept {
-  const auto Ref = StackMgr.pop().get<RefVariant>();
+  const auto Ref = StackMgr.pop<RefVariant>();
   const auto *ExnInst = Ref.isNull() ? nullptr : Ref.getExceptionInst();
   if (ExnInst == nullptr) {
     spdlog::error(ErrCode::Value::AccessNullException);
@@ -56,7 +56,7 @@ Executor::runThrowRefOp(Runtime::StackManager &StackMgr,
   }
   auto *TagInst = ExnInst->getTag();
   // Re-push the captured payload to mirror an initial `throw`, then unwind.
-  StackMgr.pushValVec(ExnInst->getPayload());
+  StackMgr.pushSpan(ExnInst->getPayload());
   return throwException(StackMgr, *TagInst, PC, ExnInst);
 }
 
@@ -69,7 +69,7 @@ Executor::runBrOp(Runtime::StackManager &StackMgr,
 Expect<AST::Instruction> Executor::runBrIfOp(Runtime::StackManager &StackMgr,
                                              const AST::Instruction Instr,
                                              AST::Instruction PC) noexcept {
-  if (StackMgr.pop().get<uint32_t>() != 0) {
+  if (StackMgr.pop<uint32_t>() != 0) {
     return runBrOp(StackMgr, Instr);
   }
   return PC;
@@ -79,8 +79,8 @@ Expect<AST::Instruction>
 Executor::runBrOnNullOp(Runtime::StackManager &StackMgr,
                         const AST::Instruction Instr,
                         AST::Instruction PC) noexcept {
-  if (StackMgr.getTop().get<RefVariant>().isNull()) {
-    StackMgr.pop();
+  if (StackMgr.peekTop<RefVariant>().isNull()) {
+    StackMgr.pop<ValVariant>();
     return runBrOp(StackMgr, Instr);
   }
   return PC;
@@ -90,10 +90,10 @@ Expect<AST::Instruction>
 Executor::runBrOnNonNullOp(Runtime::StackManager &StackMgr,
                            const AST::Instruction Instr,
                            AST::Instruction PC) noexcept {
-  if (!StackMgr.getTop().get<RefVariant>().isNull()) {
+  if (!StackMgr.peekTop<RefVariant>().isNull()) {
     return runBrOp(StackMgr, Instr);
   }
-  StackMgr.pop();
+  StackMgr.pop<ValVariant>();
   return PC;
 }
 
@@ -101,7 +101,7 @@ Expect<AST::Instruction>
 Executor::runBrTableOp(Runtime::StackManager &StackMgr,
                        const AST::Instruction Instr) noexcept {
   // Get the value on top of the stack.
-  uint32_t Value = StackMgr.pop().get<uint32_t>();
+  uint32_t Value = StackMgr.pop<uint32_t>();
 
   // Do branch.
   auto LabelTable = Instr.getLabelList();
@@ -117,7 +117,7 @@ Executor::runBrOnCastOp(Runtime::StackManager &StackMgr,
                         const AST::Instruction Instr, AST::Instruction PC,
                         bool IsReverse) noexcept {
   // Get the value on top of the stack.
-  const auto &Val = StackMgr.getTop().get<RefVariant>();
+  const auto Val = StackMgr.peekTop<RefVariant>();
   if (Runtime::Matcher::matchRef(StackMgr.getModule(), Instr.getBrCast().RType2,
                                  Val) != IsReverse) {
     return branchToLabel(StackMgr, Instr.getBrCast().Jump, Instr);
@@ -149,7 +149,7 @@ Expect<AST::Instruction> Executor::runCallRefOp(Runtime::StackManager &StackMgr,
                                                 const AST::Instruction Instr,
                                                 AST::Instruction PC,
                                                 bool IsTailCall) noexcept {
-  const auto Ref = StackMgr.pop().get<RefVariant>();
+  const auto Ref = StackMgr.pop<RefVariant>();
   const auto *FuncInst = retrieveFuncRef(Ref);
   if (FuncInst == nullptr) {
     spdlog::error(ErrCode::Value::AccessNullFunc);
@@ -192,7 +192,7 @@ Executor::runCallIndirectOp(Runtime::StackManager &StackMgr,
 
   // Pop the value of index from the Stack.
   const auto AddrType = TabInst->getTableType().getLimit().getAddrType();
-  uint64_t Idx = extractAddr(StackMgr.pop(), AddrType);
+  uint64_t Idx = extractAddr(StackMgr.pop<ValVariant>(), AddrType);
 
   // If idx not small than tab.elem, trap.
   if (Idx >= TabInst->getSize()) {

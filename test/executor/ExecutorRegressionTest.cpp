@@ -2387,6 +2387,198 @@ TEST(ExecutorRegressionTest, AtomicInstruction) {
   }
 }
 
+// Each instruction must pop its operands in order and leave the deeper slots as
+// they are.
+TEST(ExecutorRegressionTest, StackOperandOrder) {
+  // Test the operand order of the instructions on the value stack.
+  //
+  //   1.  A call succeeds after array.set trapped in an earlier call.
+  //   2.  A v128 operand keeps all 16 bytes under a scalar result.
+  //   3.  table.fill, table.copy, and table.init on table64 tables.
+  //   4.  memory.atomic.wait32 on a memory64 memory.
+  //   5.  array.copy with different source and destination indices.
+
+  // A call succeeds after array.set trapped on a null array.
+  {
+    // (module
+    //   (type $a (array (mut i32)))
+    //   (func (export "bad")
+    //     (array.set $a (ref.null $a) (i32.const 0) (i32.const 7)))
+    //   (func (export "good") (result i32) (i32.const 42)))
+    std::array<WasmEdge::Byte, 62> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x03,
+        0x5e, 0x7f, 0x01, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x03,
+        0x03, 0x02, 0x01, 0x02, 0x07, 0x0e, 0x02, 0x03, 0x62, 0x61, 0x64,
+        0x00, 0x00, 0x04, 0x67, 0x6f, 0x6f, 0x64, 0x00, 0x01, 0x0a, 0x12,
+        0x02, 0x0b, 0x00, 0xd0, 0x00, 0x41, 0x00, 0x41, 0x07, 0xfb, 0x0e,
+        0x00, 0x0b, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+    Configure Conf;
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    auto BadRes = VM.execute("bad");
+    ASSERT_FALSE(BadRes);
+    EXPECT_EQ(BadRes.error(), ErrCode::Value::AccessNullArray);
+
+    auto GoodRes = VM.execute("good");
+    ASSERT_TRUE(GoodRes);
+    ASSERT_EQ(GoodRes->size(), 1U);
+    EXPECT_EQ((*GoodRes)[0].first.get<uint32_t>(), 42U);
+  }
+
+  // The high lane of a v128 stays intact under a scalar result.
+  {
+    // (module
+    //   (func (export "lane") (result i64)
+    //     (v128.const i64x2 1 2)
+    //     (drop (i32.add (i32.const 5) (i32.const 6)))
+    //     (i64x2.extract_lane 1)))
+    std::array<WasmEdge::Byte, 62> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+        0x60, 0x00, 0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01,
+        0x04, 0x6c, 0x61, 0x6e, 0x65, 0x00, 0x00, 0x0a, 0x1f, 0x01, 0x1d,
+        0x00, 0xfd, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x41, 0x05, 0x41,
+        0x06, 0x6a, 0x1a, 0xfd, 0x1d, 0x01, 0x0b};
+    Configure Conf;
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    auto Res = VM.execute("lane");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint64_t>(), 2U);
+  }
+
+  // Only the entries in the written ranges of the table64 tables are not null.
+  {
+    // (module
+    //   (table $t i64 4 funcref)
+    //   (table $u i64 4 funcref)
+    //   (elem $e funcref (ref.null func) (ref.null func) (ref.func $f))
+    //   (func $f)
+    //   (func (export "run")
+    //     (table.fill $t (i64.const 1) (ref.func $f) (i64.const 2))
+    //     (table.copy $t $t (i64.const 2) (i64.const 1) (i64.const 2))
+    //     (table.init $u $e (i64.const 1) (i32.const 2) (i32.const 1)))
+    //   (func (export "t_null") (param i64) (result i32)
+    //     (ref.is_null (table.get $t (local.get 0))))
+    //   (func (export "u_null") (param i64) (result i32)
+    //     (ref.is_null (table.get $u (local.get 0)))))
+    std::array<WasmEdge::Byte, 131> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
+        0x00, 0x00, 0x60, 0x01, 0x7e, 0x01, 0x7f, 0x03, 0x05, 0x04, 0x00, 0x00,
+        0x01, 0x01, 0x04, 0x07, 0x02, 0x70, 0x04, 0x04, 0x70, 0x04, 0x04, 0x07,
+        0x19, 0x03, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x06, 0x74, 0x5f, 0x6e,
+        0x75, 0x6c, 0x6c, 0x00, 0x02, 0x06, 0x75, 0x5f, 0x6e, 0x75, 0x6c, 0x6c,
+        0x00, 0x03, 0x09, 0x0d, 0x01, 0x05, 0x70, 0x03, 0xd0, 0x70, 0x0b, 0xd0,
+        0x70, 0x0b, 0xd2, 0x00, 0x0b, 0x0a, 0x34, 0x04, 0x02, 0x00, 0x0b, 0x1f,
+        0x00, 0x42, 0x01, 0xd2, 0x00, 0x42, 0x02, 0xfc, 0x11, 0x00, 0x42, 0x02,
+        0x42, 0x01, 0x42, 0x02, 0xfc, 0x0e, 0x00, 0x00, 0x42, 0x01, 0x41, 0x02,
+        0x41, 0x01, 0xfc, 0x0c, 0x00, 0x01, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x25,
+        0x00, 0xd1, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x25, 0x01, 0xd1, 0x0b};
+    Configure Conf;
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    ASSERT_TRUE(VM.execute("run"));
+    auto ExpectNulls = [&VM](std::string_view Name,
+                             const std::array<uint32_t, 4> &Want) {
+      for (uint64_t I = 0; I < Want.size(); ++I) {
+        auto Res = VM.execute(Name, {ValVariant(I)}, {ValType(TypeCode::I64)});
+        ASSERT_TRUE(Res) << Name << ' ' << I;
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Want[I]) << Name << ' ' << I;
+      }
+    };
+    ExpectNulls("t_null", {1U, 0U, 0U, 0U});
+    ExpectNulls("u_null", {1U, 0U, 1U, 1U});
+  }
+
+  // A wait returns 1 when the values differ and 2 when it times out, and traps
+  // on an address that is in bounds only in its low 32 bits.
+  {
+    // (module
+    //   (memory i64 1 1 shared)
+    //   (data (i64.const 8) "\01\00\00\00")
+    //   (func (export "wait") (param i64 i32) (result i32)
+    //     (memory.atomic.wait32 (local.get 0) (local.get 1) (i64.const 0))))
+    std::array<WasmEdge::Byte, 65> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
+        0x60, 0x02, 0x7e, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05,
+        0x04, 0x01, 0x07, 0x01, 0x01, 0x07, 0x08, 0x01, 0x04, 0x77, 0x61,
+        0x69, 0x74, 0x00, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20, 0x00,
+        0x20, 0x01, 0x42, 0x00, 0xfe, 0x01, 0x02, 0x00, 0x0b, 0x0b, 0x0a,
+        0x01, 0x00, 0x42, 0x08, 0x0b, 0x04, 0x01, 0x00, 0x00, 0x00};
+    Configure Conf;
+    Conf.addProposal(Proposal::Threads);
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    auto Wait = [&VM](uint64_t Address, uint32_t Expected) {
+      return VM.execute("wait", {ValVariant(Address), ValVariant(Expected)},
+                        {ValType(TypeCode::I64), ValType(TypeCode::I32)});
+    };
+    auto NotEqualRes = Wait(8U, 0U);
+    ASSERT_TRUE(NotEqualRes);
+    ASSERT_EQ(NotEqualRes->size(), 1U);
+    EXPECT_EQ((*NotEqualRes)[0].first.get<uint32_t>(), 1U);
+
+    auto TimedOutRes = Wait(8U, 1U);
+    ASSERT_TRUE(TimedOutRes);
+    ASSERT_EQ(TimedOutRes->size(), 1U);
+    EXPECT_EQ((*TimedOutRes)[0].first.get<uint32_t>(), 2U);
+
+    auto OutOfBoundsRes = Wait(UINT64_C(0x100000008), 0U);
+    ASSERT_FALSE(OutOfBoundsRes);
+    EXPECT_EQ(OutOfBoundsRes.error(), ErrCode::Value::MemoryOutOfBounds);
+  }
+
+  // The destination holds 0 3 4 0 after the copy.
+  {
+    // (module
+    //   (type $a (array (mut i8)))
+    //   (func (export "copy") (param i32) (result i32)
+    //     (local $d (ref null $a))
+    //     (local.set $d (array.new_default $a (i32.const 4)))
+    //     (array.copy $a $a
+    //       (local.get $d) (i32.const 1)
+    //       (array.new_fixed $a 4
+    //         (i32.const 1) (i32.const 2) (i32.const 3) (i32.const 4))
+    //       (i32.const 2) (i32.const 2))
+    //     (array.get_u $a (local.get $d) (local.get 0))))
+    std::array<WasmEdge::Byte, 80> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5e,
+        0x78, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01, 0x07,
+        0x08, 0x01, 0x04, 0x63, 0x6f, 0x70, 0x79, 0x00, 0x00, 0x0a, 0x2d, 0x01,
+        0x2b, 0x01, 0x01, 0x63, 0x00, 0x41, 0x04, 0xfb, 0x07, 0x00, 0x21, 0x01,
+        0x20, 0x01, 0x41, 0x01, 0x41, 0x01, 0x41, 0x02, 0x41, 0x03, 0x41, 0x04,
+        0xfb, 0x08, 0x00, 0x04, 0x41, 0x02, 0x41, 0x02, 0xfb, 0x11, 0x00, 0x00,
+        0x20, 0x01, 0x20, 0x00, 0xfb, 0x0d, 0x00, 0x0b};
+    Configure Conf;
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    const std::array<uint32_t, 4> Want = {0U, 3U, 4U, 0U};
+    for (uint32_t I = 0; I < Want.size(); ++I) {
+      auto Res = VM.execute("copy", {ValVariant(I)}, {ValType(TypeCode::I32)});
+      ASSERT_TRUE(Res) << I;
+      ASSERT_EQ(Res->size(), 1U);
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Want[I]) << I;
+    }
+  }
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

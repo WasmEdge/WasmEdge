@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Free-function template implementations of SIMD operations.  Each op
-/// mutates its first argument (Val or V1) in-place.
+/// Free-function template implementations of SIMD operations. Each op takes
+/// its operand(s) by value and returns the result.
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
@@ -36,23 +36,23 @@ using detail::Vec;
 // ---------------------------------------------------------------------------
 
 template <typename T>
-inline void vectorAdd(ValVariant &V1, const ValVariant &V2) noexcept {
-  V1.get<Vec<T>>() += V2.get<Vec<T>>();
+inline Vec<T> vectorAdd(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return V1 + V2;
 }
 
 template <typename T>
-inline void vectorSub(ValVariant &V1, const ValVariant &V2) noexcept {
-  V1.get<Vec<T>>() -= V2.get<Vec<T>>();
+inline Vec<T> vectorSub(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return V1 - V2;
 }
 
 template <typename T>
-inline void vectorMul(ValVariant &V1, const ValVariant &V2) noexcept {
-  V1.get<Vec<T>>() *= V2.get<Vec<T>>();
+inline Vec<T> vectorMul(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return V1 * V2;
 }
 
 template <typename T>
-inline void vectorDiv(ValVariant &V1, const ValVariant &V2) noexcept {
-  V1.get<Vec<T>>() /= V2.get<Vec<T>>();
+inline Vec<T> vectorDiv(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return V1 / V2;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,17 +60,13 @@ inline void vectorDiv(ValVariant &V1, const ValVariant &V2) noexcept {
 // ---------------------------------------------------------------------------
 
 template <typename T>
-inline void vectorMin(ValVariant &V1, const ValVariant &V2) noexcept {
-  auto &A = V1.get<Vec<T>>();
-  const auto &B = V2.get<Vec<T>>();
-  A = select(A > B, B, A);
+inline Vec<T> vectorMin(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return select(V1 > V2, V2, V1);
 }
 
 template <typename T>
-inline void vectorMax(ValVariant &V1, const ValVariant &V2) noexcept {
-  auto &A = V1.get<Vec<T>>();
-  const auto &B = V2.get<Vec<T>>();
-  A = select(B > A, B, A);
+inline Vec<T> vectorMax(const Vec<T> &V1, const Vec<T> &V2) noexcept {
+  return select(V2 > V1, V2, V1);
 }
 
 // ---------------------------------------------------------------------------
@@ -92,10 +88,8 @@ template <typename T> inline Vec<T> setQuietBit(const Vec<T> &V) noexcept {
 }
 
 template <typename T>
-inline void vectorFMin(ValVariant &V1, const ValVariant &V2) noexcept {
+inline Vec<T> vectorFMin(const Vec<T> &A, const Vec<T> &B) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  auto &A = V1.get<Vec<T>>();
-  const auto &B = V2.get<Vec<T>>();
   using UV = Vec<FloatBits<T>>;
   auto R = bit_cast<Vec<T>>(bit_cast<UV>(A) | bit_cast<UV>(B));
   R = select(A < B, A, R);
@@ -104,14 +98,12 @@ inline void vectorFMin(ValVariant &V1, const ValVariant &V2) noexcept {
   R = select(A == A, R, setQuietBit<T>(A));
   R = select(B == B, R, setQuietBit<T>(B));
   // NOLINTEND(misc-redundant-expression)
-  A = R;
+  return R;
 }
 
 template <typename T>
-inline void vectorFMax(ValVariant &V1, const ValVariant &V2) noexcept {
+inline Vec<T> vectorFMax(const Vec<T> &A, const Vec<T> &B) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  auto &A = V1.get<Vec<T>>();
-  const auto &B = V2.get<Vec<T>>();
   using UV = Vec<FloatBits<T>>;
   auto R = bit_cast<Vec<T>>(bit_cast<UV>(A) & bit_cast<UV>(B));
   R = select(A < B, B, R);
@@ -120,77 +112,74 @@ inline void vectorFMax(ValVariant &V1, const ValVariant &V2) noexcept {
   R = select(A == A, R, setQuietBit<T>(A));
   R = select(B == B, R, setQuietBit<T>(B));
   // NOLINTEND(misc-redundant-expression)
-  A = R;
+  return R;
 }
 
 // ---------------------------------------------------------------------------
 // Lane-wise unary operations.
 // ---------------------------------------------------------------------------
 
-template <typename T> inline void vectorNeg(ValVariant &Val) noexcept {
-  Val.get<Vec<T>>() = -Val.get<Vec<T>>();
+template <typename T> inline Vec<T> vectorNeg(const Vec<T> &V) noexcept {
+  return -V;
 }
 
 /// Integer and float abs.
 /// Float: clears sign bit via integer mask.
 /// Integer: select(x > 0, x, -x) — wraps at INT_MIN per Wasm spec.
-template <typename T> inline void vectorAbs(ValVariant &Val) noexcept {
-  auto &Result = Val.get<Vec<T>>();
+template <typename T> inline Vec<T> vectorAbs(const Vec<T> &V) noexcept {
   if constexpr (std::is_floating_point_v<T>) {
     using U = FloatBits<T>;
     const Vec<U> Mask(static_cast<U>(~(U(1) << (sizeof(U) * 8 - 1))));
-    Result = bit_cast<Vec<T>>(bit_cast<Vec<U>>(Result) & Mask);
+    return bit_cast<Vec<T>>(bit_cast<Vec<U>>(V) & Mask);
   } else {
-    Result = select(Result > Vec<T>(), Result, -Result);
+    return select(V > Vec<T>(), V, -V);
   }
 }
 
-template <typename T> inline void vectorSqrt(ValVariant &Val) noexcept {
+template <typename T> inline Vec<T> vectorSqrt(const Vec<T> &V) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  Val.get<Vec<T>>() = sqrt(Val.get<Vec<T>>());
+  return sqrt(V);
 }
 
-template <typename T> inline void vectorCeil(ValVariant &Val) noexcept {
+template <typename T> inline Vec<T> vectorCeil(const Vec<T> &V) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  Val.get<Vec<T>>() = ceil(Val.get<Vec<T>>());
+  return ceil(V);
 }
 
-template <typename T> inline void vectorFloor(ValVariant &Val) noexcept {
+template <typename T> inline Vec<T> vectorFloor(const Vec<T> &V) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  Val.get<Vec<T>>() = floor(Val.get<Vec<T>>());
+  return floor(V);
 }
 
-template <typename T> inline void vectorTrunc(ValVariant &Val) noexcept {
+template <typename T> inline Vec<T> vectorTrunc(const Vec<T> &V) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  Val.get<Vec<T>>() = trunc(Val.get<Vec<T>>());
+  return trunc(V);
 }
 
 /// Per-lane roundeven (ties-to-even rounding).
-template <typename T> inline void vectorNearest(ValVariant &Val) noexcept {
+template <typename T> inline Vec<T> vectorNearest(const Vec<T> &V) noexcept {
   static_assert(std::is_floating_point_v<T>);
-  Val.get<Vec<T>>() = cxx26::simd_ext::roundeven(Val.get<Vec<T>>());
+  return cxx26::simd_ext::roundeven(V);
 }
 
 /// i8x16.swizzle — an index of 16 or more selects zero.
-inline void vectorSwizzle(ValVariant &V1, const ValVariant &V2) noexcept {
+inline Vec<uint8_t> vectorSwizzle(const Vec<uint8_t> &Vector,
+                                  Vec<uint8_t> Index) noexcept {
   using V = Vec<uint8_t>;
-  V Index = V2.get<V>();
   if constexpr (Endian::native == Endian::big) {
     Index = uint8_t{15} - Index;
   }
-  auto &Vector = V1.get<V>();
-  Vector =
-      select(Index >= uint8_t{16}, V(), permute(Vector, Index & uint8_t{15}));
+  return select(Index >= uint8_t{16}, V(),
+                permute(Vector, Index & uint8_t{15}));
 }
 
 /// i8x16.popcnt — per-byte Hamming weight via SWAR.
-inline void vectorPopcnt(ValVariant &Val) noexcept {
-  using V = Vec<uint8_t>;
-  auto &Result = Val.get<V>();
+inline Vec<uint8_t> vectorPopcnt(Vec<uint8_t> Result) noexcept {
   Result -= (Result >> 1) & uint8_t{0x55};
   Result = (Result & uint8_t{0x33}) + ((Result >> 2) & uint8_t{0x33});
   Result += Result >> 4;
   Result &= uint8_t{0x0f};
+  return Result;
 }
 
 } // namespace simdOps

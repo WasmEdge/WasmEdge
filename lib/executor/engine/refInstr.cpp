@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -250,8 +251,10 @@ Executor::runRefNullOp(Runtime::StackManager &StackMgr) const noexcept {
   return {};
 }
 
-Expect<void> Executor::runRefIsNullOp(ValVariant &Val) const noexcept {
-  Val.emplace<uint32_t>(Val.get<RefVariant>().isNull() ? 1U : 0U);
+Expect<void>
+Executor::runRefIsNullOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto Val = StackMgr.peekTop<RefVariant>();
+  StackMgr.emplaceTop<uint32_t>(Val.isNull() ? 1U : 0U);
   return {};
 }
 
@@ -262,17 +265,17 @@ Expect<void> Executor::runRefFuncOp(Runtime::StackManager &StackMgr,
   return {};
 }
 
-Expect<void> Executor::runRefEqOp(ValVariant &Val1,
-                                  const ValVariant &Val2) const noexcept {
-  Val1.emplace<uint32_t>(
-      Val1.get<RefVariant>().isSameRef(Val2.get<RefVariant>()) ? 1U : 0U);
+Expect<void>
+Executor::runRefEqOp(Runtime::StackManager &StackMgr) const noexcept {
+  auto [Val2, Val1] = StackMgr.popsPeekTop<RefVariant, RefVariant>();
+  StackMgr.emplaceTop<uint32_t>(Val1.isSameRef(Val2) ? 1U : 0U);
   return {};
 }
 
 Expect<void>
-Executor::runRefAsNonNullOp(RefVariant &Ref,
+Executor::runRefAsNonNullOp(Runtime::StackManager &StackMgr,
                             const AST::Instruction &Instr) const noexcept {
-  if (Ref.isNull()) {
+  if (StackMgr.peekTop<RefVariant>().isNull()) {
     return Unexpect(logError(ErrCode::Value::CastNullToNonNull, Instr));
   }
   return {};
@@ -290,8 +293,8 @@ Expect<void> Executor::runStructNewOp(Runtime::StackManager &StackMgr,
   EXPECTED_TRY(auto Ref,
                structNew(StackMgr.getModule(), TypeIdx, StackMgr.getTopSpan(N))
                    .map_error([&](auto E) { return logError(E, Instr); }));
-  StackMgr.eraseValueStack(N, 0);
-  StackMgr.push(Ref);
+  StackMgr.dropTop(N);
+  StackMgr.push(std::move(Ref));
   return {};
 }
 
@@ -300,19 +303,19 @@ Expect<void> Executor::runStructGetOp(Runtime::StackManager &StackMgr,
                                       const uint32_t Off,
                                       const AST::Instruction &Instr,
                                       const bool IsSigned) const noexcept {
-  const RefVariant Ref = StackMgr.getTop().get<RefVariant>();
+  const auto Ref = StackMgr.peekTop<RefVariant>();
   EXPECTED_TRY(auto Val,
                structGet(StackMgr.getModule(), Ref, TypeIdx, Off, IsSigned)
                    .map_error([&](auto E) { return logError(E, Instr); }));
-  StackMgr.getTop() = Val;
+  StackMgr.emplaceTop(std::move(Val));
   return {};
 }
 
 Expect<void>
-Executor::runStructSetOp(Runtime::StackManager &StackMgr, const ValVariant &Val,
+Executor::runStructSetOp(Runtime::StackManager &StackMgr,
                          const uint32_t TypeIdx, const uint32_t Off,
                          const AST::Instruction &Instr) const noexcept {
-  const RefVariant Ref = StackMgr.pop().get<RefVariant>();
+  const auto [Val, Ref] = StackMgr.pops<ValVariant, RefVariant>();
   EXPECTED_TRY(structSet(StackMgr.getModule(), Ref, Val, TypeIdx, Off)
                    .map_error([&](auto E) { return logError(E, Instr); }));
   return {};
@@ -324,18 +327,19 @@ Executor::runArrayNewOp(Runtime::StackManager &StackMgr, const uint32_t TypeIdx,
                         const AST::Instruction &Instr) const noexcept {
   auto Report = [&](auto E) { return logError(E, Instr); };
   if (Init == ArrayInit::Repeat) {
-    EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length, Init,
-                                    {StackMgr.getTop()})
-                               .map_error(Report));
-    StackMgr.getTop().emplace<RefVariant>(Ref);
+    const auto Val = StackMgr.peekTop<ValVariant>();
+    EXPECTED_TRY(auto Ref,
+                 arrayNew(StackMgr.getModule(), TypeIdx, Length, Init, {Val})
+                     .map_error(Report));
+    StackMgr.emplaceTop(std::move(Ref));
     return {};
   }
   const uint32_t N = Init == ArrayInit::Fixed ? Length : 0;
   EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length, Init,
                                   StackMgr.getTopSpan(N))
                              .map_error(Report));
-  StackMgr.eraseValueStack(N, 0);
-  StackMgr.push(Ref);
+  StackMgr.dropTop(N);
+  StackMgr.push(std::move(Ref));
   return {};
 }
 
@@ -343,10 +347,10 @@ Expect<void>
 Executor::runArrayNewDataOp(Runtime::StackManager &StackMgr,
                             const uint32_t TypeIdx, const uint32_t DataIdx,
                             const AST::Instruction &Instr) const noexcept {
-  const uint32_t Length = StackMgr.pop().get<uint32_t>();
-  const uint32_t Start = StackMgr.getTop().get<uint32_t>();
+  const uint32_t Length = StackMgr.pop<uint32_t>();
+  const uint32_t Start = StackMgr.peekTop<uint32_t>();
   EXPECTED_TRY(
-      auto InstRef,
+      auto Ref,
       arrayNewData(StackMgr.getModule(), TypeIdx, DataIdx, Start, Length)
           .map_error([&](auto E) {
             auto *DataInst = getDataInstByIdx(StackMgr.getModule(), DataIdx);
@@ -358,7 +362,7 @@ Executor::runArrayNewDataOp(Runtime::StackManager &StackMgr,
               return logMemoryOOB(E, *DataInst, Start, BSize * Length);
             });
           }));
-  StackMgr.getTop().emplace<RefVariant>(InstRef);
+  StackMgr.emplaceTop<RefVariant>(std::move(Ref));
   return {};
 }
 
@@ -366,10 +370,12 @@ Expect<void>
 Executor::runArrayNewElemOp(Runtime::StackManager &StackMgr,
                             const uint32_t TypeIdx, const uint32_t ElemIdx,
                             const AST::Instruction &Instr) const noexcept {
-  const uint32_t Length = StackMgr.pop().get<uint32_t>();
-  const uint32_t Start = StackMgr.getTop().get<uint32_t>();
+  // Here and below, std::tie with pre-declared locals instead of structured
+  // bindings: C++17 lambdas (the map_error callbacks) cannot capture them.
+  uint32_t Length, Start;
+  std::tie(Length, Start) = StackMgr.popsPeekTop<uint32_t, uint32_t>();
   EXPECTED_TRY(
-      auto InstRef,
+      auto Ref,
       arrayNewElem(StackMgr.getModule(), TypeIdx, ElemIdx, Start, Length)
           .map_error([&](auto E) {
             auto *ElemInst = getElemInstByIdx(StackMgr.getModule(), ElemIdx);
@@ -377,7 +383,7 @@ Executor::runArrayNewElemOp(Runtime::StackManager &StackMgr,
               return logTableOOB(E, *ElemInst, Start, Length);
             });
           }));
-  StackMgr.getTop().emplace<RefVariant>(InstRef);
+  StackMgr.emplaceTop(std::move(Ref));
   return {};
 }
 
@@ -385,8 +391,9 @@ Expect<void> Executor::runArrayGetOp(Runtime::StackManager &StackMgr,
                                      const uint32_t TypeIdx,
                                      const AST::Instruction &Instr,
                                      const bool IsSigned) const noexcept {
-  const uint32_t Idx = StackMgr.pop().get<uint32_t>();
-  const RefVariant Ref = StackMgr.getTop().get<RefVariant>();
+  uint32_t Idx;
+  RefVariant Ref;
+  std::tie(Idx, Ref) = StackMgr.popsPeekTop<uint32_t, RefVariant>();
   EXPECTED_TRY(auto Val,
                arrayGet(StackMgr.getModule(), Ref, TypeIdx, Idx, IsSigned)
                    .map_error([&](auto E) {
@@ -394,16 +401,17 @@ Expect<void> Executor::runArrayGetOp(Runtime::StackManager &StackMgr,
                        return logArrayOOB(E, Idx, 1, Ref);
                      });
                    }));
-  StackMgr.getTop() = Val;
+  StackMgr.emplaceTop(std::move(Val));
   return {};
 }
 
 Expect<void>
-Executor::runArraySetOp(Runtime::StackManager &StackMgr, const ValVariant &Val,
-                        const uint32_t TypeIdx,
+Executor::runArraySetOp(Runtime::StackManager &StackMgr, const uint32_t TypeIdx,
                         const AST::Instruction &Instr) const noexcept {
-  const uint32_t Idx = StackMgr.pop().get<uint32_t>();
-  const RefVariant Ref = StackMgr.pop().get<RefVariant>();
+  ValVariant Val;
+  uint32_t Idx;
+  RefVariant Ref;
+  std::tie(Val, Idx, Ref) = StackMgr.pops<ValVariant, uint32_t, RefVariant>();
   EXPECTED_TRY(arraySet(StackMgr.getModule(), Ref, Val, TypeIdx, Idx)
                    .map_error([&](auto E) {
                      return logError(E, Instr, [&]() {
@@ -414,21 +422,25 @@ Executor::runArraySetOp(Runtime::StackManager &StackMgr, const ValVariant &Val,
 }
 
 Expect<void>
-Executor::runArrayLenOp(ValVariant &Val,
+Executor::runArrayLenOp(Runtime::StackManager &StackMgr,
                         const AST::Instruction &Instr) const noexcept {
-  EXPECTED_TRY(auto Len, arrayLen(Val.get<RefVariant>()).map_error([&](auto E) {
-    return logError(E, Instr);
-  }));
-  Val.emplace<uint32_t>(Len);
+  const auto Ref = StackMgr.peekTop<RefVariant>();
+  EXPECTED_TRY(auto Len, arrayLen(Ref).map_error(
+                             [&](auto E) { return logError(E, Instr); }));
+  StackMgr.emplaceTop(std::move(Len));
   return {};
 }
 
 Expect<void>
-Executor::runArrayFillOp(Runtime::StackManager &StackMgr, const uint32_t Cnt,
-                         const ValVariant &Val, const uint32_t TypeIdx,
+Executor::runArrayFillOp(Runtime::StackManager &StackMgr,
+                         const uint32_t TypeIdx,
                          const AST::Instruction &Instr) const noexcept {
-  const uint32_t Idx = StackMgr.pop().get<uint32_t>();
-  const RefVariant Ref = StackMgr.pop().get<RefVariant>();
+  uint32_t Cnt;
+  ValVariant Val;
+  uint32_t Idx;
+  RefVariant Ref;
+  std::tie(Cnt, Val, Idx, Ref) =
+      StackMgr.pops<uint32_t, ValVariant, uint32_t, RefVariant>();
   EXPECTED_TRY(arrayFill(StackMgr.getModule(), Ref, Val, TypeIdx, Idx, Cnt)
                    .map_error([&](auto E) {
                      return logError(E, Instr, [&]() {
@@ -439,13 +451,16 @@ Executor::runArrayFillOp(Runtime::StackManager &StackMgr, const uint32_t Cnt,
 }
 
 Expect<void>
-Executor::runArrayCopyOp(Runtime::StackManager &StackMgr, const uint32_t Cnt,
+Executor::runArrayCopyOp(Runtime::StackManager &StackMgr,
                          const uint32_t DstTypeIdx, const uint32_t SrcTypeIdx,
                          const AST::Instruction &Instr) const noexcept {
-  const uint32_t SrcIdx = StackMgr.pop().get<uint32_t>();
-  const RefVariant SrcRef = StackMgr.pop().get<RefVariant>();
-  const uint32_t DstIdx = StackMgr.pop().get<uint32_t>();
-  const RefVariant DstRef = StackMgr.pop().get<RefVariant>();
+  uint32_t Cnt;
+  uint32_t SrcIdx;
+  RefVariant SrcRef;
+  uint32_t DstIdx;
+  RefVariant DstRef;
+  std::tie(Cnt, SrcIdx, SrcRef, DstIdx, DstRef) =
+      StackMgr.pops<uint32_t, uint32_t, RefVariant, uint32_t, RefVariant>();
   EXPECTED_TRY(arrayCopy(StackMgr.getModule(), DstRef, DstTypeIdx, DstIdx,
                          SrcRef, SrcTypeIdx, SrcIdx, Cnt)
                    .map_error([&](auto E) {
@@ -457,12 +472,16 @@ Executor::runArrayCopyOp(Runtime::StackManager &StackMgr, const uint32_t Cnt,
   return {};
 }
 
-Expect<void> Executor::runArrayInitDataOp(
-    Runtime::StackManager &StackMgr, const uint32_t Cnt, const uint32_t TypeIdx,
-    const uint32_t DataIdx, const AST::Instruction &Instr) const noexcept {
-  const uint32_t SrcIdx = StackMgr.pop().get<uint32_t>();
-  const uint32_t DstIdx = StackMgr.pop().get<uint32_t>();
-  const RefVariant Ref = StackMgr.pop().get<RefVariant>();
+Expect<void>
+Executor::runArrayInitDataOp(Runtime::StackManager &StackMgr,
+                             const uint32_t TypeIdx, const uint32_t DataIdx,
+                             const AST::Instruction &Instr) const noexcept {
+  uint32_t Cnt;
+  uint32_t SrcIdx;
+  uint32_t DstIdx;
+  RefVariant Ref;
+  std::tie(Cnt, SrcIdx, DstIdx, Ref) =
+      StackMgr.pops<uint32_t, uint32_t, uint32_t, RefVariant>();
   EXPECTED_TRY(
       arrayInitData(StackMgr.getModule(), Ref, TypeIdx, DataIdx, DstIdx, SrcIdx,
                     Cnt)
@@ -481,12 +500,16 @@ Expect<void> Executor::runArrayInitDataOp(
   return {};
 }
 
-Expect<void> Executor::runArrayInitElemOp(
-    Runtime::StackManager &StackMgr, const uint32_t Cnt, const uint32_t TypeIdx,
-    const uint32_t ElemIdx, const AST::Instruction &Instr) const noexcept {
-  const uint32_t SrcIdx = StackMgr.pop().get<uint32_t>();
-  const uint32_t DstIdx = StackMgr.pop().get<uint32_t>();
-  const RefVariant Ref = StackMgr.pop().get<RefVariant>();
+Expect<void>
+Executor::runArrayInitElemOp(Runtime::StackManager &StackMgr,
+                             const uint32_t TypeIdx, const uint32_t ElemIdx,
+                             const AST::Instruction &Instr) const noexcept {
+  uint32_t Cnt;
+  uint32_t SrcIdx;
+  uint32_t DstIdx;
+  RefVariant Ref;
+  std::tie(Cnt, SrcIdx, DstIdx, Ref) =
+      StackMgr.pops<uint32_t, uint32_t, uint32_t, RefVariant>();
   EXPECTED_TRY(
       arrayInitElem(StackMgr.getModule(), Ref, TypeIdx, ElemIdx, DstIdx, SrcIdx,
                     Cnt)
@@ -499,23 +522,22 @@ Expect<void> Executor::runArrayInitElemOp(
   return {};
 }
 
-Expect<void>
-Executor::runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
-                       ValVariant &Val, const AST::Instruction &Instr,
-                       const bool IsCast) const noexcept {
-  if (Runtime::Matcher::matchRef(ModInst, Instr.getValType(),
-                                 Val.get<RefVariant>())) {
+Expect<void> Executor::runRefTestOp(Runtime::StackManager &StackMgr,
+                                    const AST::Instruction &Instr,
+                                    const bool IsCast) const noexcept {
+  const auto Ref = StackMgr.peekTop<RefVariant>();
+  if (Runtime::Matcher::matchRef(StackMgr.getModule(), Instr.getValType(),
+                                 Ref)) {
     if (!IsCast) {
-      Val.emplace<uint32_t>(1U);
+      StackMgr.emplaceTop<uint32_t>(1U);
     }
   } else {
     if (IsCast) {
       spdlog::error(ErrCode::Value::CastFailed);
-      const auto &Ref = Val.get<RefVariant>();
       const ValType Got =
           Ref.isNull()
               ? ValType(TypeCode::RefNull,
-                        toBottomType(ModInst, Instr.getValType()))
+                        toBottomType(StackMgr.getModule(), Instr.getValType()))
               : ValType(TypeCode::Ref,
                         Runtime::Matcher::getHeapTypeCode(Ref).value_or(
                             TypeCode::NullRef));
@@ -524,21 +546,22 @@ Executor::runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
           ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
       return Unexpect(ErrCode::Value::CastFailed);
     } else {
-      Val.emplace<uint32_t>(0U);
+      StackMgr.emplaceTop<uint32_t>(0U);
     }
   }
   return {};
 }
 
-Expect<void> Executor::runRefI31Op(ValVariant &Val) const noexcept {
-  Val = RefVariant::makeI31(Val.get<uint32_t>());
+Expect<void>
+Executor::runRefI31Op(Runtime::StackManager &StackMgr) const noexcept {
+  StackMgr.emplaceTop(RefVariant::makeI31(StackMgr.peekTop<uint32_t>()));
   return {};
 }
 
-Expect<void> Executor::runI31GetOp(ValVariant &Val,
+Expect<void> Executor::runI31GetOp(Runtime::StackManager &StackMgr,
                                    const AST::Instruction &Instr,
                                    const bool IsSigned) const noexcept {
-  const auto Payload = Val.get<RefVariant>().getI31();
+  const auto Payload = StackMgr.peekTop<RefVariant>().getI31();
   if (!Payload) {
     return Unexpect(logError(ErrCode::Value::AccessNullI31, Instr));
   }
@@ -546,7 +569,7 @@ Expect<void> Executor::runI31GetOp(ValVariant &Val,
   if (IsSigned) {
     RefNum = (RefNum ^ 0x40000000U) - 0x40000000U;
   }
-  Val.emplace<uint32_t>(RefNum);
+  StackMgr.emplaceTop(RefNum);
   return {};
 }
 

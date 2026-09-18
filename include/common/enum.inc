@@ -1498,10 +1498,18 @@ E(ElemSegDoesNotFit, 0x0304, "elements segment does not fit")
 
 // Component model instantiation phase
 // @{
+// Registering a name the component store already holds
+E(ComponentRegistrationConflict, 0x1300, "component registration name conflict")
+// An import provided with another sort or type
+E(ComponentIncompatibleImportType, 0x1301, "incompatible import type")
+// An import nothing provides
+E(ComponentUnknownImport, 0x1302, "unknown import")
+// A type index names a definition of an unexpected kind
+E(ComponentUnexpectedType, 0x1303, "unexpected type")
 // Canonical option lifting failed
-E(ComponentInvalidCanonOption, 0x1300, "invalid canonical option")
+E(ComponentInvalidCanonOption, 0x1304, "invalid canonical option")
 // Component model not implemented
-E(ComponentNotImplInstantiate, 0x1301,
+E(ComponentNotImplInstantiate, 0x1305,
   "component model (instantiation) not implemented")
 // @}
 
@@ -1736,6 +1744,7 @@ M(Memory, "memory")              // Memory instance
 M(Global, "global")              // Global instance
 M(Version, "version")            // Versions
 M(CompFunctionType, "component function type") // (Component) Function type
+M(Count, "count")                              // Number of values
 
 #undef M
 #endif // UseMismatchCategory

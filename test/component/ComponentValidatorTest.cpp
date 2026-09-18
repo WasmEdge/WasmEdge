@@ -2221,7 +2221,7 @@ TEST(ComponentValidatorTest, CanonLower_StringParamRequiresMemory_Fails) {
 //   ;; (canon lift) with a result type that needs memory (tuple of two u32 →
 //   ;; indirect-return) but the lift omits the `(memory ...)` option. The
 //   ;; validator's flatten-derived check in component_validator.cpp must
-//   ;; reject this with InvalidCanonOption.
+//   ;; reject this with ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "g") (result i32) i32.const 16)
@@ -2259,7 +2259,8 @@ static const std::vector<uint8_t> validator_no_memory_wasm = {
 // (component
 //   ;; Symmetric to validator_no_memory.wat — a (canon lift) whose param
 //   ;; type contains a string (forcing the spill to realloc) but omits the
-//   ;; `(realloc ...)` option. Should be rejected with InvalidCanonOption.
+//   ;; `(realloc ...)` option. Should be rejected with
+//   ;; ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "sink") (param i32 i32) (result i32) local.get 1)
@@ -2351,7 +2352,7 @@ TEST(ComponentValidatorTest, EndToEnd_ValueHandleTypeRejected) {
     Validator::Validator V(Conf);
     auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueHandleType);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueContainsHandle);
   }
 }
 
@@ -2382,7 +2383,7 @@ TEST(ComponentValidatorTest, EndToEnd_TaskReturnBorrowRejected) {
     Validator::Validator V(Conf);
     auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::CanonTaskReturnBorrow);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentTaskReturnContainsBorrow);
   }
 
   // (component
@@ -2441,7 +2442,7 @@ TEST(ComponentValidatorTest, EndToEnd_ThreadNewIndirectTableType) {
   Validator::Validator V(Conf);
   auto Res = V.validate(*Comp);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::CanonThreadTableType);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentThreadTableType);
 }
 
 // =============================================================================
@@ -2786,7 +2787,8 @@ TEST(ComponentValidatorTest, StartConsumesSameValueTwice) {
 
 TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   // Call a start function whose argument references a value index that does not
-  // exist in the (empty) value index space -> reject with InvalidIndex.
+  // exist in the (empty) value index space -> reject with
+  // ComponentInvalidIndex.
   AST::Component::Component Comp;
 
   // 1. Define a function type (param: u32, result: none).
@@ -2822,7 +2824,7 @@ TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidIndex);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentInvalidIndex);
 }
 
 // =============================================================================
@@ -3093,7 +3095,7 @@ TEST(ComponentValidatorTest, VersionSuffixMustFormSemver) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedCharacter);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedCharacter);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
@@ -3102,7 +3104,7 @@ TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixInvalid);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixNotCanonical);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsInterfaceName) {
@@ -3127,7 +3129,7 @@ TEST(ComponentValidatorTest, CanonVersionNeedsVersionSuffix) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedEnd);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedEnd);
 }
 
 // =============================================================================
@@ -3176,7 +3178,7 @@ TEST(ComponentValidatorTest, FutureOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
@@ -3184,7 +3186,7 @@ TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
@@ -3193,7 +3195,7 @@ TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfOwnPasses) {

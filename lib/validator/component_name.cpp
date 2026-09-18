@@ -129,9 +129,9 @@ Expect<void> ExternName::parsePlainName() noexcept {
                                      std::string_view &Label) -> Expect<void> {
     NoTagName = Rest;
     if (!readUntil('.', Resource)) {
-      spdlog::error(ErrCode::Value::NameFailedToFindDot);
+      spdlog::error(ErrCode::Value::ComponentNameFailedToFindDot);
       spdlog::error("    Component name: failed to find `.` character"sv);
-      return Unexpect(ErrCode::Value::NameFailedToFindDot);
+      return Unexpect(ErrCode::Value::ComponentNameFailedToFindDot);
     }
     if (!isKebabString(Resource)) {
       spdlog::error(ErrCode::Value::ComponentNameNotKebab);
@@ -195,9 +195,9 @@ Expect<void> ExternName::parseInterfaceName() noexcept {
 
   // Nested namespaces (`a:b:c/d`) are feature-gated; only a projection follows.
   if (Rest.empty() || Rest[0] != '/') {
-    spdlog::error(ErrCode::Value::NameExpectedSlashAfterPackage);
+    spdlog::error(ErrCode::Value::ComponentNameExpectedSlashAfterPackage);
     spdlog::error("    Component name: expected `/` after package name"sv);
-    return Unexpect(ErrCode::Value::NameExpectedSlashAfterPackage);
+    return Unexpect(ErrCode::Value::ComponentNameExpectedSlashAfterPackage);
   }
   Rest.remove_prefix(1);
 
@@ -211,10 +211,10 @@ Expect<void> ExternName::parseInterfaceName() noexcept {
 
   // Nested projections (`a:b/c/d`) are feature-gated; only a version follows.
   if (!Rest.empty() && Rest[0] != '@') {
-    spdlog::error(ErrCode::Value::NameTrailingCharacters);
+    spdlog::error(ErrCode::Value::ComponentNameTrailingCharacters);
     spdlog::error(
         "    Component name: trailing characters found after projection"sv);
-    return Unexpect(ErrCode::Value::NameTrailingCharacters);
+    return Unexpect(ErrCode::Value::ComponentNameTrailingCharacters);
   }
 
   // The version waits for its `version-suffix`: see checkVersion.
@@ -290,10 +290,10 @@ Expect<void> ExternName::checkVersion(std::string_view Suffix) const noexcept {
     }
   }
   if (CanonLen != NameDetail.Version.size()) {
-    spdlog::error(ErrCode::Value::ComponentVersionSuffixInvalid);
+    spdlog::error(ErrCode::Value::ComponentVersionSuffixNotCanonical);
     spdlog::error("    `{}` is not the canonical version of `{}`"sv,
                   NameDetail.Version, Full);
-    return Unexpect(ErrCode::Value::ComponentVersionSuffixInvalid);
+    return Unexpect(ErrCode::Value::ComponentVersionSuffixNotCanonical);
   }
   return {};
 }
@@ -301,16 +301,16 @@ Expect<void> ExternName::checkVersion(std::string_view Suffix) const noexcept {
 // Scans MAJOR.MINOR.PATCH[-prerelease][+build] per semver.org 2.0, unlogged.
 Expect<void> ExternName::scanSemver(std::string_view V) const noexcept {
   if (V.empty()) {
-    return Unexpect(ErrCode::Value::NameEmptyString);
+    return Unexpect(ErrCode::Value::ComponentNameEmptyString);
   }
 
   for (uint32_t I = 0; I < 3; I++) {
     if (I > 0) {
       if (V.empty()) {
-        return Unexpect(ErrCode::Value::NameUnexpectedEnd);
+        return Unexpect(ErrCode::Value::ComponentNameUnexpectedEnd);
       }
       if (V[0] != '.') {
-        return Unexpect(ErrCode::Value::NameUnexpectedCharacter);
+        return Unexpect(ErrCode::Value::ComponentNameUnexpectedCharacter);
       }
       V.remove_prefix(1);
     }
@@ -319,8 +319,9 @@ Expect<void> ExternName::scanSemver(std::string_view V) const noexcept {
       Len++;
     }
     if (Len == 0) {
-      return Unexpect(V.empty() ? ErrCode::Value::NameUnexpectedEnd
-                                : ErrCode::Value::NameUnexpectedCharacter);
+      return Unexpect(V.empty()
+                          ? ErrCode::Value::ComponentNameUnexpectedEnd
+                          : ErrCode::Value::ComponentNameUnexpectedCharacter);
     }
     if (Len > 1 && V[0] == '0') {
       return Unexpect(ErrCode::Value::ComponentInvalidName);
@@ -332,7 +333,7 @@ Expect<void> ExternName::scanSemver(std::string_view V) const noexcept {
     return {};
   }
   if (V[0] != '-' && V[0] != '+') {
-    return Unexpect(ErrCode::Value::NameUnexpectedCharacter);
+    return Unexpect(ErrCode::Value::ComponentNameUnexpectedCharacter);
   }
 
   if (V[0] == '-') {
@@ -363,14 +364,14 @@ ExternName::scanSemverIdentifiers(std::string_view Idents,
                                  ? Idents.substr(Start)
                                  : Idents.substr(Start, DotPos - Start);
     if (Ident.empty()) {
-      return Unexpect(ErrCode::Value::NameEmptyIdentifierSegment);
+      return Unexpect(ErrCode::Value::ComponentNameEmptyIdentifierSegment);
     }
     bool AllDigits = true;
     for (char C : Ident) {
       if (!isdigit(static_cast<unsigned char>(C))) {
         AllDigits = false;
         if (!isalnum(static_cast<unsigned char>(C)) && C != '-') {
-          return Unexpect(ErrCode::Value::NameUnexpectedCharacter);
+          return Unexpect(ErrCode::Value::ComponentNameUnexpectedCharacter);
         }
       }
     }

@@ -63,28 +63,28 @@ Context::getExtern(const AST::Component::SortIndex &SI) noexcept {
     if (Sort.getCoreSortType() == AST::Component::Sort::CoreSortType::Module) {
       const auto *Mod = S.getCoreModule(Idx);
       if (Mod == nullptr) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core module index {} out of bounds (size {})."sv,
                       Idx, S.CoreModules.size());
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       Info.Kind = ExternKind::CoreType;
       Info.CoreMod = Mod;
       return Info;
     }
-    spdlog::error(ErrCode::Value::InvalidTypeReference);
+    spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
     spdlog::error(
         "    Core sorts other than module cannot be used at component level."sv);
-    return Unexpect(ErrCode::Value::InvalidTypeReference);
+    return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
   }
   switch (Sort.getSortType()) {
   case AST::Component::Sort::SortType::Func: {
     const auto *F = S.getFunc(Idx);
     if (F == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Function index {} out of bounds (size {})."sv, Idx,
                     S.Funcs.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     Info.Kind = ExternKind::FuncType;
     Info.Func = *F;
@@ -92,10 +92,10 @@ Context::getExtern(const AST::Component::SortIndex &SI) noexcept {
   }
   case AST::Component::Sort::SortType::Value: {
     if (Idx >= S.Values.size()) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Value index {} out of bounds (size {})."sv, Idx,
                     S.Values.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     Info.Kind = ExternKind::ValueBound;
     Info.Value = S.Values[Idx].Type;
@@ -116,10 +116,10 @@ Context::getExtern(const AST::Component::SortIndex &SI) noexcept {
   case AST::Component::Sort::SortType::Component: {
     const auto *C = S.getComponent(Idx);
     if (C == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Component index {} out of bounds (size {})."sv, Idx,
                     S.Components.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     Info.Kind = ExternKind::ComponentType;
     Info.Shape = C;
@@ -128,18 +128,18 @@ Context::getExtern(const AST::Component::SortIndex &SI) noexcept {
   case AST::Component::Sort::SortType::Instance: {
     const auto *I = S.getInstance(Idx);
     if (I == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Instance index {} out of bounds (size {})."sv, Idx,
                     S.Instances.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     Info.Kind = ExternKind::InstanceType;
     Info.Shape = I;
     return Info;
   }
   default:
-    spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
-    return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+    spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
+    return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
   }
 }
 
@@ -156,10 +156,10 @@ Expect<void> Context::validate(const ComponentValType &VT) const noexcept {
     return Unexpect(ErrCode::Value::ComponentTypeIndexOutOfBounds);
   }
   if (Entry->getDefValType() == nullptr) {
-    spdlog::error(ErrCode::Value::NotADefinedType);
+    spdlog::error(ErrCode::Value::ComponentNotDefinedType);
     spdlog::error("    Value type index {} does not refer to a value type."sv,
                   VT.getTypeIndex());
-    return Unexpect(ErrCode::Value::NotADefinedType);
+    return Unexpect(ErrCode::Value::ComponentNotDefinedType);
   }
   return {};
 }
@@ -174,10 +174,10 @@ Expect<ExternName> Context::parseExternName(std::string_view Name,
   ExternName CN;
   EXPECTED_TRY(CN.parse(Name));
   if (CN.getKind() == ExternName::Kind::Invalid) {
-    spdlog::error(ErrCode::Value::InvalidExternName);
+    spdlog::error(ErrCode::Value::ComponentInvalidExternName);
     spdlog::error("    {} name '{}' is not a valid extern name."sv, Position,
                   Name);
-    return Unexpect(ErrCode::Value::InvalidExternName);
+    return Unexpect(ErrCode::Value::ComponentInvalidExternName);
   }
   return CN;
 }
@@ -290,11 +290,11 @@ Expect<void> Context::checkAnnotatedName(const ExternName &Name,
     return {};
   }
   if (Info.Kind != ExternKind::FuncType || Info.Func.FT == nullptr) {
-    spdlog::error(ErrCode::Value::ComponentIsNotFunc);
+    spdlog::error(ErrCode::Value::ComponentAnnotatedNotFunc);
     spdlog::error(
         "    Annotated name '{}' is only allowed on function imports/exports."sv,
         Name.getOriginalName());
-    return Unexpect(ErrCode::Value::ComponentIsNotFunc);
+    return Unexpect(ErrCode::Value::ComponentAnnotatedNotFunc);
   }
   const std::string_view ResourceLabel = Name.getDetail().Resource;
   auto &S = getTop();
@@ -312,10 +312,10 @@ Expect<void> Context::checkAnnotatedName(const ExternName &Name,
       return Unexpect(ErrCode::Value::ComponentResourceNotNamed);
     }
     if (NameIt->second != ResourceLabel) {
-      spdlog::error(ErrCode::Value::AnnotatedFuncResourceName);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedFuncResourceName);
       spdlog::error("    '{}' does not match resource '{}'."sv,
                     Name.getOriginalName(), NameIt->second);
-      return Unexpect(ErrCode::Value::AnnotatedFuncResourceName);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedFuncResourceName);
     }
     return {};
   };
@@ -348,10 +348,10 @@ Expect<void> Context::checkAnnotatedName(const ExternName &Name,
   if (Kind == ExternName::Kind::Constructor) {
     // Signature first: exactly one result of (own T) or (result (own T) e?).
     if (!FT.getResult().has_value()) {
-      spdlog::error(ErrCode::Value::AnnotatedCtorReturnOne);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedCtorReturnOne);
       spdlog::error("    Constructor '{}' should return one value."sv,
                     Name.getOriginalName());
-      return Unexpect(ErrCode::Value::AnnotatedCtorReturnOne);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedCtorReturnOne);
     }
     QualValType Q{*FT.getResult(), Info.Func.Home, Info.Func.Remap};
     auto Target = HandleOf(Q, true);
@@ -368,46 +368,46 @@ Expect<void> Context::checkAnnotatedName(const ExternName &Name,
       }
     }
     if (!Target.has_value()) {
-      spdlog::error(ErrCode::Value::AnnotatedCtorReturn);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedCtorReturn);
       spdlog::error("    Constructor '{}' must return (own {})."sv,
                     Name.getOriginalName(), ResourceLabel);
-      return Unexpect(ErrCode::Value::AnnotatedCtorReturn);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedCtorReturn);
     }
     EXPECTED_TRY(CheckTarget(*Target));
   } else if (Kind == ExternName::Kind::Method) {
     if (FT.getParamList().empty()) {
-      spdlog::error(ErrCode::Value::AnnotatedMethodArgs);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedMethodArgs);
       spdlog::error("    Method '{}' should have at least one argument."sv,
                     Name.getOriginalName());
-      return Unexpect(ErrCode::Value::AnnotatedMethodArgs);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedMethodArgs);
     }
     const auto Params = FT.getParamList();
     const auto &Self = Params[0];
     if (Self.getLabel() != "self"sv) {
-      spdlog::error(ErrCode::Value::AnnotatedMethodSelf);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedMethodSelf);
       spdlog::error(
           "    Method '{}' should have a first argument called `self`."sv,
           Name.getOriginalName());
-      return Unexpect(ErrCode::Value::AnnotatedMethodSelf);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedMethodSelf);
     }
     auto Target =
         HandleOf({Self.getValType(), Info.Func.Home, Info.Func.Remap}, false);
     if (!Target.has_value()) {
-      spdlog::error(ErrCode::Value::AnnotatedMethodBorrow);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedMethodBorrow);
       spdlog::error(
           "    Method '{}' should take a first argument of (borrow {})."sv,
           Name.getOriginalName(), ResourceLabel);
-      return Unexpect(ErrCode::Value::AnnotatedMethodBorrow);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedMethodBorrow);
     }
     EXPECTED_TRY(CheckTarget(*Target));
   } else {
     const bool LabelKnown = Labels.count(std::string(ResourceLabel)) != 0;
     if (!LabelKnown) {
-      spdlog::error(ErrCode::Value::AnnotatedStaticUnknown);
+      spdlog::error(ErrCode::Value::ComponentAnnotatedStaticUnknown);
       spdlog::error(
           "    Static '{}' resource name is not known in this context."sv,
           Name.getOriginalName());
-      return Unexpect(ErrCode::Value::AnnotatedStaticUnknown);
+      return Unexpect(ErrCode::Value::ComponentAnnotatedStaticUnknown);
     }
   }
   return {};
@@ -498,12 +498,12 @@ Context::addExport(const ExternName &CN, const ExternInfo &Inferred,
   if (Ascribed.has_value()) {
     ResourceMap Subst;
     if (!Matcher::matchExtern(*this, Inferred, *Ascribed, Subst)) {
-      spdlog::error(ErrCode::Value::ExportAscriptionIncompatible);
+      spdlog::error(ErrCode::Value::ComponentExportAscriptionIncompatible);
       spdlog::error(
           "    Ascribed type of export '{}' is not compatible with the "
           "exported definition."sv,
           CN.getOriginalName());
-      return Unexpect(ErrCode::Value::ExportAscriptionIncompatible);
+      return Unexpect(ErrCode::Value::ComponentExportAscriptionIncompatible);
     }
     Result = *Ascribed;
   }
@@ -586,11 +586,11 @@ Expect<void> Context::checkOptions(const AST::Component::Canonical &Canon,
       SeenRealloc = true;
       const auto *Func = S.getCoreFunc(Opt.getIndex());
       if (Func == nullptr) {
-        spdlog::error(ErrCode::Value::InvalidIndex);
+        spdlog::error(ErrCode::Value::ComponentInvalidIndex);
         spdlog::error(
             "    Canonical option realloc function index {} out of bounds."sv,
             Opt.getIndex());
-        return Unexpect(ErrCode::Value::InvalidIndex);
+        return Unexpect(ErrCode::Value::ComponentInvalidIndex);
       }
       // realloc has type [ptr ptr ptr ptr] -> [ptr] for the selected memory.
       const std::vector<ValType> ReallocParams(4, Ptr);
@@ -642,11 +642,11 @@ Expect<void> Context::checkOptions(const AST::Component::Canonical &Canon,
       SeenCallback = true;
       const auto *Func = S.getCoreFunc(Opt.getIndex());
       if (Func == nullptr) {
-        spdlog::error(ErrCode::Value::InvalidIndex);
+        spdlog::error(ErrCode::Value::ComponentInvalidIndex);
         spdlog::error("    Canonical option callback function index {} out "
                       "of bounds."sv,
                       Opt.getIndex());
-        return Unexpect(ErrCode::Value::InvalidIndex);
+        return Unexpect(ErrCode::Value::ComponentInvalidIndex);
       }
       // callback has type [i32 i32 i32] -> [i32].
       const std::vector<ValType> CallbackParams(3, I32V);
@@ -661,8 +661,7 @@ Expect<void> Context::checkOptions(const AST::Component::Canonical &Canon,
       break;
     }
     default:
-      spdlog::error(ErrCode::Value::UnknownCanonicalOption);
-      return Unexpect(ErrCode::Value::UnknownCanonicalOption);
+      assumingUnreachable();
     }
   }
   if (SeenRealloc && !SeenMemory) {
@@ -1489,24 +1488,24 @@ Context::flattenFuncType(const FuncInfo &FI, const ValType &Ptr, bool IsLift,
   ParamsNeedMemory = false;
   ResultsNeedMemory = false;
   if (FI.FT == nullptr) {
-    spdlog::error(ErrCode::Value::InvalidTypeReference);
-    return Unexpect(ErrCode::Value::InvalidTypeReference);
+    spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+    return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
   }
   // A lift lowers the parameters into this component and lifts the results
   // out of it; a lower goes the other way.
   for (const auto &P : FI.FT->getParamList()) {
     const QualValType Q{P.getValType(), FI.Home, FI.Remap};
     if (!flattenValType(Q, Sig.getParamTypes(), Ptr, IsLift)) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     ParamsNeedMemory = ParamsNeedMemory || needsMemory(Q);
   }
   if (const auto &R = FI.FT->getResult(); R.has_value()) {
     const QualValType Q{*R, FI.Home, FI.Remap};
     if (!flattenValType(Q, Sig.getReturnTypes(), Ptr, !IsLift)) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     ResultsNeedMemory = ResultsNeedMemory || needsMemory(Q);
   }

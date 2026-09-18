@@ -408,11 +408,81 @@ optStr(const simdjson::dom::object &Obj, std::string_view Key,
 }
 
 // ---------------------------------------------------------------------------
+// Parse a component value into a ComponentConst
+// ---------------------------------------------------------------------------
+
+// Convert one component value, which json-from-wast writes as a type and a
+// value. The names of the fields, the cases, and the flags stay in the result.
+static ComponentConst parseComponentConst(const simdjson::dom::element &Elem) {
+  ComponentConst Const;
+  const std::string_view Type = Elem["type"];
+  const simdjson::dom::element Value = Elem["value"];
+  Const.Type = std::string(Type);
+  if (Type == "bool"sv) {
+    const bool Flag = Value;
+    Const.Text = Flag ? "true"s : "false"s;
+  } else if (Type == "list"sv || Type == "tuple"sv) {
+    for (const simdjson::dom::element Item : simdjson::dom::array(Value)) {
+      Const.Items.push_back(parseComponentConst(Item));
+    }
+  } else if (Type == "record"sv) {
+    // The value is an array of pairs of a field name and a value.
+    for (const simdjson::dom::array Field : simdjson::dom::array(Value)) {
+      const std::string_view Name = Field.at(0);
+      Const.Names.emplace_back(Name);
+      Const.Items.push_back(parseComponentConst(Field.at(1)));
+    }
+  } else if (Type == "variant"sv) {
+    // The value holds the case, and a payload that can be absent or null.
+    const std::string_view Case = Value["case"];
+    Const.Text = std::string(Case);
+    simdjson::dom::element Payload;
+    if (!Value["payload"].get(Payload) && !Payload.is_null()) {
+      Const.Items.push_back(parseComponentConst(Payload));
+    }
+  } else if (Type == "flags"sv) {
+    // The value is an array of the names of the flags that are set.
+    for (const std::string_view Name : simdjson::dom::array(Value)) {
+      Const.Names.emplace_back(Name);
+    }
+  } else if (Type == "option"sv) {
+    // The value is null for none.
+    if (!Value.is_null()) {
+      Const.Items.push_back(parseComponentConst(Value));
+    }
+  } else if (Type == "result"sv) {
+    // The value has the member "Ok" or "Err", with a payload that can be
+    // null.
+    simdjson::dom::element Payload;
+    const bool IsErr = !Value["Err"].get(Payload);
+    Const.Text = IsErr ? "Err"s : "Ok"s;
+    if ((IsErr || !Value["Ok"].get(Payload)) && !Payload.is_null()) {
+      Const.Items.push_back(parseComponentConst(Payload));
+    }
+  } else {
+    // The value is the text of a number, a char, a string, or an enum case.
+    const std::string_view Text = Value;
+    Const.Text = std::string(Text);
+  }
+  return Const;
+}
+
+static std::vector<ComponentConst>
+parseComponentConstList(const simdjson::dom::array &Args) {
+  std::vector<ComponentConst> Consts;
+  Consts.reserve(Args.size());
+  for (const simdjson::dom::element Element : Args) {
+    Consts.push_back(parseComponentConst(Element));
+  }
+  return Consts;
+}
+
+// ---------------------------------------------------------------------------
 // Parse an "action" JSON object into a Wast::Action
 // ---------------------------------------------------------------------------
 
-// Convert an action. If CoreValues is false, the arguments are not core
-// values, so the action keeps no arguments.
+// Convert an action. If CoreValues is false, the arguments are component
+// values, so the action keeps them as component constants.
 static Action parseAction(const simdjson::dom::object &ActObj,
                           std::deque<std::string> &OwnedStrings,
                           bool CoreValues) {
@@ -435,6 +505,8 @@ static Action parseAction(const simdjson::dom::object &ActObj,
   simdjson::dom::array Args;
   if (CoreValues && !ActObj["args"].get(Args)) {
     parseValueList(Args, Act.Args, Act.ArgTypes);
+  } else if (!CoreValues && !ActObj["args"].get(Args)) {
+    Act.CompArgs = parseComponentConstList(Args);
   }
 
   return Act;
@@ -453,8 +525,8 @@ static ModuleType resolveModType(const simdjson::dom::object &Obj) {
 }
 
 // Convert one command. A thread command converts its sub-commands with the
-// same function. If CoreValues is false, the command keeps no argument and no
-// expected value.
+// same function. If CoreValues is false, the command keeps its arguments and
+// its expected values as component constants.
 static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
                                           WastScript &Script,
                                           const std::filesystem::path &JsonPath,
@@ -490,8 +562,16 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
     break;
   }
   case CommandType::ModuleInstance: {
+    // wast2json names the pair "name" and "definition", and json-from-wast
+    // names it "instance" and "module".
     SC.ModuleName = optStr(Cmd, "name"sv, Script.OwnedStrings);
+    if (!SC.ModuleName) {
+      SC.ModuleName = optStr(Cmd, "instance"sv, Script.OwnedStrings);
+    }
     SC.DefinitionName = optStr(Cmd, "definition"sv, Script.OwnedStrings);
+    if (!SC.DefinitionName) {
+      SC.DefinitionName = optStr(Cmd, "module"sv, Script.OwnedStrings);
+    }
     break;
   }
   case CommandType::Register: {
@@ -520,6 +600,8 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
       SC.Expected = parseExpectedList(Exp);
     } else if (CoreValues && !Cmd["either"].get(Either)) {
       SC.Expected = parseEithersList(Either);
+    } else if (!CoreValues && !Cmd["expected"].get(Exp)) {
+      SC.CompExpected = parseComponentConstList(Exp);
     }
     break;
   }

@@ -22,6 +22,7 @@
 #include "loader/loader.h"
 #include "loader/serialize.h"
 #include "validator/validator.h"
+#include "vm/component_vm.h"
 #include "vm/vm.h"
 
 #include "../spec/hostfunc.h"
@@ -47,6 +48,7 @@
 #include <system_error>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -63,7 +65,18 @@ void setVMCallbacks(SpecTest &S, const WasmEdge::Configure &ConfRef) {
   struct TestContext {
     WasmEdge::SpecTestModule SpecTestMod;
     WasmEdge::VM::VM VM;
-    TestContext(const WasmEdge::Configure &C) : VM(C) {
+    // A component-model unit runs on the component VM, over a core executor
+    // of its own.
+    WasmEdge::VM::ComponentVM CompVM;
+    // An anonymous component takes a name of the context in the store. These
+    // are the name of the latest one and the count of the names.
+    std::string ActiveCompName;
+    uint32_t ActiveCompCount = 0;
+    // The name in the store of the component instance that an action calls.
+    const std::string &getCompName(const std::string &ModName) const {
+      return ModName.empty() ? ActiveCompName : ModName;
+    }
+    TestContext(const WasmEdge::Configure &C) : VM(C), CompVM(C) {
       VM.registerModule(SpecTestMod);
     }
   };
@@ -97,9 +110,26 @@ void setVMCallbacks(SpecTest &S, const WasmEdge::Configure &ConfRef) {
 
   S.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                        SpecTest::WasmUnit &Unit) -> Expect<void> {
-    return SpecTestVM::instantiate(
-        static_cast<TestContext *>(Ctx)->VM, ModName,
-        *std::get<std::unique_ptr<AST::Module>>(Unit));
+    auto *TC = static_cast<TestContext *>(Ctx);
+    if (std::holds_alternative<std::unique_ptr<AST::Module>>(Unit)) {
+      return SpecTestVM::instantiate(
+          TC->VM, ModName, *std::get<std::unique_ptr<AST::Module>>(Unit));
+    }
+    // The component VM instantiates a parsed component only under a name. An
+    // anonymous one replaces the latest one only after it instantiates.
+    auto &CompVM = TC->CompVM;
+    const auto &Comp =
+        *std::get<std::unique_ptr<AST::Component::Component>>(Unit);
+    if (!ModName.empty()) {
+      return CompVM.registerComponent(ModName, Comp);
+    }
+    std::string CompName = "\xFF*"s + std::to_string(TC->ActiveCompCount++);
+    EXPECTED_TRY(CompVM.registerComponent(CompName, Comp));
+    if (!TC->ActiveCompName.empty()) {
+      EXPECTED_TRY(CompVM.unregisterComponent(TC->ActiveCompName));
+    }
+    TC->ActiveCompName = std::move(CompName);
+    return {};
   };
   S.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
@@ -107,6 +137,21 @@ void setVMCallbacks(SpecTest &S, const WasmEdge::Configure &ConfRef) {
                   const std::vector<ValType> &ParamTypes) {
     return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
                               Field, Params, ParamTypes);
+  };
+  S.onCompInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                      const std::string &Field,
+                      const std::vector<ComponentValVariant> &Params) {
+    auto *TC = static_cast<TestContext *>(Ctx);
+    return TC->CompVM.execute(TC->getCompName(ModName), Field, Params);
+  };
+  S.onCompFunction = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                        const std::string &Field)
+      -> const Runtime::Instance::ComponentFunctionInstance * {
+    auto *TC = static_cast<TestContext *>(Ctx);
+    const auto *CompInst =
+        TC->CompVM.getStoreManager().findInstance(TC->getCompName(ModName));
+    return CompInst != nullptr ? CompInst->findExportedFunction(Field)
+                               : nullptr;
   };
   S.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                     const std::string &Alias) {

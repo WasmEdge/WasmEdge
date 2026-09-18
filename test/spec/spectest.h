@@ -20,6 +20,8 @@
 
 #include "ast/component/component.h"
 #include "ast/module.h"
+#include "common/component_valtype.h"
+#include "common/component_variant.h"
 #include "common/configure.h"
 #include "common/errcode.h"
 #include "common/filesystem.h"
@@ -37,6 +39,10 @@
 #include <vector>
 
 namespace WasmEdge {
+
+namespace Runtime::Instance {
+class ComponentFunctionInstance;
+} // namespace Runtime::Instance
 
 class SpecTest {
 public:
@@ -68,6 +74,14 @@ public:
   bool
   compareResults(const std::vector<Wast::ResultOrEither> &Expected,
                  const std::vector<std::pair<ValVariant, ValType>> &Got) const;
+  bool compareResult(const ComponentValVariant &Expected,
+                     const ComponentValVariant &Got) const;
+  bool compareResults(const std::vector<ComponentValVariant> &Expected,
+                      const std::vector<ComponentValVariant> &Got) const;
+  bool compareResults(
+      const std::vector<ComponentValVariant> &Expected,
+      const std::vector<std::pair<ComponentValVariant, ComponentValType>> &Got)
+      const;
   bool stringContains(std::string_view Expected, std::string_view Got) const;
 
   void run(std::string_view Proposal, std::string_view UnitName);
@@ -129,6 +143,23 @@ public:
       const std::vector<ValVariant> &Params,
       const std::vector<ValType> &ParamTypes);
   std::function<InvokeCallback> onInvoke;
+
+  // Invoke a component function with component values. The parameter types
+  // come from the type of the function.
+  using CompInvokeCallback =
+      Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>(
+          ContextHandle Ctx, const std::string &ModName,
+          const std::string &Field,
+          const std::vector<ComponentValVariant> &Params);
+  std::function<CompInvokeCallback> onCompInvoke;
+
+  // Find the component function that an action names, or null. Its type
+  // places the fields, the cases, and the flags that a script names.
+  using CompFunctionCallback =
+      const Runtime::Instance::ComponentFunctionInstance *(
+          ContextHandle Ctx, const std::string &ModName,
+          const std::string &Field);
+  std::function<CompFunctionCallback> onCompFunction;
 
   using GetCallback = Expect<std::pair<ValVariant, ValType>>(
       ContextHandle Ctx, const std::string &ModName, const std::string &Field);

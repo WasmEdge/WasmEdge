@@ -3,6 +3,11 @@
 
 wasmedge_add_executable(wasmedgeHostWasiTests
   LinuxTest.cpp
+  WasiP2CliTest.cpp
+  WasiP2FilesystemTest.cpp
+  WasiP2HttpTest.cpp
+  WasiP2IoTest.cpp
+  WasiP2SocketsTest.cpp
   WasiP3CliTest.cpp
   WasiP3ClocksTest.cpp
   WasiP3FilesystemTest.cpp
@@ -28,6 +33,14 @@ if(WIN32)
     PRIVATE
     wsock32
     ws2_32
+  )
+endif()
+
+if(WASMEDGE_USE_OPENSSL)
+  find_package(OpenSSL 1.1.1 REQUIRED)
+  target_link_libraries(wasmedgeHostWasiTests
+    PRIVATE
+    OpenSSL::SSL
   )
 endif()
 

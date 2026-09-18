@@ -539,7 +539,7 @@ private:
     case 0x00:
       return std::nullopt;
     default:
-      return logLoadError(ErrCode::Value::MalformedDefType,
+      return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
                           FMgr.getLastOffset(), NodeAttrFromAST<ASTType>());
     }
   }

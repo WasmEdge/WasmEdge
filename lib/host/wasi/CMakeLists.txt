@@ -14,6 +14,7 @@ wasmedge_add_library(wasmedgeHostModuleWasi
   vinode.cpp
   wasifunc.cpp
   wasimodule.cpp
+  component/connection.cpp
   component/env.cpp
   component/hosts.cpp
   p3/p3_clocks.cpp
@@ -22,6 +23,13 @@ wasmedge_add_library(wasmedgeHostModuleWasi
   p3/p3_filesystem.cpp
   p3/p3_sockets.cpp
   p3/p3_http.cpp
+  p2/p2_io.cpp
+  p2/p2_clocks.cpp
+  p2/p2_random.cpp
+  p2/p2_cli.cpp
+  p2/p2_filesystem.cpp
+  p2/p2_sockets.cpp
+  p2/p2_http.cpp
   ${WASMEDGE_WASI_SRCS}
 )
 
@@ -34,12 +42,25 @@ target_link_libraries(wasmedgeHostModuleWasi
   PUBLIC
   Threads::Threads
   wasmedgeSystem
+  wasmedgeExecutor
 )
 
 if(NOT APPLE AND NOT WIN32 AND NOT ANDROID)
   target_link_libraries(wasmedgeHostModuleWasi
     PUBLIC
     rt
+  )
+endif()
+
+if(WASMEDGE_USE_OPENSSL)
+  find_package(OpenSSL 1.1.1 REQUIRED)
+  target_compile_definitions(wasmedgeHostModuleWasi
+    PUBLIC
+    WASMEDGE_USE_OPENSSL
+  )
+  target_link_libraries(wasmedgeHostModuleWasi
+    PUBLIC
+    OpenSSL::SSL
   )
 endif()
 

@@ -69,6 +69,7 @@ struct PreopenDir {
   std::string GuestDir;
   std::string HostDir;
   bool ReadOnly;
+  std::string DeclaredGuest;
 };
 
 std::optional<PreopenDir> parsePreopenDir(std::string_view Dir) {
@@ -101,7 +102,8 @@ std::optional<PreopenDir> parsePreopenDir(std::string_view Dir) {
   if (GuestDir.size() == 0) {
     GuestDir = '/';
   }
-  return PreopenDir{std::move(GuestDir), std::string(Host), ReadOnly};
+  return PreopenDir{std::move(GuestDir), std::string(Host), ReadOnly,
+                    Guest.empty() ? "/"s : std::string(Guest)};
 }
 
 std::vector<Environ::InitialDescriptor> snapshotInitialDescriptors(
@@ -129,12 +131,13 @@ void Environ::init(Span<const std::string> Dirs, const std::string &ProgramName,
     // Open dir for WASI environment.
     std::vector<std::shared_ptr<VINode>> PreopenedDirs;
     PreopenedDirs.reserve(Dirs.size());
+    PreopenNames.clear();
     for (const auto &Dir : Dirs) {
       auto Preopen = parsePreopenDir(Dir);
       if (!Preopen) {
         continue;
       }
-      auto &[GuestDir, HostDir, ReadOnly] = *Preopen;
+      auto &[GuestDir, HostDir, ReadOnly, DeclaredGuest] = *Preopen;
       const auto BaseRights =
           ReadOnly ? kPreOpenBaseRightsReadOnly : kPreOpenBaseRights;
       const auto InheritingRights = ReadOnly ? kPreOpenInheritingRightsReadOnly
@@ -146,6 +149,7 @@ void Environ::init(Span<const std::string> Dirs, const std::string &ProgramName,
         continue;
       } else {
         PreopenedDirs.emplace_back(std::move(*Res));
+        PreopenNames.push_back(std::move(DeclaredGuest));
       }
     }
 
@@ -201,12 +205,13 @@ Environ::initWithFds(Span<const std::string> Dirs, std::string ProgramName,
     // Open dir for WASI environment.
     std::vector<std::shared_ptr<VINode>> PreopenedDirs;
     PreopenedDirs.reserve(Dirs.size());
+    PreopenNames.clear();
     for (const auto &Dir : Dirs) {
       auto Preopen = parsePreopenDir(Dir);
       if (!Preopen) {
         continue;
       }
-      auto &[GuestDir, HostDir, ReadOnly] = *Preopen;
+      auto &[GuestDir, HostDir, ReadOnly, DeclaredGuest] = *Preopen;
       const auto BaseRights =
           ReadOnly ? kPreOpenBaseRightsReadOnly : kPreOpenBaseRights;
       const auto InheritingRights = ReadOnly ? kPreOpenInheritingRightsReadOnly
@@ -218,6 +223,7 @@ Environ::initWithFds(Span<const std::string> Dirs, std::string ProgramName,
         continue;
       } else {
         PreopenedDirs.emplace_back(std::move(*Res));
+        PreopenNames.push_back(std::move(DeclaredGuest));
       }
     }
 

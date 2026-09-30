@@ -183,10 +183,10 @@ Executor::proxyCall(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  auto Instrs = FuncInst->getInstrs();
+  const auto &Instrs = FuncInst->getInstrs();
   auto Res =
       enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::InstrView::iterator StartIt) {
+          .and_then([&](AST::Instruction StartIt) {
             return execute(StackMgr, StartIt, Instrs.end());
           });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));
@@ -232,10 +232,10 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  auto Instrs = FuncInst->getInstrs();
+  const auto &Instrs = FuncInst->getInstrs();
   auto Res =
       enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::InstrView::iterator StartIt) {
+          .and_then([&](AST::Instruction StartIt) {
             return execute(StackMgr, StartIt, Instrs.end());
           });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));
@@ -265,10 +265,10 @@ Executor::proxyCallRef(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  auto Instrs = FuncInst->getInstrs();
+  const auto &Instrs = FuncInst->getInstrs();
   auto Res =
       enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::InstrView::iterator StartIt) {
+          .and_then([&](AST::Instruction StartIt) {
             return execute(StackMgr, StartIt, Instrs.end());
           });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));

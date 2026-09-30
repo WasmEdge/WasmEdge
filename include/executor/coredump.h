@@ -67,7 +67,7 @@ struct Request {
   /// An in-flight interpreter stack, or nullptr between invocations.
   const Runtime::StackManager *Stack = nullptr;
   /// Innermost frame's instruction. Ignored when Stack is nullptr.
-  AST::InstrView::iterator PC = nullptr;
+  AST::Instruction PC;
   /// Emit the layout readable by wasmgdb.
   bool ForWasmgdb = false;
   /// Output path. Empty selects coredump.<unix time> in the working directory.
@@ -91,8 +91,8 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept;
 ///
 /// \returns the path of the generated coredump file, or an error code.
 Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept;
+generateCoredump(const Runtime::StackManager &StackMgr, AST::Instruction PC,
+                 bool ForWasmgdb) noexcept;
 
 } // namespace Coredump
 } // namespace WasmEdge

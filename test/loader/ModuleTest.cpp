@@ -504,10 +504,14 @@ TEST(ModuleTest, TextAndBinaryMetadataMatch) {
   auto BinMod = TextLdr.parseModule(*Binary);
   ASSERT_TRUE(BinMod);
 
-  const auto &TextInstrs =
+  const auto &TextBuf =
       (*TextMod)->getCodeSection().getContent()[0].getExpr().getInstrs();
-  const auto &BinInstrs =
+  const auto &BinBuf =
       (*BinMod)->getCodeSection().getContent()[0].getExpr().getInstrs();
+  const std::vector<WasmEdge::AST::Instruction> TextInstrs(TextBuf.begin(),
+                                                           TextBuf.end());
+  const std::vector<WasmEdge::AST::Instruction> BinInstrs(BinBuf.begin(),
+                                                          BinBuf.end());
   ASSERT_EQ(TextInstrs.size(), BinInstrs.size());
   for (size_t I = 0; I < TextInstrs.size(); ++I) {
     SCOPED_TRACE(I);

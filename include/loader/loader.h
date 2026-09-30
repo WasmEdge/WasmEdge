@@ -453,9 +453,10 @@ private:
                               std::optional<uint64_t> SizeBound = std::nullopt,
                               bool IsCode = false);
   Expect<OpCode> loadOpCode();
-  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound,
+  Expect<AST::InstrBuf> loadInstrSeq(std::optional<uint64_t> SizeBound,
                                      bool IsCode);
-  Expect<void> loadInstruction(AST::Instruction &Instr, bool IsCode = false);
+  Expect<uint32_t> loadInstruction(OpCode Op, uint32_t Offset,
+                                   AST::InstrBuf &Instrs, bool IsCode = false);
   /// @}
 
   /// \name Load AST nodes functions for component model

@@ -1531,6 +1531,8 @@ E(PendingException, 0x041A, "pending exception")
 E(CallStackExhausted, 0x041B, "call stack exhausted")
 // Allocation of a table or an array failed
 E(AllocationFailed, 0x041C, "allocation failed")
+// GC allocation failed (heap threshold reached, or metadata OOM)
+E(GCAllocationFailed, 0x041D, "gc allocation failed")
 // @}
 
 // Component model execution phase

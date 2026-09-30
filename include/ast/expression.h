@@ -23,13 +23,13 @@ namespace AST {
 class Expression {
 public:
   /// Getter for instructions vector.
-  InstrView getInstrs() const noexcept { return Instrs; }
-  InstrVec &getInstrs() noexcept { return Instrs; }
+  const InstrBuf &getInstrs() const noexcept { return Instrs; }
+  InstrBuf &getInstrs() noexcept { return Instrs; }
 
 private:
   /// \name Data of Expression.
   /// @{
-  InstrVec Instrs;
+  InstrBuf Instrs;
   /// @}
 };
 

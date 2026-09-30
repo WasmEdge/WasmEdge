@@ -459,7 +459,7 @@ Expect<void> Validator::validate(const AST::GlobalType &Glob) {
 
 // Validate Table segment. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::TableSegment &TabSeg) {
-  if (TabSeg.getExpr().getInstrs().size() > 0) {
+  if (!TabSeg.getExpr().getInstrs().empty()) {
     // Check ref initialization is a const expression.
     EXPECTED_TRY(
         validateConstExpr(TabSeg.getExpr().getInstrs(),
@@ -996,7 +996,7 @@ Expect<void> Validator::validate(const AST::TagSection &TagSec) {
 }
 
 // Validate constant expression. See "include/validator/validator.h".
-Expect<void> Validator::validateConstExpr(AST::InstrView Instrs,
+Expect<void> Validator::validateConstExpr(const AST::InstrBuf &Instrs,
                                           Span<const ValType> Returns) {
   for (auto &Instr : Instrs) {
     // Only these instructions are accepted.

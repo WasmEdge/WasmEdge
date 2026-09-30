@@ -448,8 +448,9 @@ private:
   Expect<void> loadExpression(AST::Expression &Expr,
                               std::optional<uint64_t> SizeBound = std::nullopt);
   Expect<OpCode> loadOpCode();
-  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound);
-  Expect<void> loadInstruction(AST::Instruction &Instr);
+  Expect<AST::InstrBuf> loadInstrSeq(std::optional<uint64_t> SizeBound);
+  Expect<uint32_t> loadInstruction(OpCode Op, uint32_t Offset,
+                                   AST::InstrBuf &Instrs);
   /// @}
 
   /// \name Load AST nodes functions for component model

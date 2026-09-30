@@ -380,13 +380,14 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     auto &Memory = Plan.Memories[Segment.getIdx()];
     const auto &Expr = Segment.getExpr().getInstrs();
     const bool Is64 = Memory.Instance->getMemoryType().getLimit().is64();
-    if (Expr.size() != 2 || Expr[1].getOpCode() != OpCode::End ||
-        Expr[0].getOpCode() !=
+    if (std::distance(Expr.begin(), Expr.end()) != 2 ||
+        std::next(Expr.begin()).getOpCode() != OpCode::End ||
+        Expr.front().getOpCode() !=
             (Is64 ? OpCode::I64__const : OpCode::I32__const)) {
       return Unexpect(Malformed);
     }
-    const uint64_t Offset = Is64 ? Expr[0].getNum().get<uint64_t>()
-                                 : Expr[0].getNum().get<uint32_t>();
+    const uint64_t Offset = Is64 ? Expr.front().getNum().get<uint64_t>()
+                                 : Expr.front().getNum().get<uint32_t>();
     const auto Size = Memory.Pages * MemoryInstance::kPageSize;
     if (Offset > Size || Segment.getData().size() > Size - Offset) {
       return Unexpect(Malformed);
@@ -481,14 +482,15 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     const auto &Segment = Globals[I];
     const auto &Expr = Segment.getExpr().getInstrs();
     const auto &Type = GlobMap.Instances[I]->getGlobalType().getValType();
-    if (Expr.size() != 2 || Expr[1].getOpCode() != OpCode::End) {
+    if (std::distance(Expr.begin(), Expr.end()) != 2 ||
+        std::next(Expr.begin()).getOpCode() != OpCode::End) {
       return Unexpect(Malformed);
     }
     if (Type.isRefType()) {
       if (!RefSeen[I] ||
           !validPlaceholder(Segment.getGlobalType().getValType()) ||
-          Expr[0].getOpCode() != OpCode::Ref__null ||
-          Expr[0].getValType() != Segment.getGlobalType().getValType()) {
+          Expr.front().getOpCode() != OpCode::Ref__null ||
+          Expr.front().getValType() != Segment.getGlobalType().getValType()) {
         return Unexpect(Malformed);
       }
       continue;
@@ -516,10 +518,13 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     default:
       return Unexpect(Malformed);
     }
-    if (Expr[0].getOpCode() != Expected) {
+    if (Expr.front().getOpCode() != Expected) {
       return Unexpect(Malformed);
     }
-    Plan.Globals.emplace_back(GlobMap.Instances[I], Expr[0].getNum());
+    Plan.Globals.emplace_back(GlobMap.Instances[I],
+                              Expected == OpCode::V128__const
+                                  ? Expr.front().getNum128()
+                                  : Expr.front().getNum());
   }
   return Plan;
 }

@@ -127,7 +127,7 @@ FunctionCompiler::compileVectorOp(const AST::Instruction &Instr) noexcept {
 
   // SIMD Const Instructions
   case OpCode::V128__const: {
-    const auto Value = Instr.getNum().get<uint64x2_t>();
+    const auto Value = Instr.getNum128().get<uint64x2_t>();
     auto Vector =
         LLVM::Value::getConstVector64(LLContext, {Value[0], Value[1]});
     stackPush(Builder.createBitCast(Vector, Context.Int64x2Ty));
@@ -138,7 +138,7 @@ FunctionCompiler::compileVectorOp(const AST::Instruction &Instr) noexcept {
   case OpCode::I8x16__shuffle: {
     auto V2 = Builder.createBitCast(stackPop(), Context.Int8x16Ty);
     auto V1 = Builder.createBitCast(stackPop(), Context.Int8x16Ty);
-    const auto V3 = Instr.getNum().get<uint128_t>();
+    const auto V3 = Instr.getNum128().get<uint128_t>();
     std::array<uint32_t, 16> Mask;
     for (size_t I = 0; I < 16; ++I) {
       auto Num = static_cast<uint8_t>(V3 >> (I * 8));
@@ -157,50 +157,50 @@ FunctionCompiler::compileVectorOp(const AST::Instruction &Instr) noexcept {
 
   // SIMD Lane Instructions
   case OpCode::I8x16__extract_lane_s:
-    compileExtractLaneOp(Context.Int8x16Ty, Instr.getMemoryLane(),
-                         Context.Int32Ty, true);
+    compileExtractLaneOp(Context.Int8x16Ty, Instr.getLane(), Context.Int32Ty,
+                         true);
     break;
   case OpCode::I8x16__extract_lane_u:
-    compileExtractLaneOp(Context.Int8x16Ty, Instr.getMemoryLane(),
-                         Context.Int32Ty, false);
+    compileExtractLaneOp(Context.Int8x16Ty, Instr.getLane(), Context.Int32Ty,
+                         false);
     break;
   case OpCode::I8x16__replace_lane:
-    compileReplaceLaneOp(Context.Int8x16Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Int8x16Ty, Instr.getLane());
     break;
   case OpCode::I16x8__extract_lane_s:
-    compileExtractLaneOp(Context.Int16x8Ty, Instr.getMemoryLane(),
-                         Context.Int32Ty, true);
+    compileExtractLaneOp(Context.Int16x8Ty, Instr.getLane(), Context.Int32Ty,
+                         true);
     break;
   case OpCode::I16x8__extract_lane_u:
-    compileExtractLaneOp(Context.Int16x8Ty, Instr.getMemoryLane(),
-                         Context.Int32Ty, false);
+    compileExtractLaneOp(Context.Int16x8Ty, Instr.getLane(), Context.Int32Ty,
+                         false);
     break;
   case OpCode::I16x8__replace_lane:
-    compileReplaceLaneOp(Context.Int16x8Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Int16x8Ty, Instr.getLane());
     break;
   case OpCode::I32x4__extract_lane:
-    compileExtractLaneOp(Context.Int32x4Ty, Instr.getMemoryLane());
+    compileExtractLaneOp(Context.Int32x4Ty, Instr.getLane());
     break;
   case OpCode::I32x4__replace_lane:
-    compileReplaceLaneOp(Context.Int32x4Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Int32x4Ty, Instr.getLane());
     break;
   case OpCode::I64x2__extract_lane:
-    compileExtractLaneOp(Context.Int64x2Ty, Instr.getMemoryLane());
+    compileExtractLaneOp(Context.Int64x2Ty, Instr.getLane());
     break;
   case OpCode::I64x2__replace_lane:
-    compileReplaceLaneOp(Context.Int64x2Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Int64x2Ty, Instr.getLane());
     break;
   case OpCode::F32x4__extract_lane:
-    compileExtractLaneOp(Context.Floatx4Ty, Instr.getMemoryLane());
+    compileExtractLaneOp(Context.Floatx4Ty, Instr.getLane());
     break;
   case OpCode::F32x4__replace_lane:
-    compileReplaceLaneOp(Context.Floatx4Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Floatx4Ty, Instr.getLane());
     break;
   case OpCode::F64x2__extract_lane:
-    compileExtractLaneOp(Context.Doublex2Ty, Instr.getMemoryLane());
+    compileExtractLaneOp(Context.Doublex2Ty, Instr.getLane());
     break;
   case OpCode::F64x2__replace_lane:
-    compileReplaceLaneOp(Context.Doublex2Ty, Instr.getMemoryLane());
+    compileReplaceLaneOp(Context.Doublex2Ty, Instr.getLane());
     break;
 
   // SIMD Numeric Instructions

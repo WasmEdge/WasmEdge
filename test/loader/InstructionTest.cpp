@@ -36,6 +36,12 @@ std::vector<uint8_t> prefixedVec(const std::vector<uint8_t> &Vec) {
   return PrefixVec;
 }
 
+// Collect the instructions of a buffer for the checks by index.
+std::vector<WasmEdge::AST::Instruction>
+collectInstrs(const WasmEdge::AST::InstrBuf &Buf) {
+  return std::vector<WasmEdge::AST::Instruction>(Buf.begin(), Buf.end());
+}
+
 TEST(InstructionTest, LoadBlockControlInstruction) {
   std::vector<uint8_t> Vec;
 
@@ -923,7 +929,7 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(Result);
     const auto &Codes = (*Result)->getCodeSection().getContent();
     ASSERT_EQ(Codes.size(), 1U);
-    const auto Instrs = Codes[0].getExpr().getInstrs();
+    const auto Instrs = collectInstrs(Codes[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I32__trunc_sat_f32_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -943,7 +949,7 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(Result);
     const auto &Codes = (*Result)->getCodeSection().getContent();
     ASSERT_EQ(Codes.size(), 1U);
-    const auto Instrs = Codes[0].getExpr().getInstrs();
+    const auto Instrs = collectInstrs(Codes[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I32__trunc_sat_f32_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -963,7 +969,7 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(Result);
     const auto &Codes = (*Result)->getCodeSection().getContent();
     ASSERT_EQ(Codes.size(), 1U);
-    const auto Instrs = Codes[0].getExpr().getInstrs();
+    const auto Instrs = collectInstrs(Codes[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I32__trunc_sat_f32_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -983,7 +989,7 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(Result);
     const auto &Codes = (*Result)->getCodeSection().getContent();
     ASSERT_EQ(Codes.size(), 1U);
-    const auto Instrs = Codes[0].getExpr().getInstrs();
+    const auto Instrs = collectInstrs(Codes[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I32__trunc_sat_f32_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1003,7 +1009,7 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(Result);
     const auto &Codes = (*Result)->getCodeSection().getContent();
     ASSERT_EQ(Codes.size(), 1U);
-    const auto Instrs = Codes[0].getExpr().getInstrs();
+    const auto Instrs = collectInstrs(Codes[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I32__trunc_sat_f32_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1138,7 +1144,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__add128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1152,7 +1159,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__sub128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1166,7 +1174,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1180,7 +1189,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_u);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1203,7 +1213,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__add128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1217,7 +1228,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__sub128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1231,7 +1243,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1245,7 +1258,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_u);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1268,7 +1282,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__add128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1282,7 +1297,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__sub128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1296,7 +1312,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1310,7 +1327,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_u);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1333,7 +1351,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__add128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1347,7 +1366,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__sub128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1361,7 +1381,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1375,7 +1396,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_u);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1398,7 +1420,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__add128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1412,7 +1435,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__sub128);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1426,7 +1450,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_s);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);
@@ -1440,7 +1465,8 @@ TEST(InstructionTest, LoadMiscInstruction) {
     ASSERT_TRUE(EnabledResult);
     const auto &CodeSec = (*EnabledResult)->getCodeSection();
     ASSERT_EQ(CodeSec.getContent().size(), 1U);
-    const auto Instrs = CodeSec.getContent()[0].getExpr().getInstrs();
+    const auto Instrs =
+        collectInstrs(CodeSec.getContent()[0].getExpr().getInstrs());
     ASSERT_EQ(Instrs.size(), 2U);
     EXPECT_EQ(Instrs[0].getOpCode(), WasmEdge::OpCode::I64__mul_wide_u);
     EXPECT_EQ(Instrs[1].getOpCode(), WasmEdge::OpCode::End);

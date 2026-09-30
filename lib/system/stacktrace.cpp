@@ -148,7 +148,7 @@ interpreterStackTrace(const Runtime::StackManager &StackMgr,
                       Span<StackTraceEntry> Buffer) noexcept {
   size_t Index = 0;
   std::unordered_map<const Runtime::Instance::ModuleInstance *,
-                     std::map<AST::InstrView::iterator, int64_t>>
+                     std::map<AST::Instruction, int64_t>>
       Cache;
   const auto Frames = StackMgr.getFramesSpan();
   for (size_t I = 1; I < Frames.size(); ++I) {

@@ -87,7 +87,8 @@ public:
   FormChecker() = default;
 
   void reset(bool CleanGlobal = false);
-  Expect<void> validate(AST::InstrView Instrs, Span<const ValType> RetVals);
+  Expect<void> validate(const AST::InstrBuf &Instrs,
+                        Span<const ValType> RetVals);
   Expect<void> validate(const ValType &VT) const noexcept;
 
   /// Adder of contexts
@@ -127,14 +128,14 @@ public:
           Height(F.Height), InitedLocal(F.InitedLocal),
           IsUnreachable(F.IsUnreachable), Code(F.Code) {}
     CtrlFrame(Span<const ValType> In, Span<const ValType> Out,
-              const AST::Instruction *J, size_t H, size_t LocalH,
+              AST::Instruction J, size_t H, size_t LocalH,
               OpCode Op = OpCode::Unreachable)
         : StartTypes(In.begin(), In.end()), EndTypes(Out.begin(), Out.end()),
           Jump(J), Height(H), InitedLocal(LocalH), IsUnreachable(false),
           Code(Op) {}
     std::vector<ValType> StartTypes;
     std::vector<ValType> EndTypes;
-    const AST::Instruction *Jump;
+    AST::Instruction Jump;
     size_t Height;
     size_t InitedLocal;
     bool IsUnreachable;
@@ -150,10 +151,10 @@ public:
 
 private:
   /// Checking expression
-  Expect<void> checkExpr(AST::InstrView Instrs);
+  Expect<void> checkExpr(const AST::InstrBuf &Instrs);
 
   /// Checking instruction list
-  Expect<void> checkInstrs(AST::InstrView Instrs);
+  Expect<void> checkInstrs(const AST::InstrBuf &Instrs);
 
   /// Instruction iteration
   Expect<void> checkInstr(const AST::Instruction &Instr);
@@ -167,8 +168,7 @@ private:
   Expect<VType> popType(const ValType &E);
   Expect<void> popTypes(Span<const ValType> Input);
   void pushCtrl(Span<const ValType> In, Span<const ValType> Out,
-                const AST::Instruction *Jump,
-                OpCode Code = OpCode::Unreachable);
+                AST::Instruction Jump, OpCode Code = OpCode::Unreachable);
   Expect<CtrlFrame> popCtrl();
   Span<const ValType> getLabelTypes(const CtrlFrame &F);
   Expect<void> unreachable();

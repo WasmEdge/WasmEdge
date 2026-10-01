@@ -17,7 +17,7 @@ namespace {
 using namespace std::literals;
 using namespace WasmEdge::Host::StableDiffusion;
 
-TEST(SDAbiTest, ErrorCodesAndVersionAreTheDocumentedNumbers) {
+TEST(SDAbiTest, ErrorCodesAndVersionMatchDocumentation) {
   EXPECT_EQ(static_cast<uint32_t>(ErrNo::Success), 0U);
   EXPECT_EQ(static_cast<uint32_t>(ErrNo::Busy), 4U);
   EXPECT_EQ(static_cast<uint32_t>(ErrNo::BufferTooSmall), 6U);
@@ -63,7 +63,7 @@ TEST(SDAbiTest, EveryNameIsFoundAtItsOwnIndex) {
   expectEveryNameAtItsIndex("kCpuModuleNames"sv, kCpuModuleNames);
 }
 
-TEST(SDAbiTest, KarrasExponentialAndGitsTakeTwoStepsAndTheRestOne) {
+TEST(SDAbiTest, SchedulerMinimumSteps) {
   for (size_t I = 0; I < kSchedulerNames.size(); ++I) {
     const auto Name = kSchedulerNames[I];
     const bool Two =

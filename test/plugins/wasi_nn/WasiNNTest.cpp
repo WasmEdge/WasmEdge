@@ -19,9 +19,8 @@ namespace WasmEdge {
 namespace Host {
 namespace WASINN {
 
-// A load from the bytes of the guest writes the model to a file of the host
-// for the backends which load by path. Concurrent loads must not share that
-// file, and it goes away with its owner. This runs in every build.
+// The host file written for a load from guest bytes is unique per load and
+// goes away with its owner; this runs in every build.
 TEST(WasiNNTest, TempModelFileIsUniqueAndRemoved) {
   constexpr std::size_t Count = 64;
   const std::vector<uint8_t> Data{'m', 'o', 'd', 'e', 'l'};

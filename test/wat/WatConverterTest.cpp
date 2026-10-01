@@ -94,9 +94,8 @@ TEST(WatConverterTest, IndexLiterals) {
   EXPECT_TRUE(ok("(module (func) (func (call 1_0)) (func) (func) (func) (func) "
                  "(func) (func) (func) (func) (func))"));
   EXPECT_TRUE(ok("(module (func) (func (call 0x0_0)))"));
-  // The converter rejects a numeric index that is too large for a uint32 as a
-  // malformed literal, and it does not wrap the index. The validator reports
-  // an index that fits but is out of range.
+  // An index too large for a uint32 is a malformed literal and does not wrap;
+  // the validator reports an index that fits but is out of range.
   EXPECT_EQ(err("(module (func (call 0xFFFFFFFFFF)))"),
             ErrCode::Value::WatI32ConstOutOfRange);
   EXPECT_EQ(err("(module (func (call 99999999999)))"),
@@ -106,9 +105,8 @@ TEST(WatConverterTest, IndexLiterals) {
   EXPECT_TRUE(ok("(module (func (call 4294967295)))"));
 }
 
-// The converter examines the range of a numeric branch label before the narrow
-// cast to u32. A label of 2^32 is out of range, as in the reference
-// interpreter, and it is not a br 0 that wrapped.
+// The range of a numeric branch label is examined before the narrow cast to
+// u32: a label of 2^32 is out of range, and not a br 0 that wrapped.
 TEST(WatConverterTest, LabelIndexRange) {
   EXPECT_EQ(err("(module (func (block (br 4294967296))))"),
             ErrCode::Value::WatI32ConstOutOfRange);
@@ -132,9 +130,8 @@ TEST(WatConverterTest, ArrayNewFixedCountRange) {
             ErrCode::Value::WatI32ConstOutOfRange);
 }
 
-// A float literal reads the same in every locale. An embedder can call
-// setlocale with a comma-decimal locale, and the decimal point of the text
-// format stays a period. The test skips if no such locale exists.
+// A float literal reads the same in every locale, also a comma-decimal one
+// that an embedder set. The test skips if no such locale exists.
 TEST(WatConverterTest, FloatLiteralsIgnoreLocale) {
   const char *Prev = std::setlocale(LC_NUMERIC, nullptr);
   const std::string Saved = Prev ? Prev : "C";
@@ -186,8 +183,7 @@ TEST(WatConverterTest, FloatFallbackIgnoresLocale) {
 }
 
 // A float parse that cannot save the floating-point environment or set the
-// rounding mode parses nothing. A parse keeps the exception flags of the
-// caller.
+// rounding mode parses nothing, and a parse keeps the flags of the caller.
 TEST(WatConverterTest, FloatRoundingSetupFails) {
   using WasmEdge::WAT::FloatEnvOps;
   const auto &Default = WasmEdge::WAT::defaultFloatEnvOps();
@@ -356,9 +352,8 @@ TEST(WatConverterTest, GcFieldCardinality) {
             4U);
 }
 
-// A structtype has no abbreviation without the "field" keyword. Only an
-// arraytype takes a bare fieldtype. As a result, the converter rejects a
-// struct member that is not a (field ...) group.
+// Only an arraytype takes a bare fieldtype, so the converter rejects a struct
+// member that is not a (field ...) group.
 TEST(WatConverterTest, GcStructRequiresField) {
   EXPECT_EQ(err("(module (type (struct (mut i32))))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -373,10 +368,8 @@ TEST(WatConverterTest, GcStructRequiresField) {
   EXPECT_TRUE(ok("(module (type (struct (field (mut i32)))))"));
 }
 
-// A typeuse that points to a struct type or an array type is a validation
-// error, as for a binary module, so the converter accepts it. It does not
-// dereference a null getFuncType(). An inline type cannot be equal to such a
-// type.
+// A typeuse of a struct or an array type is a validation error, as for a
+// binary module, so the converter accepts it; no inline type equals it.
 TEST(WatConverterTest, TypeUseOfNonFuncType) {
   EXPECT_TRUE(ok("(module (type $s (struct)) (func (type $s)))"));
   EXPECT_TRUE(ok("(module (type $a (array i32)) (func (type $a)))"));
@@ -387,9 +380,8 @@ TEST(WatConverterTest, TypeUseOfNonFuncType) {
   EXPECT_TRUE(ok("(module (type $f (func (param i32))) (func (type $f)))"));
 }
 
-// The text format has no byte order mark. The loader sends a file with a
-// UTF-8 BOM to the WAT parser, and the parser rejects the BOM, as other WAT
-// tools do.
+// The text format has no byte order mark: the loader sends a file with a
+// UTF-8 BOM to the WAT parser, which rejects the BOM, as other tools do.
 TEST(WatConverterTest, Utf8Bom) {
   EXPECT_EQ(err("\xEF\xBB\xBF(module)"), ErrCode::Value::WatIllegalCharacter);
   EXPECT_EQ(err("\xEF\xBB\xBF;; comment\n(module (func))"),
@@ -423,11 +415,8 @@ TEST(WatConverterTest, CommentMustBeUtf8) {
   EXPECT_TRUE(ok("(; \xc3\xa9t\xc3\xa9 \x01 ;)(module)"));
 }
 
-// A block comment or an annotation that the input does not close is one
-// token to the end of the input. A long run of them takes linear time. The
-// innermost token that is not closed gives the code, as in the reference
-// interpreter, so a comment that is not closed inside an annotation is an
-// unclosed comment.
+// An unclosed block comment or annotation is one token to the end of the
+// input, in linear time. The innermost unclosed token gives the error code.
 TEST(WatConverterTest, UnclosedCommentAndAnnotation) {
   EXPECT_EQ(err("(module (; "), ErrCode::Value::WatUnclosedComment);
   EXPECT_EQ(err("(module) (; x"), ErrCode::Value::WatUnclosedComment);
@@ -578,9 +567,8 @@ TEST(WatConverterTest, BlockTypeUseGrammar) {
   EXPECT_TRUE(ok("(module (type $t (func)) (func (block (type $t))))"));
 }
 
-// A block type with a (type $b) and an inline result compares the inline
-// type with the type $b. A type with the same structure before $b does not
-// change the result, and the converter does not append a type.
+// A block type with a (type $b) and an inline result compares the inline type
+// with $b, whatever equal type comes before $b, and appends no type.
 TEST(WatConverterTest, BlockTypeWithExplicitTypeUse) {
   auto Mod = parse("(module (type $a (func (result i32))) "
                    "(type $b (func (result i32))) "
@@ -594,9 +582,8 @@ TEST(WatConverterTest, BlockTypeWithExplicitTypeUse) {
   EXPECT_TRUE(ok("(module (type $a (struct)) (func (block (type $a))))"));
 }
 
-// An implicit function type from an inline typeuse takes the next type index
-// after the explicit types, in the order of the source. A numeric type index
-// can point forward to such a type.
+// An implicit function type of an inline typeuse takes the next type index
+// after the explicit types, in source order; a numeric index can point to it.
 TEST(WatConverterTest, ForwardNumericReferenceToImplicitType) {
   auto Mod = parse("(module (type (func)) "
                    "(func (type 1) (i32.const 3)) "
@@ -651,9 +638,8 @@ TEST(WatConverterTest, FlatInlineTypeUse) {
   EXPECT_EQ(Call->getTargetIndex(), 3U);
 }
 
-// An empty (param) clause in a block type does not make an implicit type. The
-// block has no parameters, so it uses the short form, and the implicit types
-// after it keep their indices.
+// An empty (param) clause in a block type makes no implicit type: the block
+// uses the short form, and the implicit types after it keep their indices.
 TEST(WatConverterTest, BlockTypeEmptyParamClause) {
   auto Mod = parse("(module "
                    "(func (result i32) (block (param)) (i32.const 0)) "
@@ -702,9 +688,8 @@ TEST(WatConverterTest, DuplicateParamIdInFuncType) {
                  "(param $x i32))))))"));
 }
 
-// An empty (param) or (result) declares nothing, so it does not have to match
-// the type of a (type ...). An inline type that declares something still has
-// to match.
+// An empty (param) or (result) declares nothing, so it need not match the
+// type of a (type ...). An inline type that declares something must match.
 TEST(WatConverterTest, EmptyInlineClauseWithTypeUse) {
   EXPECT_TRUE(ok("(module (type $t (func (param i32))) "
                  "(func (type $t) (param)))"));
@@ -728,9 +713,8 @@ TEST(WatConverterTest, EmptyInlineClauseWithTypeUse) {
 // Control flow and block structure.
 //===----------------------------------------------------------------------===//
 
-// A flat try_table, which is not folded, converts to a well-formed
-// instruction. The instruction holds its control metadata. The metadata can
-// hold a catch_all clause that points to an outer block label.
+// A flat try_table converts to a well-formed instruction with its control
+// metadata, also with a catch_all clause that points to an outer block label.
 TEST(WatConverterTest, FlatTryTable) {
   EXPECT_TRUE(ok("(module (func try_table end))"));
   EXPECT_TRUE(ok("(module (func (result i32) "
@@ -744,10 +728,8 @@ TEST(WatConverterTest, UnclosedBlock) {
   EXPECT_TRUE(ok("(module (func block end))"));
 }
 
-// The depth of the folded instructions has no bound. The converter walks
-// the tree with an explicit stack, as the binary loader does, so deep folded
-// nesting cannot overflow the native stack. A br_table ladder from a printer
-// with the folded option nests one block for each case.
+// The depth of the folded instructions has no bound: the converter walks the
+// tree with an explicit stack, so deep nesting cannot overflow the native one.
 TEST(WatConverterTest, DeepNestingAccepted) {
   auto Nest = [](int N, std::string_view Open) {
     std::string S = "(module (func ";
@@ -820,8 +802,7 @@ TEST(WatConverterTest, DataForms) {
 //===----------------------------------------------------------------------===//
 
 // The inline (elem ...) of a table and the inline (data ...) of a memory make
-// a segment. The segments after them take the next index, so a segment id
-// after an inline segment resolves to the correct index.
+// a segment, so a segment id after them resolves to the next index.
 TEST(WatConverterTest, InlineSegmentsTakeAnIndex) {
   using WasmEdge::OpCode;
   auto Mod = parse("(module (type $ft (func (result i32))) "
@@ -848,8 +829,7 @@ TEST(WatConverterTest, InlineSegmentsTakeAnIndex) {
 }
 
 // The id after elem or data is the id of the segment, and not a table or a
-// memory. A bare number is not a target either. Two segments with one id are
-// malformed.
+// memory, nor is a bare number. Two segments with one id are malformed.
 TEST(WatConverterTest, SegmentIdIsNotATarget) {
   auto Mod = parse("(module (memory $m 1) (memory $n 0) "
                    "(data $n (i32.const 0) \"x\"))");
@@ -875,9 +855,8 @@ TEST(WatConverterTest, SegmentIdIsNotATarget) {
             ErrCode::Value::WatDuplicateData);
 }
 
-// Before the Bulk Memory and Reference Types proposals, a segment has no id.
-// The id or the number after elem or data is then the table or the memory.
-// The wasm 1.0 spec suite uses this form.
+// Before the Bulk Memory and Reference Types proposals, a segment has no id:
+// the id or the number after elem or data is then the table or the memory.
 TEST(WatConverterTest, SegmentIdIsATargetInWasm1) {
   WasmEdge::Configure Conf;
   Conf.setWASMStandard(WasmEdge::Standard::WASM_1);
@@ -956,9 +935,8 @@ TEST(WatConverterTest, ElemListKinds) {
   EXPECT_TRUE(ok("(module (func $f) (elem declare func $f))"));
 }
 
-// The inline elem of a table takes funcidx* or elemexpr*, and the segment
-// takes the type of the table. The form takes no elemlist prefix, so the func
-// keyword or a reftype before the items is an error.
+// The inline elem of a table takes funcidx* or elemexpr* and the type of the
+// table, so the func keyword or a reftype before the items is an error.
 TEST(WatConverterTest, TableInlineElemList) {
   auto Mod = parse("(module (func $f) (table funcref (elem $f $f)))");
   ASSERT_EQ(Mod.getElementSection().getContent().size(), 1U);
@@ -989,9 +967,8 @@ TEST(WatConverterTest, TableInlineElemList) {
 // String escapes.
 //===----------------------------------------------------------------------===//
 
-// The \u{...} escape encodes one scalar value as UTF-8. A scalar less than
-// U+0800 gives two bytes, and a scalar more than U+FFFF gives four bytes. The
-// decoder rejects a scalar that is more than U+10FFFF.
+// The \u{...} escape encodes one scalar value as UTF-8, in two bytes below
+// U+0800 and four above U+FFFF. A scalar above U+10FFFF is rejected.
 TEST(WatConverterTest, UnicodeEscapeEncoding) {
   EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"\\u{a9}\"))"));
   EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"\\u{20ac}\"))"));
@@ -1028,11 +1005,8 @@ TEST(WatConverterTest, InlineExportSourceOrder) {
 // Annotation ids.
 //===----------------------------------------------------------------------===//
 
-// A quoted annotation id is a name, so its decoded bytes must be valid UTF-8.
-// The converter accepts a sequence of two, three, or four bytes, written
-// directly or with \HH escapes. The converter rejects a lead byte that is not
-// valid, a continuation byte that is not valid, and an escape that gives a
-// lone byte of more than 0x7F.
+// A quoted annotation id is a name, so its decoded bytes must be valid UTF-8,
+// written directly or with \HH escapes; invalid or lone bytes are rejected.
 TEST(WatConverterTest, AnnotationIdUtf8) {
   EXPECT_TRUE(ok("(module (@\"\\c3\\a9\") (func))"));
   EXPECT_TRUE(ok("(module (@\"a\\\"b\") (func))"));
@@ -1051,8 +1025,7 @@ TEST(WatConverterTest, AnnotationIdUtf8) {
 //===----------------------------------------------------------------------===//
 
 // The root holds one (module ...) or a bare sequence of module fields. A
-// second module, the binary and quote forms of a WAST script, and a stray
-// token are malformed.
+// second module, a binary or quote form, and a stray token are malformed.
 TEST(WatConverterTest, RootHoldsOneModule) {
   EXPECT_EQ(err("(module (func $a)) (module (func $b))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -1084,9 +1057,8 @@ TEST(WatConverterTest, AnnotationIdScanIgnoresStringsAndComments) {
   EXPECT_TRUE(ok("(module (;(@\";) (func))"));
   EXPECT_EQ(err("(module (@\"\") (func))"),
             ErrCode::Value::WatEmptyAnnotationId);
-  // The scan for a bare empty annotation id uses the same lexical state. As
-  // a result, a "(@" inside a comment or a string is data, also when the
-  // source has no module content.
+  // The scan for a bare empty annotation id uses the same lexical state, so a
+  // "(@" in a comment or a string is data, also without module content.
   EXPECT_TRUE(ok(";; (@"));
   EXPECT_TRUE(ok("(; (@ ;)"));
   EXPECT_TRUE(ok("(module (func (export \"(@ \")))"));
@@ -1140,8 +1112,7 @@ TEST(WatConverterTest, AnnotationIdChars) {
   EXPECT_EQ(err("(module (@,a) (func))"), ErrCode::Value::WatEmptyAnnotationId);
   EXPECT_TRUE(ok("(module (@a{b) (func))"));
   // The id ends at the first character that is not an idchar. A string or a
-  // comment directly after the id belongs to the payload, so its parentheses
-  // do not count.
+  // comment right after it is payload, so its parentheses do not count.
   EXPECT_TRUE(ok("(module (@x\"(\") (func))"));
   EXPECT_TRUE(ok("(module (@x\")\" (func)))"));
   EXPECT_TRUE(ok("(module (@x;; (\n) (func))"));
@@ -1153,8 +1124,7 @@ TEST(WatConverterTest, AnnotationIdChars) {
 }
 
 // The payload of an annotation has no meaning, but each string in it must be
-// a valid string literal. The check also covers a nested annotation, and it
-// skips the comments.
+// a valid literal, also in a nested annotation; the comments are skipped.
 TEST(WatConverterTest, AnnotationPayloadStrings) {
   EXPECT_TRUE(ok("(module (@foo \"\\t\\n\\41\\u{1F600}\") (func))"));
   EXPECT_TRUE(ok("(module (@\"id\" \"\\\"\") (func))"));
@@ -1167,10 +1137,8 @@ TEST(WatConverterTest, AnnotationPayloadStrings) {
             ErrCode::Value::WatIllegalEscape);
 }
 
-// The quoted id of a nested annotation follows the rules of a quoted id, as in
-// the reference lexer. A string in the payload can hold any bytes, but a
-// nested quoted id cannot be empty, and it must be valid UTF-8. A nested "(@"
-// with no quoted id is data.
+// The quoted id of a nested annotation follows the rules of a quoted id: it
+// is not empty and is valid UTF-8. A nested "(@" with no quoted id is data.
 TEST(WatConverterTest, NestedAnnotationIds) {
   EXPECT_TRUE(ok("(module (@outer \"\\ff\") (func))"));
   EXPECT_EQ(err("(module (@outer (@\"\\ff\")) (func))"),
@@ -1189,10 +1157,8 @@ TEST(WatConverterTest, NestedAnnotationIds) {
 // Identifier and index references.
 //===----------------------------------------------------------------------===//
 
-// A struct field reference takes a name or an index. The converter
-// rejects a name that the type does not declare, and it rejects a name on a
-// type that declares no field name. The converter accepts an underscore
-// separator and a hex prefix in an index.
+// A struct field reference takes a name that the type declares, or an index,
+// which accepts an underscore separator and a hex prefix.
 TEST(WatConverterTest, StructFieldReferenceForms) {
   EXPECT_EQ(err("(module (type $s (struct (field $x i32))) "
                 "(func (param (ref $s)) (struct.get $s $y (local.get 0)) "
@@ -1254,9 +1220,8 @@ TEST(WatConverterTest, ImportedTagResultType) {
 // The section abbreviations.
 //===----------------------------------------------------------------------===//
 
-// The inline data abbreviation of a memory is one (data ...) group. A bare
-// string and a second (data ...) group are malformed. The memory gets the
-// page count that holds the bytes.
+// The inline data abbreviation of a memory is one (data ...) group, not a bare
+// string or a second group; the memory gets the pages that hold the bytes.
 TEST(WatConverterTest, MemoryInlineDataForms) {
   EXPECT_EQ(err("(module (memory \"abc\"))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -1275,10 +1240,8 @@ TEST(WatConverterTest, MemoryInlineDataForms) {
 // The inline import and export abbreviations.
 //===----------------------------------------------------------------------===//
 
-// An inline import takes two string names, and an inline export takes one
-// string name. The spec suite uses both abbreviations, but it does not give
-// them a token of the wrong kind or an extra token. If the converter accepts
-// such a field, the import descriptor gets an empty name.
+// An inline import takes two string names, and an inline export takes one. A
+// token of the wrong kind or an extra token is malformed.
 TEST(WatConverterTest, InlineImportExportGrammar) {
   EXPECT_EQ(err("(module (func (import 0 \"b\")))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -1296,9 +1259,8 @@ TEST(WatConverterTest, InlineImportExportGrammar) {
 // The malformed section fields.
 //===----------------------------------------------------------------------===//
 
-// Each section field has a fixed shape. The converter rejects a field that has
-// too few tokens or too many tokens. If the converter accepts such a field,
-// the indices of the fields that come after it are wrong.
+// Each section field has a fixed shape. A field with too few or too many
+// tokens is rejected, or the indices of the fields after it would be wrong.
 TEST(WatConverterTest, SectionFieldGrammar) {
   EXPECT_EQ(err("(module (table))"), ErrCode::Value::WatUnexpectedToken);
   EXPECT_EQ(err("(module (table 1))"), ErrCode::Value::WatUnexpectedToken);
@@ -1353,8 +1315,7 @@ TEST(WatConverterTest, InstructionOperandCount) {
 }
 
 // A v128.const takes a shape keyword that WAT knows, and each lane must be a
-// numeric literal. The spec suite covers the lane count, but it does not cover
-// these two forms.
+// numeric literal. The spec suite covers the lane count, but not these forms.
 TEST(WatConverterTest, V128ConstShapeGrammar) {
   EXPECT_EQ(err("(module (func (result v128) (v128.const i9x17 1)))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -1366,9 +1327,8 @@ TEST(WatConverterTest, V128ConstShapeGrammar) {
 // The malformed instruction shapes that must not crash.
 //===----------------------------------------------------------------------===//
 
-// A lane load or store takes memidx? memarg laneidx. A first number is the
-// lane index only without a memarg. After a memarg, the lane index must come
-// last, in the flat and the folded forms.
+// A lane load or store takes memidx? memarg laneidx: a first number is the
+// lane index only without a memarg, and after a memarg the lane comes last.
 TEST(WatConverterTest, MemoryLaneImmediateOrder) {
   const auto Lane = [](std::string_view Imms) {
     return "(module (memory 1) (func (drop (v128.load8_lane " +
@@ -1388,8 +1348,7 @@ TEST(WatConverterTest, MemoryLaneImmediateOrder) {
 }
 
 // An instruction that needs an immediate can come without one. The node
-// accessors of the tree-sitter wrapper are null-safe, so a missing immediate
-// gives an error and not a null dereference.
+// accessors are null-safe, so that is an error and not a null dereference.
 TEST(WatConverterTest, MissingImmediateIsRejected) {
   EXPECT_EQ(err("(module (func (ref.null) drop))"),
             ErrCode::Value::WatUnexpectedToken);
@@ -1517,9 +1476,8 @@ TEST(WatConverterTest, InstructionProposalGate) {
                     "(module (table 1 funcref) (table 1 funcref) "
                     "(func (call_indirect 1 (i32.const 0))))"),
             ErrCode::Value::ZeroByteExpected);
-  // Before Reference Types, the text grammar of call_indirect has no table
-  // index. An explicit 0 and an identifier of table 0 need the proposal, and
-  // an omitted index does not.
+  // Before Reference Types, call_indirect has no table index in the text: an
+  // explicit 0 or an id of table 0 needs the proposal, an omitted index not.
   {
     WasmEdge::Configure Wasm1;
     Wasm1.setWASMStandard(WasmEdge::Standard::WASM_1);
@@ -1544,9 +1502,8 @@ TEST(WatConverterTest, InstructionProposalGate) {
             ErrCode::Value::ZeroByteExpected);
   EXPECT_TRUE(ok("(module (memory 1) (memory 1) "
                  "(func (drop (i32.load 1 (i32.const 0)))))"));
-  // Before the proposal, the text grammar has no memory index. An explicit 0
-  // and an identifier of memory 0 need the proposal, and an omitted index
-  // does not.
+  // Before the proposal, the text grammar has no memory index: an explicit 0
+  // or an id of memory 0 needs the proposal, and an omitted index does not.
   const auto NoMulti = without({Proposal::MultiMemories});
   const auto MemCase = [&](std::string_view Body) {
     return errConf(NoMulti, "(module (memory $m 1) (data $d \"x\") "
@@ -1732,10 +1689,8 @@ TEST(WatConverterTest, FieldProposalGate) {
             ErrCode::Value::Success);
 }
 
-// These segments need Bulk Memory or Reference Types:
-// - A passive segment.
-// - A declarative segment.
-// - A segment with a table index or a memory index that is not zero.
+// A passive segment, a declarative segment, and a segment with a non-zero
+// table or memory index need Bulk Memory or Reference Types.
 TEST(WatConverterTest, SegmentProposalGate) {
   using WasmEdge::Proposal;
   const auto NoBulk =
@@ -1767,9 +1722,8 @@ TEST(WatConverterTest, ImplicitTypeWalkKeepsFirstError) {
             ErrCode::Value::MalformedMutability);
 }
 
-// The end of a folded block gets the offset of the closing parenthesis, as
-// the flat end gets the offset of its keyword. A validation error on the end
-// then points into the source.
+// The end of a folded block gets the offset of the closing parenthesis, as a
+// flat end gets that of its keyword, so an error on it points to the source.
 TEST(WatConverterTest, FoldedBlockEndHasOffset) {
   using WasmEdge::OpCode;
   for (const auto Src :
@@ -1784,10 +1738,8 @@ TEST(WatConverterTest, FoldedBlockEndHasOffset) {
   }
 }
 
-// A folded instruction comes after its operands, so it takes the offset of
-// its closing parenthesis, and a folded if takes the offset of its (then ...)
-// clause. The offsets of a body then rise in the order of the instructions,
-// as the coredump writer needs.
+// A folded instruction takes the offset of its closing parenthesis, and a
+// folded if that of its (then ...) clause, so the offsets of a body rise.
 TEST(WatConverterTest, FoldedInstrOffsetsAscend) {
   using WasmEdge::OpCode;
   for (const auto Src : {
@@ -1868,9 +1820,8 @@ TEST(WatConverterTest, LimitsKeywordOrder) {
             ErrCode::Value::Success);
 }
 
-// The numeral after offset= and align= follows the lexical grammar of an
-// unsigned integer: an underscore only between two digits, and a lower-case
-// hex prefix.
+// The numeral after offset= and align= follows the grammar of an unsigned
+// integer: an underscore only between two digits, and a lower-case hex prefix.
 TEST(WatConverterTest, MemArgNumeralGrammar) {
   EXPECT_EQ(err("(module (memory 1) (func (drop (i32.load offset=1__0 "
                 "(i32.const 0)))))"),
@@ -1907,8 +1858,7 @@ TEST(WatConverterTest, LabelGrammar) {
 }
 
 // A token that is not an instruction is malformed inside every instruction
-// sequence. The same rule applies inside a folded block body, a then clause,
-// and an else clause.
+// sequence, also in a folded block body, a then clause, and an else clause.
 TEST(WatConverterTest, StrayTokenInInstructionSequence) {
   EXPECT_EQ(err("(module (func (block nop 0)))"),
             ErrCode::Value::WatUnexpectedToken);

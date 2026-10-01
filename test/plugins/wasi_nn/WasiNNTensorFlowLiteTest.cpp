@@ -21,7 +21,7 @@ namespace WASINN {
 using namespace std::literals;
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_TFLITE
-TEST(WasiNNTest, TFLiteBackend) {
+TEST(WasiNNTensorFlowLiteTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);

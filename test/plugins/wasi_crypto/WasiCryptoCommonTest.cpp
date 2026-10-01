@@ -262,67 +262,82 @@ TEST_F(WasiCryptoCommonTest, ArrayOutputPullReportsCompletion) {
   WASI_CRYPTO_EXPECT_TRUE(symmetricKeyClose(KeyHandle));
 }
 
-TEST_F(WasiCryptoCommonTest, SecretVecMoveFromVector) {
-  std::vector<uint8_t> Data(32, uint8_t{0xAB});
-  const uint8_t *const Buffer = Data.data();
+TEST_F(WasiCryptoCommonTest, SecretVec) {
+  // Test SecretVec.
+  //
+  //   1.  Move from vector.
+  //   2.  Copy from lvalue vector.
+  //   3.  Move assign wipes replaced buffer.
+  //   4.  Copy assign replaces content.
+  //   5.  Self assign keeps content.
 
-  SecretVec Secret(std::move(Data));
+  // Move from vector.
+  {
+    std::vector<uint8_t> Data(32, uint8_t{0xAB});
+    const uint8_t *const Buffer = Data.data();
 
-  EXPECT_EQ(Secret.data(), Buffer);
-  EXPECT_EQ(Secret.size(), 32U);
-}
+    SecretVec Secret(std::move(Data));
 
-TEST_F(WasiCryptoCommonTest, SecretVecCopyFromLvalueVector) {
-  std::vector<uint8_t> Data(32, uint8_t{0xAB});
-  const uint8_t *const Buffer = Data.data();
+    EXPECT_EQ(Secret.data(), Buffer);
+    EXPECT_EQ(Secret.size(), 32U);
+  }
 
-  SecretVec Secret(Data);
+  // Copy from lvalue vector.
+  {
+    std::vector<uint8_t> Data(32, uint8_t{0xAB});
+    const uint8_t *const Buffer = Data.data();
 
-  EXPECT_EQ(Data.size(), 32U);
-  EXPECT_EQ(Data.data(), Buffer);
-  EXPECT_NE(Secret.data(), Buffer);
-  EXPECT_TRUE(std::equal(Secret.begin(), Secret.end(), Data.begin()));
-}
+    SecretVec Secret(Data);
 
-TEST_F(WasiCryptoCommonTest, SecretVecMoveAssignWipesReplacedBuffer) {
-  SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
-  SecretVec Other(std::vector<uint8_t>(64, uint8_t{0xCD}));
-  const uint8_t *const Taken = Other.data();
-  const uint8_t *const Replaced = Secret.data();
+    EXPECT_EQ(Data.size(), 32U);
+    EXPECT_EQ(Data.data(), Buffer);
+    EXPECT_NE(Secret.data(), Buffer);
+    EXPECT_TRUE(std::equal(Secret.begin(), Secret.end(), Data.begin()));
+  }
 
-  Secret = std::move(Other);
+  // Move assign wipes replaced buffer.
+  {
+    SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
+    SecretVec Other(std::vector<uint8_t>(64, uint8_t{0xCD}));
+    const uint8_t *const Taken = Other.data();
+    const uint8_t *const Replaced = Secret.data();
 
-  EXPECT_EQ(Secret.data(), Taken);
-  EXPECT_EQ(Secret.size(), 64U);
+    Secret = std::move(Other);
 
-  // The replaced buffer is handed to `Other`, where it stays a live vector of
-  // the original size and its content can be read back.
-  EXPECT_EQ(Other.data(), Replaced);
-  ASSERT_EQ(Other.size(), 32U);
-  EXPECT_TRUE(std::all_of(Other.begin(), Other.end(),
-                          [](uint8_t Byte) { return Byte == 0; }));
-}
+    EXPECT_EQ(Secret.data(), Taken);
+    EXPECT_EQ(Secret.size(), 64U);
 
-TEST_F(WasiCryptoCommonTest, SecretVecCopyAssignReplacesContent) {
-  SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
-  const SecretVec Other(std::vector<uint8_t>(8, uint8_t{0xCD}));
+    // The replaced buffer is handed to `Other`, where it stays a live vector of
+    // the original size and its content can be read back.
+    EXPECT_EQ(Other.data(), Replaced);
+    ASSERT_EQ(Other.size(), 32U);
+    EXPECT_TRUE(std::all_of(Other.begin(), Other.end(),
+                            [](uint8_t Byte) { return Byte == 0; }));
+  }
 
-  Secret = Other;
+  // Copy assign replaces content.
+  {
+    SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
+    const SecretVec Other(std::vector<uint8_t>(8, uint8_t{0xCD}));
 
-  ASSERT_EQ(Secret.size(), 8U);
-  EXPECT_TRUE(std::all_of(Secret.begin(), Secret.end(),
-                          [](uint8_t Byte) { return Byte == 0xCD; }));
-}
+    Secret = Other;
 
-TEST_F(WasiCryptoCommonTest, SecretVecSelfAssignKeepsContent) {
-  SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
-  SecretVec &Alias = Secret;
+    ASSERT_EQ(Secret.size(), 8U);
+    EXPECT_TRUE(std::all_of(Secret.begin(), Secret.end(),
+                            [](uint8_t Byte) { return Byte == 0xCD; }));
+  }
 
-  Secret = Alias;
+  // Self assign keeps content.
+  {
+    SecretVec Secret(std::vector<uint8_t>(32, uint8_t{0xAB}));
+    SecretVec &Alias = Secret;
 
-  EXPECT_EQ(Secret.size(), 32U);
-  EXPECT_TRUE(std::all_of(Secret.begin(), Secret.end(),
-                          [](uint8_t Byte) { return Byte == 0xAB; }));
+    Secret = Alias;
+
+    EXPECT_EQ(Secret.size(), 32U);
+    EXPECT_TRUE(std::all_of(Secret.begin(), Secret.end(),
+                            [](uint8_t Byte) { return Byte == 0xAB; }));
+  }
 }
 
 } // namespace WasiCrypto

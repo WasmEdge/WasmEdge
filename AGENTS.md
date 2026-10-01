@@ -248,6 +248,7 @@ Test files are located in `test/`, with a structure mirroring `lib/`:
 - Only create a new test target when the work introduces a genuinely new component or test category with no suitable existing home; when you do, justify it and register it in the directory's `CMakeLists.txt` following the surrounding pattern.
 - **Naming**: test files are `<Topic>Test.cpp` with one suite per file named after the file (`TEST(ExpressionTest, LoadExpression)` in `ExpressionTest.cpp`). Test names are PascalCase without underscores and under 40 characters: the function, section, or construct under test, or a subject and its behavior without articles (`DoubleRemoveIsRejected`).
 - **Wasm binaries**: declare the byte array as a `std::array` inside the test that uses it (at file scope only when several tests share it), with the module text as a `//` comment right above it and the bytes as one plain list, as in `test/validator/ValidatorRegressionTest.cpp`.
+- **Grouping**: put the cases of one function, section, or construct in one `TEST()` named after it. Start the test with a `// Test <subject>.` comment and a numbered list of the cases, as the loader tests do, and start each case with a one-line comment, in a block of its own when it declares variables. In the regression tests, the tests of the module parts come first, in module order, then one test per instruction category.
 - **Comments**: apart from the module text and the numbered list of cases at the top of a test, keep each comment to one or two lines.
 
 ## Plugin System

@@ -52,7 +52,7 @@ Two workflows further narrow their work *within* a run:
   `wasmedge_ffmpeg`.
   Per-backend WASI-NN files map to exact-name filters — e.g.
   `cmake/wasi_nn/ggml.cmake`, `plugins/wasi_nn/GGML/**`, and
-  `test/plugins/wasi_nn/wasi_nn_ggml.cpp` match only the `wasi_nn-ggml`
+  `test/plugins/wasi_nn/WasiNNGGMLTest.cpp` match only the `wasi_nn-ggml`
   filter, so a single-backend change rebuilds only that backend's matrix
   entries, while the shared WASI-NN files (`cmake/WASINNDeps.cmake`, the
   `wasinn*` sources that dispatch to every backend, and the shared test
@@ -90,12 +90,12 @@ the `Extensions` workflow to the plugins a change actually affects:
   backend build consumes: `cmake/WASINNDeps.cmake`, the plugin's
   `CMakeLists.txt`, the `wasinn*` dispatch sources, the sources of backends
   without a matrix entry, `wasinn_tempfile.h` (the backend-agnostic
-  `wasi_nn.cpp` test uses `TempModelFile`), and the shared test files
-  (`CMakeLists.txt`, `helper.*`, and `wasi_nn.cpp`). Each exact-name `wasi_nn-<backend>` key holds that
+  `WasiNNTest.cpp` test uses `TempModelFile`), and the shared test files
+  (`CMakeLists.txt`, `helper.*`, and `WasiNNTest.cpp`). Each exact-name `wasi_nn-<backend>` key holds that
   backend's `cmake/wasi_nn/<backend>.cmake` module, its
   `plugins/wasi_nn/wasinn_<backend>.*` sources (plus `GGML/**`, `MLX/**`,
   `bitnet.patch`, and the log headers they include), and its
-  `test/plugins/wasi_nn/wasi_nn_<backend>.cpp` test file, which the test
+  `test/plugins/wasi_nn/WasiNN<Backend>Test.cpp` test file, which the test
   CMake adds only when that backend is enabled. A new backend file must be
   added to its key, or no job builds it. `wasinnenv.h` includes every
   `wasinn_<backend>.h`, so each backend build also compiles the other

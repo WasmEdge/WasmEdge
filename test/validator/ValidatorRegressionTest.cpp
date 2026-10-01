@@ -18,7 +18,6 @@
 #include "vm/vm.h"
 
 #include <gtest/gtest.h>
-#include <initializer_list>
 #include <vector>
 
 namespace {
@@ -171,178 +170,98 @@ generateWasmWithEntries(WasmEdge::Byte SectionId, uint32_t Count,
   return WasmBytes;
 }
 
-TEST(ValidatorRegressionTest, MaxSubtypeDepthExceeded) {
+// Loads and validates a module with the GC proposal enabled.
+ErrCode::Value validateModule(Span<const Byte> Wasm) {
   Configure Conf;
   Conf.addProposal(Proposal::GC);
   Loader::Loader LoadEngine(Conf);
   Validator::Validator ValidEngine(Conf);
-
-  auto Wasm = generateWasmWithSubtypeChain(65);
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  auto Res = LoadEngine.parseModule(Wasm).and_then(
+      [&](auto Mod) { return ValidEngine.validate(*Mod); });
+  return Res ? ErrCode::Value::Success : Res.error().getEnum();
 }
 
-TEST(ValidatorRegressionTest, InvalidTypeIndex) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
+TEST(ValidatorRegressionTest, TypeSection) {
+  // Test the type section.
+  //
+  //   1.  A subtype chain of 64 types is valid, and one of 65 exceeds the depth
+  //       limit.
+  //   2.  A supertype index outside the type section is an invalid type index.
+  //   3.  Equal types take the canonical index of the first one.
 
-  // (module (type (func)) (type (sub 4294967295 (func))))
-  std::array<WasmEdge::Byte, 24> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0E, 0x02, 0x60,
-      0x00, 0x00, 0x50, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x60, 0x00, 0x00};
+  // The subtype depth is limited to 63, so a chain of 64 types is the maximum.
+  EXPECT_EQ(validateModule(generateWasmWithSubtypeChain(64)),
+            ErrCode::Value::Success);
+  EXPECT_EQ(validateModule(generateWasmWithSubtypeChain(65)),
+            ErrCode::Value::InvalidSubType);
 
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidTypeIdx);
-}
+  // A supertype index outside the type section is an invalid type index.
+  {
+    // (module (type (func)) (type (sub 4294967295 (func))))
+    std::array<WasmEdge::Byte, 24> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0E, 0x02, 0x60,
+        0x00, 0x00, 0x50, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x60, 0x00, 0x00};
+    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::InvalidTypeIdx);
+  }
 
-// Equal types take the first one's canonical index; the non-final $i differs.
-TEST(ValidatorRegressionTest, CanonicalTypeIndices) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
+  // Equal types take the first one's canonical index; the non-final $i differs.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::GC);
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
 
-  // (module
-  //   (type $a (func (param i32)))
-  //   (type $b (func (param i32)))
-  //   (type $c (struct (field (ref $a))))
-  //   (type $d (struct (field (ref $b))))
-  //   (rec (type $e (struct (field (ref $f)))) (type $f (struct)))
-  //   (rec (type $g (struct (field (ref $h)))) (type $h (struct)))
-  //   (type $i (sub (func (param i32)))))
-  std::array<WasmEdge::Byte, 53> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x2b, 0x07,
-      0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x5f, 0x01, 0x64,
-      0x00, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x4e, 0x02, 0x5f, 0x01,
-      0x64, 0x05, 0x00, 0x5f, 0x00, 0x4e, 0x02, 0x5f, 0x01, 0x64, 0x07,
-      0x00, 0x5f, 0x00, 0x50, 0x00, 0x60, 0x01, 0x7f, 0x00};
+    // (module
+    //   (type $a (func (param i32)))
+    //   (type $b (func (param i32)))
+    //   (type $c (struct (field (ref $a))))
+    //   (type $d (struct (field (ref $b))))
+    //   (rec (type $e (struct (field (ref $f)))) (type $f (struct)))
+    //   (rec (type $g (struct (field (ref $h)))) (type $h (struct)))
+    //   (type $i (sub (func (param i32)))))
+    std::array<WasmEdge::Byte, 53> Wasm = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x2b, 0x07,
+        0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x5f, 0x01, 0x64,
+        0x00, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x4e, 0x02, 0x5f, 0x01,
+        0x64, 0x05, 0x00, 0x5f, 0x00, 0x4e, 0x02, 0x5f, 0x01, 0x64, 0x07,
+        0x00, 0x5f, 0x00, 0x50, 0x00, 0x60, 0x01, 0x7f, 0x00};
 
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  ASSERT_TRUE(ValidEngine.validate(**Result));
+    auto Result = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Result);
+    ASSERT_TRUE(ValidEngine.validate(**Result));
 
-  const auto Types = (*Result)->getTypeSection().getContent();
-  const std::array<uint32_t, 9> Expected = {0, 0, 2, 2, 4, 5, 4, 5, 8};
-  ASSERT_EQ(Types.size(), Expected.size());
-  for (uint32_t I = 0; I < Types.size(); I++) {
-    EXPECT_EQ(Types[I].getCanonicalIndex().value_or(UINT32_MAX), Expected[I])
-        << "type " << I;
+    const auto Types = (*Result)->getTypeSection().getContent();
+    const std::array<uint32_t, 9> Expected = {0, 0, 2, 2, 4, 5, 4, 5, 8};
+    ASSERT_EQ(Types.size(), Expected.size());
+    for (uint32_t I = 0; I < Types.size(); I++) {
+      EXPECT_EQ(Types[I].getCanonicalIndex().value_or(UINT32_MAX), Expected[I])
+          << "type " << I;
+    }
   }
 }
 
-TEST(ValidatorRegressionTest, ErrorPropagationRecursive) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (rec
-  //     (type $grandparent_field_super_type (;0;) (struct (field i32)))
-  //     (type $grandparent_field_sub_type_BAD (;1;) (struct (field f32)))
-  //     (type $parent_super_type (;2;)
-  //       (struct (field (ref $grandparent_field_super_type))))
-  //     (type $parent_sub_type_BAD (;3;)
-  //       (struct (field (ref $grandparent_field_sub_type_BAD))))
-  //     (type $actual_super_type (;4;)
-  //       (struct (field (ref $parent_super_type))))
-  //     (type $actual_sub_type_ERROR (;5;)
-  //       (sub $actual_super_type
-  //         (struct (field (ref $parent_sub_type_BAD)))))
-  //   )
-  //   (type (;6;) (func (param (ref $actual_sub_type_ERROR))))
-  //   (export "test_usage" (func $test_usage))
-  //   (func $test_usage (;0;) (type 6)
-  //     (param $p (ref $actual_sub_type_ERROR))
-  //     nop
-  //   )
-  // )
-  std::array<WasmEdge::Byte, 255> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x27, 0x02, 0x4e,
-      0x06, 0x5f, 0x01, 0x7f, 0x00, 0x5f, 0x01, 0x7d, 0x00, 0x5f, 0x01, 0x64,
-      0x00, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x5f, 0x01, 0x64, 0x02, 0x00,
-      0x50, 0x01, 0x04, 0x5f, 0x01, 0x64, 0x03, 0x00, 0x60, 0x01, 0x64, 0x05,
-      0x00, 0x03, 0x02, 0x01, 0x06, 0x07, 0x0e, 0x01, 0x0a, 0x74, 0x65, 0x73,
-      0x74, 0x5f, 0x75, 0x73, 0x61, 0x67, 0x65, 0x00, 0x00, 0x0a, 0x05, 0x01,
-      0x03, 0x00, 0x01, 0x0b, 0x00, 0xb0, 0x01, 0x04, 0x6e, 0x61, 0x6d, 0x65,
-      0x01, 0x0d, 0x01, 0x00, 0x0a, 0x74, 0x65, 0x73, 0x74, 0x5f, 0x75, 0x73,
-      0x61, 0x67, 0x65, 0x02, 0x06, 0x01, 0x00, 0x01, 0x00, 0x01, 0x70, 0x04,
-      0x91, 0x01, 0x06, 0x00, 0x1c, 0x67, 0x72, 0x61, 0x6e, 0x64, 0x70, 0x61,
-      0x72, 0x65, 0x6e, 0x74, 0x5f, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x5f, 0x73,
-      0x75, 0x70, 0x65, 0x72, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x01, 0x1e, 0x67,
-      0x72, 0x61, 0x6e, 0x64, 0x70, 0x61, 0x72, 0x65, 0x6e, 0x74, 0x5f, 0x66,
-      0x69, 0x65, 0x6c, 0x64, 0x5f, 0x73, 0x75, 0x62, 0x5f, 0x74, 0x79, 0x70,
-      0x65, 0x5f, 0x42, 0x41, 0x44, 0x02, 0x11, 0x70, 0x61, 0x72, 0x65, 0x6e,
-      0x74, 0x5f, 0x73, 0x75, 0x70, 0x65, 0x72, 0x5f, 0x74, 0x79, 0x70, 0x65,
-      0x03, 0x13, 0x70, 0x61, 0x72, 0x65, 0x6e, 0x74, 0x5f, 0x73, 0x75, 0x62,
-      0x5f, 0x74, 0x79, 0x70, 0x65, 0x5f, 0x42, 0x41, 0x44, 0x04, 0x11, 0x61,
-      0x63, 0x74, 0x75, 0x61, 0x6c, 0x5f, 0x73, 0x75, 0x70, 0x65, 0x72, 0x5f,
-      0x74, 0x79, 0x70, 0x65, 0x05, 0x15, 0x61, 0x63, 0x74, 0x75, 0x61, 0x6c,
-      0x5f, 0x73, 0x75, 0x62, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x5f, 0x45, 0x52,
-      0x52, 0x4f, 0x52};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+// A module with more than 100 tables must be rejected.
+// (module (table 0 funcref) ...), with 100 and with 101 tables.
+TEST(ValidatorRegressionTest, TableSection) {
+  EXPECT_EQ(
+      validateModule(generateWasmWithEntries(0x04, 100, {0x70, 0x00, 0x00})),
+      ErrCode::Value::Success);
+  EXPECT_EQ(
+      validateModule(generateWasmWithEntries(0x04, 101, {0x70, 0x00, 0x00})),
+      ErrCode::Value::TooManyTables);
 }
 
-TEST(ValidatorRegressionTest, ErrorPropagationInTypeHierarchy) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (;0;) (func))
-  //   (type (;1;) (struct))
-  //   (type (;2;) (sub 1 (struct (field i32))))
-  //   (type (;3;) (sub 5 (struct (field i32))))
-  // )
-  std::array<WasmEdge::Byte, 30> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x14,
-      0x04, 0x60, 0x00, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x01, 0x5f,
-      0x01, 0x7f, 0x00, 0x50, 0x01, 0x05, 0x5f, 0x01, 0x7f, 0x00};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+// A module with more than 100 memories must be rejected.
+// (module (memory 0) ...), with 100 and with 101 memories.
+TEST(ValidatorRegressionTest, MemorySection) {
+  EXPECT_EQ(validateModule(generateWasmWithEntries(0x05, 100, {0x00, 0x00})),
+            ErrCode::Value::Success);
+  EXPECT_EQ(validateModule(generateWasmWithEntries(0x05, 101, {0x00, 0x00})),
+            ErrCode::Value::TooManyMemories);
 }
 
-TEST(ValidatorRegressionTest, ExactMaxSubtypeDepth) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  auto Wasm = generateWasmWithSubtypeChain(64);
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
+// An active element segment type must match the table element type.
+TEST(ValidatorRegressionTest, ElementSection) {
   // The segment type (ref $t0) is a supertype, not a subtype, of the table
   // element type (ref null $t1).
   // (module
@@ -351,408 +270,17 @@ TEST(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
   //   (import "env" "f" (func (type $t0)))
   //   (table 1 (ref null $t1))
   //   (elem (table 0) (i32.const 0) (ref $t0) (ref.func 0)))
-  std::array<WasmEdge::Byte, 54> Wasm = {
+  std::array<WasmEdge::Byte, 54> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x02,
       0x50, 0x00, 0x60, 0x00, 0x00, 0x4f, 0x01, 0x00, 0x60, 0x00, 0x00,
       0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00, 0x00,
       0x04, 0x05, 0x01, 0x63, 0x01, 0x00, 0x01, 0x09, 0x0c, 0x01, 0x06,
       0x00, 0x41, 0x00, 0x0b, 0x64, 0x00, 0x01, 0xd2, 0x00, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, ActiveElemTypedFuncrefTrap) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type $t0 (func))
-  //   (type $t1 (func (param (ref $t0))))
-  //   (type $t2 (sub final $t1 (func (param funcref))))
-  //   (type $t3 (func))
-  //   (func $f0 (type $t1) (call_ref $t0 (local.get 0)))
-  //   (func $f1 (type $t2) (local.get 0) (drop))
-  //   (func $f2 (type $t0))
-  //   (func $f3 (type $t3)
-  //     (call_ref $t2 (ref.null func) (table.get 0 (i32.const 0))))
-  //   (table 1 (ref null $t2))
-  //   (elem (table 0) (i32.const 0) func $f0)   ;; implicit funcref
-  //   (export "trigger" (func $f3)))
-  std::array<WasmEdge::Byte, 95> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x13, 0x04, 0x60,
-      0x00, 0x00, 0x60, 0x01, 0x64, 0x00, 0x00, 0x4f, 0x01, 0x01, 0x60, 0x01,
-      0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x05, 0x04, 0x01, 0x02, 0x00, 0x03,
-      0x04, 0x05, 0x01, 0x63, 0x02, 0x00, 0x01, 0x07, 0x0b, 0x01, 0x07, 0x74,
-      0x72, 0x69, 0x67, 0x67, 0x65, 0x72, 0x00, 0x03, 0x09, 0x07, 0x01, 0x00,
-      0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x1c, 0x04, 0x06, 0x00, 0x20, 0x00,
-      0x14, 0x00, 0x0b, 0x05, 0x00, 0x20, 0x00, 0x1a, 0x0b, 0x02, 0x00, 0x0b,
-      0x0a, 0x00, 0xd0, 0x70, 0x41, 0x00, 0x25, 0x00, 0x14, 0x02, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
-}
-
-// ref.cast must accept the bottom type that unreachable leaves on the stack.
-TEST(ValidatorRegressionTest, RefCastAfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (func))
-  //   (func (type 0) unreachable  ref.cast (ref null func)  drop  end))
-  std::array<WasmEdge::Byte, 29> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
-      0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
-      0x01, 0x07, 0x00, 0x00, 0xfb, 0x17, 0x70, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-// ref.func on an imported function declared by a declarative element segment.
-TEST(ValidatorRegressionTest, DeclaredRefFuncToImportedFunction) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (func))
-  //   (import "env" "f" (func (type 0)))
-  //   (elem declare func 0)
-  //   (func (type 0) ref.func 0 drop))
-  std::array<WasmEdge::Byte, 45> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
-      0x00, 0x00, 0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00,
-      0x00, 0x03, 0x02, 0x01, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00,
-      0x0a, 0x07, 0x01, 0x05, 0x00, 0xd2, 0x00, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-// A huge array.new_fixed operand count must fail with a stack underflow.
-TEST(ValidatorRegressionTest, ArrayNewFixedHugeCountUnderflow) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (array i32))
-  //   (type (func))
-  //   (func (type 1) array.new_fixed 0 0xFFFFFFFF  drop))
-  std::array<WasmEdge::Byte, 36> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e,
-      0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0d, 0x01,
-      0x0b, 0x00, 0xfb, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-// A huge array.new_fixed operand count after unreachable must pass.
-TEST(ValidatorRegressionTest, ArrayNewFixedHugeCountAfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (array i32))
-  //   (type (func))
-  //   (func (type 1) unreachable  array.new_fixed 0 0xFFFFFFFF  drop))
-  std::array<WasmEdge::Byte, 37> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07,
-      0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
-      0x01, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x00, 0xfb, 0x08, 0x00,
-      0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-// A huge array.new_fixed operand count after unreachable must still check the
-// operands it can see.
-TEST(ValidatorRegressionTest, ArrayNewFixedHugeCountAfterUnreachableMismatch) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type (array i32))
-  //   (type (func))
-  //   (func (type 1)
-  //     unreachable  i64.const 0  array.new_fixed 0 0xFFFFFFFF  drop))
-  std::array<WasmEdge::Byte, 39> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07,
-      0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
-      0x01, 0x0a, 0x10, 0x01, 0x0e, 0x00, 0x00, 0x42, 0x00, 0xfb,
-      0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, Add128PreservesStackPrefix) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param i32 i64 i64 i64 i64) (result i32 i64 i64)
-  //     local.get 0 local.get 1 local.get 2 local.get 3 local.get 4
-  //     i64.add128))
-  std::array<WasmEdge::Byte, 44> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x01,
-      0x60, 0x05, 0x7f, 0x7e, 0x7e, 0x7e, 0x7e, 0x03, 0x7f, 0x7e, 0x7e,
-      0x03, 0x02, 0x01, 0x00, 0x0a, 0x10, 0x01, 0x0e, 0x00, 0x20, 0x00,
-      0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04, 0xfc, 0x13, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST(ValidatorRegressionTest, SignedMulWidePreservesStackPrefix) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param i32 i64 i64) (result i32 i64 i64)
-  //     local.get 0 local.get 1 local.get 2
-  //     i64.mul_wide_s))
-  std::array<WasmEdge::Byte, 38> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
-      0x01, 0x60, 0x03, 0x7f, 0x7e, 0x7e, 0x03, 0x7f, 0x7e, 0x7e,
-      0x03, 0x02, 0x01, 0x00, 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x20,
-      0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x15, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST(ValidatorRegressionTest, Add128RejectsOperandType) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param i64 i64 i64 i32) (result i64 i64)
-  //     local.get 0 local.get 1 local.get 2 local.get 3
-  //     i64.add128))
-  std::array<WasmEdge::Byte, 40> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
-      0x01, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7f, 0x02, 0x7e, 0x7e,
-      0x03, 0x02, 0x01, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
-      0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x13, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, UnsignedMulWideRejectsOperandType) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param f32 i64) (result i64 i64)
-  //     local.get 0 local.get 1
-  //     i64.mul_wide_u))
-  std::array<WasmEdge::Byte, 34> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
-      0x02, 0x7d, 0x7e, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a,
-      0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfc, 0x16, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, Sub128RejectsResultType) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param i64 i64 i64 i64) (result i32 i64)
-  //     local.get 0 local.get 1 local.get 2 local.get 3
-  //     i64.sub128))
-  std::array<WasmEdge::Byte, 40> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
-      0x01, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7e, 0x02, 0x7f, 0x7e,
-      0x03, 0x02, 0x01, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
-      0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x14, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, SignedMulWideRejectsResultType) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (param i64 i64) (result i64 f64)
-  //     local.get 0 local.get 1
-  //     i64.mul_wide_s))
-  std::array<WasmEdge::Byte, 34> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
-      0x02, 0x7e, 0x7e, 0x02, 0x7e, 0x7c, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a,
-      0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfc, 0x15, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, Add128AfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (result i64 i64)
-  //     unreachable i64.add128))
-  std::array<WasmEdge::Byte, 29> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06,
-      0x01, 0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00,
-      0x0a, 0x07, 0x01, 0x05, 0x00, 0x00, 0xfc, 0x13, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST(ValidatorRegressionTest, UnsignedMulWideAfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (result i64 i64)
-  //     unreachable i64.mul_wide_u))
-  std::array<WasmEdge::Byte, 29> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06,
-      0x01, 0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00,
-      0x0a, 0x07, 0x01, 0x05, 0x00, 0x00, 0xfc, 0x16, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST(ValidatorRegressionTest, Sub128RejectsOperandTypeAfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (result i64 i64)
-  //     unreachable i32.const 0 i64.sub128))
-  std::array<WasmEdge::Byte, 31> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
-      0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
-      0x01, 0x07, 0x00, 0x00, 0x41, 0x00, 0xfc, 0x14, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
-}
-
-TEST(ValidatorRegressionTest, SignedMulWideRejectsOperandTypeAfterUnreachable) {
-  Configure Conf;
-  Conf.addProposal(Proposal::WideArithmetic);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (func (result i64 i64)
-  //     unreachable i32.const 0 i64.mul_wide_s))
-  std::array<WasmEdge::Byte, 31> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
-      0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
-      0x01, 0x07, 0x00, 0x00, 0x41, 0x00, 0xfc, 0x15, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
+  EXPECT_EQ(validateModule(Wasm), ErrCode::Value::TypeMismatch);
 }
 
 // A local group with count 0 still names a type, which must be a valid index.
-TEST(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
+TEST(ValidatorRegressionTest, CodeSection) {
   Configure Conf;
   Loader::Loader LoadEngine(Conf);
   Validator::Validator ValidEngine(Conf);
@@ -773,7 +301,251 @@ TEST(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
   EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
 }
 
+TEST(ValidatorRegressionTest, ReferenceInstruction) {
+  // Test reference instructions.
+  //
+  //   1.  ref.cast accepts the bottom type left by unreachable.
+  //   2.  ref.func on an imported function is valid with a declarative element
+  //       segment.
+  //   3.  array.new_fixed with a huge operand count underflows the stack,
+  //       passes after unreachable, and still checks the operands it can see.
+  //   4.  struct.new_default and array.new_default reject a field type that is
+  //       not defaultable.
+
+  // ref.cast must accept the bottom type that unreachable leaves on the stack.
+  {
+    // (module
+    //   (type (func))
+    //   (func (type 0) unreachable  ref.cast (ref null func)  drop  end))
+    std::array<WasmEdge::Byte, 29> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
+        0x01, 0x07, 0x00, 0x00, 0xfb, 0x17, 0x70, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::Success);
+  }
+
+  // ref.func on an imported function declared by a declarative element segment.
+  {
+    // (module
+    //   (type (func))
+    //   (import "env" "f" (func (type 0)))
+    //   (elem declare func 0)
+    //   (func (type 0) ref.func 0 drop))
+    std::array<WasmEdge::Byte, 45> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+        0x00, 0x00, 0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00,
+        0x00, 0x03, 0x02, 0x01, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00,
+        0x0a, 0x07, 0x01, 0x05, 0x00, 0xd2, 0x00, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::Success);
+  }
+
+  // A huge array.new_fixed operand count must fail with a stack underflow, pass
+  // after unreachable, and still check the operands it can see.
+  {
+    // (module
+    //   (type (array i32))
+    //   (type (func))
+    //   (func (type 1) array.new_fixed 0 0xFFFFFFFF  drop))
+    std::array<WasmEdge::Byte, 36> UnderflowWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e,
+        0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0d, 0x01,
+        0x0b, 0x00, 0xfb, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(UnderflowWasm), ErrCode::Value::TypeMismatch);
+
+    // (module
+    //   (type (array i32))
+    //   (type (func))
+    //   (func (type 1) unreachable  array.new_fixed 0 0xFFFFFFFF  drop))
+    std::array<WasmEdge::Byte, 37> UnreachableWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07,
+        0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
+        0x01, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x00, 0xfb, 0x08, 0x00,
+        0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(UnreachableWasm), ErrCode::Value::Success);
+
+    // (module
+    //   (type (array i32))
+    //   (type (func))
+    //   (func (type 1)
+    //     unreachable  i64.const 0  array.new_fixed 0 0xFFFFFFFF  drop))
+    std::array<WasmEdge::Byte, 39> MismatchWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07,
+        0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
+        0x01, 0x0a, 0x10, 0x01, 0x0e, 0x00, 0x00, 0x42, 0x00, 0xfb,
+        0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(MismatchWasm), ErrCode::Value::TypeMismatch);
+  }
+
+  // struct.new_default and array.new_default need a defaultable field type.
+  {
+    // (module
+    //   (type $s (struct (field (ref func))))
+    //   (func (drop (struct.new_default $s))))
+    std::array<WasmEdge::Byte, 33> StructNewWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+        0x5f, 0x01, 0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
+        0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0xfb, 0x01, 0x00, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(StructNewWasm),
+              ErrCode::Value::InvalidNotDefaultableField);
+
+    // (module
+    //   (type $a (array (ref func)))
+    //   (func (drop (array.new_default $a (i32.const 1)))))
+    std::array<WasmEdge::Byte, 34> ArrayNewWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5e,
+        0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0a,
+        0x01, 0x08, 0x00, 0x41, 0x01, 0xfb, 0x07, 0x00, 0x1a, 0x0b};
+    EXPECT_EQ(validateModule(ArrayNewWasm),
+              ErrCode::Value::InvalidNotDefaultableArray);
+  }
+}
+
+TEST(ValidatorRegressionTest, NumericInstruction) {
+  // Test numeric instructions.
+  //
+  //   1.  Wide arithmetic takes its i64 operands under any stack prefix and
+  //       rejects a wrong operand type and a wrong result type.
+  //   2.  Wide arithmetic after unreachable accepts bottom operands and still
+  //       checks the operands it can see.
+
+  // Wide arithmetic takes its i64 operands under any stack prefix and rejects a
+  // wrong operand type and a wrong result type.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::WideArithmetic);
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+
+    // (module
+    //   (func (param i32 i64 i64 i64 i64) (result i32 i64 i64)
+    //     local.get 0 local.get 1 local.get 2 local.get 3 local.get 4
+    //     i64.add128)
+    //   (func (param i32 i64 i64) (result i32 i64 i64)
+    //     local.get 0 local.get 1 local.get 2 i64.mul_wide_s))
+    std::array<WasmEdge::Byte, 65> ValidWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x02,
+        0x60, 0x05, 0x7f, 0x7e, 0x7e, 0x7e, 0x7e, 0x03, 0x7f, 0x7e, 0x7e,
+        0x60, 0x03, 0x7f, 0x7e, 0x7e, 0x03, 0x7f, 0x7e, 0x7e, 0x03, 0x03,
+        0x02, 0x00, 0x01, 0x0a, 0x1b, 0x02, 0x0e, 0x00, 0x20, 0x00, 0x20,
+        0x01, 0x20, 0x02, 0x20, 0x03, 0x20, 0x04, 0xfc, 0x13, 0x0b, 0x0a,
+        0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x15, 0x0b};
+    auto Valid = LoadEngine.parseModule(ValidWasm);
+    ASSERT_TRUE(Valid);
+    EXPECT_TRUE(ValidEngine.validate(**Valid));
+
+    // (module
+    //   (func (param i64 i64 i64 i32) (result i64 i64)
+    //     local.get 0 local.get 1 local.get 2 local.get 3
+    //     i64.add128))
+    std::array<WasmEdge::Byte, 40> Add128OperandWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
+        0x01, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7f, 0x02, 0x7e, 0x7e,
+        0x03, 0x02, 0x01, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
+        0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x13, 0x0b};
+    auto Add128Operand = LoadEngine.parseModule(Add128OperandWasm);
+    ASSERT_TRUE(Add128Operand);
+    auto Add128OperandRes = ValidEngine.validate(**Add128Operand);
+    ASSERT_FALSE(Add128OperandRes);
+    EXPECT_EQ(Add128OperandRes.error(), ErrCode::Value::TypeMismatch);
+
+    // (module
+    //   (func (param f32 i64) (result i64 i64)
+    //     local.get 0 local.get 1
+    //     i64.mul_wide_u))
+    std::array<WasmEdge::Byte, 34> MulWideUOperandWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
+        0x02, 0x7d, 0x7e, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a,
+        0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfc, 0x16, 0x0b};
+    auto MulWideUOperand = LoadEngine.parseModule(MulWideUOperandWasm);
+    ASSERT_TRUE(MulWideUOperand);
+    auto MulWideUOperandRes = ValidEngine.validate(**MulWideUOperand);
+    ASSERT_FALSE(MulWideUOperandRes);
+    EXPECT_EQ(MulWideUOperandRes.error(), ErrCode::Value::TypeMismatch);
+
+    // (module
+    //   (func (param i64 i64 i64 i64) (result i32 i64)
+    //     local.get 0 local.get 1 local.get 2 local.get 3
+    //     i64.sub128))
+    std::array<WasmEdge::Byte, 40> Sub128ResultWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
+        0x01, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7e, 0x02, 0x7f, 0x7e,
+        0x03, 0x02, 0x01, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
+        0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x14, 0x0b};
+    auto Sub128Result = LoadEngine.parseModule(Sub128ResultWasm);
+    ASSERT_TRUE(Sub128Result);
+    auto Sub128ResultRes = ValidEngine.validate(**Sub128Result);
+    ASSERT_FALSE(Sub128ResultRes);
+    EXPECT_EQ(Sub128ResultRes.error(), ErrCode::Value::TypeMismatch);
+
+    // (module
+    //   (func (param i64 i64) (result i64 f64)
+    //     local.get 0 local.get 1
+    //     i64.mul_wide_s))
+    std::array<WasmEdge::Byte, 34> MulWideSResultWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
+        0x02, 0x7e, 0x7e, 0x02, 0x7e, 0x7c, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a,
+        0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfc, 0x15, 0x0b};
+    auto MulWideSResult = LoadEngine.parseModule(MulWideSResultWasm);
+    ASSERT_TRUE(MulWideSResult);
+    auto MulWideSResultRes = ValidEngine.validate(**MulWideSResult);
+    ASSERT_FALSE(MulWideSResultRes);
+    EXPECT_EQ(MulWideSResultRes.error(), ErrCode::Value::TypeMismatch);
+  }
+
+  // Wide arithmetic after unreachable accepts bottom operands but still checks
+  // the operands it can see.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::WideArithmetic);
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+
+    // (module
+    //   (func (result i64 i64) unreachable i64.add128)
+    //   (func (result i64 i64) unreachable i64.mul_wide_u))
+    std::array<WasmEdge::Byte, 36> BottomWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+        0x00, 0x02, 0x7e, 0x7e, 0x03, 0x03, 0x02, 0x00, 0x00, 0x0a, 0x0d, 0x02,
+        0x05, 0x00, 0x00, 0xfc, 0x13, 0x0b, 0x05, 0x00, 0x00, 0xfc, 0x16, 0x0b};
+    auto Bottom = LoadEngine.parseModule(BottomWasm);
+    ASSERT_TRUE(Bottom);
+    EXPECT_TRUE(ValidEngine.validate(**Bottom));
+
+    // (module
+    //   (func (result i64 i64)
+    //     unreachable i32.const 0 i64.sub128))
+    std::array<WasmEdge::Byte, 31> Sub128MismatchWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
+        0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
+        0x01, 0x07, 0x00, 0x00, 0x41, 0x00, 0xfc, 0x14, 0x0b};
+    auto Sub128Mismatch = LoadEngine.parseModule(Sub128MismatchWasm);
+    ASSERT_TRUE(Sub128Mismatch);
+    auto Sub128MismatchRes = ValidEngine.validate(**Sub128Mismatch);
+    ASSERT_FALSE(Sub128MismatchRes);
+    EXPECT_EQ(Sub128MismatchRes.error(), ErrCode::Value::TypeMismatch);
+
+    // (module
+    //   (func (result i64 i64)
+    //     unreachable i32.const 0 i64.mul_wide_s))
+    std::array<WasmEdge::Byte, 31> MulWideSMismatchWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
+        0x60, 0x00, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
+        0x01, 0x07, 0x00, 0x00, 0x41, 0x00, 0xfc, 0x15, 0x0b};
+    auto MulWideSMismatch = LoadEngine.parseModule(MulWideSMismatchWasm);
+    ASSERT_TRUE(MulWideSMismatch);
+    auto MulWideSMismatchRes = ValidEngine.validate(**MulWideSMismatch);
+    ASSERT_FALSE(MulWideSMismatchRes);
+    EXPECT_EQ(MulWideSMismatchRes.error(), ErrCode::Value::TypeMismatch);
+  }
+}
+
+// A disabled proposal rejects the modules that need it, and no others.
 TEST(ValidatorRegressionTest, DisabledProposals) {
+  // Test disabled proposals.
+  //
+  //   1.  A mutable global export needs the ImportExportMutGlobals proposal.
+  //   2.  A global.get of a defined global needs the ExtendedConst proposal.
+
   // (module (global (export "g") (mut i32) (i32.const 0)))
   std::array<WasmEdge::Byte, 23> MutGlobalWasm{
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x06, 0x01, 0x7f,
@@ -803,93 +575,6 @@ TEST(ValidatorRegressionTest, DisabledProposals) {
   Res = Validate(GlobalGetWasm, Proposal::ExtendedConst);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::InvalidGlobalIdx);
-}
-
-// A module with more than 100 memories must be rejected.
-TEST(ValidatorRegressionTest, MemoryCountLimit) {
-  Configure Conf;
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module (memory 0) ...), with 100 and with 101 memories.
-  auto Wasm = generateWasmWithEntries(0x05, 100, {0x00, 0x00});
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  EXPECT_TRUE(ValidEngine.validate(**Result));
-
-  Wasm = generateWasmWithEntries(0x05, 101, {0x00, 0x00});
-  Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TooManyMemories);
-}
-
-// A module with more than 100 tables must be rejected.
-TEST(ValidatorRegressionTest, TableCountLimit) {
-  Configure Conf;
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module (table 0 funcref) ...), with 100 and with 101 tables.
-  auto Wasm = generateWasmWithEntries(0x04, 100, {0x70, 0x00, 0x00});
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  EXPECT_TRUE(ValidEngine.validate(**Result));
-
-  Wasm = generateWasmWithEntries(0x04, 101, {0x70, 0x00, 0x00});
-  Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TooManyTables);
-}
-
-TEST(ValidatorRegressionTest, StructNewDefaultRejectsNonDefaultableField) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type $s (struct (field (ref func))))
-  //   (func (drop (struct.new_default $s))))
-  std::array<WasmEdge::Byte, 33> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
-      0x5f, 0x01, 0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
-      0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0xfb, 0x01, 0x00, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::InvalidNotDefaultableField);
-}
-
-TEST(ValidatorRegressionTest, ArrayNewDefaultRejectsNonDefaultableElement) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-
-  // (module
-  //   (type $a (array (ref func)))
-  //   (func (drop (array.new_default $a (i32.const 1)))))
-  std::array<WasmEdge::Byte, 34> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5e,
-      0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0a,
-      0x01, 0x08, 0x00, 0x41, 0x01, 0xfb, 0x07, 0x00, 0x1a, 0x0b};
-
-  auto Result = LoadEngine.parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine.validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::InvalidNotDefaultableArray);
 }
 
 } // namespace

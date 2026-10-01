@@ -2,7 +2,8 @@
 
 WasmEdge is a C++17 WebAssembly runtime. It loads, validates, and executes
 core `.wasm` modules, with experimental Component Model support wired through
-the loader, validator, executor, VM, and `--enable-component`.
+the loader, validator, executor, component VM, and `--enable-component`, and
+an experimental WAT text format loader behind `--enable-wat`.
 
 Key directories:
 
@@ -15,7 +16,7 @@ Key directories:
 | `tools/` | CLI binaries (`wasmedge`, `wasmedgec`) and fuzz/RPC tools |
 | `examples/` | Sample C API, C++ embedding, plugin, JS, Wasm, and Android usage |
 
-Entry points: `include/vm/vm.h` (runtime), `include/plugin/plugin.h` (plugin API).
+Entry points: `include/vm/vm.h` (runtime), `include/vm/component_vm.h` (component runtime), `include/plugin/plugin.h` (plugin API).
 
 ### Core Runtime (`include/` + `lib/`)
 
@@ -26,20 +27,21 @@ implementation-only areas such as `lib/wasi_nn_rpc/`.
 | Module | Purpose |
 |--------|---------|
 | `loader/` | Parses core modules and components into ASTs |
+| `wat/` | Experimental WAT text format parser (`.wat` text into a module AST) |
 | `validator/` | Validates core modules and in-progress Component Model support |
-| `executor/` | Interprets instructions and handles instantiation/invocation paths |
-| `vm/` | Orchestrates the full pipeline (load → validate → instantiate → execute) |
+| `executor/` | Interprets instructions and handles instantiation/invocation paths for core modules and components |
+| `vm/` | Orchestrates the full pipeline (load → validate → instantiate → execute): `VM` for core modules, `ComponentVM` for components |
 | `aot/` + `llvm/` | AOT/JIT compilation via LLVM |
 | `ast/` | AST node definitions for Wasm modules and components |
 | `common/` | Shared types: `ErrCode`, `Expected<T>`, `Span`, configuration enums |
 | `host/` | WASI and host function implementations |
-| `api/` | C API surface (`include/api/wasmedge/wasmedge.h`) |
+| `api/` | C API surface (`include/api/wasmedge/wasmedge.h`) and the WebAssembly C API (`thirdparty/wasm/wasm.h`) |
 | `runtime/` | Runtime instances (module, component, function, memory, table, global) |
 | `plugin/` | Plugin loading infrastructure and built-in `wasi_logging` plugin |
 | `system/` | OS abstraction (mmap, signals) |
 | `driver/` | CLI drivers for `wasmedge`, `wasmedgec`, fuzz tools, and WASI-NN RPC server |
 | `po/` | Program options parsing |
-| `experimental/` | Public experimental API headers |
+| `experimental/` | Backports of newer C++ standard library facilities (`expected`, `span`, `bit`, `scope`, `simd`) |
 | `wasi_nn_rpc/` | WASI-NN RPC support implementation |
 
 ## Prerequisites
@@ -181,8 +183,9 @@ After building, key paths are:
 - AOT compiler: `build/tools/wasmedge/wasmedgec` when `WASMEDGE_USE_LLVM=ON`
 - WASI-NN RPC server: `build/tools/wasmedge/wasi_nn_rpcserver` when
   `WASMEDGE_BUILD_WASI_NN_RPC=ON`
-- Fuzz tools: `build/tools/fuzz/wasmedge-fuzztool` and
-  `build/tools/fuzz/wasmedge-fuzzpo` when `WASMEDGE_BUILD_FUZZING=ON`
+- Fuzz tools: `build/tools/fuzz/wasmedge-fuzztool`, `wasmedge-fuzzpo`, and
+  `wasmedge-fuzzcomponent` when `WASMEDGE_BUILD_FUZZING=ON`, plus
+  `wasmedge-fuzzwat` when `WASMEDGE_BUILD_WAT=ON` as well
 - Libraries: `build/lib/api/`
 - External plugins: `build/plugins/<plugin-dir>/`
 - Built-in `wasi_logging`: `build/lib/plugin/wasi_logging/`
@@ -202,7 +205,7 @@ Tests use the Google Test framework. Build one test target by the name it is
 registered with in the `test/` CMake files:
 
 ```bash
-cmake --build build --target wasmedgeLoaderSerializerTests
+cmake --build build --target wasmedgeLoaderTests
 ```
 
 Run tests by the name registered with `add_test`, with the freshly built
@@ -211,14 +214,33 @@ library first on the loader path, as CI does (`LD_LIBRARY_PATH` on Linux,
 
 ```bash
 export LD_LIBRARY_PATH=$(pwd)/build/lib/api:$LD_LIBRARY_PATH
-(cd build && ctest --no-tests=error -R '^wasmedgeLoaderSerializerTests$')
+(cd build && ctest --no-tests=error -R '^wasmedgeLoaderTests$')
 ```
 
 Without `--no-tests=error`, `ctest` exits 0 when a pattern matches no test;
 without the export, an installed libwasmedge earlier on the loader path
 shadows the one just built.
 
-Test files are located in `test/`, with a structure mirroring `lib/`. Plugin tests live in `test/plugins/`.
+Test files are located in `test/`, with a structure mirroring `lib/`:
+
+| Directory | Target | Covers |
+|-----------|--------|--------|
+| `common/` | `wasmedgeCommonTests` | Shared types and utilities |
+| `loader/` | `wasmedgeLoaderTests` | Binary loader and serializer, one source per AST section |
+| `validator/` | `wasmedgeValidatorTests` | Validator regression tests |
+| `executor/` | `wasmedgeExecutorTests` | Executor regression tests, interruption, coredump |
+| `runtime/` | `wasmedgeRuntimeTests` | Runtime instances |
+| `vm/` | `wasmedgeVMTests` | VM workflow and threads |
+| `component/` | `wasmedgeComponentTests` | Component loader, validator, canonical ABI, and host functions |
+| `wat/` | `wasmedgeWatTests` | WAT loader; needs `WASMEDGE_BUILD_WAT` |
+| `llvm/` | `wasmedgeLLVMTests`, `wasmedgeAOTTests` | AOT/JIT regression tests and the AOT cache; needs `WASMEDGE_USE_LLVM` |
+| `api/` | `wasmedgeAPITests`, `wasmedgeAPIWasmCTests`, `wasmedgeAPIAOTTests` | C API and WebAssembly C API; needs `WASMEDGE_BUILD_SHARED_LIB` |
+| `driver/` | `wasmedgeDriverTests` | CLI drivers; needs `WASMEDGE_BUILD_SHARED_LIB` |
+| `host/mock/` | `wasmedgeHostMockTests` | Mock modules of the plugins that are not installed |
+| `host/wasi/` | `wasmedgeHostWasiTests` | WASI host functions |
+| `po/` | `wasmedgePOTests` | Program options parsing |
+| `spec/` | `wasmedgeSpec<Mode>Tests` | Spec test runners, one target per execution mode |
+| `plugins/<plugin>/` | `wasmedge<Plugin>Tests` | Plugin tests; `plugins/unittest/` covers the plugin API |
 
 ### Test Case Guidelines
 
@@ -374,7 +396,7 @@ approval:
   and the `2>/dev/null` hides that error
 - `npx commitlint --from <base> --to HEAD --verbose` with the packages
   `commitlint.yml` installs, where `<base>` is the fetched PR target such as
-  `origin/master` or `origin/0.17.x`; CI lints only the PR commits, and a
+  `origin/master` or `origin/0.18.x`; CI lints only the PR commits, and a
   stale local `master` or another target branch adds unrelated commits to
   the range. The commit carries `Signed-off-by:`
 - When exported C API symbols change: update

@@ -42,22 +42,20 @@ static SpecTest T(u8path("testSuites"sv));
 // the WAST parser of tree-sitter, and the interpreter of the VM.
 static SpecTest TWast(u8path("testSuites"sv), SpecTest::ParserMode::Wast);
 
-class WastCoreTest : public testing::TestWithParam<std::string> {};
+class SpecWastTest : public testing::TestWithParam<std::string> {};
 
-TEST_P(WastCoreTest, TestSuites) {
+TEST_P(SpecWastTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
   SpecTestVM::setVMCallbacks(TWast, Config);
   TWast.run(Proposal, UnitName);
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    TestUnit, WastCoreTest,
+    TestUnit, SpecWastTest,
     testing::ValuesIn(TWast.enumerate(SpecTest::TestMode::Interpreter, false)));
 
-// A directory with a unique name in the temporary directory. Two test runs at
-// the same time get different directories, so the files in it can have fixed
-// names. The destructor removes the directory and its content, also when the
-// test fails or throws. If no directory can be made, path() is empty.
+// A directory with a unique name in the temporary directory, removed with its
+// content by the destructor. If no directory can be made, path() is empty.
 class ScratchDir {
 public:
   explicit ScratchDir(std::string_view Prefix) {
@@ -108,10 +106,9 @@ void runWastScript(std::string_view Name, std::string_view Script) {
   TWast.runFile(Path, Conf);
 }
 
-// A register command adds its name when it runs. A module can take more than
-// one name, an anonymous module can take a name, and an import before the
-// register command does not see the name.
-TEST(WastRunnerTest, RegisterNames) {
+// A register command adds its name when it runs: a module can take several
+// names, also an anonymous one, and an earlier import does not see the name.
+TEST(SpecWastTest, RegisterNames) {
   runWastScript(
       "wasmedgeWastRegisterNames",
       R"wast((module $m (func (export "f") (result i32) (i32.const 7)))
@@ -139,7 +136,7 @@ TEST(WastRunnerTest, RegisterNames) {
 
 // Two anonymous modules on one line are two modules. A register name that
 // looks like a script id does not reach the module with that id.
-TEST(WastRunnerTest, RegisterNameIdentity) {
+TEST(SpecWastTest, RegisterNameIdentity) {
   runWastScript(
       "wasmedgeWastRegisterIdentity",
       R"wast((module (func (export "f") (result i32) (i32.const 1))) (register "a") (module (func (export "f") (result i32) (i32.const 2))) (register "b")
@@ -155,10 +152,9 @@ TEST(WastRunnerTest, RegisterNameIdentity) {
 )wast");
 }
 
-// A register command with a name that is already registered replaces the
-// registration, as in the reference interpreter. A new import sees the new
-// instance, and an instance that already imports the name keeps its imports.
-TEST(WastRunnerTest, RegisterNameRebinding) {
+// Registering a name again replaces the registration, as in the reference
+// interpreter: a new import sees the new instance, and old imports are kept.
+TEST(SpecWastTest, RegisterNameRebinding) {
   runWastScript(
       "wasmedgeWastRegisterNameRebinding",
       R"wast((module $a (func (export "f") (result i32) (i32.const 1)))
@@ -178,7 +174,7 @@ TEST(WastRunnerTest, RegisterNameRebinding) {
 
 // A module with an id that is already bound binds the id again. A register
 // name stays on the instance that it named, also after its id binds again.
-TEST(WastRunnerTest, ModuleIdRebinding) {
+TEST(SpecWastTest, ModuleIdRebinding) {
   runWastScript(
       "wasmedgeWastModuleIdRebinding",
       R"wast((module $m (func (export "run") (result i32) (i32.const 1)))
@@ -196,10 +192,9 @@ TEST(WastRunnerTest, ModuleIdRebinding) {
 )wast");
 }
 
-// The runner parses a module in the format that the script declares. Binary
-// bytes that look like text are not WAT, and text that looks like a binary is
-// not a binary.
-TEST(WastRunnerTest, DeclaredModuleFormat) {
+// The runner parses a module in the format that the script declares, also
+// when binary bytes look like text or the text looks like a binary.
+TEST(SpecWastTest, DeclaredModuleFormat) {
   runWastScript(
       "wasmedgeWastDeclaredFormat",
       R"wast((assert_malformed (module binary "(module)") "magic header not detected")
@@ -210,10 +205,9 @@ TEST(WastRunnerTest, DeclaredModuleFormat) {
 )wast");
 }
 
-// A module instance takes the instance id and the definition id, only the
-// definition id, or no id for the latest definition. A plain module with an id
-// is also a definition with that id.
-TEST(WastRunnerTest, ModuleInstanceForms) {
+// A module instance takes both ids, only the definition id, or no id for the
+// latest definition. A plain module with an id is also a definition.
+TEST(SpecWastTest, ModuleInstanceForms) {
   runWastScript(
       "wasmedgeWastModuleInstance",
       R"wast((module definition (func (export "f") (result i32) (i32.const 1)))
@@ -235,7 +229,7 @@ TEST(WastRunnerTest, ModuleInstanceForms) {
 
 // A get reads a global, so it never satisfies a trap assertion, also when a
 // function with the same name traps.
-TEST(WastRunnerTest, GetIsNotAnInvoke) {
+TEST(SpecWastTest, GetIsNotAnInvoke) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastGetTrap",
                     R"wast((module (func (export "f") unreachable))
@@ -244,11 +238,9 @@ TEST(WastRunnerTest, GetIsNotAnInvoke) {
       "get failed");
 }
 
-// The header of the module in an assertion is a part of the script. A damaged
-// header fails the script, and it does not reach the loader. Only an assertion
-// that instantiates a module takes a module instance, and it cannot take a
-// module definition.
-TEST(WastRunnerTest, DamagedModuleHeader) {
+// A damaged module header in an assertion fails the script before the loader.
+// Only an instantiating assertion takes a module instance, and no definition.
+TEST(SpecWastTest, DamagedModuleHeader) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript(
           "wasmedgeWastBinaryHeader",
@@ -270,7 +262,7 @@ TEST(WastRunnerTest, DamagedModuleHeader) {
 
 // The source of a script must be valid UTF-8, also in a comment outside a
 // module. An escape in a binary string can give any byte.
-TEST(WastRunnerTest, SourceEncoding) {
+TEST(SpecWastTest, SourceEncoding) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastRawByte", ";; \xFF\n(module)\n"),
       "Failed to parse WAST");
@@ -279,11 +271,9 @@ TEST(WastRunnerTest, SourceEncoding) {
 )wast");
 }
 
-// The text between the commands follows the lexical rules of WAT. A form feed
-// is not whitespace, an annotation needs an id, and two strings need
-// whitespace between them. The text of a quoted module is a string, so it can
-// be malformed.
-TEST(WastRunnerTest, TextBetweenCommands) {
+// The text between the commands follows the lexical rules of WAT (form feed,
+// annotation ids, adjacent strings). The text of a quoted module is a string.
+TEST(SpecWastTest, TextBetweenCommands) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastFormFeed", "(module (func))\f(module)\n"),
       "Failed to parse WAST");
@@ -306,7 +296,7 @@ TEST(WastRunnerTest, TextBetweenCommands) {
 
 // An assert_unlinkable and the module form of an assert_trap can instantiate a
 // definition by its id, or the latest definition.
-TEST(WastRunnerTest, InstanceOperand) {
+TEST(SpecWastTest, InstanceOperand) {
   runWastScript("wasmedgeWastInstanceOperand",
                 R"wast((module definition $d (import "x" "f" (func)))
 (module definition (func unreachable) (start 0))
@@ -317,9 +307,8 @@ TEST(WastRunnerTest, InstanceOperand) {
 }
 
 // The inline module of an instantiation assertion is also the latest
-// definition, as in the script grammar of the spec. It does not change the
-// latest instance of the unnamed actions.
-TEST(WastRunnerTest, InlineAssertionDefinition) {
+// definition, and it does not change the latest instance of unnamed actions.
+TEST(SpecWastTest, InlineAssertionDefinition) {
   runWastScript("wasmedgeWastInlineAssertionDefinition",
                 R"wast((module (func (export "f") (result i32) (i32.const 7)))
 (assert_trap (module (func $start unreachable) (start $start)) "unreachable")
@@ -330,10 +319,9 @@ TEST(WastRunnerTest, InlineAssertionDefinition) {
 )wast");
 }
 
-// A canonical NaN has the canonical bits apart from the sign. An arithmetic NaN
-// has the top payload bit, so a quiet NaN with any other payload matches it,
-// but a signaling NaN does not. The same rules apply to the lanes of a vector.
-TEST(WastRunnerTest, NaNPatterns) {
+// nan:canonical takes the canonical bits with either sign, and nan:arithmetic
+// any quiet NaN but no signaling one. Vector lanes follow the same rules.
+TEST(SpecWastTest, NaNPatterns) {
   const std::string Module = R"wast((module
   (func (export "f32") (param i32) (result f32) (f32.reinterpret_i32 (local.get 0)))
   (func (export "f64") (param i64) (result f64) (f64.reinterpret_i64 (local.get 0)))
@@ -374,10 +362,9 @@ TEST(WastRunnerTest, NaNPatterns) {
   }
 }
 
-// Each assertion that instantiates a module takes the errors of one phase. A
-// link error does not satisfy a trap assertion, and a trap does not satisfy
-// assert_unlinkable, also when the message matches.
-TEST(WastRunnerTest, InstantiationPhases) {
+// An assertion that instantiates a module takes the errors of one phase: a
+// link error is no trap, and a trap is not unlinkable, whatever the message.
+TEST(SpecWastTest, InstantiationPhases) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript(
           "wasmedgeWastLinkErrorAsTrap",
@@ -394,7 +381,7 @@ TEST(WastRunnerTest, InstantiationPhases) {
 
 // A bare (ref) matches a reference of the any hierarchy that is not null. A
 // function or an external reference does not match it.
-TEST(WastRunnerTest, BareRefResult) {
+TEST(SpecWastTest, BareRefResult) {
   runWastScript("wasmedgeWastBareRef",
                 R"wast((module
   (type $s (struct))
@@ -432,11 +419,9 @@ TEST(WastRunnerTest, BareRefResult) {
                           "compareResults");
 }
 
-// A reference result matches by the hierarchy and the runtime heap type of the
-// value, for get and for invoke. The declared type of an indexed global or
-// result does not decide the kind. A null matches a null of its own hierarchy
-// only.
-TEST(WastRunnerTest, RefKindResult) {
+// A reference result matches by the hierarchy and the runtime heap type of
+// the value, not by the declared type. A null matches its own hierarchy only.
+TEST(SpecWastTest, RefKindResult) {
   const std::string Module = R"wast((module
   (type $s (struct))
   (type $a (array i8))
@@ -492,9 +477,8 @@ TEST(WastRunnerTest, RefKindResult) {
 }
 
 // A ref.null argument needs an abstract heap type, and a bare ref.null is only
-// a result. A ref.null with an indexed heap type and a reference result with
-// an extra operand fail the script.
-TEST(WastRunnerTest, RefOperands) {
+// a result. An indexed heap type or an extra operand fails the script.
+TEST(SpecWastTest, RefOperands) {
   runWastScript("wasmedgeWastRefNull",
                 R"wast((module
   (func (export "f") (param funcref) (result funcref) (local.get 0)))
@@ -527,9 +511,8 @@ TEST(WastRunnerTest, RefOperands) {
 }
 
 // The operand of an assertion is a module, an invoke, or a get. Any other
-// sexpr fails the script, also when the loader gives the expected message for
-// it. The same text in a quoted module reaches the loader.
-TEST(WastRunnerTest, AssertionOperand) {
+// sexpr fails the script, while the same text in a quoted module is loaded.
+TEST(SpecWastTest, AssertionOperand) {
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastBadOperand",
                     R"wast((assert_malformed (typo) "unexpected token")
@@ -541,10 +524,9 @@ TEST(WastRunnerTest, AssertionOperand) {
 )wast");
 }
 
-// A text fixture that the harness cannot read is an error of the fixture, and
-// not an empty module. A fixture of zero bytes that is present is an empty
-// module.
-TEST(JsonRunnerTest, TextFixtureFiles) {
+// A text fixture that the harness cannot read is an error of the fixture. A
+// fixture of zero bytes that is present is an empty module.
+TEST(SpecWastTest, JsonTextFixtureFiles) {
   ScratchDir Scratch("wasmedgeJsonFixtures");
   ASSERT_FALSE(Scratch.path().empty());
   const auto &Dir = Scratch.path();

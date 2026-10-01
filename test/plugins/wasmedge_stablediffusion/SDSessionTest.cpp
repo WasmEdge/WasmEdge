@@ -59,7 +59,7 @@ TEST(SDSessionTest, GenerateStoresResults) {
   EXPECT_EQ(S->resultInfo(2, ResultFormat::Png, Info), ErrNo::NotFound);
 }
 
-TEST(SDSessionTest, FailedGenerationKeepsTheSessionAndDropsResults) {
+TEST(SDSessionTest, FailedGenerationKeepsSessionOnly) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -76,7 +76,7 @@ TEST(SDSessionTest, FailedGenerationKeepsTheSessionAndDropsResults) {
   EXPECT_EQ(S->generate(req(), {}, {}, Count), ErrNo::Success);
 }
 
-TEST(SDSessionTest, AnUnusableContextPoisonsTheSession) {
+TEST(SDSessionTest, UnusableContextPoisonsSession) {
   FakeBackend B;
   auto S = openSession(B);
   B.OnGenerate = [](auto &, auto &, auto &) {
@@ -102,7 +102,7 @@ TEST(SDSessionTest, AnUnusableContextPoisonsTheSession) {
   EXPECT_EQ(B.LiveContexts, 0);
 }
 
-TEST(SDSessionTest, AnEmptyBatchIsAFailure) {
+TEST(SDSessionTest, EmptyBatchIsFailure) {
   FakeBackend B;
   auto S = openSession(B);
   B.OnGenerate = [](auto &, auto &, auto &) {
@@ -123,7 +123,7 @@ TEST(SDSessionTest, AnEmptyBatchIsAFailure) {
             ErrNo::InvalidArgument);
 }
 
-TEST(SDSessionTest, OnlyTheCodesOfTheStateTableReachTheGuest) {
+TEST(SDSessionTest, OnlyStateTableCodesReachGuest) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -147,7 +147,7 @@ TEST(SDSessionTest, OnlyTheCodesOfTheStateTableReachTheGuest) {
   EXPECT_EQ(S->generate(req(), {}, {}, Count), ErrNo::Success);
 }
 
-TEST(SDSessionTest, ABatchWithAnImageThatIsNotRgbIsAFailure) {
+TEST(SDSessionTest, BatchWithNonRgbImageIsFailure) {
   FakeBackend B;
   auto S = openSession(B);
   const auto Live = OwnedImage::liveCount();
@@ -166,7 +166,7 @@ TEST(SDSessionTest, ABatchWithAnImageThatIsNotRgbIsAFailure) {
   EXPECT_EQ(S->generate(req(), {}, {}, Count), ErrNo::Success);
 }
 
-TEST(SDSessionTest, PreviousResultsAreDroppedBeforeTheBackendRuns) {
+TEST(SDSessionTest, PreviousResultsDropBeforeBackendRuns) {
   FakeBackend B;
   auto S = openSession(B);
   const auto Empty = OwnedImage::liveCount();
@@ -183,7 +183,7 @@ TEST(SDSessionTest, PreviousResultsAreDroppedBeforeTheBackendRuns) {
   EXPECT_EQ(SeenInside, Empty);
 }
 
-TEST(SDSessionTest, ThePngIsEncodedOnceAndKept) {
+TEST(SDSessionTest, PngIsEncodedOnceAndKept) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -207,7 +207,7 @@ TEST(SDSessionTest, ThePngIsEncodedOnceAndKept) {
   EXPECT_EQ(First, Second);
 }
 
-TEST(SDSessionTest, AReadWaitsForARunningGeneration) {
+TEST(SDSessionTest, ReadWaitsForRunningGeneration) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -236,7 +236,7 @@ TEST(SDSessionTest, AReadWaitsForARunningGeneration) {
   EXPECT_EQ(Reader.get(), ErrNo::Success);
 }
 
-TEST(SDSessionTest, ResultReadCopiesOnlyWhenTheBufferFits) {
+TEST(SDSessionTest, ResultReadCopiesOnlyWhenBufferFits) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -264,7 +264,7 @@ TEST(SDSessionTest, ResultReadCopiesOnlyWhenTheBufferFits) {
             ErrNo::NotFound);
 }
 
-TEST(SDSessionTest, ASecondCallWaitsForTheFirst) {
+TEST(SDSessionTest, SecondCallWaitsForFirst) {
   FakeBackend B;
   auto S = openSession(B);
   std::promise<void> Entered, Release;
@@ -289,7 +289,7 @@ TEST(SDSessionTest, ASecondCallWaitsForTheFirst) {
   EXPECT_EQ(Second.get(), ErrNo::Success);
 }
 
-TEST(SDSessionTest, GenerateDecodesItsInputsWhenItHasTheLock) {
+TEST(SDSessionTest, GenerateDecodesInputsUnderLock) {
   FakeBackend B;
   auto S = openSession(B);
   std::promise<void> Entered, Release;
@@ -327,7 +327,7 @@ TEST(SDSessionTest, GenerateDecodesItsInputsWhenItHasTheLock) {
   EXPECT_TRUE(Decoded);
 }
 
-TEST(SDSessionTest, AFailedDecodeKeepsTheResults) {
+TEST(SDSessionTest, FailedDecodeKeepsResults) {
   FakeBackend B;
   auto S = openSession(B);
   uint32_t Count = 0;
@@ -345,7 +345,7 @@ TEST(SDSessionTest, AFailedDecodeKeepsTheResults) {
   EXPECT_EQ(S->resultInfo(0, ResultFormat::Rgb8, Info), ErrNo::Success);
 }
 
-TEST(SDSessionTest, CloseDuringGenerationFreesAtTheLastReference) {
+TEST(SDSessionTest, CloseDuringGenerationFreesAtLastRef) {
   FakeBackend B;
   SessionTable Table;
   const auto Id = *Table.insert(openSession(B));
@@ -370,7 +370,7 @@ TEST(SDSessionTest, CloseDuringGenerationFreesAtTheLastReference) {
   EXPECT_EQ(B.LiveContexts, 0);
 }
 
-TEST(SDSessionTest, ASessionKeepsItsPlaceUntilItsContextIsFreed) {
+TEST(SDSessionTest, SessionKeepsPlaceUntilContextIsFreed) {
   // Notes how many places are taken at the time it is freed.
   class Watching : public BackendContext {
   public:
@@ -401,7 +401,7 @@ TEST(SDSessionTest, ASessionKeepsItsPlaceUntilItsContextIsFreed) {
   EXPECT_EQ(Taken.load(), 0U);
 }
 
-TEST(SDSessionTest, TheTableFreesEverySessionAndNeverReusesAnId) {
+TEST(SDSessionTest, TableFreesEverySessionAndReusesNoId) {
   FakeBackend B;
   const auto Images = OwnedImage::liveCount();
   {

@@ -710,7 +710,7 @@ protected:
   std::shared_ptr<spdlog::logger> LoggerBefore;
 };
 
-TEST_F(SdcppAdapterTest, OpenSetsWhatWasConfiguredAndFreesItsOptions) {
+TEST_F(SdcppAdapterTest, OpenSetsConfigurationAndFreesOptions) {
   SessionConfig Config;
   Config.Threads = 1;
   Config.WeightType = 4;
@@ -740,7 +740,7 @@ TEST_F(SdcppAdapterTest, OpenSetsWhatWasConfiguredAndFreesItsOptions) {
   EXPECT_EQ(S.LiveContexts, 0);
 }
 
-TEST_F(SdcppAdapterTest, TheLibraryGetsAtMostTheMachinesThreads) {
+TEST_F(SdcppAdapterTest, LibraryGetsAtMostMachineThreads) {
   SessionConfig Config;
   Config.Threads = Limits::MaxThreads;
   SessionFiles Files = model();
@@ -793,7 +793,7 @@ TEST_F(SdcppAdapterTest, OpenMapsFailuresAndLeavesNothingBehind) {
   Fails("ctx_create OUT_OF_MEMORY", ErrNo::RuntimeError);
 }
 
-TEST_F(SdcppAdapterTest, ANameTheLibraryRejectsFailsEveryOpen) {
+TEST_F(SdcppAdapterTest, NameLibraryRejectsFailsEveryOpen) {
   S.RejectValue["sample.method"] = "tcd";
   const auto Backend = makeSdcppBackend(kScripted);
   auto First = Backend->open({}, model());
@@ -807,7 +807,7 @@ TEST_F(SdcppAdapterTest, ANameTheLibraryRejectsFailsEveryOpen) {
   EXPECT_EQ(S.LiveContexts, 0);
 }
 
-TEST_F(SdcppAdapterTest, GenerateMapsEveryStatusAndKeepsTheContext) {
+TEST_F(SdcppAdapterTest, GenerateMapsEveryStatusAndKeepsContext) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   const std::pair<sd_status_t, ErrNo> Map[] = {
       {SD_STATUS_INVALID_ARGUMENT, ErrNo::InvalidArgument},
@@ -837,7 +837,7 @@ TEST_F(SdcppAdapterTest, GenerateMapsEveryStatusAndKeepsTheContext) {
   EXPECT_TRUE(Ctx->generate(request(), {}, {}));
 }
 
-TEST_F(SdcppAdapterTest, AnExceptionFromTheLibraryIsCaughtAndPoisons) {
+TEST_F(SdcppAdapterTest, LibraryExceptionIsCaughtAndPoisons) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   S.ThrowInGenerate = true;
   auto R = Ctx->generate(request(), {}, {});
@@ -857,7 +857,7 @@ TEST_F(SdcppAdapterTest, AnExceptionFromTheLibraryIsCaughtAndPoisons) {
   EXPECT_EQ(S.LiveContexts, 1);
 }
 
-TEST_F(SdcppAdapterTest, AFailedGenerationLeavesNothingBehind) {
+TEST_F(SdcppAdapterTest, FailedGenerationLeavesNothingBehind) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   GenerationInputs In;
   In.Init = std::move(
@@ -886,7 +886,7 @@ TEST_F(SdcppAdapterTest, AFailedGenerationLeavesNothingBehind) {
   EXPECT_TRUE(Ctx->generate(request(), {}, In));
 }
 
-TEST_F(SdcppAdapterTest, NoLibraryCallFollowsAThrow) {
+TEST_F(SdcppAdapterTest, NoLibraryCallFollowsThrow) {
   SessionFiles Files = model();
   Files.Upscaler = "/host/esrgan";
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, Files));
@@ -939,7 +939,7 @@ TEST_F(SdcppAdapterTest, CopiesResultsAndRejectsMalformedOnes) {
   }
 }
 
-TEST_F(SdcppAdapterTest, PassesTheRequestAndFreesItsTensors) {
+TEST_F(SdcppAdapterTest, PassesRequestAndFreesItsTensors) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   auto Req = request();
   Req.Seed = -7;
@@ -962,7 +962,7 @@ TEST_F(SdcppAdapterTest, PassesTheRequestAndFreesItsTensors) {
   EXPECT_EQ(S.LiveOptions, 0);
 }
 
-TEST_F(SdcppAdapterTest, TheTcdSamplerRunsWithAnEtaOfZero) {
+TEST_F(SdcppAdapterTest, TcdSamplerRunsWithZeroEta) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   const auto Tcd = indexOf(kSamplerNames, "tcd"sv);
   ASSERT_TRUE(Tcd);
@@ -987,7 +987,7 @@ TEST_F(SdcppAdapterTest, TheTcdSamplerRunsWithAnEtaOfZero) {
   EXPECT_FALSE(S.wasSetKey("sample.eta"));
 }
 
-TEST_F(SdcppAdapterTest, ARefusedAdapterFileNeverReachesTheLibrary) {
+TEST_F(SdcppAdapterTest, RefusedAdapterFileNeverReachesLibrary) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   auto Req = request();
   Req.Loras = {{"/guest/bad", 1.0F}};
@@ -1013,7 +1013,7 @@ TEST_F(SdcppAdapterTest, ARefusedAdapterFileNeverReachesTheLibrary) {
   EXPECT_FALSE(S.received("/guest/"));
 }
 
-TEST_F(SdcppAdapterTest, AnEmbeddingPathTheLibraryDoesNotKeepIsRefused) {
+TEST_F(SdcppAdapterTest, EmbeddingPathLibraryDropsIsRefused) {
   const auto Copy = [&](const std::string &Name) {
     const auto Path = Dir / Name;
     std::filesystem::copy_file(GoodEmbedding, Path);
@@ -1065,7 +1065,7 @@ TEST_F(SdcppAdapterTest, AnEmbeddingPathTheLibraryDoesNotKeepIsRefused) {
   EXPECT_TRUE(makeSdcppBackend(kScripted)->open(One, Files));
 }
 
-TEST_F(SdcppAdapterTest, APromptThatNamesAFileNeverReachesTheLibrary) {
+TEST_F(SdcppAdapterTest, PromptNamingFileNeverReachesLibrary) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   std::ostringstream Out;
   auto Logger = std::make_shared<spdlog::logger>(
@@ -1104,7 +1104,7 @@ TEST_F(SdcppAdapterTest, APromptThatNamesAFileNeverReachesTheLibrary) {
   EXPECT_TRUE(Ctx->generate(request(), {}, {}));
 }
 
-TEST_F(SdcppAdapterTest, OnlyTheTwoFileMarkersAreRefused) {
+TEST_F(SdcppAdapterTest, OnlyTwoFileMarkersAreRefused) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   for (const char *Text : {"<lora:x:1>", "<EMBEDDING:/x>", "< embedding:/x>",
                            "<embeddings:/x>", "embedding:/x", "<image>"}) {
@@ -1117,7 +1117,7 @@ TEST_F(SdcppAdapterTest, OnlyTheTwoFileMarkersAreRefused) {
   }
 }
 
-TEST_F(SdcppAdapterTest, LorasAreMergedOnlyIntoWeightsKnownToBePlain) {
+TEST_F(SdcppAdapterTest, LorasMergeOnlyIntoKnownPlainWeights) {
   // Whether a session on Config and Files takes LoRAs, and the apply mode that
   // the library gets.
   struct Answer {
@@ -1191,7 +1191,7 @@ TEST_F(SdcppAdapterTest, LorasAreMergedOnlyIntoWeightsKnownToBePlain) {
   EXPECT_FALSE(S.received("/guest/"));
 }
 
-TEST_F(SdcppAdapterTest, TheRowsThatMentionedEmbeddingsStandForAreLimited) {
+TEST_F(SdcppAdapterTest, MentionedEmbeddingRowsAreLimited) {
   const auto Wide = "{" + tensor("clip_l", "F32", "[600,768]") + "," +
                     tensor("clip_g", "F32", "[400,1280]") + "}";
   const auto WideFile = writeHeaderFile(Dir / "wide.safetensors", Wide.size(),
@@ -1234,7 +1234,7 @@ TEST_F(SdcppAdapterTest, TheRowsThatMentionedEmbeddingsStandForAreLimited) {
   EXPECT_TRUE(Run("a cat", ""));
 }
 
-TEST_F(SdcppAdapterTest, TheFilePolicyAllowsOnlyWhatWasHandedOver) {
+TEST_F(SdcppAdapterTest, FilePolicyAllowsOnlyHandedOverFiles) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   const auto Ask = [&](const std::string &Path, sd_dgl_file_access_t Kind) {
     return S.FileCallback(Path.c_str(), Kind, S.FileCallbackData);
@@ -1262,7 +1262,7 @@ TEST_F(SdcppAdapterTest, TheFilePolicyAllowsOnlyWhatWasHandedOver) {
   EXPECT_FALSE(Ask(GoodLora.string(), SD_DGL_FILE_READ_MODEL));
 }
 
-TEST_F(SdcppAdapterTest, TheUpscalerIsCreatedAtOpenAndUsedPerRepeat) {
+TEST_F(SdcppAdapterTest, UpscalerCreatedAtOpenAndUsedPerRepeat) {
   SessionFiles Files = model();
   Files.Upscaler = "/host/esrgan";
   S.UpscalerScale = 4;
@@ -1301,7 +1301,7 @@ TEST_F(SdcppAdapterTest, TheUpscalerIsCreatedAtOpenAndUsedPerRepeat) {
   }
 }
 
-TEST_F(SdcppAdapterTest, CreatingABackendDoesNotWaitForALibraryCall) {
+TEST_F(SdcppAdapterTest, BackendCreationWaitsForNoLibraryCall) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   std::promise<void> Entered;
   std::promise<void> Leave;
@@ -1332,7 +1332,7 @@ TEST_F(SdcppAdapterTest, CreatingABackendDoesNotWaitForALibraryCall) {
   }
 }
 
-TEST_F(SdcppAdapterTest, TheLogBridgeDropsLinesBelowInfoAndIgnoresNullText) {
+TEST_F(SdcppAdapterTest, LogBridgeDropsBelowInfoAndNullText) {
   ASSERT_TRUE(makeSdcppBackend(kScripted)->open({}, model()));
   ASSERT_NE(S.LogCallback, nullptr);
   std::ostringstream Out;
@@ -1354,7 +1354,7 @@ TEST_F(SdcppAdapterTest, TheLogBridgeDropsLinesBelowInfoAndIgnoresNullText) {
                        "error|[WasmEdge-StableDiffusion] text\n");
 }
 
-TEST_F(SdcppAdapterTest, ALibraryLineIsOneHostLine) {
+TEST_F(SdcppAdapterTest, LibraryLineIsOneHostLine) {
   auto Ctx = std::move(*makeSdcppBackend(kScripted)->open({}, model()));
   ASSERT_NE(S.LogCallback, nullptr);
   std::ostringstream Out;

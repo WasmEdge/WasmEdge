@@ -24,7 +24,7 @@ std::string padWithSpaces(std::string_view Body, uint64_t Length) {
   return std::string(Body) + std::string(Length - Body.size(), ' ');
 }
 
-TEST(SDAdapterCheckTest, AcceptsThePlainLoraFamily) {
+TEST(SDAdapterCheckTest, AcceptsPlainLoraFamily) {
   for (const auto &H : {
            lora("[2,320]", "[320,2]"),
            lora("[2,320,3,3]", "[320,2,1,1]"),
@@ -51,7 +51,7 @@ TEST(SDAdapterCheckTest, AcceptsThePlainLoraFamily) {
   }
 }
 
-TEST(SDAdapterCheckTest, RefusesTheLayoutsTheLibraryAssertsOn) {
+TEST(SDAdapterCheckTest, RefusesLayoutsLibraryAssertsOn) {
   for (const auto &H : {
            lora("[2,320]", "[320,3]"),
            lora("[0,320]", "[320,2]"),
@@ -74,7 +74,7 @@ TEST(SDAdapterCheckTest, RefusesTheLayoutsTheLibraryAssertsOn) {
       ErrNo::LoadFailed);
 }
 
-TEST(SDAdapterCheckTest, RefusesWhatItHasNoRuleFor) {
+TEST(SDAdapterCheckTest, RefusesWhatHasNoRule) {
   for (const auto &H : {
            "{" + tensor("m.lokr_w1", "F32", "[4,4]") + "}",
            "{" + tensor("m.hada_w1_a", "F32", "[4,4]") + "}",
@@ -131,7 +131,7 @@ TEST(SDAdapterCheckTest, RefusesWhatItHasNoRuleFor) {
   }
 }
 
-TEST(SDAdapterCheckTest, RefusesATensorLargerThanItsFile) {
+TEST(SDAdapterCheckTest, RefusesTensorLargerThanItsFile) {
   const auto H = lora("[2,320]", "[320,2]");
   const uint64_t Fits = 8 + H.size() + 5120;
   EXPECT_EQ(checkAdapterHeader(AdapterKind::Lora, Fits, H), ErrNo::Success);
@@ -158,7 +158,7 @@ std::string placed(std::string_view Name, std::string_view Dtype,
          std::to_string(Begin) + "," + std::to_string(Begin + Bytes) + "]}";
 }
 
-TEST(SDAdapterCheckTest, RefusesTensorsThatTogetherDoNotFitTheFile) {
+TEST(SDAdapterCheckTest, RefusesTensorsLargerThanFileTogether) {
   const auto Size = [](const std::string &Header, uint64_t Data) {
     return 8 + Header.size() + Data;
   };
@@ -227,7 +227,7 @@ TEST(SDAdapterCheckTest, EmbeddingRules) {
             ErrNo::Success);
 }
 
-TEST(SDAdapterCheckTest, TellsTheRowsOneMentionOfAnEmbeddingStandsFor) {
+TEST(SDAdapterCheckTest, CountsRowsOfEmbeddingMention) {
   const auto Rows = [](const std::string &Header) {
     uint64_t Found = 0;
     EXPECT_EQ(
@@ -251,7 +251,7 @@ TEST(SDAdapterCheckTest, TellsTheRowsOneMentionOfAnEmbeddingStandsFor) {
   EXPECT_EQ(Untouched, 7U);
 }
 
-TEST(SDAdapterCheckTest, KnowsAnUnquantizedSafetensorsModel) {
+TEST(SDAdapterCheckTest, KnowsUnquantizedSafetensorsModel) {
   const auto Dir = std::filesystem::temp_directory_path() /
                    ("wasmedge-sd-model-" + std::to_string(::getpid()));
   std::filesystem::create_directories(Dir);
@@ -295,7 +295,7 @@ TEST(SDAdapterCheckTest, KnowsAnUnquantizedSafetensorsModel) {
   std::filesystem::remove_all(Dir);
 }
 
-TEST(SDAdapterCheckTest, ReadsTheHeaderFromAFile) {
+TEST(SDAdapterCheckTest, ReadsHeaderFromFile) {
   const auto Dir = std::filesystem::temp_directory_path() /
                    ("wasmedge-sd-check-" + std::to_string(::getpid()));
   std::filesystem::create_directories(Dir);

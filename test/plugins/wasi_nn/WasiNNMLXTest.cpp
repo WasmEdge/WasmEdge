@@ -20,7 +20,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_MLX
-TEST(WasiNNTest, MLXBackend) {
+TEST(WasiNNMLXTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod != nullptr);

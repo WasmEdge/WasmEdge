@@ -125,9 +125,8 @@ protected:
   }
 
   std::shared_ptr<FakeBackend> Fake = std::make_shared<FakeBackend>();
-  // The creation time is one hour from now. /work is writable and on the same
-  // file system as the files that SetUp writes. With the real creation time,
-  // those files would count as changed.
+  // The creation time is one hour from now: with the real one, the files that
+  // SetUp writes into the writable /work would count as changed.
   Host::SDModule Mod{Fake,
                      std::chrono::system_clock::now() + std::chrono::hours(1)};
   Guest G;
@@ -197,7 +196,7 @@ TEST_F(SDFuncTest, OpenGenerateReadClose) {
   EXPECT_EQ(Files.Embeddings[0], (Root / "models" / "m.bin").string());
 }
 
-TEST_F(SDFuncTest, AFailedOpenPublishesNothing) {
+TEST_F(SDFuncTest, FailedOpenPublishesNothing) {
   const auto IdPtr = G.put(std::string(4, '\x7f'));
   const auto Run = [&](std::string_view Config) {
     const auto P = G.put(Config);
@@ -230,7 +229,7 @@ TEST_F(SDFuncTest, AFailedOpenPublishesNothing) {
   EXPECT_EQ(Mod.getEnv().sessions().size(), 0U);
 }
 
-TEST_F(SDFuncTest, ARefusedPathNeverReachesTheBackend) {
+TEST_F(SDFuncTest, RefusedPathNeverReachesBackend) {
   const auto Id = open();
   const auto Calls = static_cast<int>(Fake->Generates);
   EXPECT_EQ(
@@ -305,7 +304,7 @@ TEST_F(SDFuncTest, EveryStageOfGenerateFailsCleanly) {
   EXPECT_EQ(G.u32(G.memorySize() - 4), 1U);
 }
 
-TEST_F(SDFuncTest, ASessionThatCannotTakeLorasRefusesThem) {
+TEST_F(SDFuncTest, SessionWithoutLoraSupportRefusesLoras) {
   Fake->Caps.Lora = false;
   const auto Id = open();
   const auto Calls = static_cast<int>(Fake->Generates);
@@ -316,7 +315,7 @@ TEST_F(SDFuncTest, ASessionThatCannotTakeLorasRefusesThem) {
   EXPECT_EQ(generate(Id, R"({"prompt":"a"})"sv), E(Success));
 }
 
-TEST_F(SDFuncTest, AModuleInstanceHoldsAFewSessionsAtATime) {
+TEST_F(SDFuncTest, ModuleInstanceHoldsFewSessionsAtOnce) {
   std::vector<uint32_t> Ids;
   for (uint32_t I = 0; I < Limits::MaxSessions; ++I) {
     Ids.push_back(open());
@@ -337,7 +336,7 @@ TEST_F(SDFuncTest, AModuleInstanceHoldsAFewSessionsAtATime) {
   EXPECT_EQ(Mod.getEnv().sessions().size(), Limits::MaxSessions);
 }
 
-TEST_F(SDFuncTest, AFailedOpenKeepsNoPlace) {
+TEST_F(SDFuncTest, FailedOpenKeepsNoPlace) {
   const auto IdPtr = G.put(std::string(4, '\0'));
   Fake->OpenError = ErrNo::LoadFailed;
   for (uint32_t I = 0; I < Limits::MaxSessions; ++I) {
@@ -350,7 +349,7 @@ TEST_F(SDFuncTest, AFailedOpenKeepsNoPlace) {
   }
 }
 
-TEST_F(SDFuncTest, AClosedSessionKeepsItsPlaceUntilItsCallReturns) {
+TEST_F(SDFuncTest, ClosedSessionKeepsPlaceUntilCallReturns) {
   std::vector<uint32_t> Ids;
   for (uint32_t I = 0; I < Limits::MaxSessions; ++I) {
     Ids.push_back(open());
@@ -404,7 +403,7 @@ public:
   }
 };
 
-TEST_F(SDFuncTest, OpensAtTheSameTimeCreateNoMoreContextsThanPlaces) {
+TEST_F(SDFuncTest, ConcurrentOpensCreateNoExtraContexts) {
   constexpr uint32_t Callers = 3 * Limits::MaxSessions;
   const auto Gate = std::make_shared<GateBackend>();
   Gate->Callers = Callers;
@@ -438,7 +437,7 @@ TEST_F(SDFuncTest, OpensAtTheSameTimeCreateNoMoreContextsThanPlaces) {
   EXPECT_EQ(Gate->LiveContexts, static_cast<int>(Limits::MaxSessions));
 }
 
-TEST_F(SDFuncTest, RejectedRequestsKeepThePreviousResults) {
+TEST_F(SDFuncTest, RejectedRequestsKeepPreviousResults) {
   const auto Id = open();
   generateOnce(Id);
   const auto Calls = static_cast<int>(Fake->Generates);
@@ -455,7 +454,7 @@ TEST_F(SDFuncTest, RejectedRequestsKeepThePreviousResults) {
   EXPECT_EQ(G.u32(Info), 64U);
 }
 
-TEST_F(SDFuncTest, InputsReachTheBackendWithTheRightChannels) {
+TEST_F(SDFuncTest, InputsReachBackendWithRightChannels) {
   Fake->Caps.ControlNet = true;
   const auto Id = open();
   uint32_t InitC = 0, MaskC = 0, ControlC = 0;
@@ -478,7 +477,7 @@ TEST_F(SDFuncTest, InputsReachTheBackendWithTheRightChannels) {
   EXPECT_EQ(ControlC, 3U);
 }
 
-TEST_F(SDFuncTest, CallsThatWaitForTheirSessionHoldNoDecodedImage) {
+TEST_F(SDFuncTest, WaitingCallsHoldNoDecodedImage) {
   const auto Id = open();
   std::promise<void> Inside, Release;
   std::atomic<int> Generations{0};
@@ -527,7 +526,7 @@ TEST_F(SDFuncTest, CallsThatWaitForTheirSessionHoldNoDecodedImage) {
   }
 }
 
-TEST_F(SDFuncTest, TheMockHasTheSameFunctionTypes) {
+TEST_F(SDFuncTest, MockHasSameFunctionTypes) {
   WasmEdge::Host::WasmEdgeStableDiffusionModuleMock Mock;
   for (const auto Name : {"abi_version"sv, "session_open"sv, "session_close"sv,
                           "generate"sv, "result_info"sv, "result_read"sv}) {
@@ -541,7 +540,7 @@ TEST_F(SDFuncTest, TheMockHasTheSameFunctionTypes) {
   EXPECT_EQ(Mock.getFuncExportNum(), 6U);
 }
 
-TEST_F(SDFuncTest, ResultBuffersAtTheEdges) {
+TEST_F(SDFuncTest, ResultBuffersAtEdges) {
   const auto Id = open();
   generateOnce(Id);
   const uint32_t Size = 64U * 64U * 3U;
@@ -609,7 +608,7 @@ TEST_F(SDFuncTest, ResultBuffersAtTheEdges) {
   EXPECT_EQ(G.u32(LastFour), Size);
 }
 
-TEST_F(SDFuncTest, AWrittenPtrInTheResultBufferIsRefused) {
+TEST_F(SDFuncTest, WrittenPtrInResultBufferIsRefused) {
   const auto Id = open();
   generateOnce(Id);
   const uint32_t Size = 64U * 64U * 3U;
@@ -653,7 +652,7 @@ TEST_F(SDFuncTest, AWrittenPtrInTheResultBufferIsRefused) {
   EXPECT_EQ(G.byte(Buf + Size - 1), 0x80U);
 }
 
-TEST_F(SDFuncTest, TwoModulesOnOneBackendKeepTheirSessionsApart) {
+TEST_F(SDFuncTest, ModulesOnOneBackendKeepSessionsApart) {
   Host::SDModule Other{Fake, std::chrono::system_clock::now() +
                                  std::chrono::hours(1)};
   const auto Mine = open();
@@ -722,7 +721,7 @@ TEST_F(SDFuncTest, StaleAndUnknownSessionIds) {
   EXPECT_NE(open(), Id);
 }
 
-TEST_F(SDFuncTest, AModuleWithoutABackendRefusesToOpen) {
+TEST_F(SDFuncTest, ModuleWithoutBackendRefusesToOpen) {
   Host::SDModule Bare{nullptr};
   const auto IdPtr = G.put(std::string(4, '\x7f'));
   EXPECT_EQ(openOn(Bare, kModelConfig, IdPtr), E(RuntimeError));
@@ -746,7 +745,7 @@ TEST_F(SDFuncTest, AModuleWithoutABackendRefusesToOpen) {
   EXPECT_EQ(G.call(Bare, "session_close", {UINT32_C(0)}), E(NotFound));
 }
 
-TEST_F(SDFuncTest, AFileChangedAfterTheModuleWasCreatedIsRefused) {
+TEST_F(SDFuncTest, FileChangedAfterModuleCreationRefused) {
   Host::SDModule Fresh{Fake};
   std::ofstream(Root / "models" / "m.bin", std::ios::binary | std::ios::app)
       << 'X';
@@ -757,7 +756,7 @@ TEST_F(SDFuncTest, AFileChangedAfterTheModuleWasCreatedIsRefused) {
   EXPECT_EQ(openOn(Mod, kModelConfig, G.put(std::string(4, '\0'))), E(Success));
 }
 
-TEST_F(SDFuncTest, ALoraChangedAfterTheModuleWasCreatedIsRefused) {
+TEST_F(SDFuncTest, LoraChangedAfterModuleCreationRefused) {
   Host::SDModule Fresh{Fake, settledAfter(Root / "models" / "m.bin")};
   const auto IdPtr = G.put(std::string(4, '\0'));
   ASSERT_EQ(openOn(Fresh, kModelConfig, IdPtr), E(Success));
@@ -775,7 +774,7 @@ TEST_F(SDFuncTest, ALoraChangedAfterTheModuleWasCreatedIsRefused) {
   EXPECT_EQ(generate(open(), Req), E(Success));
 }
 
-TEST_F(SDFuncTest, ResultInfoGivesEachFieldOfANonSquareResult) {
+TEST_F(SDFuncTest, ResultInfoGivesNonSquareResultFields) {
   const auto Id = open();
   ASSERT_EQ(generate(Id, R"({"prompt":"a","width":128,"height":64})"sv),
             E(Success));
@@ -788,7 +787,7 @@ TEST_F(SDFuncTest, ResultInfoGivesEachFieldOfANonSquareResult) {
   EXPECT_EQ(G.u32(Info + 12), 128U * 64U * 3U);
 }
 
-TEST_F(SDFuncTest, ASessionClosedDuringGenerateLivesUntilGenerateReturns) {
+TEST_F(SDFuncTest, SessionClosedDuringGenerateOutlivesIt) {
   const auto Id = open();
   std::promise<void> Inside;
   std::promise<void> Closed;
@@ -817,7 +816,7 @@ TEST_F(SDFuncTest, ASessionClosedDuringGenerateLivesUntilGenerateReturns) {
   EXPECT_EQ(Fake->LiveContexts, 0);
 }
 
-TEST_F(SDFuncTest, EachFailureLogsOneErrorLineThatNamesTheFunction) {
+TEST_F(SDFuncTest, FailureLogsOneLineNamingFunction) {
   const auto Id = open();
   generateOnce(Id);
   const auto Written = G.put(std::string(4, '\0'));
@@ -897,7 +896,7 @@ TEST_F(SDFuncTest, EachFailureLogsOneErrorLineThatNamesTheFunction) {
   }
 }
 
-TEST_F(SDFuncTest, ACallerWithoutAMemoryGetsMissingMemory) {
+TEST_F(SDFuncTest, CallerWithoutMemoryGetsMissingMemory) {
   const auto Id = open();
   generateOnce(Id);
   const auto Opens = static_cast<int>(Fake->Opens);

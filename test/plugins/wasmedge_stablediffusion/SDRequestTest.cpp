@@ -23,7 +23,7 @@ namespace {
 using namespace std::literals;
 using namespace WasmEdge::Host::StableDiffusion;
 
-TEST(SDRequestTest, ParsesAFullRequest) {
+TEST(SDRequestTest, ParsesFullRequest) {
   auto R = parseGenerationRequest(
       R"({"prompt":"a cat","negative_prompt":"blur","width":768,"height":512,
           "seed":42,"steps":30,"cfg_scale":7.5,"guidance":3.5,
@@ -60,7 +60,7 @@ TEST(SDRequestTest, AppliesDefaults) {
   EXPECT_EQ(R->UpscaleRepeats, 0U);
 }
 
-TEST(SDRequestTest, ParsesASessionConfig) {
+TEST(SDRequestTest, ParsesSessionConfig) {
   auto C = parseSessionConfig(
       R"({"model_path":"/m/sd.safetensors","vae_path":"/m/vae.safetensors",
           "embeddings":[{"name":"e1","path":"/m/e1.safetensors"}],
@@ -139,7 +139,7 @@ TEST(SDRequestTest, RejectsBadRequests) {
   }
 }
 
-TEST(SDRequestTest, AcceptsTheEdges) {
+TEST(SDRequestTest, AcceptsEdges) {
   for (const auto Json : {
            R"({"prompt":"a","width":64,"height":64})"sv,
            R"({"prompt":"a","width":8192,"height":4096})"sv,
@@ -156,7 +156,7 @@ TEST(SDRequestTest, AcceptsTheEdges) {
   }
 }
 
-TEST(SDRequestTest, ASchedulerTakesAtLeastItsMinimumOfSteps) {
+TEST(SDRequestTest, SchedulerTakesAtLeastItsMinimumSteps) {
   const auto At = [](std::string_view Scheduler, uint32_t Steps) {
     return parseGenerationRequest(
         "{\"prompt\":\"a\",\"scheduler\":\"" + std::string(Scheduler) +
@@ -196,7 +196,7 @@ TEST(SDRequestTest, ASchedulerTakesAtLeastItsMinimumOfSteps) {
                        "\"gits\"\n");
 }
 
-TEST(SDRequestTest, EnforcesTheTextAndPromptLimits) {
+TEST(SDRequestTest, EnforcesTextAndPromptLimits) {
   const std::string Half(750, 'a');
   EXPECT_TRUE(parseGenerationRequest(
       "{\"prompt\":\"" + Half + "\",\"negative_prompt\":\"" + Half + "\"}", 0));
@@ -256,7 +256,7 @@ TEST(SDRequestTest, IntegerKeysRejectFloatsAndStrings) {
   EXPECT_TRUE(parseGenerationRequest(R"({"prompt":"a","cfg_scale":7})"sv, 0));
 }
 
-TEST(SDRequestTest, ValidJsonTheParserRefusesGetsTheDocumentedCodes) {
+TEST(SDRequestTest, RefusedValidJsonGetsDocumentedCodes) {
   // A request with Levels nesting levels, the outer object included.
   const auto Nested = [](size_t Levels) {
     return "{\"prompt\":\"a\",\"seed\":" + std::string(Levels - 1, '[') +
@@ -288,7 +288,7 @@ TEST(SDRequestTest, ValidJsonTheParserRefusesGetsTheDocumentedCodes) {
             ErrNo::InvalidArgument);
 }
 
-TEST(SDRequestTest, LogTextCannotBreakALogLine) {
+TEST(SDRequestTest, LogTextCannotBreakLogLine) {
   EXPECT_EQ(logText("model_path"sv), "model_path");
   EXPECT_EQ(logText("a\nb\x1b[31m\tc"sv), "a?b?[31m?c");
   EXPECT_EQ(logText(std::string(64, 'k')), std::string(64, 'k'));
@@ -298,7 +298,7 @@ TEST(SDRequestTest, LogTextCannotBreakALogLine) {
   EXPECT_EQ(logText(""sv), "");
 }
 
-TEST(SDRequestTest, ARejectionLogsOneLineWithoutTheGuestsLineBreaks) {
+TEST(SDRequestTest, RejectionLogsOneLineWithoutLineBreaks) {
   std::ostringstream Out;
   auto Logger = std::make_shared<spdlog::logger>(
       "sd-request", std::make_shared<spdlog::sinks::ostream_sink_mt>(Out));

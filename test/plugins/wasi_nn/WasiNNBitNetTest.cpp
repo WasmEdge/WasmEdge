@@ -21,7 +21,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_BITNET
-TEST(WasiNNTest, BitNetBackend) {
+TEST(WasiNNBitNetTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -287,10 +287,8 @@ TEST(WasiNNTest, BitNetBackend) {
                                   Errno);
     };
 
-    // Test: set_input -- metadata that would overflow the fixed tensor-split
-    // array, truncate n_batch / n_ubatch, or hand the bundled llama.cpp a
-    // value it throws or aborts on is rejected and leaves the parameters
-    // untouched.
+    // Test: set_input -- out-of-range metadata (tensor-split overflow, n_batch
+    // truncation, llama.cpp throw/abort values) is rejected without effects.
     {
       const int32_t PrevNBatch = Params.n_batch;
       const int32_t PrevNUBatch = Params.n_ubatch;
@@ -373,8 +371,7 @@ TEST(WasiNNTest, BitNetBackend) {
     }
 
     // Test: set_input -- in-range KV cache types, pooling types, and mirostat
-    // versions are applied and restored afterwards. None of them reloads the
-    // llama context, so a V cache type that needs flash attention is fine.
+    // versions are applied without a context reload and restored afterwards.
     {
       const std::string PrevCacheTypeK = Params.cache_type_k;
       const std::string PrevCacheTypeV = Params.cache_type_v;
@@ -399,9 +396,8 @@ TEST(WasiNNTest, BitNetBackend) {
       EXPECT_EQ(Params.sparams.mirostat, PrevMirostat);
     }
 
-    // Test: set_input -- in-range thread counts, including the threads-batch
-    // -1 fallback, are applied through a successful llama context reload and
-    // restored afterwards.
+    // Test: set_input -- in-range thread counts (threads-batch -1 included)
+    // are applied through a context reload and restored afterwards.
     {
       const int PrevNThreads = Params.cpuparams.n_threads;
       const int PrevNThreadsBatch = Params.cpuparams_batch.n_threads;
@@ -462,9 +458,8 @@ TEST(WasiNNTest, BitNetBackend) {
       EXPECT_EQ(Conf.EmbdNormalize, PrevEmbdNormalize);
     }
 
-    // Test: set_input -- a rejected metadata object is applied atomically:
-    // the valid options that precede the invalid one are rolled back on the
-    // graph settings, the graph parameters, and the context config.
+    // Test: set_input -- a rejected metadata object rolls back the valid
+    // options before it (graph settings, parameters, and context config).
     {
       using WasmEdge::Host::WASINN::BitNet::EmbdNormalizeType;
       const auto &Conf = BitNetContext.Conf;

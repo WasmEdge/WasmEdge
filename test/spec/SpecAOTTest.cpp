@@ -10,7 +10,6 @@
 /// \file
 /// This file contains tests of Wasm test suites extracted by wast2json.
 /// Test Suites: https://github.com/WebAssembly/spec/tree/master/test/core
-/// wast2json: https://webassembly.github.io/wabt/doc/wast2json.1.html
 ///
 //===----------------------------------------------------------------------===//
 
@@ -53,14 +52,10 @@ using namespace WasmEdge;
 static SpecTest T(u8path("testSuites"sv));
 
 // Parameterized testing class.
-class NativeCoreTest : public testing::TestWithParam<std::string> {};
-class CustomWasmCoreTest : public testing::TestWithParam<std::string> {};
+class SpecAOTTest : public testing::TestWithParam<std::string> {};
 
-// Compile the module file FileName with the AOT compiler into the file with
-// the extension Ext, and load that file. Conf loads the module, and
-// CompileConf compiles it. The result is std::nullopt if the loader or the
-// validator rejects the module. An error of the compiler, of the code
-// generator, or of the load of the output is an error.
+// Compile the module file into a file with the extension Ext and load it.
+// The result is std::nullopt if the loader or the validator rejects it.
 Expect<std::optional<SpecTest::WasmUnit>>
 compileUnit(const WasmEdge::Configure &Conf,
             const WasmEdge::Configure &CompileConf, const std::string &FileName,
@@ -92,11 +87,8 @@ compileUnit(const WasmEdge::Configure &Conf,
   return SpecTest::WasmUnit(std::move(ASTMod));
 }
 
-// Parse a module for an AOT runner. A file goes through the AOT compiler of
-// the context. If the loader or the validator rejects the module, as for an
-// assert_malformed test or an assert_invalid test, parse the original file
-// again, so that the harness sees that error in the expected phase. An error
-// of the compiler is a test failure.
+// Parse a module for an AOT runner through the AOT compiler of the context. A
+// file the loader or the validator rejects is parsed again for its error.
 template <typename ContextT>
 Expect<SpecTest::WasmUnit> parseCompiled(ContextT &TC, std::string_view Source,
                                          Wast::ModuleType Type,
@@ -112,11 +104,10 @@ Expect<SpecTest::WasmUnit> parseCompiled(ContextT &TC, std::string_view Source,
   return SpecTestVM::parse(Source, Type, Conf);
 }
 
-TEST_P(NativeCoreTest, TestSuites) {
+TEST_P(SpecAOTTest, Native) {
   auto [Proposal, Config, UnitName] = T.resolve(GetParam());
-  // Native AOT spec test: explicitly opt into RunMode::AOT so the runtime
-  // load step uses the produced .so as AOT, instead of falling back to
-  // interpreter under the new default mode.
+  // Opt into RunMode::AOT so the produced shared library is loaded as AOT
+  // instead of falling back to the interpreter.
   Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
   const auto &ConfRef = Config;
 
@@ -192,11 +183,10 @@ TEST_P(NativeCoreTest, TestSuites) {
   T.run(Proposal, UnitName);
 }
 
-TEST_P(CustomWasmCoreTest, TestSuites) {
+TEST_P(SpecAOTTest, CustomWasm) {
   auto [Proposal, Config, UnitName] = T.resolve(GetParam());
-  // Universal-WASM AOT spec test: produced files are .aot.wasm (universal
-  // WASM with an AOT custom section). Opt into RunMode::AOT so the
-  // runtime load step actually loads the AOT section.
+  // Opt into RunMode::AOT so the AOT section of the produced universal wasm
+  // (.aot.wasm) is loaded.
   Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
   const auto &ConfRef = Config;
 
@@ -272,10 +262,7 @@ TEST_P(CustomWasmCoreTest, TestSuites) {
 
 // Initiate test suite.
 INSTANTIATE_TEST_SUITE_P(
-    TestUnit, NativeCoreTest,
-    testing::ValuesIn(T.enumerate(SpecTest::TestMode::AOT)));
-INSTANTIATE_TEST_SUITE_P(
-    TestUnit, CustomWasmCoreTest,
+    TestUnit, SpecAOTTest,
     testing::ValuesIn(T.enumerate(SpecTest::TestMode::AOT)));
 
 } // namespace

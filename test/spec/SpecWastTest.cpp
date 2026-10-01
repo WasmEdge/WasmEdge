@@ -106,9 +106,15 @@ void runWastScript(std::string_view Name, std::string_view Script) {
   TWast.runFile(Path, Conf);
 }
 
-// A register command adds its name when it runs: a module can take several
-// names, also an anonymous one, and an earlier import does not see the name.
-TEST(SpecWastTest, RegisterNames) {
+TEST(SpecWastTest, Register) {
+  // Test the register command.
+  //
+  //   1.  A register command adds its name when it runs.
+  //   2.  A register name is not a script id.
+  //   3.  A registered name can be registered again.
+
+  // A register command adds its name when it runs: a module can take several
+  // names, also an anonymous one, and an earlier import does not see the name.
   runWastScript(
       "wasmedgeWastRegisterNames",
       R"wast((module $m (func (export "f") (result i32) (i32.const 7)))
@@ -132,11 +138,9 @@ TEST(SpecWastTest, RegisterNames) {
   (func (export "g") (result i32) (i32.add (call $c) (call $d))))
 (assert_return (invoke "g") (i32.const 18))
 )wast");
-}
 
-// Two anonymous modules on one line are two modules. A register name that
-// looks like a script id does not reach the module with that id.
-TEST(SpecWastTest, RegisterNameIdentity) {
+  // Two anonymous modules on one line are two modules. A register name that
+  // looks like a script id does not reach the module with that id.
   runWastScript(
       "wasmedgeWastRegisterIdentity",
       R"wast((module (func (export "f") (result i32) (i32.const 1))) (register "a") (module (func (export "f") (result i32) (i32.const 2))) (register "b")
@@ -150,11 +154,9 @@ TEST(SpecWastTest, RegisterNameIdentity) {
 (register "n" $n)
 (module (import "$n" "h" (func)) (import "n" "h" (func)))
 )wast");
-}
 
-// Registering a name again replaces the registration, as in the reference
-// interpreter: a new import sees the new instance, and old imports are kept.
-TEST(SpecWastTest, RegisterNameRebinding) {
+  // Registering a name again replaces the registration, as in the reference
+  // interpreter: a new import sees the new instance, and old imports are kept.
   runWastScript(
       "wasmedgeWastRegisterNameRebinding",
       R"wast((module $a (func (export "f") (result i32) (i32.const 1)))
@@ -172,9 +174,15 @@ TEST(SpecWastTest, RegisterNameRebinding) {
 )wast");
 }
 
-// A module with an id that is already bound binds the id again. A register
-// name stays on the instance that it named, also after its id binds again.
-TEST(SpecWastTest, ModuleIdRebinding) {
+TEST(SpecWastTest, Module) {
+  // Test the module commands.
+  //
+  //   1.  A module id can be bound again.
+  //   2.  A module is parsed in the format that the script declares.
+  //   3.  The forms of a module instance.
+
+  // A module with an id that is already bound binds the id again. A register
+  // name stays on the instance that it named, also after its id binds again.
   runWastScript(
       "wasmedgeWastModuleIdRebinding",
       R"wast((module $m (func (export "run") (result i32) (i32.const 1)))
@@ -190,11 +198,9 @@ TEST(SpecWastTest, ModuleIdRebinding) {
 (module instance $m $d)
 (assert_return (invoke $m "run") (i32.const 3))
 )wast");
-}
 
-// The runner parses a module in the format that the script declares, also
-// when binary bytes look like text or the text looks like a binary.
-TEST(SpecWastTest, DeclaredModuleFormat) {
+  // The runner parses a module in the format that the script declares, also
+  // when binary bytes look like text or the text looks like a binary.
   runWastScript(
       "wasmedgeWastDeclaredFormat",
       R"wast((assert_malformed (module binary "(module)") "magic header not detected")
@@ -203,11 +209,9 @@ TEST(SpecWastTest, DeclaredModuleFormat) {
 (module binary "\00asm\01\00\00\00")
 (module quote "")
 )wast");
-}
 
-// A module instance takes both ids, only the definition id, or no id for the
-// latest definition. A plain module with an id is also a definition.
-TEST(SpecWastTest, ModuleInstanceForms) {
+  // A module instance takes both ids, only the definition id, or no id for the
+  // latest definition. A plain module with an id is also a definition.
   runWastScript(
       "wasmedgeWastModuleInstance",
       R"wast((module definition (func (export "f") (result i32) (i32.const 1)))
@@ -227,20 +231,27 @@ TEST(SpecWastTest, ModuleInstanceForms) {
 )wast");
 }
 
-// A get reads a global, so it never satisfies a trap assertion, also when a
-// function with the same name traps.
-TEST(SpecWastTest, GetIsNotAnInvoke) {
+TEST(SpecWastTest, Assertion) {
+  // Test the assertions.
+  //
+  //   1.  A get never satisfies a trap assertion.
+  //   2.  A damaged module header fails the script.
+  //   3.  A module instance as the operand.
+  //   4.  An inline module is also the latest definition.
+  //   5.  An instantiation error satisfies the assertion of its phase only.
+  //   6.  The operand is a module, an invoke, or a get.
+
+  // A get reads a global, so it never satisfies a trap assertion, also when a
+  // function with the same name traps.
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastGetTrap",
                     R"wast((module (func (export "f") unreachable))
 (assert_trap (get "f") "unreachable")
 )wast"),
       "get failed");
-}
 
-// A damaged module header in an assertion fails the script before the loader.
-// Only an instantiating assertion takes a module instance, and no definition.
-TEST(SpecWastTest, DamagedModuleHeader) {
+  // A damaged module header in an assertion fails the script before the loader.
+  // Only an instantiating assertion takes a module instance, and no definition.
   EXPECT_NONFATAL_FAILURE(
       runWastScript(
           "wasmedgeWastBinaryHeader",
@@ -258,22 +269,73 @@ TEST(SpecWastTest, DamagedModuleHeader) {
           R"wast((assert_unlinkable (module definition (import "x" "f" (func))) "unknown import")
 )wast"),
       "Failed to parse WAST");
+
+  // An assert_unlinkable and the module form of an assert_trap can instantiate
+  // a definition by its id, or the latest definition.
+  runWastScript("wasmedgeWastInstanceOperand",
+                R"wast((module definition $d (import "x" "f" (func)))
+(module definition (func unreachable) (start 0))
+(assert_unlinkable (module instance $d) "unknown import")
+(assert_unlinkable (module instance $i $d) "unknown import")
+(assert_trap (module instance) "unreachable")
+)wast");
+
+  // The inline module of an instantiation assertion is also the latest
+  // definition, and it does not change the latest instance of unnamed actions.
+  runWastScript("wasmedgeWastInlineAssertionDefinition",
+                R"wast((module (func (export "f") (result i32) (i32.const 7)))
+(assert_trap (module (func $start unreachable) (start $start)) "unreachable")
+(assert_trap (module instance) "unreachable")
+(assert_unlinkable (module (import "x" "f" (func))) "unknown import")
+(assert_unlinkable (module instance) "unknown import")
+(assert_return (invoke "f") (i32.const 7))
+)wast");
+
+  // An assertion that instantiates a module takes the errors of one phase: a
+  // link error is no trap, and a trap is not unlinkable, whatever the message.
+  EXPECT_NONFATAL_FAILURE(
+      runWastScript(
+          "wasmedgeWastLinkErrorAsTrap",
+          R"wast((assert_trap (module (import "x" "f" (func))) "unknown import")
+)wast"),
+      "wrong phase");
+  EXPECT_NONFATAL_FAILURE(
+      runWastScript(
+          "wasmedgeWastTrapAsLinkError",
+          R"wast((assert_unlinkable (module (func unreachable) (start 0)) "unreachable")
+)wast"),
+      "wrong phase");
+
+  // The operand of an assertion is a module, an invoke, or a get. Any other
+  // sexpr fails the script, while the same text in a quoted module is loaded.
+  EXPECT_NONFATAL_FAILURE(
+      runWastScript("wasmedgeWastBadOperand",
+                    R"wast((assert_malformed (typo) "unexpected token")
+)wast"),
+      "Failed to parse WAST");
+  runWastScript(
+      "wasmedgeWastQuotedOperand",
+      R"wast((assert_malformed (module quote "(typo)") "unexpected token")
+)wast");
 }
 
-// The source of a script must be valid UTF-8, also in a comment outside a
-// module. An escape in a binary string can give any byte.
-TEST(SpecWastTest, SourceEncoding) {
+TEST(SpecWastTest, SourceText) {
+  // Test the text of a script.
+  //
+  //   1.  The source must be valid UTF-8.
+  //   2.  The text between the commands follows the lexical rules of WAT.
+
+  // The source of a script must be valid UTF-8, also in a comment outside a
+  // module. An escape in a binary string can give any byte.
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastRawByte", ";; \xFF\n(module)\n"),
       "Failed to parse WAST");
   runWastScript("wasmedgeWastEscapedByte",
                 R"wast((module binary "\00asm\01\00\00\00" "\00\03\01a\ff")
 )wast");
-}
 
-// The text between the commands follows the lexical rules of WAT (form feed,
-// annotation ids, adjacent strings). The text of a quoted module is a string.
-TEST(SpecWastTest, TextBetweenCommands) {
+  // The text between the commands follows the lexical rules of WAT (form feed,
+  // annotation ids, adjacent strings). The text of a quoted module is a string.
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastFormFeed", "(module (func))\f(module)\n"),
       "Failed to parse WAST");
@@ -294,35 +356,18 @@ TEST(SpecWastTest, TextBetweenCommands) {
       "(assert_malformed (module quote \"(@)\") \"empty annotation id\")\n");
 }
 
-// An assert_unlinkable and the module form of an assert_trap can instantiate a
-// definition by its id, or the latest definition.
-TEST(SpecWastTest, InstanceOperand) {
-  runWastScript("wasmedgeWastInstanceOperand",
-                R"wast((module definition $d (import "x" "f" (func)))
-(module definition (func unreachable) (start 0))
-(assert_unlinkable (module instance $d) "unknown import")
-(assert_unlinkable (module instance $i $d) "unknown import")
-(assert_trap (module instance) "unreachable")
-)wast");
-}
+TEST(SpecWastTest, Result) {
+  // Test the results of assert_return.
+  //
+  //   1.  The NaN patterns.
+  //   2.  A bare (ref) result.
+  //   3.  The reference kind of a result.
+  //   4.  ref.null operands and extra operands.
 
-// The inline module of an instantiation assertion is also the latest
-// definition, and it does not change the latest instance of unnamed actions.
-TEST(SpecWastTest, InlineAssertionDefinition) {
-  runWastScript("wasmedgeWastInlineAssertionDefinition",
-                R"wast((module (func (export "f") (result i32) (i32.const 7)))
-(assert_trap (module (func $start unreachable) (start $start)) "unreachable")
-(assert_trap (module instance) "unreachable")
-(assert_unlinkable (module (import "x" "f" (func))) "unknown import")
-(assert_unlinkable (module instance) "unknown import")
-(assert_return (invoke "f") (i32.const 7))
-)wast");
-}
-
-// nan:canonical takes the canonical bits with either sign, and nan:arithmetic
-// any quiet NaN but no signaling one. Vector lanes follow the same rules.
-TEST(SpecWastTest, NaNPatterns) {
-  const std::string Module = R"wast((module
+  // nan:canonical takes the canonical bits with either sign, and nan:arithmetic
+  // any quiet NaN but no signaling one. Vector lanes follow the same rules.
+  {
+    const std::string Module = R"wast((module
   (func (export "f32") (param i32) (result f32) (f32.reinterpret_i32 (local.get 0)))
   (func (export "f64") (param i64) (result f64) (f64.reinterpret_i64 (local.get 0)))
   (func (export "v32") (param i32) (result v128)
@@ -330,7 +375,7 @@ TEST(SpecWastTest, NaNPatterns) {
   (func (export "v64") (param i64) (result v128)
     (i64x2.splat (local.get 0))))
 )wast";
-  runWastScript("wasmedgeWastNaNPatterns", Module + R"wast(
+    runWastScript("wasmedgeWastNaNPatterns", Module + R"wast(
 (assert_return (invoke "f32" (i32.const 0x7fc00000)) (f32.const nan:canonical))
 (assert_return (invoke "f32" (i32.const 0xffc00000)) (f32.const nan:canonical))
 (assert_return (invoke "f32" (i32.const 0x7fc00000)) (f32.const nan:arithmetic))
@@ -342,46 +387,28 @@ TEST(SpecWastTest, NaNPatterns) {
 (assert_return (invoke "v64" (i64.const 0x7ff8000000000000))
   (v128.const f64x2 nan:canonical nan:canonical))
 )wast");
-  const std::pair<const char *, const char *> Bad[] = {
-      {"wasmedgeWastNaNSignalingF32",
-       R"((assert_return (invoke "f32" (i32.const 0x7f800001)) (f32.const nan:arithmetic)))"},
-      {"wasmedgeWastNaNPayloadF32",
-       R"((assert_return (invoke "f32" (i32.const 0x7fc00001)) (f32.const nan:canonical)))"},
-      {"wasmedgeWastNaNSignalingF64",
-       R"((assert_return (invoke "f64" (i64.const 0x7ff0000000000001)) (f64.const nan:arithmetic)))"},
-      {"wasmedgeWastNaNPayloadF64",
-       R"((assert_return (invoke "f64" (i64.const 0x7ff8000000000001)) (f64.const nan:canonical)))"},
-      {"wasmedgeWastNaNSignalingF32x4",
-       R"((assert_return (invoke "v32" (i32.const 0x7f800001)) (v128.const f32x4 nan:arithmetic nan:arithmetic nan:arithmetic nan:arithmetic)))"},
-      {"wasmedgeWastNaNPayloadF64x2",
-       R"((assert_return (invoke "v64" (i64.const 0x7ff8000000000001)) (v128.const f64x2 nan:canonical nan:canonical)))"},
-  };
-  for (const auto &[Name, Command] : Bad) {
-    EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                            "compareResults");
+    const std::pair<const char *, const char *> Bad[] = {
+        {"wasmedgeWastNaNSignalingF32",
+         R"((assert_return (invoke "f32" (i32.const 0x7f800001)) (f32.const nan:arithmetic)))"},
+        {"wasmedgeWastNaNPayloadF32",
+         R"((assert_return (invoke "f32" (i32.const 0x7fc00001)) (f32.const nan:canonical)))"},
+        {"wasmedgeWastNaNSignalingF64",
+         R"((assert_return (invoke "f64" (i64.const 0x7ff0000000000001)) (f64.const nan:arithmetic)))"},
+        {"wasmedgeWastNaNPayloadF64",
+         R"((assert_return (invoke "f64" (i64.const 0x7ff8000000000001)) (f64.const nan:canonical)))"},
+        {"wasmedgeWastNaNSignalingF32x4",
+         R"((assert_return (invoke "v32" (i32.const 0x7f800001)) (v128.const f32x4 nan:arithmetic nan:arithmetic nan:arithmetic nan:arithmetic)))"},
+        {"wasmedgeWastNaNPayloadF64x2",
+         R"((assert_return (invoke "v64" (i64.const 0x7ff8000000000001)) (v128.const f64x2 nan:canonical nan:canonical)))"},
+    };
+    for (const auto &[Name, Command] : Bad) {
+      EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
+                              "compareResults");
+    }
   }
-}
 
-// An assertion that instantiates a module takes the errors of one phase: a
-// link error is no trap, and a trap is not unlinkable, whatever the message.
-TEST(SpecWastTest, InstantiationPhases) {
-  EXPECT_NONFATAL_FAILURE(
-      runWastScript(
-          "wasmedgeWastLinkErrorAsTrap",
-          R"wast((assert_trap (module (import "x" "f" (func))) "unknown import")
-)wast"),
-      "wrong phase");
-  EXPECT_NONFATAL_FAILURE(
-      runWastScript(
-          "wasmedgeWastTrapAsLinkError",
-          R"wast((assert_unlinkable (module (func unreachable) (start 0)) "unreachable")
-)wast"),
-      "wrong phase");
-}
-
-// A bare (ref) matches a reference of the any hierarchy that is not null. A
-// function or an external reference does not match it.
-TEST(SpecWastTest, BareRefResult) {
+  // A bare (ref) matches a reference of the any hierarchy that is not null. A
+  // function or an external reference does not match it.
   runWastScript("wasmedgeWastBareRef",
                 R"wast((module
   (type $s (struct))
@@ -417,12 +444,11 @@ TEST(SpecWastTest, BareRefResult) {
 (assert_return (invoke "f" (ref.extern 1)) (ref))
 )wast"),
                           "compareResults");
-}
 
-// A reference result matches by the hierarchy and the runtime heap type of
-// the value, not by the declared type. A null matches its own hierarchy only.
-TEST(SpecWastTest, RefKindResult) {
-  const std::string Module = R"wast((module
+  // A reference result matches by the hierarchy and the runtime heap type of
+  // the value, not by the declared type. A null matches its own hierarchy only.
+  {
+    const std::string Module = R"wast((module
   (type $s (struct))
   (type $a (array i8))
   (type $t (func))
@@ -437,7 +463,7 @@ TEST(SpecWastTest, RefKindResult) {
   (func (export "make-func") (result (ref $t)) (ref.func $f))
   (func (export "make-i31") (result anyref) (ref.i31 (i32.const 1))))
 )wast";
-  runWastScript("wasmedgeWastRefKind", Module + R"wast(
+    runWastScript("wasmedgeWastRefKind", Module + R"wast(
 (assert_return (get "struct") (ref.struct))
 (assert_return (get "struct") (ref.eq))
 (assert_return (get "struct") (ref))
@@ -450,78 +476,65 @@ TEST(SpecWastTest, RefKindResult) {
 (assert_return (invoke "make-func") (ref.func))
 (assert_return (invoke "make-i31") (ref.i31))
 )wast");
-  const std::pair<const char *, const char *> Bad[] = {
-      {"wasmedgeWastRefKindStructAsFunc",
-       R"((assert_return (get "struct") (ref.func)))"},
-      {"wasmedgeWastRefKindStructAsArray",
-       R"((assert_return (get "struct") (ref.array)))"},
-      {"wasmedgeWastRefKindFuncAsStruct",
-       R"((assert_return (get "func") (ref.struct)))"},
-      {"wasmedgeWastRefKindInvokeStructAsFunc",
-       R"((assert_return (invoke "make-struct") (ref.func)))"},
-      {"wasmedgeWastRefKindInvokeFuncAsStruct",
-       R"((assert_return (invoke "make-func") (ref.struct)))"},
-      {"wasmedgeWastRefKindI31AsStruct",
-       R"((assert_return (invoke "make-i31") (ref.struct)))"},
-      {"wasmedgeWastRefKindNullFuncAsAny",
-       R"((assert_return (get "null-func") (ref.null any)))"},
-      {"wasmedgeWastRefKindNullStructAsFunc",
-       R"((assert_return (get "null-struct") (ref.null func)))"},
-      {"wasmedgeWastRefKindNullStructAsExtern",
-       R"((assert_return (get "null-struct") (ref.null extern)))"},
-  };
-  for (const auto &[Name, Command] : Bad) {
-    EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                            "compareResults");
+    const std::pair<const char *, const char *> Bad[] = {
+        {"wasmedgeWastRefKindStructAsFunc",
+         R"((assert_return (get "struct") (ref.func)))"},
+        {"wasmedgeWastRefKindStructAsArray",
+         R"((assert_return (get "struct") (ref.array)))"},
+        {"wasmedgeWastRefKindFuncAsStruct",
+         R"((assert_return (get "func") (ref.struct)))"},
+        {"wasmedgeWastRefKindInvokeStructAsFunc",
+         R"((assert_return (invoke "make-struct") (ref.func)))"},
+        {"wasmedgeWastRefKindInvokeFuncAsStruct",
+         R"((assert_return (invoke "make-func") (ref.struct)))"},
+        {"wasmedgeWastRefKindI31AsStruct",
+         R"((assert_return (invoke "make-i31") (ref.struct)))"},
+        {"wasmedgeWastRefKindNullFuncAsAny",
+         R"((assert_return (get "null-func") (ref.null any)))"},
+        {"wasmedgeWastRefKindNullStructAsFunc",
+         R"((assert_return (get "null-struct") (ref.null func)))"},
+        {"wasmedgeWastRefKindNullStructAsExtern",
+         R"((assert_return (get "null-struct") (ref.null extern)))"},
+    };
+    for (const auto &[Name, Command] : Bad) {
+      EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
+                              "compareResults");
+    }
   }
-}
 
-// A ref.null argument needs an abstract heap type, and a bare ref.null is only
-// a result. An indexed heap type or an extra operand fails the script.
-TEST(SpecWastTest, RefOperands) {
-  runWastScript("wasmedgeWastRefNull",
-                R"wast((module
+  // A ref.null argument needs an abstract heap type, and a bare ref.null is
+  // only a result. An indexed heap type or an extra operand fails the script.
+  {
+    runWastScript("wasmedgeWastRefNull",
+                  R"wast((module
   (func (export "f") (param funcref) (result funcref) (local.get 0)))
 (assert_return (invoke "f" (ref.null func)) (ref.null))
 (assert_return (invoke "f" (ref.null func)) (ref.null func))
 )wast");
-  const std::pair<const char *, const char *> Bad[] = {
-      {"wasmedgeWastRefNullArg", R"((invoke "f" (ref.null)))"},
-      {"wasmedgeWastRefNullIndexArg", R"((invoke "f" (ref.null 0)))"},
-      {"wasmedgeWastRefNullIdArg", R"((invoke "f" (ref.null $t)))"},
-      {"wasmedgeWastRefNullIndexResult",
-       R"((assert_return (invoke "f" (ref.null func)) (ref.null 0)))"},
-      {"wasmedgeWastRefNullExtraResult",
-       R"((assert_return (invoke "f" (ref.null func)) (ref.null func 0)))"},
-      {"wasmedgeWastRefFuncExtraResult",
-       R"((assert_return (invoke "f" (ref.null func)) (ref.func ignored)))"},
-      {"wasmedgeWastRefStructExtraResult",
-       R"((assert_return (invoke "f" (ref.null func)) (ref.struct 0)))"},
-      {"wasmedgeWastRefExtraResult",
-       R"((assert_return (invoke "f" (ref.null func)) (ref 0)))"},
-  };
-  for (const auto &[Name, Command] : Bad) {
-    EXPECT_NONFATAL_FAILURE(
-        runWastScript(
-            Name, std::string("(module (func (export \"f\") (param funcref) "
-                              "(result funcref) (local.get 0)))\n") +
-                      Command + "\n"),
-        "Failed to parse WAST");
+    const std::pair<const char *, const char *> Bad[] = {
+        {"wasmedgeWastRefNullArg", R"((invoke "f" (ref.null)))"},
+        {"wasmedgeWastRefNullIndexArg", R"((invoke "f" (ref.null 0)))"},
+        {"wasmedgeWastRefNullIdArg", R"((invoke "f" (ref.null $t)))"},
+        {"wasmedgeWastRefNullIndexResult",
+         R"((assert_return (invoke "f" (ref.null func)) (ref.null 0)))"},
+        {"wasmedgeWastRefNullExtraResult",
+         R"((assert_return (invoke "f" (ref.null func)) (ref.null func 0)))"},
+        {"wasmedgeWastRefFuncExtraResult",
+         R"((assert_return (invoke "f" (ref.null func)) (ref.func ignored)))"},
+        {"wasmedgeWastRefStructExtraResult",
+         R"((assert_return (invoke "f" (ref.null func)) (ref.struct 0)))"},
+        {"wasmedgeWastRefExtraResult",
+         R"((assert_return (invoke "f" (ref.null func)) (ref 0)))"},
+    };
+    for (const auto &[Name, Command] : Bad) {
+      EXPECT_NONFATAL_FAILURE(
+          runWastScript(
+              Name, std::string("(module (func (export \"f\") (param funcref) "
+                                "(result funcref) (local.get 0)))\n") +
+                        Command + "\n"),
+          "Failed to parse WAST");
+    }
   }
-}
-
-// The operand of an assertion is a module, an invoke, or a get. Any other
-// sexpr fails the script, while the same text in a quoted module is loaded.
-TEST(SpecWastTest, AssertionOperand) {
-  EXPECT_NONFATAL_FAILURE(
-      runWastScript("wasmedgeWastBadOperand",
-                    R"wast((assert_malformed (typo) "unexpected token")
-)wast"),
-      "Failed to parse WAST");
-  runWastScript(
-      "wasmedgeWastQuotedOperand",
-      R"wast((assert_malformed (module quote "(typo)") "unexpected token")
-)wast");
 }
 
 // A text fixture that the harness cannot read is an error of the fixture. A

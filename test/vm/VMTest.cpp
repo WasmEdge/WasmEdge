@@ -62,6 +62,396 @@ void expectConstResult(VM::VM &TestVM, uint32_t Expected) {
   EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
 }
 
+TEST(VMTest, WorkflowOrder) {
+  // Test the workflow order.
+  //
+  //   1.  Validate before load fails.
+  //   2.  Instantiate before validate fails.
+  //   3.  Execute without instance fails.
+  //   4.  Load validate instantiate execute.
+  //   5.  Reinstantiate after register.
+
+  // Validate before load fails.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    auto Res = TestVM.validate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
+  }
+
+  // Instantiate before validate fails.
+  {
+    Configure Conf;
+    VM::VM FreshVM(Conf);
+    auto FreshRes = FreshVM.instantiate();
+    ASSERT_FALSE(FreshRes);
+    EXPECT_EQ(FreshRes.error(), ErrCode::Value::WrongVMWorkflow);
+
+    VM::VM LoadedVM(Conf);
+    ASSERT_TRUE(LoadedVM.loadWasm(ConstFuncWasm));
+    auto LoadedRes = LoadedVM.instantiate();
+    ASSERT_FALSE(LoadedRes);
+    EXPECT_EQ(LoadedRes.error(), ErrCode::Value::WrongVMWorkflow);
+  }
+
+  // Execute without instance fails.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    auto Res = TestVM.execute("f");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
+  }
+
+  // Load validate instantiate execute.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    EXPECT_FALSE(TestVM.holdsModule());
+    instantiateFixture(TestVM);
+    EXPECT_TRUE(TestVM.holdsModule());
+    expectConstResult(TestVM, 7U);
+
+    auto FnList = TestVM.getFunctionList();
+    ASSERT_EQ(FnList.size(), 1U);
+    EXPECT_EQ(FnList[0].first, "f");
+  }
+
+  // Reinstantiate after register.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    ASSERT_TRUE(TestVM.instantiate());
+    expectConstResult(TestVM, 7U);
+  }
+}
+
+TEST(VMTest, RunWasmFile) {
+  // Test runWasmFile.
+  //
+  //   1.  Keeps new instance.
+  //   2.  From AST keeps stage.
+  //   3.  Failed run wasm file tracks stored unit.
+
+  {
+    // Same as ConstFuncWasm, but the function returns 9.
+    auto OtherConstFuncWasm = ConstFuncWasm;
+    OtherConstFuncWasm[32] = 0x09;
+    Configure Conf;
+    VM::VM FreshVM(Conf);
+    ASSERT_TRUE(FreshVM.runWasmFile(OtherConstFuncWasm, "f"));
+    EXPECT_TRUE(FreshVM.instantiate());
+    expectConstResult(FreshVM, 9U);
+
+    VM::VM TestVM(Conf);
+    instantiateFixture(TestVM);
+    auto Res = TestVM.runWasmFile(OtherConstFuncWasm, "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
+    expectConstResult(TestVM, 9U);
+    EXPECT_TRUE(TestVM.validate());
+    EXPECT_TRUE(TestVM.instantiate());
+    expectConstResult(TestVM, 9U);
+
+    VM::VM FailedVM(Conf);
+    instantiateFixture(FailedVM);
+    auto FailedRes = FailedVM.runWasmFile(OtherConstFuncWasm, "no-such-func");
+    ASSERT_FALSE(FailedRes);
+    EXPECT_EQ(FailedRes.error(), ErrCode::Value::FuncNotFound);
+    expectConstResult(FailedVM, 9U);
+    EXPECT_TRUE(FailedVM.instantiate());
+    expectConstResult(FailedVM, 9U);
+  }
+
+  // From AST keeps stage.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
+    expectConstResult(TestVM, 7U);
+    auto Res = TestVM.validate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
+
+    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
+    EXPECT_TRUE(TestVM.instantiate());
+    expectConstResult(TestVM, 7U);
+  }
+
+  {
+    // (module
+    //   (func (export "f") (result i32)))
+    std::array<WasmEdge::Byte, 32> InvalidWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+        0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01,
+        0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    instantiateFixture(TestVM);
+    ASSERT_FALSE(TestVM.runWasmFile(InvalidWasm, "f"));
+    expectConstResult(TestVM, 7U);
+    auto Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
+    EXPECT_FALSE(TestVM.validate());
+  }
+}
+
+TEST(VMTest, RegisterModule) {
+  // Test registering modules.
+  //
+  //   1.  Register and execute by name.
+  //   2.  Register duplicate name fails.
+  //   3.  Unregister removes store lookup.
+  //   4.  Unregister unknown name succeeds.
+
+  // Register and execute by name.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    auto Res = TestVM.execute("ext", "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // Register duplicate name fails.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("dup", ConstFuncWasm));
+    auto Res = TestVM.registerModule("dup", ConstFuncWasm);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ModuleNameConflict);
+  }
+
+  // Unregister removes store lookup.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    {
+      auto Res = TestVM.execute("ext", "f");
+      ASSERT_TRUE(Res);
+    }
+    ASSERT_TRUE(TestVM.unregisterModule("ext"));
+    auto Res = TestVM.execute("ext", "f");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
+  }
+
+  // Unregister unknown name succeeds.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    EXPECT_TRUE(TestVM.unregisterModule("no-such-module"));
+  }
+}
+
+TEST(VMTest, PluginMockModulesRegistered) {
+  Configure Conf;
+  VM::VM TestVM(Conf);
+  EXPECT_NE(TestVM.getStoreManager().findModule("wasi_ephemeral_nn"), nullptr);
+}
+
+TEST(VMTest, WasiImport) {
+  // Test the WASI import module.
+  //
+  //   1.  The module is there only when WASI is registered.
+  //   2.  A module that imports WASI gets its filesystem.
+
+  // The module is there only when WASI is registered.
+  {
+    Configure ConfWithWasi;
+    ConfWithWasi.addHostRegistration(HostRegistration::Wasi);
+    VM::VM WasiVM(ConfWithWasi);
+    EXPECT_NE(WasiVM.getImportModule(HostRegistration::Wasi), nullptr);
+
+    Configure ConfPlain;
+    VM::VM PlainVM(ConfPlain);
+    EXPECT_EQ(PlainVM.getImportModule(HostRegistration::Wasi), nullptr);
+  }
+
+  // A module that imports WASI gets its filesystem.
+  {
+    // (module
+    //   (import "wasi_snapshot_preview1" "proc_exit" (func (param i32)))
+    //   (func (export "f") (result i32) i32.const 7))
+    std::array<WasmEdge::Byte, 76> WasiImportWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+        0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x24, 0x01,
+        0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73,
+        0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77,
+        0x31, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74,
+        0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x05, 0x01, 0x01, 0x66,
+        0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
+
+    // The host functions called by a module importing WASI open its files with
+    // the filesystem of the WASI module; a module without WASI has none.
+    Configure Conf;
+    Conf.addHostRegistration(HostRegistration::Wasi);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(WasiImportWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    const auto *WasiMod = dynamic_cast<const Host::WasiModule *>(
+        TestVM.getImportModule(HostRegistration::Wasi));
+    ASSERT_NE(WasiMod, nullptr);
+    ASSERT_NE(TestVM.getActiveModule(), nullptr);
+    const Host::FileSystem *WasiFS = WasiMod->getEnv();
+    EXPECT_EQ(Runtime::CallingFrame(nullptr, TestVM.getActiveModule())
+                  .getFileSystem(),
+              WasiFS);
+
+    instantiateFixture(TestVM);
+    ASSERT_NE(TestVM.getActiveModule(), nullptr);
+    EXPECT_EQ(Runtime::CallingFrame(nullptr, TestVM.getActiveModule())
+                  .getFileSystem(),
+              nullptr);
+  }
+}
+
+TEST(VMTest, Cleanup) {
+  // Test cleanup.
+  //
+  //   1.  Then reuse.
+  //   2.  Restores builtin hosts.
+
+  // Then reuse.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    instantiateFixture(TestVM);
+    expectConstResult(TestVM, 7U);
+
+    TestVM.cleanup();
+    auto Res = TestVM.execute("f");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
+
+    instantiateFixture(TestVM);
+    expectConstResult(TestVM, 7U);
+  }
+
+  // Restores builtin hosts.
+  {
+    Configure Conf;
+    Conf.addHostRegistration(HostRegistration::Wasi);
+    VM::VM TestVM(Conf);
+    ASSERT_NE(TestVM.getImportModule(HostRegistration::Wasi), nullptr);
+    TestVM.cleanup();
+    EXPECT_NE(TestVM.getImportModule(HostRegistration::Wasi), nullptr);
+    EXPECT_NE(TestVM.getStoreManager().findModule("wasi_ephemeral_nn"),
+              nullptr);
+  }
+}
+
+#ifdef WASMEDGE_USE_LLVM
+TEST(VMTest, JITMode) {
+  // Test the JIT run mode.
+  //
+  //   1.  A module registered from a buffer is compiled.
+  //   2.  A module registered from an AST module is compiled.
+  //   3.  A module run from a buffer is compiled.
+  //   4.  A module run from an AST module is compiled.
+
+  // A module registered from a buffer is compiled.
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    const auto *ModInst = TestVM.getStoreManager().findModule("ext");
+    ASSERT_NE(ModInst, nullptr);
+    EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
+    auto Res = TestVM.execute("ext", "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // A module registered from an AST module is compiled.
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::VM TestVM(Conf);
+    auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(TestVM.registerModule("ext", **Module));
+    EXPECT_FALSE((*Module)->getSymbol());
+    const auto *ModInst = TestVM.getStoreManager().findModule("ext");
+    ASSERT_NE(ModInst, nullptr);
+    EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
+    auto Res = TestVM.execute("ext", "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // A module run from a buffer is compiled.
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::VM TestVM(Conf);
+    auto Res = TestVM.runWasmFile(ConstFuncWasm, "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+    const auto *ModInst = TestVM.getActiveModule();
+    ASSERT_NE(ModInst, nullptr);
+    EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
+  }
+
+  // A module run from an AST module is compiled.
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::VM TestVM(Conf);
+    auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
+    ASSERT_TRUE(Module);
+    auto Res = TestVM.runWasmFile(**Module, "f");
+    ASSERT_TRUE(Res);
+    EXPECT_FALSE((*Module)->getSymbol());
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+    const auto *ModInst = TestVM.getActiveModule();
+    ASSERT_NE(ModInst, nullptr);
+    EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
+    expectConstResult(TestVM, 7U);
+  }
+}
+#endif
+
+TEST(VMTest, MultipleVM) {
+  WasmEdge::Configure Conf;
+  WasmEdge::VM::VM VM1(Conf);
+  WasmEdge::VM::VM VM2(Conf);
+  // (module
+  //   (func (export "_start")))
+  std::array<WasmEdge::Byte, 36> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x0a, 0x01, 0x06, 0x5f, 0x73,
+      0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+  ASSERT_TRUE(VM1.loadWasm(Wasm));
+  ASSERT_TRUE(VM1.validate());
+  ASSERT_TRUE(VM1.instantiate());
+  ASSERT_TRUE(VM2.loadWasm(Wasm));
+  ASSERT_TRUE(VM2.validate());
+  ASSERT_TRUE(VM2.instantiate());
+  auto Result1 = VM1.execute("_start");
+  auto Result2 = VM2.execute("_start");
+  EXPECT_TRUE(Result1);
+  EXPECT_TRUE(Result2);
+}
+
 TEST(VMTest, SnapshotRoundTrip) {
   // (module
   //   (type (;0;) (func (result i32)))
@@ -208,327 +598,6 @@ TEST(VMTest, SnapshotRoundTrip) {
       EXPECT_EQ(*Saved, *Restored);
     }
   }
-}
-
-TEST(VMTest, StageValidateBeforeLoadFails) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  auto Res = TestVM.validate();
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
-}
-
-TEST(VMTest, StageInstantiateBeforeValidateFails) {
-  Configure Conf;
-  VM::VM FreshVM(Conf);
-  auto FreshRes = FreshVM.instantiate();
-  ASSERT_FALSE(FreshRes);
-  EXPECT_EQ(FreshRes.error(), ErrCode::Value::WrongVMWorkflow);
-
-  VM::VM LoadedVM(Conf);
-  ASSERT_TRUE(LoadedVM.loadWasm(ConstFuncWasm));
-  auto LoadedRes = LoadedVM.instantiate();
-  ASSERT_FALSE(LoadedRes);
-  EXPECT_EQ(LoadedRes.error(), ErrCode::Value::WrongVMWorkflow);
-}
-
-TEST(VMTest, StageExecuteWithoutInstanceFails) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  auto Res = TestVM.execute("f");
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
-}
-
-TEST(VMTest, StageLoadValidateInstantiateExecute) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  EXPECT_FALSE(TestVM.holdsModule());
-  instantiateFixture(TestVM);
-  EXPECT_TRUE(TestVM.holdsModule());
-  expectConstResult(TestVM, 7U);
-
-  auto FnList = TestVM.getFunctionList();
-  ASSERT_EQ(FnList.size(), 1U);
-  EXPECT_EQ(FnList[0].first, "f");
-}
-
-TEST(VMTest, StageRegisterWhileInstantiatedAllowsReinstantiate) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  instantiateFixture(TestVM);
-  ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
-  ASSERT_TRUE(TestVM.instantiate());
-  expectConstResult(TestVM, 7U);
-}
-
-TEST(VMTest, StageRunWasmFileKeepsNewInstanceAfterCallFails) {
-  // Same as ConstFuncWasm, but the function returns 9.
-  auto OtherConstFuncWasm = ConstFuncWasm;
-  OtherConstFuncWasm[32] = 0x09;
-  Configure Conf;
-  VM::VM FreshVM(Conf);
-  ASSERT_TRUE(FreshVM.runWasmFile(OtherConstFuncWasm, "f"));
-  EXPECT_TRUE(FreshVM.instantiate());
-  expectConstResult(FreshVM, 9U);
-
-  VM::VM TestVM(Conf);
-  instantiateFixture(TestVM);
-  auto Res = TestVM.runWasmFile(OtherConstFuncWasm, "f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
-  expectConstResult(TestVM, 9U);
-  EXPECT_TRUE(TestVM.validate());
-  EXPECT_TRUE(TestVM.instantiate());
-  expectConstResult(TestVM, 9U);
-
-  VM::VM FailedVM(Conf);
-  instantiateFixture(FailedVM);
-  auto FailedRes = FailedVM.runWasmFile(OtherConstFuncWasm, "no-such-func");
-  ASSERT_FALSE(FailedRes);
-  EXPECT_EQ(FailedRes.error(), ErrCode::Value::FuncNotFound);
-  expectConstResult(FailedVM, 9U);
-  EXPECT_TRUE(FailedVM.instantiate());
-  expectConstResult(FailedVM, 9U);
-}
-
-TEST(VMTest, StageRunWasmFileFromASTModuleKeepsStage) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
-  ASSERT_TRUE(Module);
-  ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
-  expectConstResult(TestVM, 7U);
-  auto Res = TestVM.validate();
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
-
-  instantiateFixture(TestVM);
-  ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
-  EXPECT_TRUE(TestVM.instantiate());
-  expectConstResult(TestVM, 7U);
-}
-
-TEST(VMTest, StageFailedRunWasmFileFallsBackToStoredUnitStage) {
-  // (module
-  //   (func (export "f") (result i32)))
-  std::array<WasmEdge::Byte, 32> InvalidWasm{
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
-      0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01,
-      0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  instantiateFixture(TestVM);
-  ASSERT_FALSE(TestVM.runWasmFile(InvalidWasm, "f"));
-  expectConstResult(TestVM, 7U);
-  auto Res = TestVM.instantiate();
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
-  EXPECT_FALSE(TestVM.validate());
-}
-
-TEST(VMTest, RegisterAndExecuteByName) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
-  auto Res = TestVM.execute("ext", "f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
-}
-
-TEST(VMTest, RegisterDuplicateNameFails) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  ASSERT_TRUE(TestVM.registerModule("dup", ConstFuncWasm));
-  auto Res = TestVM.registerModule("dup", ConstFuncWasm);
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ModuleNameConflict);
-}
-
-TEST(VMTest, UnregisterRemovesStoreLookup) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
-  {
-    auto Res = TestVM.execute("ext", "f");
-    ASSERT_TRUE(Res);
-  }
-  ASSERT_TRUE(TestVM.unregisterModule("ext"));
-  auto Res = TestVM.execute("ext", "f");
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
-}
-
-TEST(VMTest, UnregisterUnknownNameSucceeds) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  EXPECT_TRUE(TestVM.unregisterModule("no-such-module"));
-}
-
-TEST(VMTest, PluginMockModulesRegistered) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  EXPECT_NE(TestVM.getStoreManager().findModule("wasi_ephemeral_nn"), nullptr);
-}
-
-TEST(VMTest, WasiImportModulePresence) {
-  Configure ConfWithWasi;
-  ConfWithWasi.addHostRegistration(HostRegistration::Wasi);
-  VM::VM WasiVM(ConfWithWasi);
-  EXPECT_NE(WasiVM.getImportModule(HostRegistration::Wasi), nullptr);
-
-  Configure ConfPlain;
-  VM::VM PlainVM(ConfPlain);
-  EXPECT_EQ(PlainVM.getImportModule(HostRegistration::Wasi), nullptr);
-}
-
-TEST(VMTest, WasiImportGrantsFileSystem) {
-  // (module
-  //   (import "wasi_snapshot_preview1" "proc_exit" (func (param i32)))
-  //   (func (export "f") (result i32) i32.const 7))
-  std::array<WasmEdge::Byte, 76> WasiImportWasm{
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
-      0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x24, 0x01,
-      0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73,
-      0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77,
-      0x31, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74,
-      0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x05, 0x01, 0x01, 0x66,
-      0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
-
-  // The host functions called by a module importing WASI open its files with
-  // the filesystem of the WASI module; a module without WASI has none.
-  Configure Conf;
-  Conf.addHostRegistration(HostRegistration::Wasi);
-  VM::VM TestVM(Conf);
-  ASSERT_TRUE(TestVM.loadWasm(WasiImportWasm));
-  ASSERT_TRUE(TestVM.validate());
-  ASSERT_TRUE(TestVM.instantiate());
-  const auto *WasiMod = dynamic_cast<const Host::WasiModule *>(
-      TestVM.getImportModule(HostRegistration::Wasi));
-  ASSERT_NE(WasiMod, nullptr);
-  ASSERT_NE(TestVM.getActiveModule(), nullptr);
-  const Host::FileSystem *WasiFS = WasiMod->getEnv();
-  EXPECT_EQ(
-      Runtime::CallingFrame(nullptr, TestVM.getActiveModule()).getFileSystem(),
-      WasiFS);
-
-  instantiateFixture(TestVM);
-  ASSERT_NE(TestVM.getActiveModule(), nullptr);
-  EXPECT_EQ(
-      Runtime::CallingFrame(nullptr, TestVM.getActiveModule()).getFileSystem(),
-      nullptr);
-}
-
-TEST(VMTest, CleanupThenReuse) {
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  instantiateFixture(TestVM);
-  expectConstResult(TestVM, 7U);
-
-  TestVM.cleanup();
-  auto Res = TestVM.execute("f");
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
-
-  instantiateFixture(TestVM);
-  expectConstResult(TestVM, 7U);
-}
-
-TEST(VMTest, CleanupRestoresBuiltinHosts) {
-  Configure Conf;
-  Conf.addHostRegistration(HostRegistration::Wasi);
-  VM::VM TestVM(Conf);
-  ASSERT_NE(TestVM.getImportModule(HostRegistration::Wasi), nullptr);
-  TestVM.cleanup();
-  EXPECT_NE(TestVM.getImportModule(HostRegistration::Wasi), nullptr);
-  EXPECT_NE(TestVM.getStoreManager().findModule("wasi_ephemeral_nn"), nullptr);
-}
-
-#ifdef WASMEDGE_USE_LLVM
-TEST(VMTest, JITRegisterModule) {
-  Configure Conf;
-  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  VM::VM TestVM(Conf);
-  ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
-  const auto *ModInst = TestVM.getStoreManager().findModule("ext");
-  ASSERT_NE(ModInst, nullptr);
-  EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
-  auto Res = TestVM.execute("ext", "f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
-}
-
-TEST(VMTest, JITRegisterASTModule) {
-  Configure Conf;
-  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  VM::VM TestVM(Conf);
-  auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
-  ASSERT_TRUE(Module);
-  ASSERT_TRUE(TestVM.registerModule("ext", **Module));
-  EXPECT_FALSE((*Module)->getSymbol());
-  const auto *ModInst = TestVM.getStoreManager().findModule("ext");
-  ASSERT_NE(ModInst, nullptr);
-  EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
-  auto Res = TestVM.execute("ext", "f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
-}
-
-TEST(VMTest, JITRunWasmFile) {
-  Configure Conf;
-  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  VM::VM TestVM(Conf);
-  auto Res = TestVM.runWasmFile(ConstFuncWasm, "f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
-  const auto *ModInst = TestVM.getActiveModule();
-  ASSERT_NE(ModInst, nullptr);
-  EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
-}
-
-TEST(VMTest, JITRunWasmFileFromASTModule) {
-  Configure Conf;
-  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  VM::VM TestVM(Conf);
-  auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
-  ASSERT_TRUE(Module);
-  auto Res = TestVM.runWasmFile(**Module, "f");
-  ASSERT_TRUE(Res);
-  EXPECT_FALSE((*Module)->getSymbol());
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
-  const auto *ModInst = TestVM.getActiveModule();
-  ASSERT_NE(ModInst, nullptr);
-  EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
-  expectConstResult(TestVM, 7U);
-}
-#endif
-
-TEST(VMTest, MultipleVM) {
-  WasmEdge::Configure Conf;
-  WasmEdge::VM::VM VM1(Conf);
-  WasmEdge::VM::VM VM2(Conf);
-  // (module
-  //   (func (export "_start")))
-  std::array<WasmEdge::Byte, 36> Wasm{
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
-      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x0a, 0x01, 0x06, 0x5f, 0x73,
-      0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
-  ASSERT_TRUE(VM1.loadWasm(Wasm));
-  ASSERT_TRUE(VM1.validate());
-  ASSERT_TRUE(VM1.instantiate());
-  ASSERT_TRUE(VM2.loadWasm(Wasm));
-  ASSERT_TRUE(VM2.validate());
-  ASSERT_TRUE(VM2.instantiate());
-  auto Result1 = VM1.execute("_start");
-  auto Result2 = VM2.execute("_start");
-  EXPECT_TRUE(Result1);
-  EXPECT_TRUE(Result2);
 }
 
 } // namespace

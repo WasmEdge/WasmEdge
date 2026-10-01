@@ -20,7 +20,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_WHISPER
-TEST(WasiNNTest, WhisperBackend) {
+TEST(WasiNNWhisperTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -244,7 +244,7 @@ TEST(WasiNNTest, WhisperBackend) {
   }
 }
 
-TEST(WasiNNTest, WhisperBackendPreloadMarkerFromGuest) {
+TEST(WasiNNWhisperTest, BackendPreloadMarkerFromGuest) {
   // A builder of the guest is model data even when it begins with the marker
   // of the nn-preload option, and names no model path of the host.
   auto NNMod = createModule();

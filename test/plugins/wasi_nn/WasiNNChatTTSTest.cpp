@@ -20,7 +20,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_CHATTTS
-TEST(WasiNNTest, ChatTTSBackend) {
+TEST(WasiNNChatTTSTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);

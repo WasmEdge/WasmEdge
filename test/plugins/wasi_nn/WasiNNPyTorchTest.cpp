@@ -19,7 +19,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_TORCH
-TEST(WasiNNTest, PyTorchBackend) {
+TEST(WasiNNPyTorchTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -203,21 +203,7 @@ TEST(WasiNNTest, PyTorchBackend) {
   // Swap to the tmp. env.
   TmpGraph = std::make_shared<WasmEdge::Host::WASINN::Graph>(Backend::PyTorch);
   NNGraphTmp.insert(TmpGraph);
-  // Test: init_execution_context -- graph id exceeds.
-  // TODO: add a non-null test for PyTorch.
-  //   NNGraphTmp.swap(NNMod->getEnv().NNGraph);
-  //   NNContextTmp.swap(NNMod->getEnv().NNContext);
-  //   {
-  //     EXPECT_TRUE(HostFuncInit.run(
-  //         CallFrame,
-  //         std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0),
-  //         BuilderPtr}, Errno));
-  //     EXPECT_EQ(Errno[0].get<int32_t>(),
-  //               static_cast<uint32_t>(ErrNo::MissingMemory));
-  //   }
-  // Swap back.
-  //   NNGraphTmp.swap(NNMod->getEnv().NNGraph);
-  //   NNContextTmp.swap(NNMod->getEnv().NNContext);
+  // TODO: add an init_execution_context graph-id-exceeds test for PyTorch.
 
   // Test: init_execution_context -- initialize context successfully.
   {

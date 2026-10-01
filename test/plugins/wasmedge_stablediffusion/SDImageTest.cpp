@@ -389,7 +389,7 @@ TEST(SDImageTest, PngRoundTripIsPixelExact) {
   EXPECT_EQ(Gray->pixels().size(), 6U);
 }
 
-TEST(SDImageTest, RejectsWhatIsNotAnImage) {
+TEST(SDImageTest, RejectsNonImages) {
   EXPECT_EQ(probeImage({}).error(), ErrNo::InvalidEncoding);
   const std::array<uint8_t, 64> Noise = {0x13, 0x37, 0x42};
   EXPECT_EQ(probeImage(Noise).error(), ErrNo::InvalidEncoding);
@@ -403,7 +403,7 @@ TEST(SDImageTest, RejectsWhatIsNotAnImage) {
       ErrNo::InvalidArgument);
 }
 
-TEST(SDImageTest, RejectsASideOverTheLimitBeforeDecoding) {
+TEST(SDImageTest, RejectsOverLimitSideBeforeDecoding) {
   auto Png = encodePng(pattern(Limits::MaxSide + 1, 1, 3));
   ASSERT_TRUE(Png);
   const Span<const uint8_t> Bytes(Png->Data.get(), Png->Size);
@@ -411,7 +411,7 @@ TEST(SDImageTest, RejectsASideOverTheLimitBeforeDecoding) {
   EXPECT_EQ(decodeImage(Bytes, 3).error(), ErrNo::InvalidArgument);
 }
 
-TEST(SDImageTest, RejectsMorePixelsThanAnOutputCanHave) {
+TEST(SDImageTest, RejectsMorePixelsThanOutputCanHave) {
   const auto Over = makeRawPng(8192, 4160, 8, 0, 0, 16);
   ASSERT_TRUE(probeImage(Over));
   EXPECT_EQ(decodeImage(Over, 3).error(), ErrNo::InvalidArgument);
@@ -420,7 +420,7 @@ TEST(SDImageTest, RejectsMorePixelsThanAnOutputCanHave) {
   EXPECT_EQ(decodeImage(AtTheLimit, 3).error(), ErrNo::InvalidEncoding);
 }
 
-TEST(SDImageTest, RefusesDataThatInflatesPastItsHeader) {
+TEST(SDImageTest, RefusesDataInflatingPastItsHeader) {
   const auto Bomb = makeRawPng(1, 1, 8, 2, 0, UINT32_C(64) << 20);
   ASSERT_LT(Bomb.size(), size_t{1} << 20);
   auto Head = probeImage(Bomb);
@@ -431,7 +431,7 @@ TEST(SDImageTest, RefusesDataThatInflatesPastItsHeader) {
   EXPECT_EQ(decodeImage(Bomb, 1).error(), ErrNo::InvalidEncoding);
 }
 
-TEST(SDImageTest, BytesThatTheDecoderSkipsBuyNoBudget) {
+TEST(SDImageTest, SkippedBytesBuyNoBudget) {
   constexpr uint32_t Inflated = UINT32_C(64) << 20;
   constexpr uint32_t Padding = UINT32_C(17) << 20;
   const auto InAChunk = makeRawPng(1, 1, 8, 2, 0, Inflated, Padding);
@@ -447,7 +447,7 @@ TEST(SDImageTest, BytesThatTheDecoderSkipsBuyNoBudget) {
   }
 }
 
-TEST(SDImageTest, DecodesAValidImageWithALargeTextChunk) {
+TEST(SDImageTest, DecodesValidImageWithLargeTextChunk) {
   const auto Png =
       makeRawPng(8, 8, 8, 2, 0, (8U * 3U + 1U) * 8U, UINT32_C(4) << 20);
   const auto Decoded = decodeImage(Png, 3);
@@ -455,7 +455,7 @@ TEST(SDImageTest, DecodesAValidImageWithALargeTextChunk) {
   EXPECT_EQ(Decoded->pixels().size(), 8U * 8U * 3U);
 }
 
-TEST(SDImageTest, DecodesTheCostliestLayoutWithinItsBudget) {
+TEST(SDImageTest, DecodesCostliestLayoutWithinBudget) {
   const auto Exact = makeRawPng(256, 256, 16, 6, 1, adam7Bytes(256, 256, 8));
   auto Costly = decodeImage(Exact, 3);
   ASSERT_TRUE(Costly);
@@ -475,7 +475,7 @@ TEST(SDImageTest, DecodesTheCostliestLayoutWithinItsBudget) {
   EXPECT_EQ(Big->pixels().size(), 1024U * 768U * 3U);
 }
 
-TEST(SDImageTest, RefusesWhenTheBudgetRunsOutAtTheLastStep) {
+TEST(SDImageTest, RefusesWhenBudgetRunsOutAtLastStep) {
   const auto Png = makeRawPng(256, 256, 16, 2, 0, 2000000, 126543);
   ASSERT_TRUE(probeImage(Png));
   for (int I = 0; I < 10; ++I) {

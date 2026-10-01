@@ -19,7 +19,7 @@ namespace Host {
 namespace WASINN {
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_OPENVINO
-TEST(WasiNNTest, OpenVINOBackend) {
+TEST(WasiNNOpenVINOTest, Backend) {
   // Create the wasi_nn module instance.
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -42,10 +42,7 @@ TEST(WasiNNTest, OpenVINOBackend) {
   std::vector<uint8_t> WeightRead =
       readEntireFile("./wasinn_openvino_fixtures/mobilenet.bin");
 
-  // Convert the NHWC to NCHW format.
-  // For historical reasons, the OpenVINO model expects the input tensor in
-  // NCHW format, while the input tensor is in NHWC format.
-  // https://github.com/intel/openvino-rs/blob/v0.3.3/crates/openvino/tests/fixtures/mobilenet/build.sh#L39
+  // The OpenVINO model expects NCHW while the fixture tensor is NHWC, see
   // https://github.com/intel/openvino-rs/blob/v0.8.0/crates/openvino/tests/classify-mobilenet.rs#L34
   ASSERT_EQ(TensorDataLegecy.size(), 3 * 224 * 224 * 4);
   std::vector<uint8_t> TensorData(TensorDataLegecy.size());

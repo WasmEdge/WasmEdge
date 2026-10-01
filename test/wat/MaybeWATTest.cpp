@@ -65,9 +65,7 @@ TEST(MaybeWATTest, WasmMagic) {
 }
 
 // --- These inputs are WAT. A UTF-8 BOM or a comment comes before the '(' ---
-// This is a regression test. A real .wat or .wast file often starts with a
-// ';;' header or with a BOM. Such a file must go to the WAT parser, and not to
-// the binary loader.
+// A real .wat or .wast file often starts with a ';;' header or with a BOM.
 
 TEST(MaybeWATTest, Utf8Bom) {
   EXPECT_TRUE(WasmEdge::WAT::maybeWAT("\xEF\xBB\xBF(module)"_bytes));

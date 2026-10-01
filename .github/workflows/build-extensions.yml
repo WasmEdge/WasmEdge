@@ -197,7 +197,7 @@ jobs:
           RPC_SERVER_PID=$!
           sleep 3
           # The test binary consumes $WASI_NN_RPC_TEST_URI
-          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNTest.GGMLBackendWithRPC)
+          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNGGMLTest.BackendWithRPC)
           kill -9 "$RPC_SERVER_PID"
 
           # Restart the server for the compute single test
@@ -206,7 +206,7 @@ jobs:
             --nn-preload default:GGML:AUTO:build_rpc/test/plugins/wasi_nn/wasinn_ggml_fixtures/stories260K.gguf &
           RPC_SERVER_PID=$!
           sleep 3
-          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNTest.GGMLBackendComputeSingleWithRPC)
+          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNGGMLTest.BackendComputeSingleWithRPC)
           kill -9 "$RPC_SERVER_PID"
       - name: Save ML model fixtures
         if: ${{ github.ref == 'refs/heads/master' && steps.ml-fixtures.outputs.cache-hit != 'true' }}

@@ -198,7 +198,7 @@ protected:
   Runtime::CallingFrame Frame{nullptr, &Caller};
 };
 
-TEST_F(SDGuestFileTest, LocatesAFileThroughAReadOnlyPreopen) {
+TEST_F(SDGuestFileTest, LocatesFileThroughReadOnlyPreopen) {
   start({ro("/models", (Root / "models").string())});
   const auto Before = openDescriptors();
   {
@@ -213,7 +213,7 @@ TEST_F(SDGuestFileTest, LocatesAFileThroughAReadOnlyPreopen) {
   EXPECT_EQ(openDescriptors(), Before);
 }
 
-TEST_F(SDGuestFileTest, AcceptsTheSpellingsTheGuestsOpenAccepts) {
+TEST_F(SDGuestFileTest, AcceptsSpellingsGuestOpenAccepts) {
   start({ro("/models", (Root / "models").string())});
   const auto Want = (Root / "models" / "m.bin").string();
   for (const auto Path :
@@ -232,7 +232,7 @@ TEST_F(SDGuestFileTest, AcceptsTheSpellingsTheGuestsOpenAccepts) {
   }
 }
 
-TEST_F(SDGuestFileTest, FailsOutsideThePreopensAndOnWhatIsNotAFile) {
+TEST_F(SDGuestFileTest, FailsOutsidePreopensAndOnNonFiles) {
   start({ro("/models", (Root / "models").string())});
   for (const auto Path :
        {"/other/x"sv, "/models/missing"sv, "/models"sv, "/models/sub"sv,
@@ -243,7 +243,7 @@ TEST_F(SDGuestFileTest, FailsOutsideThePreopensAndOnWhatIsNotAFile) {
   }
 }
 
-TEST_F(SDGuestFileTest, FindsAFileUnderEachOfTwoPreopens) {
+TEST_F(SDGuestFileTest, FindsFileUnderEachOfTwoPreopens) {
   start({rw("/b", (Root / "work").string()),
          ro("/a", (Root / "models").string())});
   auto A = detail::locateGuestFile(env(), "/a/m.bin");
@@ -254,7 +254,7 @@ TEST_F(SDGuestFileTest, FindsAFileUnderEachOfTwoPreopens) {
   EXPECT_EQ(B->HostPath, (Root / "work" / "secret").string());
 }
 
-TEST_F(SDGuestFileTest, APreopenNameMatchesWholeComponentsOnly) {
+TEST_F(SDGuestFileTest, PreopenNameMatchesWholeComponentsOnly) {
   std::ofstream(Root / "models" / "sub" / "f", std::ios::binary) << "F";
   start({ro("/models", (Root / "models").string())});
   EXPECT_TRUE(detail::locateGuestFile(env(), "/models/sub/f"));
@@ -263,7 +263,7 @@ TEST_F(SDGuestFileTest, APreopenNameMatchesWholeComponentsOnly) {
   EXPECT_EQ(R.error(), ErrNo::LoadFailed);
 }
 
-TEST_F(SDGuestFileTest, APreopenTheGuestRenumberedStillMatches) {
+TEST_F(SDGuestFileTest, RenumberedPreopenStillMatches) {
   start({ro("/models", (Root / "models").string())});
   ASSERT_TRUE(env().fdRenumber(preopenFd("models"), 0));
   const auto F = detail::locateGuestFile(env(), "/models/m.bin");
@@ -271,7 +271,7 @@ TEST_F(SDGuestFileTest, APreopenTheGuestRenumberedStillMatches) {
   EXPECT_EQ(F->HostPath, (Root / "models" / "m.bin").string());
 }
 
-TEST_F(SDGuestFileTest, ADirectoryTheGuestOpenedIsNoPreopen) {
+TEST_F(SDGuestFileTest, GuestOpenedDirectoryIsNoPreopen) {
   std::ofstream(Root / "models" / "sub" / "f", std::ios::binary) << "F";
   start({ro("/models", (Root / "models").string())});
   const auto Models = preopenFd("models");
@@ -288,7 +288,7 @@ TEST_F(SDGuestFileTest, ADirectoryTheGuestOpenedIsNoPreopen) {
   }
 }
 
-TEST_F(SDGuestFileTest, AClosedPreopenLeavesThePathToAShorterOne) {
+TEST_F(SDGuestFileTest, ClosedPreopenLeavesPathToShorterOne) {
   std::filesystem::create_directories(Root / "work" / "models");
   std::ofstream(Root / "work" / "models" / "m.bin", std::ios::binary)
       << "OTHER";
@@ -305,7 +305,7 @@ TEST_F(SDGuestFileTest, AClosedPreopenLeavesThePathToAShorterOne) {
   EXPECT_EQ(F->HostPath, (Root / "work" / "models" / "m.bin").string());
 }
 
-TEST_F(SDGuestFileTest, GivesNothingThroughAPreopenTheGuestGaveUp) {
+TEST_F(SDGuestFileTest, GivesNothingThroughGivenUpPreopen) {
   start({ro("/models", (Root / "models").string()),
          ro("/second", (Root / "models").string())});
   ASSERT_TRUE(env().fdFdstatSetRights(preopenFd("second"),
@@ -324,7 +324,7 @@ TEST_F(SDGuestFileTest, GivesNothingThroughAPreopenTheGuestGaveUp) {
   }
 }
 
-TEST_F(SDGuestFileTest, ARefusalLogsOneLineAndNoHostPath) {
+TEST_F(SDGuestFileTest, RefusalLogsOneLineAndNoHostPath) {
   start({ro("/models", (Root / "models").string())});
   std::ostringstream Out;
   auto Logger = std::make_shared<spdlog::logger>(
@@ -344,7 +344,7 @@ TEST_F(SDGuestFileTest, ARefusalLogsOneLineAndNoHostPath) {
   EXPECT_EQ(Text.find(Root.string()), std::string::npos);
 }
 
-TEST_F(SDGuestFileTest, ARefusalKeepsTheGuestsLineBreaksOutOfTheLog) {
+TEST_F(SDGuestFileTest, RefusalKeepsGuestLineBreaksOutOfLog) {
   start({ro("/models", (Root / "models").string())});
   std::ostringstream Out;
   auto Logger = std::make_shared<spdlog::logger>(
@@ -360,7 +360,7 @@ TEST_F(SDGuestFileTest, ARefusalKeepsTheGuestsLineBreaksOutOfTheLog) {
   EXPECT_EQ(std::count(Text.begin(), Text.end(), '\n'), 1);
 }
 
-TEST_F(SDGuestFileTest, ANamedPipeDoesNotBlockTheHost) {
+TEST_F(SDGuestFileTest, NamedPipeDoesNotBlockHost) {
   ASSERT_EQ(::mkfifo((Root / "models" / "pipe").c_str(), 0600), 0);
   start({ro("/models", (Root / "models").string())});
   const auto Before = openDescriptors();
@@ -372,13 +372,13 @@ TEST_F(SDGuestFileTest, ANamedPipeDoesNotBlockTheHost) {
   EXPECT_EQ(openDescriptors(), Before);
 }
 
-TEST_F(SDGuestFileTest, ACallerWithoutWasiHasNoEnvironment) {
+TEST_F(SDGuestFileTest, CallerWithoutWasiHasNoEnvironment) {
   EXPECT_EQ(detail::wasiEnviron(Frame), nullptr);
   start({});
   EXPECT_EQ(detail::wasiEnviron(Frame), Wasi.getEnv());
 }
 
-TEST_F(SDGuestFileTest, AFilesystemThatIsNoWasiEnvironmentGivesNothing) {
+TEST_F(SDGuestFileTest, NonWasiFilesystemGivesNothing) {
   ForeignWasiModule Foreign;
   Caller.setWASIModule(&Foreign);
   ASSERT_EQ(Frame.getFileSystem(), &Foreign.FS);
@@ -389,7 +389,7 @@ TEST_F(SDGuestFileTest, AFilesystemThatIsNoWasiEnvironmentGivesNothing) {
   EXPECT_EQ(Foreign.FS.Opens, 0);
 }
 
-TEST_F(SDGuestFileTest, ARefusalSaysWhyThePathWasNotOpened) {
+TEST_F(SDGuestFileTest, RefusalSaysWhyPathWasNotOpened) {
   // Returns the line that the resolution of GuestPath logs. It must be one
   // refusal.
   const auto Capture = [this](std::string_view GuestPath) {
@@ -423,7 +423,7 @@ TEST_F(SDGuestFileTest, ARefusalSaysWhyThePathWasNotOpened) {
             std::string::npos);
 }
 
-TEST(SDGuestFileRuleTest, ClassifiesStarts) {
+TEST_F(SDGuestFileTest, ClassifiesStarts) {
   using detail::isWritableStart;
   const auto None = static_cast<__wasi_rights_t>(0);
   EXPECT_FALSE(isWritableStart(
@@ -438,7 +438,7 @@ TEST(SDGuestFileRuleTest, ClassifiesStarts) {
   EXPECT_TRUE(isWritableStart(__WASI_RIGHTS_PATH_LINK_SOURCE, None));
 }
 
-TEST(SDGuestFileRuleTest, PathContainsComparesWholeComponents) {
+TEST_F(SDGuestFileTest, PathContainsComparesWholeComponents) {
   using detail::pathContains;
   EXPECT_TRUE(pathContains("/work", "/work/models/m"));
   EXPECT_TRUE(pathContains("/work/models", "/work/models/m"));
@@ -448,7 +448,7 @@ TEST(SDGuestFileRuleTest, PathContainsComparesWholeComponents) {
   EXPECT_FALSE(pathContains("/work/models/sub", "/work/models/m"));
 }
 
-TEST(SDGuestFileRuleTest, TheMountTableShowsATreeMountedTwice) {
+TEST_F(SDGuestFileTest, MountTableShowsTreeMountedTwice) {
   using namespace detail;
   const auto Rows = parseMountInfo(
       "480 400 0:61 / / rw,relatime - overlay overlay rw\n"
@@ -487,7 +487,7 @@ TEST(SDGuestFileRuleTest, TheMountTableShowsATreeMountedTwice) {
   EXPECT_FALSE(parseMountInfo("x 480 0:35 / / rw - tmpfs none rw\n"sv));
 }
 
-TEST(SDGuestFileRuleTest, AChangeTimeIsComparedWithSlack) {
+TEST_F(SDGuestFileTest, ChangeTimeIsComparedWithSlack) {
   using detail::changedSince;
   using detail::Stamp;
   const Stamp Since{1000, 500000000};
@@ -505,7 +505,7 @@ TEST(SDGuestFileRuleTest, AChangeTimeIsComparedWithSlack) {
   EXPECT_FALSE(changedSince({998, 0}, EarlyInItsSecond));
 }
 
-TEST(SDGuestFileRuleTest, AMountBelowADirectoryReachesItsFileSystem) {
+TEST_F(SDGuestFileTest, MountBelowDirectoryReachesFileSystem) {
   using namespace detail;
   const auto Rows =
       parseMountInfo("480 400 0:61 / / rw,relatime - overlay overlay rw\n"
@@ -526,7 +526,7 @@ TEST(SDGuestFileRuleTest, AMountBelowADirectoryReachesItsFileSystem) {
   EXPECT_EQ(reachesFileSystem(*Rows, 999, "/w", "0:35"), std::nullopt);
 }
 
-TEST(SDGuestFileRuleTest, AnAutomountPointBelowADirectoryIsSeen) {
+TEST_F(SDGuestFileTest, AutomountPointBelowDirectoryIsSeen) {
   using namespace detail;
   const auto Rows = parseMountInfo(
       "480 400 0:61 / / rw,relatime - overlay overlay rw\n"
@@ -555,7 +555,7 @@ TEST(SDGuestFileRuleTest, AnAutomountPointBelowADirectoryIsSeen) {
   EXPECT_FALSE(parseMountInfo("480 400 0:61 / / rw - \n"sv));
 }
 
-TEST(SDGuestFileRuleTest, AMomentBecomesAStamp) {
+TEST_F(SDGuestFileTest, MomentBecomesStamp) {
   using detail::stampOf;
   const std::chrono::system_clock::time_point Epoch{};
   const auto After = stampOf(Epoch + std::chrono::seconds(1000) +
@@ -567,7 +567,7 @@ TEST(SDGuestFileRuleTest, AMomentBecomesAStamp) {
   EXPECT_EQ(Before.Nsec, 999750000);
 }
 
-TEST_F(SDGuestFileTest, AcceptsAFileNoWritableStartContains) {
+TEST_F(SDGuestFileTest, AcceptsFileNoWritableStartContains) {
   start({ro("/models", (Root / "models").string()),
          rw("/work", (Root / "work").string()),
          rw("/sub", (Root / "models" / "sub").string())});
@@ -576,26 +576,26 @@ TEST_F(SDGuestFileTest, AcceptsAFileNoWritableStartContains) {
   EXPECT_EQ(*Path, (Root / "models" / "m.bin").string());
 }
 
-TEST_F(SDGuestFileTest, RefusesAFileUnderAWritableStart) {
+TEST_F(SDGuestFileTest, RefusesFileUnderWritableStart) {
   start({rw("/models", (Root / "models").string())});
   EXPECT_EQ(resolveGuestFile(Frame, "/models/m.bin", later()).error(),
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, RefusesWhenAWritableStartContainsTheReadOnlyOne) {
+TEST_F(SDGuestFileTest, RefusesWritableStartOverReadOnlyOne) {
   start({ro("/models", (Root / "models").string()), rw("/all", Root.string())});
   EXPECT_EQ(resolveGuestFile(Frame, "/models/m.bin", later()).error(),
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, RefusesTheSameDirectoryPreopenedTwice) {
+TEST_F(SDGuestFileTest, RefusesSameDirectoryPreopenedTwice) {
   start({ro("/models", (Root / "models").string()),
          rw("/same", (Root / "models").string())});
   EXPECT_EQ(resolveGuestFile(Frame, "/models/m.bin", later()).error(),
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, WhatTheGuestDoesToItsDescriptorsChangesNothing) {
+TEST_F(SDGuestFileTest, GuestDescriptorChangesChangeNothing) {
   start({ro("/models", (Root / "models").string()), rw("/all", Root.string())});
   const auto All = preopenFd("all");
   ASSERT_TRUE(env().fdFdstatSetRights(All, __WASI_RIGHTS_PATH_OPEN,
@@ -610,7 +610,7 @@ TEST_F(SDGuestFileTest, WhatTheGuestDoesToItsDescriptorsChangesNothing) {
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, ASecondNameCountsOnlyWhenTheGuestCanWrite) {
+TEST_F(SDGuestFileTest, SecondNameCountsOnlyWhenGuestCanWrite) {
   std::filesystem::create_hard_link(Root / "models" / "m.bin",
                                     Root / "models" / "second");
   start({ro("/models", (Root / "models").string())});
@@ -624,7 +624,7 @@ TEST_F(SDGuestFileTest, ASecondNameCountsOnlyWhenTheGuestCanWrite) {
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, AStandardStreamOnTheFileRefusesIt) {
+TEST_F(SDGuestFileTest, StandardStreamOnFileRefusesIt) {
   const detail::UniqueFd Out(
       ::open((Root / "models" / "m.bin").c_str(), O_WRONLY));
   ASSERT_GE(Out.get(), 0);
@@ -636,7 +636,7 @@ TEST_F(SDGuestFileTest, AStandardStreamOnTheFileRefusesIt) {
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, AClosedStreamAllowsAFileThatDidNotChange) {
+TEST_F(SDGuestFileTest, ClosedStreamAllowsUnchangedFile) {
   const detail::UniqueFd Out(
       ::open((Root / "models" / "m.bin").c_str(), O_WRONLY));
   ASSERT_GE(Out.get(), 0);
@@ -648,7 +648,7 @@ TEST_F(SDGuestFileTest, AClosedStreamAllowsAFileThatDidNotChange) {
   EXPECT_TRUE(resolveGuestFile(Frame, "/models/m.bin", later()));
 }
 
-TEST_F(SDGuestFileTest, AClosedStreamThatChangedTheFileStillRefusesIt) {
+TEST_F(SDGuestFileTest, ClosedStreamRefusesChangedFile) {
   const detail::UniqueFd Out(
       ::open((Root / "models" / "m.bin").c_str(), O_WRONLY));
   ASSERT_GE(Out.get(), 0);
@@ -669,7 +669,7 @@ TEST_F(SDGuestFileTest, AClosedStreamThatChangedTheFileStillRefusesIt) {
             ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, ResolvesTheFilesOfAConfigurationAndARequest) {
+TEST_F(SDGuestFileTest, ResolvesConfigurationAndRequestFiles) {
   start({ro("/models", (Root / "models").string()),
          rw("/work", (Root / "work").string())});
   SessionConfig Config;
@@ -698,7 +698,7 @@ TEST_F(SDGuestFileTest, ResolvesTheFilesOfAConfigurationAndARequest) {
             ErrNo::LoadFailed);
 }
 
-TEST_F(SDGuestFileTest, AFileChangedSinceTheModuleWasCreatedIsRefused) {
+TEST_F(SDGuestFileTest, FileChangedSinceModuleCreationRefused) {
   start({ro("/models", (Root / "models").string()),
          rw("/work", (Root / "work").string())});
   EXPECT_TRUE(resolveGuestFile(Frame, "/models/m.bin", later()));
@@ -713,7 +713,7 @@ TEST_F(SDGuestFileTest, AFileChangedSinceTheModuleWasCreatedIsRefused) {
   EXPECT_TRUE(resolveGuestFile(Frame, "/models/m.bin", earlier()));
 }
 
-TEST_F(SDGuestFileTest, ASecondNameTheGuestDroppedStillCounts) {
+TEST_F(SDGuestFileTest, DroppedSecondNameStillCounts) {
   {
     std::ofstream F(Root / "models" / "n.bin");
     F << "OTHER";
@@ -737,7 +737,7 @@ TEST_F(SDGuestFileTest, ASecondNameTheGuestDroppedStillCounts) {
   EXPECT_EQ(R.error(), ErrNo::NotReadOnly);
 }
 
-TEST_F(SDGuestFileTest, ANotReadOnlyRefusalNamesTheGuestsPathAndThePreopen) {
+TEST_F(SDGuestFileTest, NotReadOnlyRefusalNamesPathAndPreopen) {
   start({ro("/models", (Root / "models").string()),
          rw("/zz-writable", Root.string())});
   std::ostringstream Out;
@@ -760,7 +760,7 @@ TEST_F(SDGuestFileTest, ANotReadOnlyRefusalNamesTheGuestsPathAndThePreopen) {
   EXPECT_TRUE(endsWithTheRemedy(Text)) << Text;
 }
 
-TEST_F(SDGuestFileTest, ARefusalSaysWhichRuleRefused) {
+TEST_F(SDGuestFileTest, RefusalSaysWhichRuleRefused) {
   // Returns the line that the resolution of GuestPath logs. It must be one
   // refusal.
   const auto Capture = [this](std::string_view GuestPath,
@@ -803,7 +803,7 @@ TEST_F(SDGuestFileTest, ARefusalSaysWhichRuleRefused) {
 #if defined(__APPLE__)
 // Opens the root of the data volume as a preopen, first writable, then
 // read-only. Writes nothing.
-TEST_F(SDGuestFileTest, RefusesAFileBelowAWritableDataVolume) {
+TEST_F(SDGuestFileTest, RefusesFileBelowWritableDataVolume) {
   {
     const detail::UniqueFd Dir(::open(Root.c_str(), O_RDONLY | O_DIRECTORY));
     std::array<char, MAXPATHLEN> Raw{};
@@ -827,11 +827,9 @@ TEST_F(SDGuestFileTest, RefusesAFileBelowAWritableDataVolume) {
 }
 #endif
 
-// Needs mounts that CI cannot create. Skipped unless both variables name mount
-// points of one tree: a read-only mount of the directory with m.bin, and a
-// writable mount of its parent. A privileged container with two bind mounts can
-// provide them.
-TEST_F(SDGuestFileTest, RefusesATreeMountedTwice) {
+// Skipped unless both variables name mount points of one tree, which CI cannot
+// create: the directory with m.bin read-only, and its parent writable.
+TEST_F(SDGuestFileTest, RefusesTreeMountedTwice) {
   const char *Ro = std::getenv("WASMEDGE_SD_ALIAS_RO");
   const char *Rw = std::getenv("WASMEDGE_SD_ALIAS_RW");
   if (Ro == nullptr || Rw == nullptr) {
@@ -842,12 +840,9 @@ TEST_F(SDGuestFileTest, RefusesATreeMountedTwice) {
             ErrNo::NotReadOnly);
 }
 
-// Needs mounts that CI cannot create. Skipped unless both variables are set.
-// WASMEDGE_SD_NESTED_RO names a read-only directory with m.bin. The file has a
-// second name elsewhere on its file system. WASMEDGE_SD_NESTED_RW names a
-// writable directory on another file system. A mount of the first file system
-// below it shows the second name.
-TEST_F(SDGuestFileTest, RefusesASecondNameBehindAMountBelowAWritableStart) {
+// Skipped unless WASMEDGE_SD_NESTED_RO names a read-only directory with m.bin
+// and WASMEDGE_SD_NESTED_RW a writable one whose mount shows its second name.
+TEST_F(SDGuestFileTest, RefusesSecondNameBehindWritableMount) {
   const char *Ro = std::getenv("WASMEDGE_SD_NESTED_RO");
   const char *Rw = std::getenv("WASMEDGE_SD_NESTED_RW");
   if (Ro == nullptr || Rw == nullptr) {
@@ -865,11 +860,9 @@ TEST_F(SDGuestFileTest, RefusesASecondNameBehindAMountBelowAWritableStart) {
   EXPECT_TRUE(resolveGuestFile(Frame, "/models/m.bin", later()));
 }
 
-// Needs a mount that the test can remove, which CI cannot create. Skipped
-// unless WASMEDGE_SD_DETACH is "TREE:MOUNT": a directory with w3/models/m.bin,
-// and a bind mount of that directory. The test detaches MOUNT lazily (Linux
-// only). Then its writable start leaves the mount table.
-TEST_F(SDGuestFileTest, RefusesWhenAWritableStartHasLeftTheMountTable) {
+// Skipped unless WASMEDGE_SD_DETACH is "TREE:MOUNT", a directory with
+// w3/models/m.bin and its bind mount, which the test detaches (Linux only).
+TEST_F(SDGuestFileTest, RefusesWritableStartGoneFromMountTable) {
   const char *Detach = std::getenv("WASMEDGE_SD_DETACH");
   if (Detach == nullptr) {
     GTEST_SKIP() << "no mount to detach prepared";
@@ -890,12 +883,9 @@ TEST_F(SDGuestFileTest, RefusesWhenAWritableStartHasLeftTheMountTable) {
 #endif
 }
 
-// Needs an automount point that CI cannot create. Skipped unless both variables
-// are set. WASMEDGE_SD_ONDEMAND_RO names a read-only directory with m.bin,
-// which has one name. WASMEDGE_SD_ONDEMAND_RW names a writable directory
-// without the file and with an autofs mount below it. Nothing must walk into
-// that mount: with no daemon, a lookup there would block.
-TEST_F(SDGuestFileTest, RefusesAWritableStartWithAnAutomountPointBelow) {
+// Skipped unless WASMEDGE_SD_ONDEMAND_RO names a read-only directory with m.bin
+// and WASMEDGE_SD_ONDEMAND_RW a writable one with an autofs mount below it.
+TEST_F(SDGuestFileTest, RefusesWritableStartOverAutomountPoint) {
   const char *Ro = std::getenv("WASMEDGE_SD_ONDEMAND_RO");
   const char *Rw = std::getenv("WASMEDGE_SD_ONDEMAND_RW");
   if (Ro == nullptr || Rw == nullptr) {

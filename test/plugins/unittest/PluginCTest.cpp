@@ -50,7 +50,7 @@ WasmEdge_ModuleInstanceContext *createModuleCPP() {
 }
 } // namespace
 
-TEST(wasmedgePluginTests, C_DefaultPaths) {
+TEST(PluginCTest, DefaultPaths) {
   // Without WASMEDGE_PLUGIN_PATH, the plug-in installed next to the WasmEdge
   // library is loaded. Only the C plug-in is installed there.
   {
@@ -128,7 +128,7 @@ TEST(wasmedgePluginTests, C_DefaultPaths) {
       nullptr);
 }
 
-TEST(wasmedgePluginTests, C_Run) {
+TEST(PluginCTest, Run) {
   auto *ExecCxt = WasmEdge_ExecutorCreate(nullptr, nullptr);
   auto *StoreCxt = WasmEdge_StoreCreate();
   WasmEdge_Result Res;
@@ -217,7 +217,7 @@ TEST(wasmedgePluginTests, C_Run) {
   WasmEdge_ModuleInstanceDelete(ModInstCPP);
 }
 
-TEST(wasmedgePluginTests, C_Module) {
+TEST(PluginCTest, Module) {
   WasmEdge_String NameBuf[16];
 
   // Create the wasmedge_plugintest_c_module module instance.

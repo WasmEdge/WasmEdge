@@ -5,14 +5,18 @@
 
 #include "debuginfo/dwarf_reader.h"
 
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/DebugInfo/DWARF/DWARFDebugLine.h>
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
 #include <llvm/DebugInfo/DWARF/DWARFUnit.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace WasmEdge::LLVM::DebugInfo {
 
@@ -24,7 +28,14 @@ inline constexpr uint32_t MaxDepth = 128;
 std::string lineTableFile(const llvm::DWARFDebugLine::LineTable *LT,
                           llvm::DWARFUnit *U, uint64_t Index) noexcept;
 
+/// Without the sequences at address 0, which older linkers use for dead code;
+/// nullptr if it has none.
+std::unique_ptr<llvm::DWARFDebugLine::LineTable>
+withoutDeadSequences(const llvm::DWARFDebugLine::LineTable &LT);
+
 std::string declFile(DWARFDie D) noexcept;
+
+std::string callFile(DWARFDie D) noexcept;
 
 unsigned line(DWARFDie D) noexcept;
 
@@ -34,6 +45,10 @@ llvm::StringRef name(DWARFDie D) noexcept;
 uint64_t dieKey(DWARFDie D) noexcept;
 
 DWARFDie ref(DWARFDie D) noexcept;
+
+/// Innermost first. Never reads a split DWARF file.
+void inlinedChain(llvm::DWARFUnit &U, uint64_t Address,
+                  llvm::SmallVectorImpl<DWARFDie> &Chain) noexcept;
 
 DWARFDie declarationOf(DWARFDie D) noexcept;
 
@@ -61,5 +76,28 @@ std::optional<uint64_t> memberBitOffset(DWARFDie D) noexcept;
 /// Before DWARF 4, data4 and data8 forms are location lists.
 std::optional<uint64_t> memberOffset(const llvm::DWARFFormValue &V,
                                      uint16_t Version) noexcept;
+
+/// Lexical blocks by address, for each subprogram or inlined subroutine.
+class ScopeIndex {
+public:
+  void add(DWARFDie Frame, DWARFDie Block, uint32_t Depth, uint64_t Low,
+           uint64_t High);
+
+  /// Call after the last add.
+  void build() noexcept;
+
+  /// The innermost block of the frame at the address, else the frame.
+  DWARFDie innermost(DWARFDie Frame, uint64_t Addr) const noexcept;
+
+private:
+  struct Range {
+    uint64_t Low;
+    uint64_t High;
+    uint32_t Depth;
+    DWARFDie Block;
+  };
+  std::unordered_map<uint64_t, std::vector<Range>> Ranges;
+  std::unordered_map<uint64_t, std::vector<AddressSpan<DWARFDie>>> Spans;
+};
 
 } // namespace WasmEdge::LLVM::DebugInfo

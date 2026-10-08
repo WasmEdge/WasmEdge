@@ -13,9 +13,15 @@
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/Support/LEB128.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace WasmEdge::LLVM::DebugInfo {
 
@@ -31,6 +37,42 @@ std::string lineTableFile(const llvm::DWARFDebugLine::LineTable *LT,
   return Path;
 }
 
+namespace {
+
+template <typename OptionalIndex>
+std::string unitFile(DWARFDie D, const OptionalIndex &Index) noexcept {
+  if (!Index) {
+    return {};
+  }
+  auto *U = D.getDwarfUnit();
+  return lineTableFile(U->getContext().getLineTableForUnit(U), U, *Index);
+}
+
+} // namespace
+
+std::unique_ptr<llvm::DWARFDebugLine::LineTable>
+withoutDeadSequences(const llvm::DWARFDebugLine::LineTable &LT) {
+  if (std::none_of(LT.Sequences.begin(), LT.Sequences.end(),
+                   [](const auto &Seq) { return Seq.LowPC == 0; })) {
+    return nullptr;
+  }
+  auto Live = std::make_unique<llvm::DWARFDebugLine::LineTable>();
+  Live->Prologue = LT.Prologue;
+  for (auto Seq : LT.Sequences) {
+    if (Seq.LowPC == 0) {
+      continue;
+    }
+    using Index = decltype(Seq.FirstRowIndex);
+    const auto First = LT.Rows.begin() + Seq.FirstRowIndex;
+    const auto Last = LT.Rows.begin() + Seq.LastRowIndex;
+    Seq.FirstRowIndex = static_cast<Index>(Live->Rows.size());
+    Live->Rows.insert(Live->Rows.end(), First, Last);
+    Seq.LastRowIndex = static_cast<Index>(Live->Rows.size());
+    Live->Sequences.push_back(Seq);
+  }
+  return Live;
+}
+
 std::string declFile(DWARFDie D) noexcept {
 #if LLVM_VERSION_MAJOR < 14
   const auto Attr = D.findRecursively(dwarf::DW_AT_decl_file);
@@ -44,6 +86,10 @@ std::string declFile(DWARFDie D) noexcept {
   return D.getDeclFile(
       llvm::DILineInfoSpecifier::FileLineInfoKind::AbsoluteFilePath);
 #endif
+}
+
+std::string callFile(DWARFDie D) noexcept {
+  return unitFile(D, dwarf::toUnsigned(D.find(dwarf::DW_AT_call_file)));
 }
 
 unsigned line(DWARFDie D) noexcept {
@@ -77,6 +123,19 @@ DWARFDie ref(DWARFDie D) noexcept {
     }
   }
   return T;
+}
+
+void inlinedChain(llvm::DWARFUnit &U, uint64_t Address,
+                  llvm::SmallVectorImpl<DWARFDie> &Chain) noexcept {
+  for (auto D = U.getSubroutineForAddress(Address); D; D = D.getParent()) {
+    if (D.isSubprogramDIE()) {
+      Chain.push_back(D);
+      return;
+    }
+    if (D.getTag() == dwarf::DW_TAG_inlined_subroutine) {
+      Chain.push_back(D);
+    }
+  }
 }
 
 namespace {
@@ -241,6 +300,42 @@ std::optional<uint64_t> memberOffset(const llvm::DWARFFormValue &V,
     }
   }
   return std::nullopt;
+}
+
+void ScopeIndex::add(DWARFDie Frame, DWARFDie Block, uint32_t Depth,
+                     uint64_t Low, uint64_t High) {
+  if (Low < High) {
+    Ranges[Frame.getOffset()].push_back({Low, High, Depth, Block});
+  }
+}
+
+void ScopeIndex::build() noexcept {
+  Spans.clear();
+  for (const auto &Entry : Ranges) {
+    const auto &List = Entry.second;
+    std::set<std::pair<uint32_t, size_t>> Active;
+    Spans[Entry.first] = sweepIntervals<DWARFDie>(
+        llvm::ArrayRef<Range>(List),
+        [&](size_t I) { Active.emplace(List[I].Depth, I); },
+        [&](size_t I) { Active.erase({List[I].Depth, I}); },
+        [&]() -> std::optional<DWARFDie> {
+          if (Active.empty()) {
+            return std::nullopt;
+          }
+          return List[std::prev(Active.end())->second].Block;
+        });
+  }
+  Ranges = decltype(Ranges)();
+}
+
+DWARFDie ScopeIndex::innermost(DWARFDie Frame, uint64_t Addr) const noexcept {
+  const auto Found = Spans.find(Frame.getOffset());
+  if (Found == Spans.end()) {
+    return Frame;
+  }
+  const auto I =
+      findInterval(llvm::ArrayRef<AddressSpan<DWARFDie>>(Found->second), Addr);
+  return I ? Found->second[*I].Value : Frame;
 }
 
 } // namespace WasmEdge::LLVM::DebugInfo

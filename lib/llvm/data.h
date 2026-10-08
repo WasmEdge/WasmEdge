@@ -27,6 +27,7 @@ struct WasmEdge::LLVM::Data::DataContext {
   LLVM::TargetMachine TM;
   bool NativeLinker = false;
   std::optional<std::shared_ptr<DebugInfo::DwarfReader>> DebugReader;
+  bool HasDebugInfo = false;
   DataContext() noexcept : LLModule(getLLContext(), "wasm") {}
   void resetModule() noexcept {
     LLModule = LLVM::Module(getLLContext(), "wasm");

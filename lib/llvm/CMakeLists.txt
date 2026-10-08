@@ -49,6 +49,7 @@ set(WASMEDGE_LLVM_SOURCES
   debuginfo/module_debug_info.cpp
   debuginfo/type_translator.cpp
   jit.cpp
+  jit_debug.cpp
   lazyjit.cpp
   llvm.cpp
   runtime_libcalls.cpp
@@ -150,6 +151,10 @@ else()
       set(LLD_LIBS ${WASMEDGE_LLD_LIBRARIES})
     endif()
     list(APPEND EXTRA_COMPONENTS linker lto option)
+  endif()
+
+  if(LLVM_VERSION_MAJOR GREATER_EQUAL 18)
+    list(APPEND EXTRA_COMPONENTS orcdebugging)
   endif()
 
   # Command line warning D9025 : overriding '/EHs' with '/EHs-'

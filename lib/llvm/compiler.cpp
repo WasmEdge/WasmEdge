@@ -8,6 +8,7 @@
 
 #include "common/spdlog.h"
 #include "data.h"
+#include "jit_debug.h"
 #include "llvm.h"
 #include "runtime_libcalls.h"
 #include "llvm/codegen.h"
@@ -294,6 +295,7 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
         Module, LLModule.unwrap(), DebugInfo::ModuleDebugInfo::Part::All,
         isOptimized(Conf));
     Context->DI = DI.get();
+    D.extract().HasDebugInfo = DI != nullptr;
   }
 
   // Compile all sections and the function declarations.
@@ -758,13 +760,18 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
   return {};
 }
 
-bool Compiler::shouldEmitDebugInfo(Consumer Destination) const noexcept {
+bool Compiler::shouldEmitDebugInfo(Consumer Destination,
+                                   bool Warn) const noexcept {
   const auto &CC = Conf.getCompilerConfigure();
   if (!CC.isDebugInfo()) {
     return false;
   }
   if (Destination == Consumer::JIT) {
-    return true;
+    if (!jitDebuggerSupported() && Warn) {
+      spdlog::warn("debug info: the JIT gives a debugger no debug info on "
+                   "this platform, option ignored"sv);
+    }
+    return jitDebuggerSupported();
   }
   if (CC.getOutputFormat() == CompilerConfigure::OutputFormat::Wasm) {
     spdlog::warn("debug info: universal wasm output gets no native debug "
@@ -805,7 +812,9 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   if (shouldEmitDebugInfo(Consumer::JIT)) {
     DI = DebugInfo::ModuleDebugInfo::create(
         Module, LLModule.unwrap(),
-        DebugInfo::ModuleDebugInfo::Part::GlobalsOnly, D.extract().DebugReader);
+        DebugInfo::ModuleDebugInfo::Part::GlobalsOnly, D.extract().DebugReader,
+        isOptimized(Conf));
+    D.extract().HasDebugInfo = DI != nullptr;
   }
 
   // Compile all sections and the function declarations without bodies.
@@ -865,7 +874,7 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
                             Conf.getCompilerConfigure().isGenericBinary());
   RAIICleanup Cleanup(Context, &NewContext);
   std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
-  if (shouldEmitDebugInfo(Consumer::JIT)) {
+  if (shouldEmitDebugInfo(Consumer::JIT, false)) {
     DI = DebugInfo::ModuleDebugInfo::create(
         Module, LLModule.unwrap(),
         DebugInfo::ModuleDebugInfo::Part::FunctionsOnly,

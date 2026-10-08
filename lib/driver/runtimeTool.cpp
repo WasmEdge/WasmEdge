@@ -8,6 +8,7 @@
 #include "common/spdlog.h"
 #include "common/types.h"
 #include "common/version.h"
+#include "driver/compiler.h"
 #include "driver/tool.h"
 #include "host/wasi/wasimodule.h"
 #include "vm/component_vm.h"
@@ -35,6 +36,29 @@ using namespace std::literals;
 
 namespace WasmEdge {
 namespace Driver {
+
+std::string_view jitOptimizationLevelHelp() noexcept {
+  static const std::string Help =
+      "Optimization level of the LLVM IR passes of the JIT and the lazy "
+      "JIT, one of " +
+      std::string(optimizationLevelNames()) +
+      ". The default is g with --debug-info, and 1 otherwise. The native "
+      "code generator keeps its own level. Has an effect only on a core "
+      "module with --run-mode=jit or --run-mode=lazyjit.";
+  return Help;
+}
+
+JITOptimizationLevel
+jitOptimizationLevel(bool DebugInfo,
+                     const std::optional<std::string> &Name) noexcept {
+  if (Name) {
+    if (auto Level = findOptimizationLevel(*Name)) {
+      return {*Level, {}};
+    }
+  }
+  const auto Default = DebugInfo ? "g"sv : "1"sv;
+  return {*findOptimizationLevel(Default), Name ? Default : ""sv};
+}
 
 std::optional<RunMode> parseRunModeArg(std::string_view S) noexcept {
   std::string Lower(S);
@@ -534,10 +558,6 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   const bool Compiled =
       RunModeFromFlag == RunMode::JIT || RunModeFromFlag == RunMode::LazyJIT;
   auto &CompilerConf = Conf.getCompilerConfigure();
-  if (Compiled) {
-    CompilerConf.setOptimizationLevel(
-        WasmEdge::CompilerConfigure::OptimizationLevel::O1);
-  }
   if (Opt.ConfDebugInfo.value()) {
 #ifdef WASMEDGE_USE_LLVM
     if (Compiled) {
@@ -550,6 +570,16 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     spdlog::warn("--debug-info needs a WasmEdge built with LLVM, option "
                  "ignored."sv);
 #endif
+  }
+  const auto &JITLevelName = Opt.PropOptimizationLevel.value();
+  if (JITLevelName && !Compiled) {
+    spdlog::warn("--optimize has an effect only with --run-mode=jit or "
+                 "--run-mode=lazyjit."sv);
+  }
+  const auto JITLevel =
+      jitOptimizationLevel(CompilerConf.isDebugInfo(), JITLevelName);
+  if (Compiled) {
+    CompilerConf.setOptimizationLevel(JITLevel.Level);
   }
   bool IsCoredumpEnabled =
       Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
@@ -587,7 +617,16 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
       spdlog::warn("--debug-info has no effect on a component, only on a core "
                    "module."sv);
     }
+    if (JITLevelName && Compiled) {
+      spdlog::warn("--optimize has no effect on a component, only on a core "
+                   "module."sv);
+    }
     return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+  }
+  if (Compiled && !JITLevel.Fallback.empty()) {
+    spdlog::warn("Unknown --optimize value: \"{}\"; using {}. Valid values: "
+                 "{}."sv,
+                 *JITLevelName, JITLevel.Fallback, optimizationLevelNames());
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 

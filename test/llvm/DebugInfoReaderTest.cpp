@@ -177,6 +177,54 @@ TEST(DwarfReader, SharedLowPCDoesNotPickTheFirstSubprogram) {
             Names[Matched[0]]);
 }
 
+TEST(DwarfReader, AmbiguousRangeFallsBackToALaterAddress) {
+  namespace dwarf = llvm::dwarf;
+  Configure Conf;
+  uint64_t First = 0;
+  uint64_t Start = 0;
+  {
+    auto Mod = moduleWithDwarf(
+        Conf,
+        writeDwarfUnit(4, TestDie{dwarf::DW_TAG_compile_unit,
+                                  {strAttr(dwarf::DW_AT_producer, "clang")}}));
+    ASSERT_NE(Mod, nullptr);
+    auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+    ASSERT_NE(R, nullptr);
+    const auto &Seg = Mod->getCodeSection().getContent().front();
+    First = R->toAddress(Seg.getExpr().getInstrs().front().getOffset());
+    Start = R->toAddress(Seg.getSegOffset());
+  }
+  ASSERT_GT(Start, 0U);
+  ASSERT_GT(First, Start + 1);
+  auto Function = [](const char *Name, uint64_t Low) {
+    return TestDie{dwarf::DW_TAG_subprogram,
+                   {strAttr(dwarf::DW_AT_name, Name),
+                    {dwarf::DW_AT_low_pc, dwarf::DW_FORM_addr, Low},
+                    {dwarf::DW_AT_high_pc, dwarf::DW_FORM_data4, 2}}};
+  };
+  std::vector<uint8_t> List;
+  for (const uint64_t V : {Start, Start + 1, uint64_t(0), uint64_t(0)}) {
+    for (unsigned I = 0; I < 4; ++I) {
+      List.push_back(static_cast<uint8_t>(V >> (I * 8)));
+    }
+  }
+  TestDie Unit{dwarf::DW_TAG_compile_unit,
+               {strAttr(dwarf::DW_AT_producer, "clang")},
+               {Function("one", First - 1),
+                Function("two", First - 1),
+                {dwarf::DW_TAG_subprogram,
+                 {strAttr(dwarf::DW_AT_name, "start"),
+                  {dwarf::DW_AT_ranges, dwarf::DW_FORM_sec_offset, 0}}}}};
+  auto Mod =
+      moduleWithDwarf(Conf, writeDwarfUnit(4, Unit), {{".debug_ranges", List}});
+  ASSERT_NE(Mod, nullptr);
+  auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+  ASSERT_NE(R, nullptr);
+  auto Die = R->getSubprogram(0);
+  ASSERT_TRUE(Die);
+  EXPECT_STREQ(Die.getName(llvm::DINameKind::ShortName), "start");
+}
+
 TEST(DwarfReader, LineForFirstInstructionOfSumList) {
   Configure Conf;
   auto Mod = loadFixture(Conf, "dwarf_basic_O0.wasm"sv);
@@ -267,6 +315,119 @@ TEST(DwarfReader, NameSectionRecovery) {
     EXPECT_EQ(R->getFunctionName(0), "ok"s);
     EXPECT_EQ(R->getErrorCount() > 0, Bytes == &TrailingByte);
   }
+}
+
+TEST(DwarfReader, DeclFileUsesTheUnitOfTheAttribute) {
+  Configure Conf;
+  auto Mod = loadFixture(Conf, "dwarf_units_O2.wasm"sv);
+  ASSERT_NE(Mod, nullptr);
+  auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+  ASSERT_NE(R, nullptr);
+  uint32_t Checked = 0;
+  for (const auto &CU : R->getContext().compile_units()) {
+    for (const auto &Entry : CU->dies()) {
+      llvm::DWARFDie D(CU.get(), &Entry);
+      auto Origin = D.getAttributeValueAsReferencedDie(
+          llvm::dwarf::DW_AT_abstract_origin);
+      if (D.getTag() != llvm::dwarf::DW_TAG_variable || !Origin ||
+          Origin.getDwarfUnit() == CU.get()) {
+        continue;
+      }
+      const auto Path = LLVM::DebugInfo::declFile(D);
+      EXPECT_TRUE(Path.size() >= "dwarf_units_helper.c"sv.size() &&
+                  Path.compare(Path.size() - "dwarf_units_helper.c"sv.size(),
+                               std::string::npos, "dwarf_units_helper.c") == 0)
+          << Path;
+      ++Checked;
+    }
+  }
+  EXPECT_GT(Checked, 0U);
+}
+
+TEST(DwarfReader, ObjectPointerAndQualifierChains) {
+  using namespace LLVM::DebugInfo;
+  namespace dwarf = llvm::dwarf;
+  auto Param = [](uint32_t Id, std::vector<TestDie::Attribute> Attrs = {}) {
+    return TestDie{dwarf::DW_TAG_formal_parameter, std::move(Attrs), {}, Id};
+  };
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang")},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_atomic_type, {refAttr(dwarf::DW_AT_type, 1)}, {}, 2},
+       {dwarf::DW_TAG_subprogram,
+        {strAttr(dwarf::DW_AT_name, "f"),
+         refAttr(dwarf::DW_AT_object_pointer, 4)},
+        {Param(4)},
+        3},
+       {dwarf::DW_TAG_subprogram,
+        {refAttr(dwarf::DW_AT_abstract_origin, 3)},
+        {Param(6, {refAttr(dwarf::DW_AT_abstract_origin, 4)})},
+        5},
+       {dwarf::DW_TAG_subprogram,
+        {refAttr(dwarf::DW_AT_abstract_origin, 5)},
+        {Param(8, {refAttr(dwarf::DW_AT_abstract_origin, 6)}), Param(9)},
+        7},
+       {dwarf::DW_TAG_subprogram,
+        {strAttr(dwarf::DW_AT_name, "g"),
+         refAttr(dwarf::DW_AT_object_pointer, 11)},
+        {Param(11)},
+        10},
+       {dwarf::DW_TAG_subprogram,
+        {refAttr(dwarf::DW_AT_specification, 10)},
+        {Param(13, {refAttr(dwarf::DW_AT_specification, 11)}), Param(14)},
+        12}}};
+  const auto Dwarf = writeDwarfUnit(4, Unit);
+  Configure Conf;
+  auto Mod = moduleWithDwarf(Conf, Dwarf);
+  ASSERT_NE(Mod, nullptr);
+  auto R = DwarfReader::create(*Mod);
+  ASSERT_NE(R, nullptr);
+  auto &Ctx = R->getContext();
+  auto Die = [&](uint32_t Id) {
+    return Ctx.getDIEForOffset(Dwarf.Offsets.at(Id));
+  };
+  EXPECT_TRUE(isObjectPointer(Die(7), Die(8)));
+  EXPECT_FALSE(isObjectPointer(Die(7), Die(9)));
+  EXPECT_TRUE(isObjectPointer(Die(12), Die(13)));
+  EXPECT_FALSE(isObjectPointer(Die(12), Die(14)));
+  EXPECT_EQ(stripAliases(Die(2)), Die(1));
+  EXPECT_TRUE(isSignedType(Die(2)));
+}
+
+TEST(DwarfReader, ArrayBoundForms) {
+  using LLVM::DebugInfo::defaultLowerBound;
+  using LLVM::DebugInfo::integerConstant;
+  namespace dwarf = llvm::dwarf;
+  const auto SData =
+      llvm::DWARFFormValue::createFromSValue(dwarf::DW_FORM_sdata, -3);
+  const auto Data1 =
+      llvm::DWARFFormValue::createFromUValue(dwarf::DW_FORM_data1, 0xfd);
+  const auto Ref =
+      llvm::DWARFFormValue::createFromUValue(dwarf::DW_FORM_ref4, 8);
+  const auto Data8 =
+      llvm::DWARFFormValue::createFromUValue(dwarf::DW_FORM_data8, UINT64_MAX);
+  auto Value = [](const llvm::DWARFFormValue &V, bool Signed) {
+    const auto C = integerConstant(V, Signed);
+    return C ? C->toInt64() : std::nullopt;
+  };
+  EXPECT_EQ(Value(SData, false), -3);
+  EXPECT_EQ(Value(Data1, true), -3);
+  EXPECT_EQ(Value(Data1, false), 0xfd);
+  EXPECT_FALSE(integerConstant(Ref, false));
+  EXPECT_EQ(Value(Data8, true), -1);
+  const auto Big = integerConstant(Data8, false);
+  ASSERT_TRUE(Big);
+  EXPECT_FALSE(Big->toInt64());
+  EXPECT_EQ(Big->bits(), UINT64_MAX);
+  EXPECT_EQ(defaultLowerBound(dwarf::DW_LANG_C11), 0);
+  EXPECT_EQ(defaultLowerBound(dwarf::DW_LANG_Fortran90), 1);
+  EXPECT_EQ(defaultLowerBound(LLVM::DebugInfo::LangFortran23), 1);
 }
 
 } // namespace

@@ -22,6 +22,7 @@ file(COPY
 
 wasmedge_add_executable(wasmedgeLLVMTests
   DebugInfoReaderTest.cpp
+  DebugInfoTypesTest.cpp
   LazyJITTest.cpp
   LLVMInterruptTest.cpp
   LLVMRegressionTest.cpp
@@ -59,6 +60,7 @@ endif()
 if(WASMEDGE_DEBUGINFO_TEST_OPTIONS)
   set_source_files_properties(
     DebugInfoReaderTest.cpp
+    DebugInfoTypesTest.cpp
     PROPERTIES COMPILE_OPTIONS "${WASMEDGE_DEBUGINFO_TEST_OPTIONS}")
 endif()
 target_include_directories(wasmedgeLLVMTests

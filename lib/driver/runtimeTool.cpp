@@ -531,9 +531,25 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     RunModeFromFlag = RunMode::Interpreter;
   }
   Conf.getRuntimeConfigure().setRunMode(RunModeFromFlag);
-  if (RunModeFromFlag == RunMode::JIT || RunModeFromFlag == RunMode::LazyJIT) {
-    Conf.getCompilerConfigure().setOptimizationLevel(
+  const bool Compiled =
+      RunModeFromFlag == RunMode::JIT || RunModeFromFlag == RunMode::LazyJIT;
+  auto &CompilerConf = Conf.getCompilerConfigure();
+  if (Compiled) {
+    CompilerConf.setOptimizationLevel(
         WasmEdge::CompilerConfigure::OptimizationLevel::O1);
+  }
+  if (Opt.ConfDebugInfo.value()) {
+#ifdef WASMEDGE_USE_LLVM
+    if (Compiled) {
+      CompilerConf.setDebugInfo(true);
+    } else {
+      spdlog::warn("--debug-info has an effect only with --run-mode=jit or "
+                   "--run-mode=lazyjit."sv);
+    }
+#else
+    spdlog::warn("--debug-info needs a WasmEdge built with LLVM, option "
+                 "ignored."sv);
+#endif
   }
   bool IsCoredumpEnabled =
       Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
@@ -567,6 +583,10 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
+    if (CompilerConf.isDebugInfo()) {
+      spdlog::warn("--debug-info has no effect on a component, only on a core "
+                   "module."sv);
+    }
     return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);

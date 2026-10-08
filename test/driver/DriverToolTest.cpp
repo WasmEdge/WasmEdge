@@ -28,8 +28,14 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <iterator>
+#include <map>
+#include <regex>
+#include <spdlog/sinks/ostream_sink.h>
+#include <sstream>
 #include <string>
+#include <string_view>
 #if !WASMEDGE_OS_WINDOWS
 #include <unistd.h>
 #endif
@@ -68,6 +74,20 @@ int callValidate(std::initializer_list<const char *> Args) {
 
 int callCompile(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Compiler, Args);
+}
+
+template <typename Fn> std::string loggedWarnings(Fn &&Call) {
+  std::ostringstream Out;
+  auto Sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(Out);
+  Sink->set_level(spdlog::level::warn);
+  auto Logger = spdlog::default_logger();
+  const auto Level = Logger->level();
+  Logger->set_level(std::min(Level, spdlog::level::warn));
+  Logger->sinks().push_back(Sink);
+  Call();
+  Logger->sinks().pop_back();
+  Logger->set_level(Level);
+  return Out.str();
 }
 
 int callInstantiate(std::initializer_list<const char *> Args) {
@@ -606,6 +626,20 @@ std::string initializeExitPath() {
   }
   return Path;
 }
+
+// provider_component.wasm:
+// (component
+//   (core module (func (export "f")))
+//   (core instance (instantiate 0))
+//   (func (export "f") (canon lift (core func 0 "f"))))
+static const std::array<uint8_t, 80> ProviderComponentWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+    0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+    0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
+    0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+    0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
 
 std::string componentPath() {
   static std::string Path;
@@ -1258,29 +1292,47 @@ TEST(DriverToolTest, Compile) {
               EXIT_SUCCESS);
     std::filesystem::remove(Output.c_str());
 
-    EXPECT_EQ(callCompile({"--optimize", "0", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
+    using OL = WasmEdge::CompilerConfigure::OptimizationLevel;
+    const std::array<std::pair<const char *, OL>, 7> Documented{
+        {{"0", OL::O0},
+         {"1", OL::O1},
+         {"2", OL::O2},
+         {"3", OL::O3},
+         {"s", OL::Os},
+         {"z", OL::Oz},
+         {"g", OL::Og}}};
+    EXPECT_EQ(WasmEdge::Driver::OptimizationLevels.size(), Documented.size());
+    for (const auto &[Name, Want] : Documented) {
+      const auto Level =
+          std::find_if(WasmEdge::Driver::OptimizationLevels.begin(),
+                       WasmEdge::Driver::OptimizationLevels.end(),
+                       [Key = Name](const auto &L) { return L.first == Key; });
+      ASSERT_NE(Level, WasmEdge::Driver::OptimizationLevels.end()) << Name;
+      EXPECT_EQ(Level->second, Want) << Name;
+      const auto Warnings = loggedWarnings([&, Key = Name]() {
+        EXPECT_EQ(callCompile({"--optimize", Key, Path, Output.c_str()}),
+                  EXIT_SUCCESS)
+            << Key;
+      });
+      EXPECT_EQ(Warnings.find("Unknown --optimize value"), std::string::npos)
+          << Name << ": " << Warnings;
+      std::filesystem::remove(Output.c_str());
+    }
 
-    EXPECT_EQ(callCompile({"--optimize", "1", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
-
-    EXPECT_EQ(callCompile({"--optimize", "2", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
-
-    EXPECT_EQ(callCompile({"--optimize", "3", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
-
-    EXPECT_EQ(callCompile({"--optimize", "s", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
-
-    EXPECT_EQ(callCompile({"--optimize", "z", Path, Output.c_str()}),
-              EXIT_SUCCESS);
-    std::filesystem::remove(Output.c_str());
+#if GTEST_HAS_STREAM_REDIRECTION
+    testing::internal::CaptureStdout();
+    const int HelpResult = callCompile({"--help"});
+    std::cout.flush();
+    const std::string Help = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(HelpResult, EXIT_SUCCESS);
+    const auto OptimizeAt = Help.find("--optimize");
+    ASSERT_NE(OptimizeAt, std::string::npos);
+    const std::string Optimize =
+        Help.substr(OptimizeAt, Help.find("--", OptimizeAt + 2) - OptimizeAt);
+    EXPECT_TRUE(std::regex_search(
+        Optimize, std::regex("(^|[^[:alnum:]])g($|[^[:alnum:]])")))
+        << Optimize;
+#endif
 
 #if defined(WASMEDGE_LLVM_VERSION_MAJOR) && WASMEDGE_LLVM_VERSION_MAJOR >= 23
     auto ReadOptimizedIR = []() {
@@ -1309,10 +1361,53 @@ TEST(DriverToolTest, Compile) {
     EXPECT_NE(IRMinSize.find("optsize"), std::string::npos);
     EXPECT_NE(IRMinSize.find("minsize"), std::string::npos);
     RemoveDumpedIR();
+
+    // (module
+    //   (func (export "run") (param i32 i32) (result i32) (local i32)
+    //     loop
+    //       local.get 2
+    //       local.get 0
+    //       local.get 1
+    //       i32.mul
+    //       i32.xor
+    //       local.set 2
+    //       local.get 0
+    //       i32.const 1
+    //       i32.sub
+    //       local.tee 0
+    //       br_if 0
+    //     end
+    //     local.get 2))
+    const std::array<uint8_t, 62> LoopWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
+        0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07,
+        0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, 0x0a, 0x1e, 0x01,
+        0x1c, 0x01, 0x01, 0x7f, 0x03, 0x40, 0x20, 0x02, 0x20, 0x00, 0x20,
+        0x01, 0x6c, 0x73, 0x21, 0x02, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22,
+        0x00, 0x0d, 0x00, 0x0b, 0x20, 0x02, 0x0b};
+    const std::string LoopPath =
+        writeWasmToFile(LoopWasm.data(), LoopWasm.size(), "loop.wasm");
+    std::map<std::string, std::string> LoopIR;
+    for (const char *Level : {"g", "1", "2"}) {
+      EXPECT_EQ(callCompile({"--optimize", Level, "--dump", LoopPath.c_str(),
+                             Output.c_str()}),
+                EXIT_SUCCESS);
+      std::filesystem::remove(Output.c_str());
+      LoopIR[Level] = ReadOptimizedIR();
+      RemoveDumpedIR();
+    }
+    EXPECT_FALSE(LoopIR["g"].empty());
+    EXPECT_EQ(LoopIR["g"], LoopIR["1"]);
+    EXPECT_NE(LoopIR["g"], LoopIR["2"]);
 #endif
 
-    EXPECT_EQ(callCompile({"--optimize", "invalid", Path, Output.c_str()}),
-              EXIT_SUCCESS);
+    const auto Warnings = loggedWarnings([&]() {
+      EXPECT_EQ(callCompile({"--optimize", "invalid", Path, Output.c_str()}),
+                EXIT_SUCCESS);
+    });
+    EXPECT_NE(Warnings.find("Unknown --optimize value: \"invalid\"; using 2"),
+              std::string::npos)
+        << Warnings;
     std::filesystem::remove(Output.c_str());
   }
 
@@ -1476,18 +1571,6 @@ TEST(DriverToolTest, Instantiate) {
 
   // Components.
   {
-    // (component
-    //   (core module (func (export "f")))
-    //   (core instance (instantiate 0))
-    //   (func (export "f") (canon lift (core func 0 "f"))))
-    const std::array<uint8_t, 80> ProviderComponentWasm{
-        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
-        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-        0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
-        0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
-        0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01,
-        0x00, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
-        0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
     // (component (import "provider" (instance (export "f" (func)))))
     const std::array<uint8_t, 39> ConsumerComponentWasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0e,
@@ -1900,6 +1983,25 @@ TEST(DriverToolTest, Run) {
     EXPECT_EQ(callRun({"--enable-component", Path}), EXIT_FAILURE);
     std::filesystem::remove(Path);
   }
+}
+
+TEST(DriverToolTest, DebugInfoWarnsForComponent) {
+#ifndef WASMEDGE_USE_LLVM
+  GTEST_SKIP() << "--debug-info needs a build with LLVM";
+#else
+  const std::string Path =
+      writeWasmToFile(ProviderComponentWasm.data(),
+                      ProviderComponentWasm.size(), "provider_component.wasm");
+  int Status = EXIT_FAILURE;
+  const auto Warnings = loggedWarnings([&]() {
+    Status = callRun({"--enable-component", "--run-mode=jit", "--debug-info",
+                      Path.c_str(), "f"});
+  });
+  EXPECT_EQ(Status, EXIT_SUCCESS);
+  EXPECT_NE(Warnings.find("--debug-info has no effect on a component"),
+            std::string::npos)
+      << Warnings;
+#endif
 }
 
 TEST(DriverToolTest, UniTool) {

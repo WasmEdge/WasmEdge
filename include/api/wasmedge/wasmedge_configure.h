@@ -412,6 +412,31 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetInterruptible(
 WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsInterruptible(
     const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Set the debug info option of the AOT compiler and the JIT.
+///
+/// Translate the wasm DWARF into native debug info for trusted modules. This
+/// needs LLVM and is ignored with a warning for the universal wasm output, and
+/// for the JIT on Windows or on macOS with LLVM 14 or older. On macOS, the AOT
+/// debug info is in an object file next to the library.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsDebugInfo the boolean value to determine to generate debug info.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetDebugInfo(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool IsDebugInfo) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the debug info option of the AOT compiler and the JIT.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to generate debug info or not.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsDebugInfo(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
 /// Set the instruction counting option for the statistics.
 ///
 /// This function is thread-safe.

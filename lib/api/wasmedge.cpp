@@ -233,7 +233,7 @@ inline constexpr bool isRunMode(const WasmEdge_RunMode Mode) noexcept {
 inline constexpr bool
 isOptimizationLevel(const WasmEdge_CompilerOptimizationLevel Level) noexcept {
   return static_cast<uint32_t>(Level) <=
-         static_cast<uint32_t>(WasmEdge_CompilerOptimizationLevel_Oz);
+         static_cast<uint32_t>(WasmEdge_CompilerOptimizationLevel_Og);
 }
 inline constexpr bool
 isOutputFormat(const WasmEdge_CompilerOutputFormat Format) noexcept {
@@ -1269,6 +1269,22 @@ WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureCompilerIsInterruptible(
     const WasmEdge_ConfigureContext *Cxt) noexcept {
   if (Cxt) {
     return Cxt->Conf.getCompilerConfigure().isInterruptible();
+  }
+  return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureCompilerSetDebugInfo(WasmEdge_ConfigureContext *Cxt,
+                                       const bool IsDebugInfo) noexcept {
+  if (Cxt) {
+    Cxt->Conf.getCompilerConfigure().setDebugInfo(IsDebugInfo);
+  }
+}
+
+WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureCompilerIsDebugInfo(
+    const WasmEdge_ConfigureContext *Cxt) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.getCompilerConfigure().isDebugInfo();
   }
   return false;
 }

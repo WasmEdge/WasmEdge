@@ -57,7 +57,9 @@ enum WasmEdge_CompilerOptimizationLevel {
   // significant incremental compile time or execution time slowdowns.
   WasmEdge_CompilerOptimizationLevel_Os,
   // Optimize for small code size as much as possible.
-  WasmEdge_CompilerOptimizationLevel_Oz
+  WasmEdge_CompilerOptimizationLevel_Oz,
+  // Like O1, but debug info keeps variables available.
+  WasmEdge_CompilerOptimizationLevel_Og
 };
 
 /// AOT compiler output binary format C enumeration.

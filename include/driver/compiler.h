@@ -17,11 +17,43 @@
 #include "common/types.h"
 #include "driver/options.h"
 #include "po/argument_parser.h"
+#include <array>
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace WasmEdge {
 namespace Driver {
+
+inline constexpr std::array<
+    std::pair<std::string_view, CompilerConfigure::OptimizationLevel>, 7>
+    OptimizationLevels{{{"0", CompilerConfigure::OptimizationLevel::O0},
+                        {"1", CompilerConfigure::OptimizationLevel::O1},
+                        {"2", CompilerConfigure::OptimizationLevel::O2},
+                        {"3", CompilerConfigure::OptimizationLevel::O3},
+                        {"s", CompilerConfigure::OptimizationLevel::Os},
+                        {"z", CompilerConfigure::OptimizationLevel::Oz},
+                        {"g", CompilerConfigure::OptimizationLevel::Og}}};
+
+inline constexpr std::string_view DefaultOptimizationLevel = "2";
+
+constexpr std::optional<CompilerConfigure::OptimizationLevel>
+findOptimizationLevel(std::string_view Name) noexcept {
+  for (const auto &Level : OptimizationLevels) {
+    if (Level.first == Name) {
+      return Level.second;
+    }
+  }
+  return std::nullopt;
+}
+static_assert(findOptimizationLevel(DefaultOptimizationLevel).has_value(),
+              "the default --optimize value must be in OptimizationLevels");
+
+std::string_view optimizationLevelNames() noexcept;
+
+std::string_view optimizationLevelHelp() noexcept;
 
 using namespace std::literals;
 
@@ -35,9 +67,13 @@ struct DriverCompilerOptions : public DriverProposalOptions,
         ConfDumpIR(
             PO::Description("Dump LLVM IR to `wasm.ll` and `wasm-opt.ll`."sv)),
         ConfInterruptible(PO::Description("Generate a interruptible binary"sv)),
+        ConfDebugInfo(PO::Description(
+            "Generate native debug info from the DWARF sections of the "
+            "module. Only the native shared library output keeps it. The "
+            "universal wasm output ignores the option."sv)),
         PropOptimizationLevel(
-            PO::Description("Optimization level, one of 0, 1, 2, 3, s, z."sv),
-            PO::DefaultValue(std::string("2"))),
+            PO::Description(optimizationLevelHelp()),
+            PO::DefaultValue(std::string(DefaultOptimizationLevel))),
         EnableWAT(PO::Description(
             "Enable WAT text format input, this is experimental"sv)) {}
 
@@ -46,6 +82,7 @@ struct DriverCompilerOptions : public DriverProposalOptions,
   PO::Option<PO::Toggle> ConfGenericBinary;
   PO::Option<PO::Toggle> ConfDumpIR;
   PO::Option<PO::Toggle> ConfInterruptible;
+  PO::Option<PO::Toggle> ConfDebugInfo;
   PO::Option<std::string> PropOptimizationLevel;
   PO::Option<PO::Toggle> EnableWAT;
 
@@ -54,7 +91,8 @@ struct DriverCompilerOptions : public DriverProposalOptions,
     Parser.add_option(WasmName)
         .add_option(SoName)
         .add_option("dump"sv, ConfDumpIR)
-        .add_option("interruptible"sv, ConfInterruptible);
+        .add_option("interruptible"sv, ConfInterruptible)
+        .add_option("debug-info"sv, ConfDebugInfo);
     addStatisticsOptions(Parser);
     Parser.add_option("generic-binary"sv, ConfGenericBinary);
     addProposalOptions(Parser);

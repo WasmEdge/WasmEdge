@@ -84,6 +84,10 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Install the debugger for the debug info tests
+        if: ${{ matrix.debugger }}
+        run: |
+          apt-get install -y ${{ matrix.debugger }} python3
       - name: Set environment variables for tests
         if: ${{ matrix.tests }}
         run: |
@@ -117,11 +121,21 @@ jobs:
           cmake --build build --target wasmedge-fuzzwat
       - name: Test
         if: ${{ !matrix.coverage && !matrix.fuzzing && matrix.tests }}
+        env:
+          WASMEDGE_REQUIRE_DEBUGGER: ${{ matrix.debugger }}
         run: |
           export LD_LIBRARY_PATH="$(pwd)/build/lib/api:$LD_LIBRARY_PATH"
           cd build
           ./tools/wasmedge/wasmedge -v
-          ctest
+          if [[ -n "$WASMEDGE_REQUIRE_DEBUGGER" ]]; then
+            DEBUGGER_PREFIX="^wasmedgeDebugInfo${WASMEDGE_REQUIRE_DEBUGGER^^}_"
+            for MODE in AOT JIT LAZYJIT AOT_OG JIT_O0; do
+              ctest --no-tests=error --output-on-failure -R "${DEBUGGER_PREFIX}${MODE}$"
+            done
+            ctest -E "$DEBUGGER_PREFIX"
+          else
+            ctest
+          fi
           cd -
       - name: Check the build without the WAT loader
         if: ${{ matrix.no_wat }}

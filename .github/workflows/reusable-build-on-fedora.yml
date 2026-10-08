@@ -23,6 +23,7 @@ jobs:
           - name: Fedora Rawhide
             image: fedora:rawhide
             asset_postfix: fedora-rawhide
+            debugger: gdb
           - name: Fedora Latest
             image: fedora:latest
             asset_postfix: fedora
@@ -49,6 +50,11 @@ jobs:
           dnf update -y
           dnf install -y cmake ninja-build llvm llvm-devel lld-devel clang git file rpm-build dpkg-dev spdlog-devel \
             pkgconf-pkg-config
+      - name: Install the debugger for the debug info tests
+        if: ${{ matrix.debugger }}
+        run: |
+          dnf install -y ${{ matrix.debugger }} python3
+          llvm-config --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -76,11 +82,22 @@ jobs:
           cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Release -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_BUILD_PACKAGE="TGZ;DEB;RPM" .
           cmake --build build
       - name: Test WasmEdge
+        env:
+          WASMEDGE_REQUIRE_DEBUGGER: ${{ matrix.debugger }}
+          DEBUGINFOD_URLS: ""
         run: |
           export LD_LIBRARY_PATH="$(pwd)/build/lib/api:$LD_LIBRARY_PATH"
           cd build
           ./tools/wasmedge/wasmedge -v
-          ctest
+          if [[ -n "$WASMEDGE_REQUIRE_DEBUGGER" ]]; then
+            DEBUGGER_PREFIX="^wasmedgeDebugInfo${WASMEDGE_REQUIRE_DEBUGGER^^}_"
+            for MODE in AOT JIT LAZYJIT AOT_OG JIT_O0; do
+              ctest --no-tests=error --output-on-failure -R "${DEBUGGER_PREFIX}${MODE}$"
+            done
+            ctest -E "$DEBUGGER_PREFIX"
+          else
+            ctest
+          fi
           cd -
       - name: Create package tarball
         run: |

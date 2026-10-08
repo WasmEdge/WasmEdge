@@ -25,8 +25,10 @@ public:
 class ModuleDebugInfo {
 public:
   enum class Part : uint8_t { All, GlobalsOnly, FunctionsOnly };
+  /// Optimized marks the compile units and subprograms as optimized code.
   static std::unique_ptr<ModuleDebugInfo>
-  create(const AST::Module &Mod, LLVMModuleRef M, Part P) noexcept;
+  create(const AST::Module &Mod, LLVMModuleRef M, Part P,
+         bool Optimized = false) noexcept;
   virtual ~ModuleDebugInfo() noexcept = default;
   virtual LLVMMetadataRef translateType(uint64_t DieOffset) noexcept = 0;
   virtual LLVMValueRef getMemoryBaseGlobal() const noexcept = 0;

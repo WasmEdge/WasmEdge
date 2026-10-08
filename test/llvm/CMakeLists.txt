@@ -22,6 +22,7 @@ file(COPY
 
 wasmedge_add_executable(wasmedgeLLVMTests
   CodeGenTest.cpp
+  DebugInfoReaderTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp
   LinkerObjectReaderTest.cpp
@@ -116,4 +117,16 @@ target_include_directories(wasmedgeLLVMTests
 
 if(MSVC)
   target_compile_options(wasmedgeLLVMTests PRIVATE /wd4244 /wd4267)
+endif()
+
+target_compile_definitions(wasmedgeLLVMTests
+  PRIVATE
+  WASMEDGE_DEBUGINFO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/debuginfo"
+)
+
+find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
+if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
+  set_source_files_properties(
+    DebugInfoReaderTest.cpp
+    PROPERTIES COMPILE_OPTIONS -fno-rtti)
 endif()

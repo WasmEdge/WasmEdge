@@ -21,6 +21,73 @@ namespace WasmEdge::LLVM::DebugInfo {
 
 using namespace std::literals;
 
+std::optional<IntegerConstant> integerConstant(const llvm::DWARFFormValue &V,
+                                               bool Signed) noexcept {
+  namespace dwarf = llvm::dwarf;
+  switch (V.getForm()) {
+  case dwarf::DW_FORM_sdata:
+  case dwarf::DW_FORM_implicit_const:
+    Signed = true;
+    break;
+  case dwarf::DW_FORM_udata:
+    Signed = false;
+    break;
+  case dwarf::DW_FORM_data1:
+  case dwarf::DW_FORM_data2:
+  case dwarf::DW_FORM_data4:
+  case dwarf::DW_FORM_data8:
+    break;
+  default:
+    return std::nullopt;
+  }
+  IntegerConstant Result;
+  Result.Signed = Signed;
+  if (Signed) {
+    if (auto Value = V.getAsSignedConstant()) {
+      Result.SignedValue = *Value;
+      return Result;
+    }
+  } else if (auto Value = V.getAsUnsignedConstant()) {
+    Result.UnsignedValue = *Value;
+    return Result;
+  }
+  return std::nullopt;
+}
+
+int64_t defaultLowerBound(uint64_t Language) noexcept {
+  switch (Language) {
+  case llvm::dwarf::DW_LANG_Ada83:
+  case llvm::dwarf::DW_LANG_Ada95:
+  case LangAda2005:
+  case LangAda2012:
+  case llvm::dwarf::DW_LANG_Cobol74:
+  case llvm::dwarf::DW_LANG_Cobol85:
+  case llvm::dwarf::DW_LANG_Julia:
+  case llvm::dwarf::DW_LANG_Modula2:
+  case llvm::dwarf::DW_LANG_Modula3:
+  case llvm::dwarf::DW_LANG_Pascal83:
+  case llvm::dwarf::DW_LANG_PLI:
+    return 1;
+  default:
+    return isColumnMajorLanguage(Language) ? 1 : 0;
+  }
+}
+
+bool isColumnMajorLanguage(uint64_t Language) noexcept {
+  switch (Language) {
+  case llvm::dwarf::DW_LANG_Fortran77:
+  case llvm::dwarf::DW_LANG_Fortran90:
+  case llvm::dwarf::DW_LANG_Fortran95:
+  case llvm::dwarf::DW_LANG_Fortran03:
+  case llvm::dwarf::DW_LANG_Fortran08:
+  case LangFortran18:
+  case LangFortran23:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool DwarfReader::hasDwarf(const AST::Module &Mod) noexcept {
   bool HasInfo = false;
   bool HasAbbrev = false;

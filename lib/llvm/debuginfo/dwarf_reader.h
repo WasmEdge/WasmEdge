@@ -8,6 +8,7 @@
 #include <llvm/ADT/StringMap.h>
 #include <llvm/DebugInfo/DWARF/DWARFContext.h>
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
+#include <llvm/DebugInfo/DWARF/DWARFFormValue.h>
 #include <llvm/Support/MemoryBuffer.h>
 
 #include <algorithm>
@@ -93,6 +94,52 @@ inline bool isTombstoneAddress(uint64_t Address) noexcept {
   return Address == 0 || isTombstoneDataAddress(Address);
 }
 
+struct IntegerConstant {
+  bool Signed = false;
+  int64_t SignedValue = 0;
+  uint64_t UnsignedValue = 0;
+
+  uint64_t bits() const noexcept {
+    return Signed ? static_cast<uint64_t>(SignedValue) : UnsignedValue;
+  }
+
+  /// Nothing if above INT64_MAX.
+  std::optional<int64_t> toInt64() const noexcept {
+    if (Signed) {
+      return SignedValue;
+    }
+    if (UnsignedValue > static_cast<uint64_t>(INT64_MAX)) {
+      return std::nullopt;
+    }
+    return static_cast<int64_t>(UnsignedValue);
+  }
+};
+
+/// Signed forms and types sign-extend.
+std::optional<IntegerConstant> integerConstant(const llvm::DWARFFormValue &V,
+                                               bool Signed) noexcept;
+
+/// Codes that some supported LLVM releases do not name.
+enum NewerLanguage : uint16_t {
+  LangCPlusPlus17 = 0x2a,
+  LangCPlusPlus20 = 0x2b,
+  LangC17 = 0x2c,
+  LangFortran18 = 0x2d,
+  LangAda2005 = 0x2e,
+  LangAda2012 = 0x2f,
+  LangHIP = 0x30,
+  LangOpenCLCPP = 0x37,
+  LangCPPForOpenCL = 0x38,
+  LangSYCL = 0x39,
+  LangMetal = 0x3d,
+  LangFortran23 = 0x3f,
+};
+
+/// From DWARF 5 table 7.17.
+int64_t defaultLowerBound(uint64_t Language) noexcept;
+
+bool isColumnMajorLanguage(uint64_t Language) noexcept;
+
 class DwarfReader {
 public:
   static bool hasDwarf(const AST::Module &Mod) noexcept;
@@ -123,5 +170,37 @@ private:
   std::vector<llvm::DWARFDie> Subprograms;
   std::unordered_map<uint32_t, std::string> Names;
 };
+
+/// The children of a DIE, up to the first one that failed to parse.
+class ChildDies {
+public:
+  struct End {};
+  class Iterator {
+  public:
+    Iterator(llvm::DWARFDie::iterator It,
+             llvm::DWARFDie::iterator Last) noexcept
+        : It(It), Last(Last) {}
+    llvm::DWARFDie operator*() const noexcept { return *It; }
+    Iterator &operator++() noexcept {
+      ++It;
+      return *this;
+    }
+    bool operator!=(End) const noexcept {
+      return It != Last && (*It).isValid();
+    }
+
+  private:
+    llvm::DWARFDie::iterator It;
+    llvm::DWARFDie::iterator Last;
+  };
+  explicit ChildDies(llvm::DWARFDie D) noexcept : D(D) {}
+  Iterator begin() const noexcept { return Iterator(D.begin(), D.end()); }
+  End end() const noexcept { return {}; }
+
+private:
+  llvm::DWARFDie D;
+};
+
+inline ChildDies childrenOf(llvm::DWARFDie D) noexcept { return ChildDies(D); }
 
 } // namespace WasmEdge::LLVM::DebugInfo

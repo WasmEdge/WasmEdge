@@ -23,6 +23,7 @@ file(COPY
 wasmedge_add_executable(wasmedgeLLVMTests
   CodeGenTest.cpp
   DebugInfoReaderTest.cpp
+  DebugInfoTypesTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp
   LinkerObjectReaderTest.cpp
@@ -128,5 +129,6 @@ find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
 if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
   set_source_files_properties(
     DebugInfoReaderTest.cpp
+    DebugInfoTypesTest.cpp
     PROPERTIES COMPILE_OPTIONS -fno-rtti)
 endif()

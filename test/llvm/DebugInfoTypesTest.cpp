@@ -12,7 +12,7 @@ using namespace std::literals;
 struct TypeFixture {
   Configure Conf;
   std::unique_ptr<AST::Module> Mod;
-  std::unique_ptr<LLVM::DebugInfo::DwarfReader> Reader;
+  std::shared_ptr<LLVM::DebugInfo::DwarfReader> Reader;
   llvm::LLVMContext Ctx;
   std::unique_ptr<llvm::Module> M;
   std::unique_ptr<LLVM::DebugInfo::ModuleDebugInfo> DI;
@@ -25,7 +25,6 @@ struct TypeFixture {
     if (!Mod) {
       return false;
     }
-    Reader = LLVM::DebugInfo::DwarfReader::create(*Mod);
     M = std::make_unique<llvm::Module>("t", Ctx);
     if (!Triple.empty()) {
 #if LLVM_VERSION_MAJOR < 21
@@ -35,8 +34,11 @@ struct TypeFixture {
           llvm::Triple(llvm::StringRef(Triple.data(), Triple.size())));
 #endif
     }
+    std::optional<std::shared_ptr<LLVM::DebugInfo::DwarfReader>> Shared;
     DI = LLVM::DebugInfo::ModuleDebugInfo::create(
-        *Mod, llvm::wrap(M.get()), LLVM::DebugInfo::ModuleDebugInfo::Part::All);
+        *Mod, llvm::wrap(M.get()), LLVM::DebugInfo::ModuleDebugInfo::Part::All,
+        Shared);
+    Reader = Shared ? *Shared : nullptr;
     return Reader && DI;
   }
 };

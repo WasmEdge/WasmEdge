@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace LLVM = WasmEdge::LLVM;
@@ -30,6 +31,11 @@ struct RAIICleanup {
   ~RAIICleanup() { Context = nullptr; }
   LLVM::Compiler::CompileContext *&Context;
 };
+
+bool isOptimized(const WasmEdge::Configure &Conf) noexcept {
+  return Conf.getCompilerConfigure().getOptimizationLevel() !=
+         WasmEdge::CompilerConfigure::OptimizationLevel::O0;
+}
 
 // Translate Compiler::OptimizationLevel to llvm::PassBuilder version
 #if LLVM_VERSION_MAJOR < 13
@@ -104,6 +110,17 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
   default:
     assumingUnreachable();
   }
+}
+
+std::optional<std::string>
+verifyModule(LLVM::Module &M, LLVM::DebugInfo::ModuleDebugInfo *DI) noexcept {
+  if (DI) {
+    return DI->verify();
+  }
+  if (LLVM::Message Msg; M.hasVerificationError(Msg)) {
+    return std::string(Msg.string_view());
+  }
+  return std::nullopt;
 }
 } // namespace
 
@@ -271,6 +288,13 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
                             Conf.getCompilerConfigure().isGenericBinary());
   RAIICleanup Cleanup(Context, &NewContext);
   Context->addVersionGlobal();
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Destination)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(), DebugInfo::ModuleDebugInfo::Part::All,
+        isOptimized(Conf));
+    Context->DI = DI.get();
+  }
 
   // Compile all sections and the function declarations.
   compileSections(Module, false);
@@ -297,17 +321,20 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
     }
   }
 
+  if (DI) {
+    DI->finalize();
+  }
+
   spdlog::info("verify start"sv);
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("LLVM module verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("LLVM module verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
   EXPECTED_TRY(optimize(LLModule, TM));
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
-                  VerifyMsg.string_view());
+                  *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
@@ -716,11 +743,32 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                       Conf.getStatisticsConfigure().isCostMeasuring(),
                       Conf.getRuntimeConfigure().getRunMode() ==
                           RunMode::LazyJIT,
-                      !IsSmallLeaf);
+                      !IsSmallLeaf, GlobalFuncIndex, LocalFuncIndex);
   EXPECTED_TRY(FC.compile(*Code, std::move(Type)));
   F.Fn.eliminateUnreachableBlocks();
 
   return {};
+}
+
+bool Compiler::shouldEmitDebugInfo(Consumer Destination) const noexcept {
+  const auto &CC = Conf.getCompilerConfigure();
+  if (!CC.isDebugInfo()) {
+    return false;
+  }
+  if (Destination == Consumer::JIT) {
+    return true;
+  }
+  if (CC.getOutputFormat() == CompilerConfigure::OutputFormat::Wasm) {
+    spdlog::warn("debug info: universal wasm output gets no native debug "
+                 "info, option ignored"sv);
+    return false;
+  }
+  if (CodeGen::usesNativeLinker(Conf)) {
+    spdlog::warn("debug info: the native linker does not write debug info, "
+                 "option ignored"sv);
+    return false;
+  }
+  return true;
 }
 
 Expect<LLVM::Data>

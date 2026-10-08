@@ -380,6 +380,43 @@ TEST(DebugInfoReaderTest, DeclFile) {
   EXPECT_GT(Checked, 0U);
 }
 
+TEST(DebugInfoReaderTest, WithoutDeadSequences) {
+  using Table = llvm::DWARFDebugLine::LineTable;
+  auto Add = [](Table &LT, uint64_t Low, uint64_t High, unsigned Line) {
+    llvm::DWARFDebugLine::Sequence Seq;
+    Seq.LowPC = Low;
+    Seq.HighPC = High;
+    Seq.FirstRowIndex =
+        static_cast<decltype(Seq.FirstRowIndex)>(LT.Rows.size());
+    llvm::DWARFDebugLine::Row Row;
+    Row.Address.Address = Low;
+    Row.Line = Line;
+    LT.appendRow(Row);
+    Row.Address.Address = High;
+    Row.EndSequence = true;
+    LT.appendRow(Row);
+    Seq.LastRowIndex = static_cast<decltype(Seq.LastRowIndex)>(LT.Rows.size());
+    LT.appendSequence(Seq);
+  };
+  auto LineAt = [](const Table &LT, uint64_t Addr) {
+    const auto Row =
+        LT.lookupAddress({Addr, llvm::object::SectionedAddress::UndefSection});
+    return Row == UINT32_MAX ? 0U : LT.Rows[Row].Line;
+  };
+  Table Live;
+  Add(Live, 4, 12, 20);
+  EXPECT_EQ(LLVM::DebugInfo::withoutDeadSequences(Live), nullptr);
+  Table Mixed;
+  Add(Mixed, 0, 8, 10);
+  Add(Mixed, 4, 12, 20);
+  ASSERT_EQ(LineAt(Mixed, 5), 10U);
+  const auto Filtered = LLVM::DebugInfo::withoutDeadSequences(Mixed);
+  ASSERT_NE(Filtered, nullptr);
+  EXPECT_EQ(Filtered->Sequences.size(), 1U);
+  EXPECT_EQ(LineAt(*Filtered, 5), 20U);
+  EXPECT_EQ(LineAt(*Filtered, 2), 0U);
+}
+
 TEST(DebugInfoReaderTest, ObjectPointerAndQualifierChains) {
   using namespace LLVM::DebugInfo;
   namespace dwarf = llvm::dwarf;

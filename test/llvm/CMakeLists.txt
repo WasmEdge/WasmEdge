@@ -41,6 +41,11 @@ wasmedge_add_executable(wasmedgeLLVMTests
   RuntimeLibcallsTest.cpp
 )
 
+if(WASMEDGE_USE_LLD)
+  # The native linker does not write debug info.
+  target_sources(wasmedgeLLVMTests PRIVATE DebugInfoAOTTest.cpp)
+endif()
+
 add_test(wasmedgeLLVMTests wasmedgeLLVMTests)
 
 add_test(NAME wasmedgeLLVMStaticZstdTarget
@@ -130,5 +135,6 @@ if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
   set_source_files_properties(
     DebugInfoReaderTest.cpp
     DebugInfoTypesTest.cpp
+    DebugInfoAOTTest.cpp
     PROPERTIES COMPILE_OPTIONS -fno-rtti)
 endif()

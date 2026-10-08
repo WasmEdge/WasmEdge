@@ -4,24 +4,31 @@
 #pragma once
 
 #include "debuginfo/debug_info.h"
+#include "debuginfo/dwarf_die.h"
 #include "debuginfo/dwarf_reader.h"
 #include "debuginfo/type_translator.h"
 
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
+#include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Module.h>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace WasmEdge::LLVM::DebugInfo {
 
 class ModuleDebugInfoImpl final : public ModuleDebugInfo {
 public:
-  ModuleDebugInfoImpl(llvm::Module &M, std::unique_ptr<DwarfReader> R) noexcept;
+  ModuleDebugInfoImpl(llvm::Module &M, std::unique_ptr<DwarfReader> R, Part P,
+                      bool Optimized) noexcept;
 
   ~ModuleDebugInfoImpl() noexcept override { finalize(); }
 
@@ -32,19 +39,85 @@ public:
   }
 
   std::unique_ptr<FunctionDebugInfo>
-  beginFunction(uint32_t, uint32_t, LLVMValueRef) noexcept override;
+  beginFunction(uint32_t FuncIndex, uint32_t DefinedIndex,
+                LLVMValueRef Fn) noexcept override;
 
   void finalize() noexcept override;
 
   std::optional<std::string> verify() noexcept override;
 
+  uint64_t toAddress(uint64_t FileOffset) const noexcept {
+    return Reader->toAddress(FileOffset);
+  }
+
+  std::pair<llvm::DIScope *, llvm::DILocation *>
+  scopeAt(UnitState &S, llvm::DISubprogram *SP, DWARFDie FnDie, uint64_t Addr,
+          const ScopeIndex &Scopes) noexcept;
+
+  llvm::DIScope *fileScope(UnitState &S, llvm::DIScope *Scope,
+                           llvm::DIFile *File,
+                           unsigned Discriminator = 0) noexcept;
+
+  const llvm::DWARFDebugLine::LineTable *
+  liveLineTable(const llvm::DWARFDebugLine::LineTable *LT) noexcept;
+
 private:
+  llvm::DISubprogram *subprogramFor(DWARFDie D) noexcept;
+
+  /// An unshared definition. One source subprogram can cover several wasm
+  /// functions.
+  llvm::DISubprogram *createSubprogram(UnitState &S, DWARFDie D) noexcept;
+
+  UnitState &artificialUnit() noexcept;
+
+  llvm::DIScope *scopeFor(UnitState &S, llvm::DIScope *Parent, DWARFDie Frame,
+                          uint64_t Addr, const ScopeIndex &Scopes) noexcept;
+
   UnitState &unit(DWARFDie Die) noexcept;
 
   llvm::Module &M;
   std::unique_ptr<DwarfReader> Reader;
   TypeTranslator Translator;
   std::map<uint64_t, UnitState> Units;
+  std::unordered_map<uint64_t, llvm::DISubprogram *> Subprograms;
+  std::unordered_map<const llvm::DWARFDebugLine::LineTable *,
+                     std::unique_ptr<llvm::DWARFDebugLine::LineTable>>
+      LiveLineTables;
+  std::unordered_set<const llvm::DISubprogram *> Attached;
+  struct ScopeOffsetLess {
+    bool operator()(
+        const std::pair<const llvm::DIScope *, uint64_t> &L,
+        const std::pair<const llvm::DIScope *, uint64_t> &R) const noexcept {
+      if (L.first != R.first) {
+        return std::less<const llvm::DIScope *>()(L.first, R.first);
+      }
+      return L.second < R.second;
+    }
+  };
+  std::map<std::pair<const llvm::DIScope *, uint64_t>, llvm::DIScope *,
+           ScopeOffsetLess>
+      Lexical;
+  struct ScopeFileKey {
+    llvm::DIScope *Scope;
+    llvm::DIFile *File;
+    unsigned Discriminator;
+  };
+  struct ScopeFileLess {
+    bool operator()(const ScopeFileKey &L,
+                    const ScopeFileKey &R) const noexcept {
+      if (L.Scope != R.Scope) {
+        return std::less<llvm::DIScope *>()(L.Scope, R.Scope);
+      }
+      if (L.File != R.File) {
+        return std::less<llvm::DIFile *>()(L.File, R.File);
+      }
+      return L.Discriminator < R.Discriminator;
+    }
+  };
+  std::map<ScopeFileKey, llvm::DIScope *, ScopeFileLess> FileScopes;
+  UnitState Artificial;
+  Part P;
+  bool Optimized;
   bool Finalized = false;
   llvm::GlobalVariable *MemoryBase = nullptr;
 };

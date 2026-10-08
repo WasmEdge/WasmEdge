@@ -13,17 +13,22 @@ using namespace std::literals;
 
 namespace WasmEdge {
 
-FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
-                                   LLVM::FunctionCallee F,
-                                   Span<const ValType> Locals,
-                                   size_t ReturnArity, bool Interruptible,
-                                   bool InstructionCounting, bool GasMeasuring,
-                                   bool IsLazyJIT, bool StackCheck) noexcept
+FunctionCompiler::FunctionCompiler(
+    LLVM::Compiler::CompileContext &Context, LLVM::FunctionCallee F,
+    Span<const ValType> Locals, size_t ReturnArity, bool Interruptible,
+    bool InstructionCounting, bool GasMeasuring, bool IsLazyJIT,
+    bool StackCheck, uint32_t FuncIndex, uint32_t DefinedIndex) noexcept
     : Context(Context), LLContext(Context.LLContext), ReturnArity(ReturnArity),
       Interruptible(Interruptible), IsLazyJIT(IsLazyJIT), F(F),
       Builder(LLContext) {
   if (F.Fn) {
+    if (Context.DI) {
+      DI = Context.DI->beginFunction(FuncIndex, DefinedIndex, F.Fn.unwrap());
+    }
     Builder.positionAtEnd(LLVM::BasicBlock::create(LLContext, F.Fn, "entry"));
+    if (DI) {
+      DI->setArtificialLocation(Builder.unwrap());
+    }
     ModCtx = Builder.createLoad(Context.ModCtxTy, F.Fn.getFirstParam());
     ExecCtx = Builder.createLoad(Context.ExecCtxTy,
                                  F.Fn.getFirstParam().getNextParam());
@@ -119,6 +124,9 @@ Expect<void> FunctionCompiler::compile(
   assuming(ControlStack.empty());
   compileReturn();
 
+  if (DI) {
+    DI->setArtificialLocation(Builder.unwrap());
+  }
   for (auto &[Error, BB] : TrapBB) {
     Builder.positionAtEnd(BB);
     updateInstrCount();
@@ -1116,6 +1124,9 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
   };
 
   for (const auto &Instr : Instrs) {
+    if (DI) {
+      DI->setLocation(Builder.unwrap(), Instr.getOffset());
+    }
     // Update instruction count
     if (LocalInstrCount) {
       Builder.createStore(Builder.createAdd(Builder.createLoad(Context.Int64Ty,

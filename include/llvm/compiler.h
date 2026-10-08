@@ -75,6 +75,7 @@ private:
   Expect<void> createTargetMachine(Module &LLModule,
                                    TargetMachine &TM) noexcept;
   Expect<void> optimize(Module &LLModule, TargetMachine &TM) noexcept;
+  bool shouldEmitDebugInfo(Consumer Destination) const noexcept;
 
   std::mutex Mutex;
   CompileContext *Context;

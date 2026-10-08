@@ -29,6 +29,7 @@ struct WasmEdge::LLVM::Data::DataContext {
   /// AOT binary version of the compiled code, for every output format.
   uint32_t Version = 0;
   std::optional<std::shared_ptr<DebugInfo::DwarfReader>> DebugReader;
+  bool HasDebugInfo = false;
   DataContext() noexcept : LLModule(getLLContext(), "wasm") {}
   void resetModule() noexcept {
     LLModule = LLVM::Module(getLLContext(), "wasm");

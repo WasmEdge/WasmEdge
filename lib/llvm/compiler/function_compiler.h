@@ -5,6 +5,7 @@
 #include "compiler/context.h"
 
 #include <cstdint>
+#include <memory>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -20,7 +21,8 @@ public:
                    LLVM::FunctionCallee F, Span<const ValType> Locals,
                    size_t ReturnArity, bool Interruptible,
                    bool InstructionCounting, bool GasMeasuring, bool IsLazyJIT,
-                   bool StackCheck) noexcept;
+                   bool StackCheck, uint32_t FuncIndex,
+                   uint32_t DefinedIndex) noexcept;
 
   LLVM::BasicBlock getTrapBB(ErrCode::Value Error) noexcept;
 
@@ -300,6 +302,7 @@ private:
   LLVM::Value ExecCtx;
   LLVM::BasicBlock UnwindBB;
   LLVM::Builder Builder;
+  std::unique_ptr<LLVM::DebugInfo::FunctionDebugInfo> DI;
 };
 
 } // namespace WasmEdge

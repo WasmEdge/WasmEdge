@@ -277,4 +277,29 @@ if [ -s "$TEMP_DIR/versioned_missing.symbols" ]; then
 fi
 
 info "Symbol version check passed!"
+
+# A library that contains the GDB JIT interface of LLVM must export it, so a
+# debugger finds the JIT code of the process. A library that links a shared
+# LLVM has no copy, because libLLVM exports the interface.
+info "Checking debugger exports for libwasmedge..."
+nm --defined-only "$LIB_PATH" 2>/dev/null | awk '{print $NF}' | \
+    LC_ALL=C sort -u > "$TEMP_DIR/defined.symbols" || true
+nm -D --defined-only "$LIB_PATH" 2>/dev/null | \
+    awk '{sub(/@.*/, "", $NF); print $NF}' | \
+    LC_ALL=C sort -u > "$TEMP_DIR/dynamic.symbols"
+JIT_DEBUG_FOUND=0
+for Symbol in __jit_debug_descriptor __jit_debug_register_code; do
+    if grep -Fxq "$Symbol" "$TEMP_DIR/dynamic.symbols"; then
+        JIT_DEBUG_FOUND=$((JIT_DEBUG_FOUND + 1))
+    elif grep -Fxq "$Symbol" "$TEMP_DIR/defined.symbols"; then
+        error "libwasmedge defines $Symbol but does not export it"
+        exit 1
+    fi
+done
+if [ "$JIT_DEBUG_FOUND" -eq 1 ]; then
+    error "libwasmedge exports only one of the GDB JIT interface symbols"
+    exit 1
+fi
+
+info "Debugger export check passed!"
 exit 0

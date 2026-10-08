@@ -436,7 +436,8 @@ VM::unsafeLoadJITExecutable(const std::shared_ptr<AST::Module> &Module) {
     EXPECTED_TRY(LoaderEngine.loadExecutable(*Module, std::move(Exec)));
     return {};
   }
-  LLVM::Compiler Compiler(Conf);
+  const auto JITLevel = LLVM::jitOptimizationLevel(Conf, *Module);
+  LLVM::Compiler Compiler(Conf, JITLevel);
   Compiler.checkConfigure()
       .map_error([](uint32_t Err) {
         if (Err != ErrCode::Value::Success) {
@@ -456,7 +457,7 @@ VM::unsafeLoadJITExecutable(const std::shared_ptr<AST::Module> &Module) {
         return ErrCode::Value::Success;
       })
       .and_then([&](auto LLModule) {
-        LLVM::JIT JIT(Conf);
+        LLVM::JIT JIT(Conf, JITLevel);
         return JIT.load(std::move(LLModule));
       })
       .map_error([](uint32_t Err) {

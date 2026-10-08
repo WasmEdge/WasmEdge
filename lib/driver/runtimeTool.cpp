@@ -542,6 +542,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 #ifdef WASMEDGE_USE_LLVM
     if (Compiled) {
       CompilerConf.setDebugInfo(true);
+      CompilerConf.setJITDebugO0(true);
     } else {
       spdlog::warn("--debug-info has an effect only with --run-mode=jit or "
                    "--run-mode=lazyjit."sv);

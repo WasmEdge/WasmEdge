@@ -16,6 +16,8 @@
 
 namespace WasmEdge::LLVM::DebugInfo {
 
+class DwarfReader;
+
 struct AddressSlot {
   enum class Kind : uint8_t { Local, Global, GlobalStorage };
   Kind K = Kind::Local;
@@ -46,6 +48,10 @@ public:
   enum class Part : uint8_t { All, GlobalsOnly, FunctionsOnly };
   static std::unique_ptr<ModuleDebugInfo>
   create(const AST::Module &Mod, LLVMModuleRef M, Part P,
+         bool Optimized = false) noexcept;
+  static std::unique_ptr<ModuleDebugInfo>
+  create(const AST::Module &Mod, LLVMModuleRef M, Part P,
+         std::optional<std::shared_ptr<DwarfReader>> &Reader,
          bool Optimized = false) noexcept;
   virtual ~ModuleDebugInfo() noexcept = default;
   virtual LLVMMetadataRef translateType(uint64_t DieOffset) noexcept = 0;

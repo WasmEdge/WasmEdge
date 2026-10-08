@@ -835,6 +835,12 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   // heap mode.
   Context->DecodesHeapOffsets = true;
   D.extract().Version = Context->addVersionGlobal();
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Consumer::JIT)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(),
+        DebugInfo::ModuleDebugInfo::Part::GlobalsOnly, D.extract().DebugReader);
+  }
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);
@@ -843,9 +849,12 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
 
   // Set initializer for constant value
   Context->finalizeIntrinsicsTable();
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("LLVM module verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (DI) {
+    DI->finalize();
+  }
+
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("LLVM module verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
@@ -892,6 +901,14 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
                             Conf.getCompilerConfigure().isGenericBinary(),
                             HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Consumer::JIT)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(),
+        DebugInfo::ModuleDebugInfo::Part::FunctionsOnly,
+        LLData.extract().DebugReader, isOptimized(Conf));
+    Context->DI = DI.get();
+  }
 
   // Emit the type wrappers as external declarations resolved against the
   // infrastructure module, then declare the functions and compile the
@@ -902,18 +919,21 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
     EXPECTED_TRY(compileFunctionBody(FuncIndex));
   }
 
+  if (DI) {
+    DI->finalize();
+  }
+
   spdlog::info("[lazy-jit]: verify batch ({} funcs) start"sv, Sorted.size());
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("[lazy-jit]: batch verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("[lazy-jit]: batch verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
   spdlog::info("[lazy-jit]: verify batch ({} funcs) done"sv, Sorted.size());
 
   EXPECTED_TRY(optimize(LLModule, TM));
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
-                  VerifyMsg.string_view());
+                  *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 

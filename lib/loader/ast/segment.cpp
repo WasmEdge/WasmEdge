@@ -243,6 +243,7 @@ Expect<void> Loader::loadSegment(AST::CodeSegment &CodeSeg) {
   EXPECTED_TRY(FMgr.readU32().map_error(ReportError).map([&](auto S) {
     CodeSeg.setSegSize(S);
   }));
+  CodeSeg.setOffsets(FMgr.getLastOffset(), FMgr.getOffset());
   auto ExprSizeBound = FMgr.getOffset() + CodeSeg.getSegSize();
 
   // Read the vector of local variable counts and types.

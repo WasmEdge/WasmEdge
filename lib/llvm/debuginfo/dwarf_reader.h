@@ -226,6 +226,8 @@ public:
   /// Excludes errors that lookups return.
   uint32_t getErrorCount() const noexcept { return *Errors; }
   bool hasGlobalVariables() const noexcept { return HasGlobals; }
+  /// Unique in the process.
+  uint64_t getModuleId() const noexcept { return ModuleId; }
 
 private:
   DwarfReader() = default;
@@ -237,6 +239,7 @@ private:
   std::unique_ptr<llvm::DWARFContext> Ctx;
   std::shared_ptr<uint32_t> Errors = std::make_shared<uint32_t>(0);
   uint64_t CodeOffset = 0;
+  uint64_t ModuleId = 0;
   bool HasGlobals = false;
   std::vector<llvm::DWARFDie> Subprograms;
   std::unordered_map<uint32_t, std::string> Names;

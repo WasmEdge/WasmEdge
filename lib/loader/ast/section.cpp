@@ -168,6 +168,7 @@ Expect<void> Loader::loadSection(AST::ElementSection &Sec) {
 // Load vector of code section. See "include/loader/loader.h".
 Expect<void> Loader::loadSection(AST::CodeSection &Sec) {
   return loadSectionContent(Sec, [this, &Sec]() {
+    Sec.setContentOffset(FMgr.getOffset());
     return loadSectionContentVec(Sec, [this](AST::CodeSegment &CodeSeg) {
       return loadSegment(CodeSeg);
     });

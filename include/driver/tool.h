@@ -12,11 +12,13 @@
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
+#include "common/configure.h"
 #include "driver/options.h"
 #include "plugin/plugin.h"
 #include "po/argument_parser.h"
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace WasmEdge {
@@ -28,6 +30,19 @@ class VM;
 namespace Driver {
 
 using namespace std::literals;
+
+std::string_view jitOptimizationLevelHelp() noexcept;
+
+struct JITOptimizationLevel {
+  CompilerConfigure::OptimizationLevel Level;
+  /// The level name if the --optimize value is unknown, else empty.
+  std::string_view Fallback;
+};
+
+/// The default is Og with DebugInfo, else O1.
+JITOptimizationLevel
+jitOptimizationLevel(bool DebugInfo,
+                     const std::optional<std::string> &Name) noexcept;
 
 struct DriverToolOptions : public DriverProposalOptions,
                            public DriverStatisticsOptions,
@@ -63,8 +78,12 @@ struct DriverToolOptions : public DriverProposalOptions,
             PO::Description("Enable Just-In-Time compiler for running WASM"sv)),
         ConfDebugInfo(PO::Description(
             "Generate native debug info for JIT compiled code from the DWARF "
-            "sections of a core module. Has an effect only with "
+            "sections of a core module. The JIT then compiles at --optimize "
+            "g, unless --optimize sets another level. Has an effect only with "
             "--run-mode=jit or --run-mode=lazyjit, in a build with LLVM."sv)),
+        PropOptimizationLevel(
+            PO::Description(jitOptimizationLevelHelp()), PO::MetaVar("LEVEL"sv),
+            PO::DefaultValue(std::optional<std::string>(std::string()))),
         ConfEnableCoredump(PO::Description(
             "Enable coredump when WebAssembly enters a trap. Requires the "
             "interpreter run mode, otherwise it is disabled"sv)),
@@ -123,6 +142,7 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<PO::Toggle> EnableWAT;
   PO::Option<PO::Toggle> ConfEnableJIT;
   PO::Option<PO::Toggle> ConfDebugInfo;
+  PO::Option<std::optional<std::string>> PropOptimizationLevel;
   PO::Option<PO::Toggle> ConfEnableCoredump;
   PO::Option<PO::Toggle> ConfCoredumpWasmgdb;
   PO::Option<PO::Toggle> ConfForceInterpreter;
@@ -180,6 +200,7 @@ public:
     addStatisticsOptions(Parser);
     Parser.add_option("enable-jit"sv, ConfEnableJIT)
         .add_option("debug-info"sv, ConfDebugInfo)
+        .add_option("optimize"sv, PropOptimizationLevel)
         .add_option("enable-coredump"sv, ConfEnableCoredump)
         .add_option("coredump-for-wasmgdb"sv, ConfCoredumpWasmgdb)
         .add_option("force-interpreter"sv, ConfForceInterpreter)

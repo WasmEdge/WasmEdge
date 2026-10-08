@@ -28,7 +28,7 @@ namespace WasmEdge::LLVM::DebugInfo {
 
 class ModuleDebugInfoImpl final : public ModuleDebugInfo {
 public:
-  ModuleDebugInfoImpl(llvm::Module &M, std::unique_ptr<DwarfReader> R, Part P,
+  ModuleDebugInfoImpl(llvm::Module &M, std::shared_ptr<DwarfReader> R, Part P,
                       bool HasMemory, bool LinesOnly, bool Optimized) noexcept;
 
   ~ModuleDebugInfoImpl() noexcept override { finalize(); }
@@ -88,6 +88,8 @@ public:
 private:
   void createMemoryBase() noexcept;
 
+  void addModuleId() noexcept;
+
   /// Describes a global without a plain linear-memory address. A global
   /// with DW_AT_const_value gets its value. A global whose location is not a
   /// plain address gets no location, so that a debugger still knows its
@@ -116,7 +118,7 @@ private:
   UnitState &unit(DWARFDie Die) noexcept;
 
   llvm::Module &M;
-  std::unique_ptr<DwarfReader> Reader;
+  std::shared_ptr<DwarfReader> Reader;
   TypeTranslator Translator;
   std::map<uint64_t, UnitState> Units;
   std::unordered_map<uint64_t, llvm::DISubprogram *> Subprograms;

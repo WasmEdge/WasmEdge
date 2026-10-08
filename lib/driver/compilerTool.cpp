@@ -25,6 +25,26 @@
 namespace WasmEdge {
 namespace Driver {
 
+std::string_view optimizationLevelNames() noexcept {
+  static const std::string Names = []() {
+    std::string Result;
+    for (const auto &[Name, Level] : OptimizationLevels) {
+      if (!Result.empty()) {
+        Result += ", ";
+      }
+      Result += Name;
+    }
+    return Result;
+  }();
+  return Names;
+}
+
+std::string_view optimizationLevelHelp() noexcept {
+  static const std::string Help = "Optimization level, one of " +
+                                  std::string(optimizationLevelNames()) + ".";
+  return Help;
+}
+
 #ifdef WASMEDGE_USE_LLVM
 int compileModule(const Configure &Conf, Span<const Byte> Data,
                   const std::filesystem::path &OutputPath) noexcept {
@@ -100,27 +120,19 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
 #endif
   }
 
-  using OptimizationLevel = CompilerConfigure::OptimizationLevel;
-  static const std::array<std::pair<std::string_view, OptimizationLevel>, 6>
-      OptimizationLevels{{{"0"sv, OptimizationLevel::O0},
-                          {"1"sv, OptimizationLevel::O1},
-                          {"2"sv, OptimizationLevel::O2},
-                          {"3"sv, OptimizationLevel::O3},
-                          {"s"sv, OptimizationLevel::Os},
-                          {"z"sv, OptimizationLevel::Oz}}};
-  const auto Level =
-      std::find_if(OptimizationLevels.begin(), OptimizationLevels.end(),
-                   [&Opt](const auto &L) {
-                     return L.first == Opt.PropOptimizationLevel.value();
-                   });
-  if (Level != OptimizationLevels.end()) {
-    Conf.getCompilerConfigure().setOptimizationLevel(Level->second);
-  } else {
-    spdlog::warn("Unknown --optimize value: \"{}\"; using 2. Valid values: 0, "
-                 "1, 2, 3, s, z."sv,
-                 Opt.PropOptimizationLevel.value());
-    Conf.getCompilerConfigure().setOptimizationLevel(OptimizationLevel::O2);
+  auto FindLevel = [](std::string_view Name) {
+    return std::find_if(OptimizationLevels.begin(), OptimizationLevels.end(),
+                        [Name](const auto &L) { return L.first == Name; });
+  };
+  auto Level = FindLevel(Opt.PropOptimizationLevel.value());
+  if (Level == OptimizationLevels.end()) {
+    spdlog::warn("Unknown --optimize value: \"{}\"; using {}. Valid values: "
+                 "{}."sv,
+                 Opt.PropOptimizationLevel.value(), DefaultOptimizationLevel,
+                 optimizationLevelNames());
+    Level = FindLevel(DefaultOptimizationLevel);
   }
+  Conf.getCompilerConfigure().setOptimizationLevel(Level->second);
 
   // Set interpreter run mode here so the loader reads function bodies fully
   // (the AOT compiler needs the parsed instructions, not AOT symbols).
@@ -147,6 +159,9 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
   }
   if (Opt.ConfInterruptible.value()) {
     Conf.getCompilerConfigure().setInterruptible(true);
+  }
+  if (Opt.ConfDebugInfo.value()) {
+    Conf.getCompilerConfigure().setDebugInfo(true);
   }
   setStatisticsConfigure(Opt, Conf);
   if (Opt.ConfGenericBinary.value()) {

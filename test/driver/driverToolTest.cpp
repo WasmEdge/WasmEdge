@@ -4,6 +4,7 @@
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "driver/compiler.h"
 #include "driver/tool.h"
 #include "driver/unitool.h"
 #include "po/argument_parser.h"
@@ -15,8 +16,13 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <iterator>
+#include <regex>
+#include <spdlog/sinks/ostream_sink.h>
+#include <sstream>
 #include <string>
+#include <string_view>
 #if !WASMEDGE_OS_WINDOWS
 #include <unistd.h>
 #endif
@@ -55,6 +61,21 @@ int callValidate(std::initializer_list<const char *> Args) {
 
 int callCompile(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Compiler, Args);
+}
+
+/// Runs Call and returns the warnings that it logs.
+template <typename Fn> std::string loggedWarnings(Fn &&Call) {
+  std::ostringstream Out;
+  auto Sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(Out);
+  Sink->set_level(spdlog::level::warn);
+  auto Logger = spdlog::default_logger();
+  const auto Level = Logger->level();
+  Logger->set_level(std::min(Level, spdlog::level::warn));
+  Logger->sinks().push_back(Sink);
+  Call();
+  Logger->sinks().pop_back();
+  Logger->set_level(Level);
+  return Out.str();
 }
 
 int callInstantiate(std::initializer_list<const char *> Args) {
@@ -1025,29 +1046,46 @@ TEST(CompileSubcommand, CompilerSpecificFlags) {
             EXIT_SUCCESS);
   std::filesystem::remove(Output.c_str());
 
-  EXPECT_EQ(callCompile({"--optimize", "0", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
+  using OL = WasmEdge::CompilerConfigure::OptimizationLevel;
+  const std::array<std::pair<const char *, OL>, 7> Documented{{{"0", OL::O0},
+                                                               {"1", OL::O1},
+                                                               {"2", OL::O2},
+                                                               {"3", OL::O3},
+                                                               {"s", OL::Os},
+                                                               {"z", OL::Oz},
+                                                               {"g", OL::Og}}};
+  EXPECT_EQ(WasmEdge::Driver::OptimizationLevels.size(), Documented.size());
+  for (const auto &[Name, Want] : Documented) {
+    const auto Level =
+        std::find_if(WasmEdge::Driver::OptimizationLevels.begin(),
+                     WasmEdge::Driver::OptimizationLevels.end(),
+                     [Name = Name](const auto &L) { return L.first == Name; });
+    ASSERT_NE(Level, WasmEdge::Driver::OptimizationLevels.end()) << Name;
+    EXPECT_EQ(Level->second, Want) << Name;
+    const auto Warnings = loggedWarnings([&, Name = Name]() {
+      EXPECT_EQ(callCompile({"--optimize", Name, Path, Output.c_str()}),
+                EXIT_SUCCESS)
+          << Name;
+    });
+    EXPECT_EQ(Warnings.find("Unknown --optimize value"), std::string::npos)
+        << Name << ": " << Warnings;
+    std::filesystem::remove(Output.c_str());
+  }
 
-  EXPECT_EQ(callCompile({"--optimize", "1", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
-
-  EXPECT_EQ(callCompile({"--optimize", "2", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
-
-  EXPECT_EQ(callCompile({"--optimize", "3", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
-
-  EXPECT_EQ(callCompile({"--optimize", "s", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
-
-  EXPECT_EQ(callCompile({"--optimize", "z", Path, Output.c_str()}),
-            EXIT_SUCCESS);
-  std::filesystem::remove(Output.c_str());
+#if GTEST_HAS_STREAM_REDIRECTION
+  testing::internal::CaptureStdout();
+  const int HelpResult = callCompile({"--help"});
+  std::cout.flush();
+  const std::string Help = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(HelpResult, EXIT_SUCCESS);
+  const auto OptimizeAt = Help.find("--optimize");
+  ASSERT_NE(OptimizeAt, std::string::npos);
+  const std::string Optimize =
+      Help.substr(OptimizeAt, Help.find("--", OptimizeAt + 2) - OptimizeAt);
+  EXPECT_TRUE(std::regex_search(
+      Optimize, std::regex("(^|[^[:alnum:]])g($|[^[:alnum:]])")))
+      << Optimize;
+#endif
 
 #if defined(WASMEDGE_LLVM_VERSION_MAJOR) && WASMEDGE_LLVM_VERSION_MAJOR >= 23
   auto ReadOptimizedIR = []() {
@@ -1078,8 +1116,13 @@ TEST(CompileSubcommand, CompilerSpecificFlags) {
   RemoveDumpedIR();
 #endif
 
-  EXPECT_EQ(callCompile({"--optimize", "invalid", Path, Output.c_str()}),
-            EXIT_SUCCESS);
+  const auto Warnings = loggedWarnings([&]() {
+    EXPECT_EQ(callCompile({"--optimize", "invalid", Path, Output.c_str()}),
+              EXIT_SUCCESS);
+  });
+  EXPECT_NE(Warnings.find("Unknown --optimize value: \"invalid\"; using 2"),
+            std::string::npos)
+      << Warnings;
   std::filesystem::remove(Output.c_str());
 }
 
@@ -1485,6 +1528,21 @@ TEST(RunSubcommand, CoredumpRequiresInterpreter) {
   EXPECT_EQ(countCoredumpsOf({"--force-interpreter", "--enable-coredump", Path},
                              "deprecated-interpreter"),
             1U);
+}
+
+TEST(RunSubcommand, DebugInfoWarnsForAComponent) {
+#ifndef WASMEDGE_USE_LLVM
+  GTEST_SKIP() << "--debug-info needs a build with LLVM";
+#else
+  const std::string Path = componentPath();
+  const auto Warnings = loggedWarnings([&]() {
+    callRun(
+        {"--enable-component", "--run-mode=jit", "--debug-info", Path.c_str()});
+  });
+  EXPECT_NE(Warnings.find("--debug-info has no effect on a component"),
+            std::string::npos)
+      << Warnings;
+#endif
 }
 
 TEST(RunSubcommand, GlobalFlags) {

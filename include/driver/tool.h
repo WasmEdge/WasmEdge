@@ -61,6 +61,10 @@ struct DriverToolOptions : public DriverProposalOptions,
             "Enable WAT text format input, this is experimental"sv)),
         ConfEnableJIT(
             PO::Description("Enable Just-In-Time compiler for running WASM"sv)),
+        ConfDebugInfo(PO::Description(
+            "Generate native debug info for JIT compiled code from the DWARF "
+            "sections of a core module. Has an effect only with "
+            "--run-mode=jit or --run-mode=lazyjit, in a build with LLVM."sv)),
         ConfEnableCoredump(PO::Description(
             "Enable coredump when WebAssembly enters a trap. Requires the "
             "interpreter run mode, otherwise it is disabled"sv)),
@@ -118,6 +122,7 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<PO::Toggle> PropComponent;
   PO::Option<PO::Toggle> EnableWAT;
   PO::Option<PO::Toggle> ConfEnableJIT;
+  PO::Option<PO::Toggle> ConfDebugInfo;
   PO::Option<PO::Toggle> ConfEnableCoredump;
   PO::Option<PO::Toggle> ConfCoredumpWasmgdb;
   PO::Option<PO::Toggle> ConfForceInterpreter;
@@ -174,6 +179,7 @@ public:
     Parser.add_option(Args);
     addStatisticsOptions(Parser);
     Parser.add_option("enable-jit"sv, ConfEnableJIT)
+        .add_option("debug-info"sv, ConfDebugInfo)
         .add_option("enable-coredump"sv, ConfEnableCoredump)
         .add_option("coredump-for-wasmgdb"sv, ConfCoredumpWasmgdb)
         .add_option("force-interpreter"sv, ConfForceInterpreter)

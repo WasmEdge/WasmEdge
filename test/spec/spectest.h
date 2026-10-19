@@ -110,9 +110,7 @@ public:
   using ValidateCallback = Expect<void>(ContextHandle Ctx, WasmUnit &Unit);
   std::function<ValidateCallback> onValidate;
 
-  // Instantiate a WasmUnit. The caller can also register it under ModName. A
-  // component instance keeps references into its AST, so the callback can
-  // take the ownership of a component unit.
+  // Instantiate a WasmUnit. The caller can also register it under ModName.
   using InstantiateCallback = Expect<void>(ContextHandle Ctx,
                                            const std::string &ModName,
                                            WasmUnit &Unit);
@@ -137,12 +135,6 @@ public:
   std::function<GetCallback> onGet;
 
   const ParserMode Mode;
-
-  // If this flag is true, the callbacks mark a component as validated. The
-  // instantiation can then continue without validation support. The flag is
-  // thread_local, so that two concurrent spec-test threads do not overwrite
-  // each other. Remove this flag after the component model is complete.
-  static thread_local bool SkipComponentValidation;
 
 private:
   // Run the WAST commands or JSON commands of the parser on a context.

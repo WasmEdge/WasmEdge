@@ -61,17 +61,8 @@ static SpecTest T(u8path("../spec/testSuites"sv));
 void setVMCallbacks(SpecTest &S, const WasmEdge::Configure &ConfRef) {
   // Define context structure
   struct TestContext {
-    // A component instance keeps references into its AST, so the ASTs are
-    // destroyed after the VM and the instances.
-    std::vector<std::unique_ptr<AST::Component::Component>> CompASTs;
     WasmEdge::SpecTestModule SpecTestMod;
     WasmEdge::VM::VM VM;
-    // Keep the component instances alive for the full test. The VM pipeline
-    // does not support the Component Model yet. As a result, this structure
-    // owns the instances, and VM.ActiveCompInst does not control their
-    // lifetime.
-    std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-        CompInsts;
     TestContext(const WasmEdge::Configure &C) : VM(C) {
       VM.registerModule(SpecTestMod);
     }
@@ -106,35 +97,9 @@ void setVMCallbacks(SpecTest &S, const WasmEdge::Configure &ConfRef) {
 
   S.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                        SpecTest::WasmUnit &Unit) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    if (std::holds_alternative<std::unique_ptr<AST::Module>>(Unit)) {
-      return SpecTestVM::instantiate(
-          VM, ModName, *std::get<std::unique_ptr<AST::Module>>(Unit));
-    }
-    // This is the component path. The VM has no loadWasm(Component)
-    // overload, because a copy of an AST::Component::Component is not
-    // possible. A ComponentSection owns a unique_ptr<Component>. As a result,
-    // this code calls the Executor directly.
-    auto &CompPtr = std::get<std::unique_ptr<AST::Component::Component>>(Unit);
-    auto &ASTComp = *CompPtr;
-    if (SpecTest::SkipComponentValidation) {
-      // This code does the same as VM::forceValidateForComponent. It sets
-      // the validated flag, so that the instantiation continues on input
-      // that no validator examined.
-      ASTComp.setIsValidated();
-    }
-    auto &Exec = VM.getExecutor();
-    auto &Store = VM.getStoreManager();
-    auto Res = ModName.empty()
-                   ? Exec.instantiateComponent(Store, ASTComp)
-                   : Exec.registerComponent(Store, ASTComp, ModName);
-    if (!Res) {
-      return Unexpect(Res.error());
-    }
-    TC->CompInsts.push_back(std::move(*Res));
-    TC->CompASTs.push_back(std::move(CompPtr));
-    return {};
+    return SpecTestVM::instantiate(
+        static_cast<TestContext *>(Ctx)->VM, ModName,
+        *std::get<std::unique_ptr<AST::Module>>(Unit));
   };
   S.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,

@@ -51,10 +51,6 @@
 #include <unordered_set>
 #include <variant>
 
-namespace WasmEdge {
-thread_local bool SpecTest::SkipComponentValidation = false;
-}
-
 namespace {
 
 using namespace std::literals;
@@ -967,10 +963,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     case Wast::CommandType::Module: {
       const auto ModName = EnterModule(Cmd);
 
-      // Clear this flag for each command. Only a component with no
-      // validation support sets it.
-      SkipComponentValidation = false;
-
       if (IsComponent &&
           !checkComponentSupported(UnitName, WasmPhase::Instantiation)) {
         // The instantiation has no support. Do the validate step or the load
@@ -993,9 +985,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
         }
         break;
       }
-      SkipComponentValidation =
-          IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Validation);
 
       auto [Source, Type] = ResolveSource(Cmd);
 
@@ -1008,15 +997,13 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
         break;
       }
 
-      // Run onValidate. Skip it if the component validation has no support.
-      if (!SkipComponentValidation) {
-        auto ValRes = onValidate(RootCtx, *ParseRes);
-        if (!ValRes) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Module validate failed: "
-              << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
-          break;
-        }
+      // Run onValidate.
+      auto ValRes = onValidate(RootCtx, *ParseRes);
+      if (!ValRes) {
+        ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+            << "Module validate failed: "
+            << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
+        break;
       }
 
       // Run onInstantiate.
@@ -1039,17 +1026,10 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       // A definition creates no instance, so it does not change the target of
       // the actions that do not name a module.
 
-      // Clear this flag for each command. Only a component with no
-      // validation support sets it.
-      SkipComponentValidation = false;
-
       if (IsComponent &&
           !checkComponentSupported(UnitName, WasmPhase::Loading)) {
         break;
       }
-      SkipComponentValidation =
-          IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Validation);
 
       auto [Source, Type] = ResolveSource(Cmd);
 
@@ -1063,14 +1043,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
 
       // Run onValidate.
-      if (!SkipComponentValidation) {
-        auto ValRes = onValidate(RootCtx, *ParseRes);
-        if (!ValRes) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Module define validate failed: "
-              << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
-          break;
-        }
+      auto ValRes = onValidate(RootCtx, *ParseRes);
+      if (!ValRes) {
+        ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+            << "Module define validate failed: "
+            << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
+        break;
       }
 
       // Store the unit for an instantiation that comes later.

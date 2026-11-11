@@ -18,7 +18,7 @@
 namespace WasmEdge {
 namespace AOT {
 
-static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 4;
+static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 5;
 
 } // namespace AOT
 } // namespace WasmEdge

@@ -742,7 +742,7 @@ Expect<void> ComponentExecutor::runCanonThreadNewIndirect(
                                : static_cast<uint64_t>(Args[0].get<uint32_t>());
   const uint32_t Context = Args[1].get<uint32_t>();
   EXPECTED_TRY(auto Ref, Tab->getRefAddr(FuncIdx));
-  const auto *Func = Ref.getPtr<Runtime::Instance::FunctionInstance>();
+  const auto *Func = Ref.getFuncInst();
   const ValType I32V(TypeCode::I32);
   if (Func == nullptr ||
       Func->getFuncType().getParamTypes() != std::vector<ValType>{I32V} ||

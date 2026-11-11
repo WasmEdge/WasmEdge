@@ -7,6 +7,7 @@ wasmedge_add_library(wasmedgeSystem
   mmap.cpp
   path.cpp
   poll.cpp
+  refheap.cpp
   stacktrace.cpp
   typetable.cpp
 )

@@ -8,6 +8,7 @@ wasmedge_add_library(wasmedgeSystem
   path.cpp
   poll.cpp
   stacktrace.cpp
+  typetable.cpp
 )
 
 target_include_directories(wasmedgeSystem

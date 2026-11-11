@@ -12,6 +12,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "runtime/typetable.h"
 #include "vm/vm.h"
 
 #include <gtest/gtest.h>

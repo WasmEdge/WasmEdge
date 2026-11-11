@@ -29,6 +29,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   LinkerTest.cpp
   LinkerUnwindTest.cpp
   LLVMInterruptTest.cpp
+  LLVMReferenceTest.cpp
   LLVMRegressionTest.cpp
   MixCallTest.cpp
   NativeWriterELFTest.cpp

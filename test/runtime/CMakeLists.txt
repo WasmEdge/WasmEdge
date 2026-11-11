@@ -4,6 +4,7 @@
 wasmedge_add_executable(wasmedgeRuntimeTests
   MemInstanceTest.cpp
   ModuleInstanceTest.cpp
+  ReferenceTest.cpp
   RefLifetimeTest.cpp
   TableInstanceTest.cpp
 )

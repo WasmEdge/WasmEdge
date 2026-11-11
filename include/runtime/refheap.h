@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+//===-- wasmedge/runtime/refheap.h - Reference heap -----------------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// This file contains the process-wide heap of the objects that a reference
+/// can point to.
+///
+//===----------------------------------------------------------------------===//
+#pragma once
+
+#include "common/defines.h"
+#include "common/errcode.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <type_traits>
+#include <vector>
+
+namespace WasmEdge {
+namespace Runtime {
+
+/// Kind of the object in a heap slot.
+enum class HeapKind : uint8_t {
+  Free = 0,
+  Function,
+  Exception,
+  ExternBox,
+  Struct,
+  Array,
+};
+
+/// Header at the start of every heap slot.
+struct alignas(16) HeapHeader {
+  HeapKind Kind;
+  uint8_t Reserved[3];
+  uint32_t SelfOffset;
+  uint32_t TypeId;
+  /// Length of an array. An object slot keeps its last generation here, also
+  /// while it is free.
+  uint32_t Length;
+  /// Owner count of a SharedHeapPtr.
+  std::atomic<uint32_t> RefCount{0};
+  /// Reserved for the garbage collector. The fields keep their place because
+  /// compiled code reads the header at fixed positions.
+  uint32_t AllNext;
+  uint32_t GrayNext;
+  /// Generation of the live object, or 0 while the slot is not live.
+  std::atomic<uint32_t> Generation{0};
+};
+static_assert(std::is_standard_layout_v<HeapHeader>);
+static_assert(std::is_trivially_destructible_v<HeapHeader>);
+static_assert(sizeof(HeapHeader) == 32);
+static_assert(alignof(HeapHeader) == 16);
+static_assert(offsetof(HeapHeader, Kind) == 0);
+static_assert(offsetof(HeapHeader, Generation) == 28);
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t));
+static_assert(alignof(std::atomic<uint32_t>) == alignof(uint32_t));
+static_assert(std::atomic<uint8_t *>::is_always_lock_free);
+static_assert(sizeof(std::atomic<uint8_t *>) == sizeof(uint8_t *));
+static_assert(alignof(std::atomic<uint8_t *>) == alignof(uint8_t *));
+
+/// Map a C++ type to the kind of its heap slot.
+template <typename T> struct HeapTraits;
+
+/// Heap with a data region and an object region.
+///
+/// A reference to a slot is a 64-bit word. The low half is the tagged offset
+/// of the slot, and the high half is the generation of the object. A slot
+/// gives each object a new generation and is not used again when its
+/// generations run out, so the word of a released object never finds a later
+/// object.
+class RefHeap {
+public:
+  static constexpr uint32_t kTagI31 = 1;
+  static constexpr uint32_t kTagObject = 2;
+  static constexpr uint32_t kBlockSize = 65536;
+  /// An object offset counts units of `1 << kObjectShift` bytes.
+  static constexpr uint32_t kObjectShift = 1;
+
+  /// Whether `Off` has the tag of an object slot. The slot can still be
+  /// missing or released.
+  static constexpr bool isObjectOffset(uint64_t Off) noexcept {
+    return (Off & (kTagI31 | kTagObject)) == kTagObject;
+  }
+  /// Whether `Off` is not null and has the tag of a data slot. The slot can
+  /// still be missing or released.
+  static constexpr bool isDataOffset(uint64_t Off) noexcept {
+    return Off != 0 && (Off & (kTagI31 | kTagObject)) == 0;
+  }
+
+  /// The tagged offset of a reference word, without the generation.
+  static constexpr uint32_t getSlotOffset(uint64_t Off) noexcept {
+    return static_cast<uint32_t>(Off);
+  }
+  /// The generation of a reference word.
+  static constexpr uint32_t getGeneration(uint64_t Off) noexcept {
+    return static_cast<uint32_t>(Off >> 32);
+  }
+  /// The reference word of a tagged offset and a generation.
+  static constexpr uint64_t makeWord(uint32_t SlotOff,
+                                     uint32_t Generation) noexcept {
+    return (static_cast<uint64_t>(Generation) << 32) | SlotOff;
+  }
+
+  struct Limits {
+    uint64_t DataBytes = UINT64_C(1) << 32;
+    uint64_t PartBytes = UINT64_C(1) << 32;
+  };
+
+  /// Slot size of an object region kind, or 0 for a data region kind.
+  static constexpr uint32_t getSlotSize(HeapKind Kind) noexcept {
+    switch (Kind) {
+    case HeapKind::Function:
+      return 256;
+    case HeapKind::Exception:
+      return 128;
+    case HeapKind::ExternBox:
+      return 64;
+    default:
+      return 0;
+    }
+  }
+
+  /// Distance of the offsets of two neighbor slots of an object region kind.
+  static constexpr uint32_t getSlotStride(HeapKind Kind) noexcept {
+    return getSlotSize(Kind) >> kObjectShift;
+  }
+
+  /// Tagged offset of the first slot of an object region kind.
+  static constexpr uint32_t getPartBase(HeapKind Kind) noexcept {
+    switch (Kind) {
+    case HeapKind::Function:
+      return kTagObject;
+    case HeapKind::Exception:
+      return (UINT32_C(2) << 30) | kTagObject;
+    case HeapKind::ExternBox:
+      return (UINT32_C(3) << 30) | kTagObject;
+    default:
+      return 0;
+    }
+  }
+
+  /// Number of offsets in the partition of an object region kind.
+  static constexpr uint32_t getPartSize(HeapKind Kind) noexcept {
+    switch (Kind) {
+    case HeapKind::Function:
+      return UINT32_C(2) << 30;
+    case HeapKind::Exception:
+    case HeapKind::ExternBox:
+      return UINT32_C(1) << 30;
+    default:
+      return 0;
+    }
+  }
+
+  /// Kind of the object partition that `Off` falls in, or nothing if `Off`
+  /// has no tag of an object slot. The slot can still be missing or released.
+  static constexpr std::optional<HeapKind>
+  getObjectKind(uint64_t Off) noexcept {
+    if (!isObjectOffset(Off)) {
+      return std::nullopt;
+    }
+    switch (getSlotOffset(Off) >> 30) {
+    case 2:
+      return HeapKind::Exception;
+    case 3:
+      return HeapKind::ExternBox;
+    default:
+      return HeapKind::Function;
+    }
+  }
+
+  static constexpr bool isObjectKind(HeapKind Kind) noexcept {
+    return getSlotSize(Kind) != 0;
+  }
+
+  /// Create a heap. Fails when the host has no flat mode or the reservation
+  /// fails.
+  static Expect<std::unique_ptr<RefHeap>> create(const Limits &L) noexcept;
+
+  /// The heap shared by the whole process, or null if it cannot be created.
+  /// It is never destroyed.
+  WASMEDGE_EXPORT static RefHeap *getGlobal() noexcept;
+
+  ~RefHeap() noexcept;
+  RefHeap(const RefHeap &) = delete;
+  RefHeap &operator=(const RefHeap &) = delete;
+
+  /// Allocate a slot of `Size` bytes with the header. Returns its word.
+  Expect<uint64_t> allocate(HeapKind Kind, uint64_t Size) noexcept;
+
+  /// Free the slot at `Off`. The caller already destroyed the object.
+  void free(uint64_t Off) noexcept;
+
+  /// Header of the live slot at `Off`, or null.
+  ///
+  /// A later allocation can take the same slot, but with a new generation. A
+  /// lookup of the word of a released object therefore always fails.
+  HeapHeader *getHeader(uint64_t Off) const noexcept;
+
+  /// Object of the live slot of `Kind` at `Off`, or null.
+  void *decodeObject(HeapKind Kind, uint64_t Off) const noexcept;
+
+  /// Word of the live slot whose object starts at `Obj`, or 0.
+  uint64_t getOffset(const void *Obj) const noexcept;
+
+  /// Checked address of `Size` bytes at `Pos` in the live data slot at `Off`.
+  Expect<uint8_t *> getDataSpan(uint64_t Off, uint32_t Pos,
+                                uint32_t Size) const noexcept;
+
+  template <typename T>
+  Expect<T> load(uint64_t Off, uint32_t Pos) const noexcept {
+    static_assert(std::is_trivially_copyable_v<T>);
+    EXPECTED_TRY(auto *P, getDataSpan(Off, Pos, sizeof(T)));
+    T V;
+    std::memcpy(&V, P, sizeof(T));
+    return V;
+  }
+
+  template <typename T>
+  Expect<void> store(uint64_t Off, uint32_t Pos, T V) const noexcept {
+    static_assert(std::is_trivially_copyable_v<T>);
+    EXPECTED_TRY(auto *P, getDataSpan(Off, Pos, sizeof(T)));
+    std::memcpy(P, &V, sizeof(T));
+    return {};
+  }
+
+private:
+  friend struct RefHeapTestAccess;
+
+  static constexpr uint32_t kMinClassShift = 5;
+  static constexpr uint32_t kMaxClassShift = 15;
+  static constexpr uint32_t kClassCount = kMaxClassShift - kMinClassShift + 1;
+  static constexpr uint32_t kPartCount = 3;
+  /// Alignment that keeps data of different writers on different cache lines.
+  /// It is a fixed number because the layout is part of the plugin ABI.
+  static constexpr std::size_t kCacheLineSize = 64;
+
+  struct Block {
+    /// First block of the slot in the high half, slot size in the low half.
+    std::atomic<uint64_t> Info = 0;
+    std::atomic<std::atomic<uint64_t> *> LiveBits = nullptr;
+    /// Last generation of the slots that start in the block.
+    uint32_t Generation = 0;
+  };
+
+  /// The sizes and positions of a partition count offsets, not bytes.
+  struct alignas(kCacheLineSize) Part {
+    uint32_t Base = 0;
+    uint32_t Stride = 0;
+    uint32_t Limit = 0;
+    std::atomic<uint32_t> Top = 0;
+    /// Guards the members below, and the writes to Top. Lookups read only the
+    /// members above.
+    alignas(kCacheLineSize) std::mutex Mutex;
+    uint32_t Committed = 0;
+    /// Part offsets of the free slots. A slot whose generations ran out is
+    /// not in the list.
+    std::vector<uint32_t> FreeList;
+  };
+
+  RefHeap(const Limits &L);
+
+  uint8_t *getDataAddr(uint32_t Off) const noexcept { return DataBase + Off; }
+  /// Byte position of the object offset `Off` in the object region.
+  static constexpr uint64_t getObjectPos(uint32_t Off) noexcept {
+    return static_cast<uint64_t>(Off & ~kTagObject) << kObjectShift;
+  }
+  uint8_t *getObjectAddr(uint32_t Off) const noexcept {
+    return ObjectBase + getObjectPos(Off);
+  }
+
+  static uint32_t getPartIndex(HeapKind Kind) noexcept {
+    return static_cast<uint32_t>(Kind) -
+           static_cast<uint32_t>(HeapKind::Function);
+  }
+  static uint32_t getClassIndex(uint64_t Size) noexcept;
+
+  Expect<uint64_t> allocateSlot(HeapKind Kind, uint64_t Size,
+                                bool Live) noexcept;
+  Expect<uint64_t> allocateObject(HeapKind Kind, uint64_t Size,
+                                  bool Live) noexcept;
+  Expect<uint64_t> allocateData(HeapKind Kind, uint64_t Size) noexcept;
+  Expect<uint32_t> takeBlocks(uint32_t Count) noexcept;
+  void setupBlocks(uint32_t Start, uint32_t Count, uint32_t SlotSize);
+  void freeObject(uint64_t Off) noexcept;
+  void freeData(uint64_t Off) noexcept;
+  void initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off) noexcept;
+  /// Make the object slot at `Off` live with the generation in `Off`, or make
+  /// it not live.
+  void setLive(uint64_t Off, bool Live) noexcept;
+
+  /// Part of the object slot start at `Off`, live or not, or null.
+  const Part *findSlot(uint32_t Off) const noexcept;
+  /// Part of the live object slot at `Off`, or null. The generation must
+  /// match.
+  const Part *findPart(uint64_t Off) const noexcept;
+  /// Index of the live bit of the data slot at `Off`, or false.
+  bool findDataSlot(uint64_t Off, uint32_t &BlockIdx, uint32_t &SlotIdx,
+                    uint32_t &SlotSize) const noexcept;
+  /// Same as findDataSlot for a slot offset without a generation.
+  bool findDataSlotAt(uint32_t Off, uint32_t &BlockIdx, uint32_t &SlotIdx,
+                      uint32_t &SlotSize) const noexcept;
+
+  /// Members that lookups read and that do not change after the creation.
+  alignas(kCacheLineSize) uint8_t *DataBase = nullptr;
+  uint8_t *ObjectBase = nullptr;
+  uint32_t DataBlocks = 0;
+  std::unique_ptr<Block[]> Blocks;
+  /// Guards the members from here to the partitions.
+  alignas(kCacheLineSize) std::mutex DataMutex;
+  std::vector<std::unique_ptr<std::atomic<uint64_t>[]>> Bitmaps;
+  uint32_t DataTop = 0;
+  uint32_t DataCommitted = 0;
+  std::multimap<uint32_t, uint32_t> FreeRuns;
+  std::vector<uint32_t> ClassFree[kClassCount];
+  Part Parts[kPartCount];
+};
+
+} // namespace Runtime
+} // namespace WasmEdge

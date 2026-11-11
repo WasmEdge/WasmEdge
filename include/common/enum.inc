@@ -1591,6 +1591,8 @@ E(PendingException, 0x0419, "pending exception")
 E(HostFuncError, 0x041A, "host function failed")
 // Allocation of a table or an array failed
 E(AllocationFailed, 0x041B, "allocation failed")
+// Reference heap full
+E(RefHeapFull, 0x041C, "reference heap full")
 // @}
 
 // Component model execution phase

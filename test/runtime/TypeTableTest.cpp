@@ -286,7 +286,7 @@ TEST(TypeTableTest, FunctionReference) {
     ASSERT_NE(Func, nullptr);
 
     auto Test = [&](const Runtime::Instance::FunctionInstance *F) -> uint32_t {
-      std::vector<ValVariant> Params = {RefVariant(F)};
+      std::vector<ValVariant> Params = {RefVariant::makeFunc(F)};
       auto R = VM.execute("test"sv, Params,
                           std::vector<ValType>{ValType(TypeCode::FuncRef)});
       EXPECT_TRUE(R);
@@ -326,7 +326,7 @@ TEST(TypeTableTest, FunctionReference) {
     ASSERT_TRUE(VM.loadWasm(RefTestFuncWasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
-    std::vector<ValVariant> Params = {RefVariant(&Typed)};
+    std::vector<ValVariant> Params = {RefVariant::makeFunc(&Typed)};
     auto R = VM.execute("test"sv, Params,
                         std::vector<ValType>{ValType(TypeCode::FuncRef)});
     ASSERT_TRUE(R);

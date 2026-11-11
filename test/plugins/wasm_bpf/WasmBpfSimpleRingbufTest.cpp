@@ -183,17 +183,17 @@ TEST(WasmBpfSimpleRingbufTest, RingbufPolling) {
 
   // In the following steps we prepare for polling.
   // Create an instance of the polling callback function.
-  moduleInst.addHostFunc("__polling_callback_hostfunc"sv,
-                         std::make_unique<PollCallbackFunction>());
+  ASSERT_TRUE(moduleInst.addHostFunc("__polling_callback_hostfunc"sv,
+                                     std::make_unique<PollCallbackFunction>()));
   auto *callbackFuncInst =
       moduleInst.findFuncExports("__polling_callback_hostfunc");
+  ASSERT_NE(callbackFuncInst, nullptr);
   // Create a function table and fill it with the callback function.
   auto funcTableInst =
       std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
           WasmEdge::AST::TableType(WasmEdge::TypeCode::FuncRef, 1));
-  ASSERT_TRUE(funcTableInst->setRefs(
-      std::initializer_list<const WasmEdge::RefVariant>{callbackFuncInst}, 0, 0,
-      1));
+  ASSERT_TRUE(funcTableInst->setRefAddr(
+      0, WasmEdge::RefVariant::makeFunc(callbackFuncInst)));
   // Add the table to the main module
   moduleInst.addHostTable("__indirect_function_table"sv,
                           std::move(funcTableInst));

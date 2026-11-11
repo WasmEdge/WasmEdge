@@ -264,7 +264,7 @@ TEST(ExecutorRegressionTest, Function) {
     ASSERT_TRUE(VM.instantiate());
     auto *TabInst = VM.getActiveModule()->findTableExports("tab");
     ASSERT_NE(TabInst, nullptr);
-    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&HostFunc)));
+    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeFunc(&HostFunc)));
 
     EXPECT_TRUE(VM.execute("call_f"));
     auto CallRes = VM.execute("call_g");
@@ -350,7 +350,7 @@ TEST(ExecutorRegressionTest, Function) {
       int Object = 0;
       auto *TabInst = VM.getActiveModule()->findTableExports("tab");
       ASSERT_NE(TabInst, nullptr);
-      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&Object)));
+      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
 
       // A result goes back as it was returned, and keeps its own type.
       auto Made = VM.execute("new_struct");
@@ -1251,7 +1251,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     {
       int DummyObj = 42;
       RefVariant AnyRefVal(ValType(TypeCode::RefNull, TypeCode::AnyRef),
-                           reinterpret_cast<void *>(&DummyObj));
+                           RefVariant::makeExtern(&DummyObj));
 
       std::vector<ValVariant> Params = {ValVariant(AnyRefVal)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -1306,7 +1306,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     // is, so it matches both targets.
     {
       int DummyObj = 42;
-      RefVariant ExternRefVal(&DummyObj);
+      auto ExternRefVal = RefVariant::makeExtern(&DummyObj);
 
       std::vector<ValVariant> Params = {ValVariant(ExternRefVal)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::ExternRef)};
@@ -1705,7 +1705,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       int Object = 0;
       auto *TabInst = VM.getActiveModule()->findTableExports("tab");
       ASSERT_NE(TabInst, nullptr);
-      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&Object)));
+      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
       ASSERT_TRUE(
           TabInst->setRefAddr(1, RefVariant(ValType(TypeCode::ExternRef))));
 
@@ -1879,7 +1879,8 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       EXPECT_EQ(ModInst->findFuncExports("run")->isCompiledFunction(),
                 Mode == RunMode::JIT);
       int Object = 0;
-      ASSERT_TRUE(VM.execute("run", {ValVariant(RefVariant(&Object))},
+      ASSERT_TRUE(VM.execute("run",
+                             {ValVariant(RefVariant::makeExtern(&Object))},
                              {ValType(TypeCode::ExternRef)}));
 
       const auto &Struct =

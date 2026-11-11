@@ -21,12 +21,6 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   // Create the stack manager.
   Runtime::StackManager StackMgr;
 
-  // Instantiate Function Types in Module Instance. (TypeSec)
-  for (auto &SubType : Mod.getTypeSection().getContent()) {
-    // Copy defined types to module instance.
-    ModInst.addDefinedType(SubType);
-  }
-
   auto ReportError = [](ASTNodeAttr Attr) {
     return [Attr](auto E) {
       spdlog::error(ErrInfo::InfoAST(Attr));
@@ -34,6 +28,19 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
       return E;
     };
   };
+  auto ReportUnloggedError = [&ReportError](ASTNodeAttr Attr) {
+    return [Report = ReportError(Attr)](auto E) {
+      spdlog::error(E);
+      return Report(E);
+    };
+  };
+
+  // Instantiate Function Types in Module Instance. (TypeSec)
+  for (auto &SubType : Mod.getTypeSection().getContent()) {
+    // Copy defined types to module instance.
+    EXPECTED_TRY(ModInst.addDefinedType(SubType).map_error(
+        ReportUnloggedError(ASTNodeAttr::Sec_Type)));
+  }
 
   // Instantiate ImportSection and do import matching. (ImportSec)
   const AST::ImportSection &ImportSec = Mod.getImportSection();

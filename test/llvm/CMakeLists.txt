@@ -23,6 +23,7 @@ file(COPY
 wasmedge_add_executable(wasmedgeLLVMTests
   LazyJITTest.cpp
   LLVMInterruptTest.cpp
+  LLVMReferenceTest.cpp
   LLVMRegressionTest.cpp
   MixCallTest.cpp
 )

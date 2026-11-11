@@ -7,6 +7,7 @@ wasmedge_add_executable(wasmedgeRuntimeTests
   ReferenceTest.cpp
   RefLifetimeTest.cpp
   TableInstanceTest.cpp
+  TypeTableTest.cpp
 )
 
 add_test(wasmedgeRuntimeTests wasmedgeRuntimeTests)

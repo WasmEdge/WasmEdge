@@ -132,7 +132,7 @@ TypeCode runtimeHeapType(const RefVariant &R) noexcept {
   if (Code != TypeCode::TypeIndex) {
     return Code;
   }
-  const auto *Inst = R.getPtr<const Runtime::Instance::CompositeBase>();
+  const auto *Inst = R.getCompositeInst();
   const auto *ModInst = Inst->getModule();
   if (ModInst == nullptr) {
     return TypeCode::FuncRef;
@@ -612,8 +612,8 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
     // The value is not null. Compare the pointer values. An externref can hold
     // a numeric value.
     auto ExpPtr = reinterpret_cast<uintptr_t>(
-        Expected.Value.get<RefVariant>().getPtr<void>());
-    auto GotPtr = reinterpret_cast<uintptr_t>(R.getPtr<void>());
+        Expected.Value.get<RefVariant>().getExternPtr<void>());
+    auto GotPtr = reinterpret_cast<uintptr_t>(R.getExternPtr<void>());
     return static_cast<uint32_t>(ExpPtr) == static_cast<uint32_t>(GotPtr);
   };
 

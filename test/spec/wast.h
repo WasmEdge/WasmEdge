@@ -19,8 +19,8 @@ namespace Wast {
 /// Make the opaque host reference that a spec test names by a number. The
 /// offset keeps the pointer of reference 0 away from null.
 inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
-  return RefVariant(Code, reinterpret_cast<void *>(
-                              static_cast<uintptr_t>(Val + 0x100000000ULL)));
+  return RefVariant(Code, RefVariant::makeExtern(reinterpret_cast<void *>(
+                              static_cast<uintptr_t>(Val + 0x100000000ULL))));
 }
 
 struct Result {

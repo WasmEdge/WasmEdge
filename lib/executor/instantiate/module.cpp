@@ -50,8 +50,8 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   // Instantiate Functions in module. (FunctionSec, CodeSec)
   const AST::FunctionSection &FuncSec = Mod.getFunctionSection();
   const AST::CodeSection &CodeSec = Mod.getCodeSection();
-  // This function will always success.
-  instantiate(ModInst, FuncSec, CodeSec);
+  EXPECTED_TRY(instantiate(ModInst, FuncSec, CodeSec)
+                   .map_error(ReportUnloggedError(ASTNodeAttr::Sec_Function)));
 
   // Instantiate MemorySection (MemorySec)
   const AST::MemorySection &MemSec = Mod.getMemorySection();

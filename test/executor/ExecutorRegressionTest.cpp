@@ -219,7 +219,9 @@ TEST(ExecutorRegressionTest, Function) {
         0x11, 0x01, 0x00, 0x0b, 0x09, 0x00, 0x41, 0x00, 0x25, 0x00, 0xfb, 0x14,
         0x00, 0x0b, 0x09, 0x00, 0x41, 0x00, 0x25, 0x00, 0xfb, 0x14, 0x01, 0x0b};
 
-    Runtime::Instance::FunctionInstance HostFunc(std::make_unique<Nop>());
+    auto HostFunc =
+        Runtime::Instance::FunctionInstance::create(std::make_unique<Nop>());
+    ASSERT_TRUE(HostFunc);
     Configure Conf;
     VM::VM VM(Conf);
     ASSERT_TRUE(VM.loadWasm(Wasm));
@@ -227,7 +229,7 @@ TEST(ExecutorRegressionTest, Function) {
     ASSERT_TRUE(VM.instantiate());
     auto *TabInst = VM.getActiveModule()->findTableExports("tab");
     ASSERT_NE(TabInst, nullptr);
-    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeFunc(&HostFunc)));
+    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeFunc(HostFunc->get())));
 
     EXPECT_TRUE(VM.execute("call_f"));
     auto CallRes = VM.execute("call_g");

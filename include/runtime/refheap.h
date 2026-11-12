@@ -37,6 +37,8 @@
 namespace WasmEdge {
 namespace Runtime {
 
+class CanonicalTypeTable;
+
 /// Kind of the object in a heap slot.
 enum class HeapKind : uint8_t {
   Free = 0,
@@ -187,6 +189,16 @@ public:
   /// The heap shared by the whole process, or null if it cannot be created.
   /// It is never destroyed.
   WASMEDGE_EXPORT static RefHeap *getGlobal() noexcept;
+
+  /// Use `Heap` as the global heap of this runtime copy. Fails if this copy
+  /// already uses a different global heap.
+  WASMEDGE_EXPORT static bool attachGlobal(RefHeap *Heap) noexcept;
+
+  /// Use `Heap` and `Types` as the global heap and the global canonical type
+  /// table of this runtime copy, both or neither. Fails if this copy already
+  /// uses a different heap or table, for example because a plugin used either
+  /// one before the loader attached them.
+  static bool attachGlobal(RefHeap *Heap, CanonicalTypeTable *Types) noexcept;
 
   ~RefHeap() noexcept;
   RefHeap(const RefHeap &) = delete;
@@ -668,3 +680,25 @@ Expect<SharedHeapPtr<T>> RefHeap::makeShared(ArgsT &&...Args) noexcept {
 
 } // namespace Runtime
 } // namespace WasmEdge
+
+/// Give the runtime copy that defines this function the host heap and the
+/// host canonical type table. The plugin loader calls it after it checks the
+/// API version of the plugin descriptor.
+///
+/// Every runtime copy exports this function, the shared library included. A
+/// C++ plugin also exports `wasmedge_plugin_refheap_attach` from
+/// `EXPORT_GET_DESCRIPTOR`, which calls this function in the runtime copy that
+/// the plugin links. The loader calls that hook first, because on Windows a
+/// symbol lookup in a plugin does not search the libraries that the plugin
+/// imports. A plugin that links the shared library of the host reaches the
+/// host function, and the call does nothing. Without either function, the
+/// loader takes the plugin to have no runtime copy of its own. The call sets
+/// both or neither, and the loader rejects a plugin whose call fails.
+///
+/// The runtime copy of a plugin works on the C++ objects of the host, their
+/// standard library containers and mutexes included. The plugin and the host
+/// must use the same compiler ABI, the same C++ standard library, and on
+/// Windows the same C runtime. The API version of the descriptor does not
+/// check this.
+extern "C" WASMEDGE_EXPORT bool wasmedge_refheap_attach(void *Heap,
+                                                        void *Types) noexcept;

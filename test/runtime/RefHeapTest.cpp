@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "runtime/refheap.h"
+#include "runtime/typetable.h"
 
 #include "common/config.h"
 #include "system/allocator.h"
@@ -1231,11 +1232,67 @@ TEST(RefHeapTest, Global) {
   // Test the global heap.
   //
   //   1.  The global heap is made once and keeps its mode.
+  //   2.  The attach accepts only the global heap and type table.
+  //   3.  The plugin attach sets both globals or neither.
 
-  auto *Heap = RefHeap::getGlobal();
-  ASSERT_NE(Heap, nullptr);
-  EXPECT_EQ(RefHeap::getGlobal(), Heap);
-  EXPECT_EQ(Heap->getMode(), RefHeap::getDefaultMode());
+  // The global heap is made once and keeps its mode.
+  {
+    auto *Heap = RefHeap::getGlobal();
+    ASSERT_NE(Heap, nullptr);
+    EXPECT_EQ(RefHeap::getGlobal(), Heap);
+    EXPECT_EQ(Heap->getMode(), RefHeap::getDefaultMode());
+  }
+
+  // The attach accepts only the global heap and type table.
+  {
+    auto *Heap = RefHeap::getGlobal();
+    ASSERT_NE(Heap, nullptr);
+    EXPECT_TRUE(RefHeap::attachGlobal(Heap));
+    EXPECT_EQ(RefHeap::getGlobal(), Heap);
+    RefHeap::Limits L;
+    L.Mode = HeapMode::Chunk;
+    auto Other = RefHeap::create(L);
+    ASSERT_TRUE(Other);
+    EXPECT_FALSE(RefHeap::attachGlobal(Other->get()));
+    EXPECT_FALSE(RefHeap::attachGlobal(nullptr));
+    EXPECT_EQ(RefHeap::getGlobal(), Heap);
+
+    auto &Types = Runtime::CanonicalTypeTable::getGlobal();
+    EXPECT_TRUE(Runtime::CanonicalTypeTable::attachGlobal(&Types));
+    Runtime::CanonicalTypeTable OtherTypes;
+    EXPECT_FALSE(Runtime::CanonicalTypeTable::attachGlobal(&OtherTypes));
+    EXPECT_EQ(&Runtime::CanonicalTypeTable::getGlobal(), &Types);
+
+    EXPECT_TRUE(wasmedge_refheap_attach(Heap, &Types));
+    EXPECT_FALSE(wasmedge_refheap_attach(Other->get(), &Types));
+    EXPECT_FALSE(wasmedge_refheap_attach(Heap, &OtherTypes));
+  }
+
+  // The plugin attach sets both globals or neither.
+  {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    auto Child = []() {
+      RefHeap::Limits L;
+      L.Mode = HeapMode::Chunk;
+      auto Heap = RefHeap::create(L);
+      if (!Heap) {
+        std::exit(2);
+      }
+      if (wasmedge_refheap_attach(Heap->get(), nullptr)) {
+        std::exit(3);
+      }
+      static_cast<void>(Runtime::CanonicalTypeTable::getGlobal());
+      Runtime::CanonicalTypeTable Other;
+      if (wasmedge_refheap_attach(Heap->get(), &Other)) {
+        std::exit(4);
+      }
+      if (RefHeap::getGlobal() == Heap->get()) {
+        std::exit(5);
+      }
+      std::exit(0);
+    };
+    EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
+  }
 }
 
 } // namespace

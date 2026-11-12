@@ -42,6 +42,8 @@ uint32_t CanonicalTypeTable::getFieldSize(const ValType &StorageType) noexcept {
 }
 
 namespace {
+std::atomic<CanonicalTypeTable *> GlobalTable = nullptr;
+std::mutex GlobalTableMutex;
 struct alignas(CanonicalTypeTable) TableStorage {
   unsigned char Bytes[sizeof(CanonicalTypeTable)];
 };
@@ -49,15 +51,45 @@ TableStorage DefaultTable;
 } // namespace
 
 CanonicalTypeTable &CanonicalTypeTable::getGlobal() noexcept {
-  static CanonicalTypeTable *Table =
-      new (DefaultTable.Bytes) CanonicalTypeTable();
+  if (auto *Table = GlobalTable.load(std::memory_order_acquire)) {
+    return *Table;
+  }
+  std::unique_lock Lock(GlobalTableMutex);
+  auto *Table = GlobalTable.load(std::memory_order_relaxed);
+  if (Table == nullptr) {
+    Table = new (DefaultTable.Bytes) CanonicalTypeTable();
+    GlobalTable.store(Table, std::memory_order_release);
+  }
   return *Table;
+}
+
+bool CanonicalTypeTable::attachGlobal(CanonicalTypeTable *Table) noexcept {
+  if (Table == nullptr) {
+    return false;
+  }
+  std::unique_lock Lock(GlobalTableMutex);
+  auto *Current = GlobalTable.load(std::memory_order_relaxed);
+  if (Current == nullptr) {
+    GlobalTable.store(Table, std::memory_order_release);
+    return true;
+  }
+  return Current == Table;
 }
 
 size_t CanonicalTypeTable::KeyHash::operator()(
     const std::vector<uint64_t> &Key) const noexcept {
-  return static_cast<size_t>(Hash::Hash::rapidHash(
-      cxx20::as_bytes(Span<const uint64_t>(Key.data(), Key.size()))));
+  auto Mix = [](uint64_t V) noexcept {
+    V ^= V >> 30;
+    V *= UINT64_C(0xbf58476d1ce4e5b9);
+    V ^= V >> 27;
+    V *= UINT64_C(0x94d049bb133111eb);
+    return V ^ (V >> 31);
+  };
+  uint64_t H = Mix(Seed ^ Key.size());
+  for (const uint64_t Word : Key) {
+    H = Mix(H ^ Word) + UINT64_C(0x9e3779b97f4a7c15);
+  }
+  return static_cast<size_t>(H);
 }
 
 namespace {
@@ -250,7 +282,7 @@ Expect<uint32_t> CanonicalTypeTable::registerRecGroup(
 
   std::unique_lock Lock(Mutex);
   if (!Groups) {
-    Groups.emplace();
+    Groups.emplace(0, KeyHash{Hash::RandEngine()});
   }
   if (auto It = Groups->find(Key); It != Groups->end()) {
     return It->second;

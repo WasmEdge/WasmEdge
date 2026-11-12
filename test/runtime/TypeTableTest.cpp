@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "runtime/typetable.h"
+#include "runtime/refheap.h"
 #include "vm/vm.h"
 
 #include <gtest/gtest.h>

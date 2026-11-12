@@ -735,3 +735,4 @@ wasm_valtype_vec_delete
 wasm_valtype_vec_new
 wasm_valtype_vec_new_empty
 wasm_valtype_vec_new_uninitialized
+wasmedge_refheap_attach

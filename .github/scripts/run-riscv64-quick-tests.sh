@@ -72,6 +72,14 @@ QUICK_TESTS="
 # --- Group 3: Expected-to-fail under QEMU (disabled) ---
 # wasmedgeVMTests, wasmedgeHostWasiTests
 
+# These tests start a child process, which QEMU user mode cannot run.
+test_filter() {
+  case "$1" in
+    wasmedgeRuntimeTests) echo "-RefHeapTest.GlobalPluginAttach" ;;
+    *) echo "*" ;;
+  esac
+}
+
 run_test() {
   local test_name="$1"
   local test_bin test_dir rel_lib
@@ -90,6 +98,7 @@ run_test() {
     ( cd "${test_dir}" && timeout "$TIMEOUT" qemu-riscv64-static \
       -L /usr/riscv64-linux-gnu \
       -E LD_LIBRARY_PATH="/usr/lib/riscv64-linux-gnu:${rel_lib}" \
+      -E GTEST_FILTER="$(test_filter "${test_name}")" \
       "./${test_name}" )
   else
     ( cd "${test_dir}" && timeout "$TIMEOUT" env LD_LIBRARY_PATH="${rel_lib}" "./${test_name}" )

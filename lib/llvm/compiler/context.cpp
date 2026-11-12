@@ -15,8 +15,9 @@ using namespace std::literals;
 
 namespace WasmEdge::LLVM {
 
-Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
-                                         bool IsGenericBinary) noexcept
+Compiler::CompileContext::CompileContext(
+    LLVM::Context C, LLVM::Module &M, bool IsGenericBinary,
+    std::optional<Runtime::HeapMode> Mode) noexcept
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),
@@ -84,6 +85,8 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
               Int8PtrPtrTy,
               // StackLimit
               Int8PtrTy,
+              // Heap
+              Int8PtrTy,
           })),
       ExecCtxPtrTy(ExecCtxTy.getPointerTo()),
       IntrinsicsTableTy(LLVM::Type::getArrayType(
@@ -92,7 +95,8 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       IntrinsicsTablePtrTy(IntrinsicsTableTy.getPointerTo()),
       IntrinsicsTable(LLModule.get().addGlobal(IntrinsicsTablePtrTy, true,
                                                LLVMExternalLinkage,
-                                               LLVM::Value(), "intrinsics")) {
+                                               LLVM::Value(), "intrinsics")),
+      HeapMode(Mode) {
   Trap.Ty = LLVM::Type::getFunctionType(VoidTy, {Int32Ty});
   Trap.Fn = LLModule.get().addFunction(Trap.Ty, LLVMPrivateLinkage, "trap");
   Trap.Fn.setDSOLocal(true);

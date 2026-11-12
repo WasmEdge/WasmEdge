@@ -22,9 +22,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -83,6 +85,28 @@ std::shared_ptr<AST::Module> loadModule(const Configure &Conf,
   }
   return Mod;
 }
+class SevenHost : public Runtime::HostFunction<SevenHost> {
+public:
+  Expect<uint32_t> body(const Runtime::CallingFrame &) { return 7U; }
+};
+
+// Counts the calls that compiled code makes to find the callee of a
+// call_indirect in the runtime.
+struct ModuleContextAccess : Runtime::Instance::ModuleInstance {
+  using ModuleInstance::ModuleContext;
+};
+using ModuleContext = ModuleContextAccess::ModuleContext;
+
+thread_local uint32_t TableGetFuncSymbolCalls = 0;
+void *countTableGetFuncSymbol(const Runtime::Instance::ModuleInstance *ModInst,
+                              uint32_t TableIdx, uint32_t TypeIdx, uint64_t Idx,
+                              ModuleContext **CalleeCtx) {
+  ++TableGetFuncSymbolCalls;
+  auto *Proxy = reinterpret_cast<decltype(&countTableGetFuncSymbol)>(
+      Executor::Executor::Intrinsics[static_cast<uint32_t>(
+          Executable::Intrinsics::kTableGetFuncSymbol)]);
+  return Proxy(ModInst, TableIdx, TypeIdx, Idx, CalleeCtx);
+}
 
 // (module
 //   (func (export "mk") (param i32) (result i31ref) local.get 0 ref.i31)
@@ -138,6 +162,75 @@ static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
   std::array<uint64_t, 2> Words;
   std::memcpy(Words.data(), &Raw, sizeof(Words));
   return Words[1];
+}
+
+TEST(LLVMReferenceTest, CallIndirectDecodesOffset) {
+  // Test the call_indirect of compiled code.
+  //
+  //   1.  Compiled code decodes the heap offset inline.
+
+  // (module
+  //   (type $t (func (result i32)))
+  //   (table (export "tab") 2 funcref)
+  //   (elem (i32.const 0) $f)
+  //   (func $f (type $t) (i32.const 42))
+  //   (func (export "call") (param i32) (result i32)
+  //     (call_indirect (type $t) (local.get 0))))
+  const std::array<WasmEdge::Byte, 72> StaleTableWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00,
+      0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x02, 0x07, 0x0e, 0x02, 0x03, 0x74,
+      0x61, 0x62, 0x01, 0x00, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x01, 0x09,
+      0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0e, 0x02, 0x04,
+      0x00, 0x41, 0x2a, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0b};
+
+  Executable::IntrinsicsTable Table;
+  std::copy(std::begin(Executor::Executor::Intrinsics),
+            std::end(Executor::Executor::Intrinsics), std::begin(Table));
+  Table[static_cast<uint32_t>(Executable::Intrinsics::kTableGetFuncSymbol)] =
+      reinterpret_cast<void *>(&countTableGetFuncSymbol);
+  Configure Conf;
+  auto Mod = compileToJIT(Conf, StaleTableWasm);
+  ASSERT_NE(Mod, nullptr);
+  ASSERT_TRUE(Mod->getSymbol());
+  *Mod->getSymbol() = &Table;
+  TableGetFuncSymbolCalls = 0;
+  Executor::Executor ExecEngine(Conf);
+  Runtime::StoreManager Store;
+  auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+  ASSERT_TRUE(InstOrErr);
+  auto Inst = std::move(*InstOrErr);
+  const auto *Call = Inst->findFuncExports("call");
+  ASSERT_NE(Call, nullptr);
+  ASSERT_TRUE(Call->isCompiledFunction());
+  auto *Tab = Inst->findTableExports("tab");
+  ASSERT_NE(Tab, nullptr);
+  auto Host = Runtime::Instance::FunctionInstance::create(
+      std::make_unique<SevenHost>());
+  ASSERT_TRUE(Host);
+  ASSERT_TRUE(Tab->setRefAddr(1, RefVariant::makeFunc(Host->get())));
+  auto Run = [&](uint32_t I) -> Expect<uint32_t> {
+    std::vector<ValVariant> Params = {I};
+    EXPECTED_TRY(auto R, ExecEngine.invoke(
+                             Call, Params,
+                             std::vector<ValType>{ValType(TypeCode::I32)}));
+    return R[0].first.get<uint32_t>();
+  };
+  auto Live = Run(0U);
+  ASSERT_TRUE(Live);
+  EXPECT_EQ(*Live, 42U);
+  // The inline decoder finds a compiled callee of the same module.
+  EXPECT_EQ(TableGetFuncSymbolCalls, 0U);
+  auto HostCall = Run(1U);
+  ASSERT_TRUE(HostCall);
+  EXPECT_EQ(*HostCall, 7U);
+  EXPECT_EQ(TableGetFuncSymbolCalls, 1U);
+  Host->reset();
+  // No allocation took the freed slot, so the call finds no live function.
+  // A slot that a later allocation takes gives the new function instead.
+  auto Stale = Run(1U);
+  ASSERT_FALSE(Stale);
+  EXPECT_EQ(Stale.error(), ErrCode::Value::UninitializedElement);
 }
 
 TEST(LLVMReferenceTest, I31Encoding) {
@@ -211,6 +304,114 @@ TEST(LLVMReferenceTest, I31Encoding) {
     EXPECT_EQ(Interp.get("get_u"sv, Jit.mk(V)), 0x40000000U);
     EXPECT_EQ(Jit.get("get_s"sv, Interp.mk(V)), 0xC0000000U);
     EXPECT_EQ(Jit.get("get_u"sv, Interp.mk(V)), 0x40000000U);
+  }
+}
+
+TEST(LLVMReferenceTest, StaleTableElement) {
+  // Test a table element whose function is gone, in both run modes.
+  //
+  //   1.  It traps after another module takes the slot of the function.
+  //   2.  It traps after a second late failure frees the first failed module.
+
+  // (module
+  //   (type $t (func (result i32)))
+  //   (table (export "tab") 1 funcref)
+  //   (func (export "read") (result i32)
+  //     (call_indirect (type $t) (i32.const 0))))
+  const std::array<WasmEdge::Byte, 52> SharedWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01,
+      0x70, 0x00, 0x01, 0x07, 0x0e, 0x02, 0x03, 0x74, 0x61, 0x62, 0x01,
+      0x00, 0x04, 0x72, 0x65, 0x61, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01,
+      0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (import "shared" "tab" (table 1 funcref))
+  //   (func $f (type $t) (i32.const 42))
+  //   (elem (i32.const 0) func $f))
+  const std::array<WasmEdge::Byte, 54> WriterWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x02, 0x10, 0x01, 0x06, 0x73, 0x68, 0x61,
+      0x72, 0x65, 0x64, 0x03, 0x74, 0x61, 0x62, 0x01, 0x70, 0x00, 0x01,
+      0x03, 0x02, 0x01, 0x00, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b,
+      0x01, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (import "shared" "tab" (table 1 funcref))
+  //   (func $f (type $t) (i32.const 42))
+  //   (elem (i32.const 0) func $f)
+  //   (func $start (unreachable))
+  //   (start $start))
+  const std::array<WasmEdge::Byte, 65> LateFailWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x10, 0x01, 0x06,
+      0x73, 0x68, 0x61, 0x72, 0x65, 0x64, 0x03, 0x74, 0x61, 0x62, 0x01,
+      0x70, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x01, 0x08, 0x01, 0x01,
+      0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0a,
+      0x02, 0x04, 0x00, 0x41, 0x2a, 0x0b, 0x03, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (func $private (type $t) (i32.const 7)))
+  const std::array<WasmEdge::Byte, 27> PrivateWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+      0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (func $private (type $t) (i32.const 7))
+  //   (func $start (unreachable))
+  //   (start $start))
+  const std::array<WasmEdge::Byte, 38> PrivateFailWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08,
+      0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x03, 0x03,
+      0x02, 0x00, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x0a, 0x02, 0x04,
+      0x00, 0x41, 0x07, 0x0b, 0x03, 0x00, 0x00, 0x0b};
+
+  for (const auto Mode : {RunMode::Interpreter, RunMode::JIT}) {
+    SCOPED_TRACE(static_cast<uint32_t>(Mode));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    auto Instantiate = [](VM::VM &VM, Span<const Byte> Wasm) {
+      EXPECT_TRUE(VM.loadWasm(Wasm));
+      EXPECT_TRUE(VM.validate());
+      return static_cast<bool>(VM.instantiate());
+    };
+    auto ExpectRead = [](VM::VM &VM, uint32_t Value) {
+      auto R = VM.execute("shared"sv, "read"sv);
+      ASSERT_TRUE(R);
+      EXPECT_EQ((*R)[0].first.get<uint32_t>(), Value);
+    };
+    auto ExpectTrap = [](VM::VM &VM) {
+      auto R = VM.execute("shared"sv, "read"sv);
+      ASSERT_FALSE(R);
+      EXPECT_EQ(R.error(), ErrCode::Value::UninitializedElement);
+    };
+
+    // It traps after another module takes the slot of the function.
+    {
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+      ASSERT_TRUE(Instantiate(VM, WriterWasm));
+      ExpectRead(VM, 42U);
+      for (int I = 0; I < 3; ++I) {
+        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+        ExpectTrap(VM);
+      }
+    }
+
+    // It traps after a second late failure frees the first failed module.
+    {
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+      ASSERT_FALSE(Instantiate(VM, LateFailWasm));
+      ExpectRead(VM, 42U);
+      ASSERT_FALSE(Instantiate(VM, PrivateFailWasm));
+      ExpectTrap(VM);
+      for (int I = 0; I < 3; ++I) {
+        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+        ExpectTrap(VM);
+      }
+    }
   }
 }
 

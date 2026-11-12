@@ -9,6 +9,7 @@
 #include "common/spdlog.h"
 #include "data.h"
 #include "llvm.h"
+#include "runtime/refheap.h"
 #include "runtime_libcalls.h"
 #include "llvm/codegen.h"
 
@@ -102,6 +103,28 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
     assumingUnreachable();
   }
 }
+/// Address mode of the global heap. Compiled code that decodes offsets of that
+/// heap cannot be compiled without one.
+WasmEdge::Expect<WasmEdge::Runtime::HeapMode> getHeapMode() noexcept {
+  return WasmEdge::Runtime::RefHeap::getGlobalMode().map_error([](auto E) {
+    spdlog::error(E);
+    return E;
+  });
+}
+
+/// Whether a defined function has call_indirect, the only instruction that
+/// decodes heap offsets in compiled code.
+bool hasCallIndirect(const WasmEdge::AST::Module &Module) noexcept {
+  for (const auto &Seg : Module.getCodeSection().getContent()) {
+    for (const auto &Instr : Seg.getExpr().getInstrs()) {
+      if (Instr.getOpCode() == WasmEdge::OpCode::Call_indirect) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 namespace WasmEdge {
@@ -252,6 +275,10 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
     spdlog::error(ErrCode::Value::NotValidated);
     return Unexpect(ErrCode::Value::NotValidated);
   }
+  std::optional<Runtime::HeapMode> HeapMode;
+  if (hasCallIndirect(Module)) {
+    EXPECTED_TRY(HeapMode, getHeapMode());
+  }
 
   std::unique_lock Lock(Mutex);
   spdlog::info("compile start"sv);
@@ -264,9 +291,9 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
   EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
 
   // Compile all sections and the function declarations.
   compileSections(Module, false);
@@ -275,6 +302,7 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
   for (uint32_t I = 0; I < DefinedCount; ++I) {
     EXPECTED_TRY(compileFunctionBody(I));
   }
+  D.extract().Version = Context->addVersionGlobal();
   // Compile ExportSection.
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
@@ -727,6 +755,8 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
     return Unexpect(ErrCode::Value::NotValidated);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   spdlog::info("[lazy-jit]: compile infrastructure start"sv);
 
@@ -738,9 +768,13 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
+  // The function bodies come in later batches, so the version keeps the
+  // heap mode.
+  Context->DecodesHeapOffsets = true;
+  D.extract().Version = Context->addVersionGlobal();
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);
@@ -772,6 +806,8 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   std::vector<uint32_t> Sorted(LocalFuncIndices.begin(),
                                LocalFuncIndices.end());
@@ -793,7 +829,8 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
 
   // Emit the type wrappers as external declarations resolved against the

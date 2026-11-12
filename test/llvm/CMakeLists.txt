@@ -21,6 +21,7 @@ file(COPY
 )
 
 wasmedge_add_executable(wasmedgeLLVMTests
+  AOTVersionTest.cpp
   CodeGenTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp

@@ -77,11 +77,27 @@ static_assert(std::atomic<uint8_t *>::is_always_lock_free);
 static_assert(sizeof(std::atomic<uint8_t *>) == sizeof(uint8_t *));
 static_assert(alignof(std::atomic<uint8_t *>) == alignof(uint8_t *));
 
+/// Heap fields that compiled code reads to decode a function offset.
+struct RefHeapDescriptor {
+  /// Base of the object region in flat mode, or null.
+  uint8_t *ObjectBase;
+  /// Chunk table of the object region in chunk mode, or null.
+  std::atomic<uint8_t *> *ObjectTable;
+  /// Committed bytes of the function part.
+  const std::atomic<uint32_t> *FuncTop;
+};
+static_assert(std::is_standard_layout_v<RefHeapDescriptor>);
+static_assert(offsetof(RefHeapDescriptor, ObjectBase) == 0);
+static_assert(offsetof(RefHeapDescriptor, ObjectTable) == sizeof(void *));
+static_assert(offsetof(RefHeapDescriptor, FuncTop) == 2 * sizeof(void *));
+
 /// Map a C++ type to the kind of its heap slot.
 template <typename T> struct HeapTraits;
 
 template <typename T> class UniqueHeapPtr;
 template <typename T> class SharedHeapPtr;
+class UniqueDataSlot;
+struct NewDataSlot;
 
 /// Box of a host pointer that an externref holds.
 struct ExternBox {
@@ -113,6 +129,10 @@ public:
 
   /// Address mode of the heap that `getGlobal` creates.
   static HeapMode getDefaultMode() noexcept;
+
+  /// Address mode of the global heap, or RefHeapFull if the global heap cannot
+  /// be created.
+  WASMEDGE_EXPORT static Expect<HeapMode> getGlobalMode() noexcept;
 
   /// Whether this host can create a heap in `Mode`. Chunk mode needs memory
   /// that the allocator gives as zero pages and that it can make
@@ -233,6 +253,9 @@ public:
 
   HeapMode getMode() const noexcept { return Mode; }
 
+  /// Descriptor that compiled code reads to decode a function offset.
+  const RefHeapDescriptor &getDescriptor() const noexcept { return Desc; }
+
   /// Allocate a slot of `Size` bytes with the header. Returns its word.
   Expect<uint64_t> allocate(HeapKind Kind, uint64_t Size) noexcept;
 
@@ -241,8 +264,14 @@ public:
 
   /// Header of the live slot at `Off`, or null.
   ///
+  /// The lookups below check that a slot is live when they run. They do not
+  /// keep it live. The caller keeps the owner of the slot alive for the lookup
+  /// and for every use of the result, because a release by another thread can
+  /// clear the header and reuse the storage.
+  ///
   /// A later allocation can take the same slot, but with a new generation. A
-  /// lookup of the word of a released object therefore always fails.
+  /// lookup of the word of a released object therefore always fails. A table,
+  /// a global, or a field stores the word and does not keep the object alive.
   WASMEDGE_EXPORT HeapHeader *getHeader(uint64_t Off) const noexcept;
 
   /// Object of the live slot of `Kind` at `Off`, or null.
@@ -251,44 +280,46 @@ public:
   /// Word of the live slot whose object starts at `Obj`, or 0.
   WASMEDGE_EXPORT uint64_t getOffset(const void *Obj) const noexcept;
 
-  /// Checked address of `Size` bytes at `Pos` in the live data slot at `Off`.
-  Expect<uint8_t *> getDataSpan(uint64_t Off, uint32_t Pos,
-                                uint32_t Size) const noexcept;
-
-  template <typename T>
-  Expect<T> load(uint64_t Off, uint32_t Pos) const noexcept {
-    static_assert(std::is_trivially_copyable_v<T>);
-    EXPECTED_TRY(auto *P, getDataSpan(Off, Pos, sizeof(T)));
-    T V;
-    std::memcpy(&V, P, sizeof(T));
-    return V;
-  }
-
-  template <typename T>
-  Expect<void> store(uint64_t Off, uint32_t Pos, T V) const noexcept {
-    static_assert(std::is_trivially_copyable_v<T>);
-    EXPECTED_TRY(auto *P, getDataSpan(Off, Pos, sizeof(T)));
-    std::memcpy(P, &V, sizeof(T));
-    return {};
-  }
+  /// A live data slot that one check found: the address and the size of the
+  /// slot. The slot starts with its header, and the fields follow. The view
+  /// does not own the slot, so it is valid only while the owner of the slot
+  /// is alive.
+  struct DataView {
+    uint8_t *Slot;
+    uint32_t Size;
+    HeapHeader &getHeader() const noexcept {
+      return *reinterpret_cast<HeapHeader *>(Slot);
+    }
+    /// Address of `Bytes` bytes at the slot position `Pos`, or null if they
+    /// do not fit in the slot.
+    uint8_t *getSpan(uint64_t Pos, uint64_t Bytes) const noexcept {
+      if (Pos > Size || Bytes > Size - Pos) {
+        return nullptr;
+      }
+      return Slot + Pos;
+    }
+    uint64_t getOffset() const noexcept {
+      const auto &Header = getHeader();
+      return makeWord(Header.SelfOffset,
+                      Header.Generation.load(std::memory_order_relaxed));
+    }
+  };
+  /// The live data slot of `Kind` at `Off`. Fails with MemoryOutOfBounds if
+  /// `Off` is not the start of such a slot.
+  Expect<DataView> getDataView(uint64_t Off, HeapKind Kind) const noexcept;
 
   /// Construct a `T` in a new slot.
   template <typename T, typename... ArgsT>
   Expect<UniqueHeapPtr<T>> makeUnique(ArgsT &&...Args) noexcept;
-  /// New data slot for the empty marker type `T`, with `FieldBytes` zero
-  /// bytes after the header. The header holds `TypeId` and `Length`.
-  template <typename T>
-  Expect<UniqueHeapPtr<T>> makeData(uint32_t TypeId, uint32_t Length,
-                                    uint64_t FieldBytes) noexcept;
+  /// New struct or array data slot with `FieldBytes` zero bytes after the
+  /// header. The header holds `TypeId` and `Length`.
+  Expect<NewDataSlot> makeData(HeapKind Kind, uint32_t TypeId, uint32_t Length,
+                               uint64_t FieldBytes) noexcept;
 
-  /// Box of `Host`, or null for a null `Host`. The same host pointer always
-  /// gives the same box. Boxes live until the heap is destroyed.
-  WASMEDGE_EXPORT Expect<const ExternBox *>
-  boxExtern(const void *Host) noexcept;
-
-  /// Host pointer in the box whose object starts at `Obj`, or null if `Obj`
-  /// is not a live box of this heap.
-  WASMEDGE_EXPORT const void *unboxExtern(const void *Obj) const noexcept;
+  /// Word of the box of `Host`, or 0 for a null `Host`. The same host
+  /// pointer always gives the same box. Boxes live until the heap is
+  /// destroyed.
+  WASMEDGE_EXPORT Expect<uint64_t> boxExtern(const void *Host) noexcept;
 
   /// Owning handle of an object that `UniqueHeapPtr::release` gave out, or
   /// an empty handle if `Ptr` is not a live object of `T` in this heap.
@@ -376,6 +407,7 @@ private:
   };
 
   RefHeap(const Limits &L);
+  void initDescriptor() noexcept;
 
   static uint8_t *loadChunk(const std::atomic<uint8_t *> *Table,
                             uint64_t RawOff) noexcept {
@@ -414,13 +446,13 @@ private:
                                                 bool Live) noexcept;
   /// New live data slot with `FieldBytes` zero bytes after the header. The
   /// header holds `TypeId` and `Length` before the slot becomes live.
-  WASMEDGE_EXPORT Expect<uint64_t> allocateDataSlot(HeapKind Kind,
+  WASMEDGE_EXPORT Expect<DataView> allocateDataSlot(HeapKind Kind,
                                                     uint64_t FieldBytes,
                                                     uint32_t TypeId,
                                                     uint32_t Length) noexcept;
   Expect<uint64_t> allocateObject(HeapKind Kind, uint64_t Size,
                                   bool Live) noexcept;
-  Expect<uint64_t> allocateData(HeapKind Kind, uint64_t Size, uint32_t TypeId,
+  Expect<DataView> allocateData(HeapKind Kind, uint64_t Size, uint32_t TypeId,
                                 uint32_t Length) noexcept;
   Expect<uint32_t> takeBlocks(uint32_t Count) noexcept;
   void setupBlocks(uint32_t Start, uint32_t Count, uint32_t SlotSize);
@@ -436,12 +468,18 @@ private:
   /// Part of the live object slot at `Off`, or null. The generation must
   /// match.
   const Part *findPart(uint64_t Off) const noexcept;
-  /// Index of the live bit of the data slot at `Off`, or false.
-  bool findDataSlot(uint64_t Off, uint32_t &BlockIdx, uint32_t &SlotIdx,
-                    uint32_t &SlotSize) const noexcept;
+  /// A live data slot that one address resolution found: its address, its
+  /// block, the index of its live bit, and its size.
+  struct SlotRecord {
+    uint8_t *Addr;
+    uint32_t BlockIdx;
+    uint32_t SlotIdx;
+    uint32_t SlotSize;
+  };
+  /// The live data slot that starts at `Off`, or nothing.
+  std::optional<SlotRecord> findDataSlot(uint64_t Off) const noexcept;
   /// Same as findDataSlot for a slot offset without a generation.
-  bool findDataSlotAt(uint32_t Off, uint32_t &BlockIdx, uint32_t &SlotIdx,
-                      uint32_t &SlotSize) const noexcept;
+  std::optional<SlotRecord> findDataSlotAt(uint32_t Off) const noexcept;
 
   /// Members that lookups read and that do not change after the creation.
   alignas(kCacheLineSize) HeapMode Mode;
@@ -452,6 +490,7 @@ private:
   std::unique_ptr<std::atomic<uint8_t *>[]> ObjectTable;
   uint32_t DataBlocks = 0;
   std::unique_ptr<Block[]> Blocks;
+  RefHeapDescriptor Desc = {};
   alignas(kCacheLineSize) mutable std::shared_mutex ExtentMutex;
   std::map<uintptr_t, Extent> Extents;
   /// Guards the members from here to the partitions.
@@ -463,7 +502,7 @@ private:
   std::vector<uint32_t> ClassFree[kClassCount];
   Part Parts[kPartCount];
   alignas(kCacheLineSize) std::mutex BoxMutex;
-  std::unordered_map<const void *, const ExternBox *> Boxes;
+  std::unordered_map<const void *, uint64_t> Boxes;
 };
 
 /// Owning handle of a heap object. It cannot be copied.
@@ -591,17 +630,56 @@ Expect<UniqueHeapPtr<T>> RefHeap::makeUnique(ArgsT &&...Args) noexcept {
   return UniqueHeapPtr<T>(this, Res.Ptr, Res.Off);
 }
 
-template <typename T>
-Expect<UniqueHeapPtr<T>> RefHeap::makeData(uint32_t TypeId, uint32_t Length,
-                                           uint64_t FieldBytes) noexcept {
-  constexpr HeapKind Kind = HeapTraits<T>::Kind;
-  static_assert(Kind == HeapKind::Struct || Kind == HeapKind::Array);
-  static_assert(std::is_empty_v<T> && std::is_trivially_destructible_v<T>);
-  EXPECTED_TRY(const uint64_t Off,
+/// Owning handle of a struct or array data slot. It holds only the offset,
+/// because the slot holds field bytes and no C++ object. It cannot be copied.
+class UniqueDataSlot {
+public:
+  UniqueDataSlot() noexcept = default;
+  UniqueDataSlot(UniqueDataSlot &&Other) noexcept
+      : Heap(std::exchange(Other.Heap, nullptr)),
+        Off(std::exchange(Other.Off, 0)) {}
+  UniqueDataSlot &operator=(UniqueDataSlot &&Other) noexcept {
+    if (this != &Other) {
+      reset();
+      Heap = std::exchange(Other.Heap, nullptr);
+      Off = std::exchange(Other.Off, 0);
+    }
+    return *this;
+  }
+  UniqueDataSlot(const UniqueDataSlot &) = delete;
+  UniqueDataSlot &operator=(const UniqueDataSlot &) = delete;
+  ~UniqueDataSlot() noexcept { reset(); }
+
+  explicit operator bool() const noexcept { return Off != 0; }
+  uint64_t getOffset() const noexcept { return Off; }
+
+  void reset() noexcept {
+    if (Off != 0) {
+      std::exchange(Heap, nullptr)->free(std::exchange(Off, 0));
+    }
+  }
+
+private:
+  friend class RefHeap;
+  UniqueDataSlot(RefHeap *H, uint64_t O) noexcept : Heap(H), Off(O) {}
+
+  RefHeap *Heap = nullptr;
+  uint64_t Off = 0;
+};
+
+/// A new data slot: its owning handle and a checked view of it.
+struct NewDataSlot {
+  UniqueDataSlot Slot;
+  RefHeap::DataView View;
+};
+
+inline Expect<NewDataSlot> RefHeap::makeData(HeapKind Kind, uint32_t TypeId,
+                                             uint32_t Length,
+                                             uint64_t FieldBytes) noexcept {
+  assuming(Kind == HeapKind::Struct || Kind == HeapKind::Array);
+  EXPECTED_TRY(const auto View,
                allocateDataSlot(Kind, FieldBytes, TypeId, Length));
-  uint8_t *Slot = getDataAddr(getSlotOffset(Off));
-  return UniqueHeapPtr<T>(
-      this, reinterpret_cast<T *>(Slot + sizeof(HeapHeader)), Off);
+  return NewDataSlot{UniqueDataSlot(this, View.getOffset()), View};
 }
 
 template <typename T> UniqueHeapPtr<T> RefHeap::adopt(T *Ptr) noexcept {

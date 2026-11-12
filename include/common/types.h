@@ -392,18 +392,17 @@ private:
 namespace Runtime::Instance {
 class CompositeBase;
 class FunctionInstance;
-class StructInstance;
-class ArrayInstance;
 class ExceptionInstance;
 } // namespace Runtime::Instance
 
 /// RefType variant definition.
 struct RefVariant {
   // Constructors.
-  RefVariant() noexcept { setData<void>(TypeCode::ExternRef); }
-  RefVariant(const ValType &VT) noexcept { setData<void>(VT); }
+  RefVariant() noexcept { setNull(TypeCode::ExternRef); }
+  RefVariant(const ValType &VT) noexcept { setNull(VT); }
   RefVariant(const ValType &VT, const RefVariant &Val) noexcept {
-    setData(VT, Val.getPtr<void>());
+    setType(VT);
+    setWord(Val.getOffset());
   }
 
   // Getter and setter for type.
@@ -415,11 +414,11 @@ struct RefVariant {
   }
 
   // Check whether it is null.
-  bool isNull() const { return getPtr<void>() == nullptr; }
+  bool isNull() const { return getOffset() == 0; }
 
   // Check whether both refer to the same instance or the same i31 value.
   bool isSameRef(const RefVariant &Other) const noexcept {
-    return getPtr<void>() == Other.getPtr<void>();
+    return getOffset() == Other.getOffset();
   }
 
   // Make a function reference of the abstract function type.
@@ -433,17 +432,19 @@ struct RefVariant {
            const Runtime::Instance::FunctionInstance *P) noexcept {
     return make(VT, P);
   }
-  // Make a struct reference of the given type.
-  static RefVariant
-  makeStruct(const ValType &VT,
-             const Runtime::Instance::StructInstance *P) noexcept {
-    return make(VT, P);
+  // Make a struct reference of the given type to the data slot at the heap
+  // offset `Off`.
+  static RefVariant makeStruct(const ValType &VT, uint64_t Off) noexcept {
+    RefVariant Ref(VT);
+    Ref.setWord(Off);
+    return Ref;
   }
-  // Make an array reference of the given type.
-  static RefVariant
-  makeArray(const ValType &VT,
-            const Runtime::Instance::ArrayInstance *P) noexcept {
-    return make(VT, P);
+  // Make an array reference of the given type to the data slot at the heap
+  // offset `Off`.
+  static RefVariant makeArray(const ValType &VT, uint64_t Off) noexcept {
+    RefVariant Ref(VT);
+    Ref.setWord(Off);
+    return Ref;
   }
   // Make an exception reference.
   static RefVariant
@@ -455,23 +456,15 @@ struct RefVariant {
   // reference.
   WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
 
-  // Getters for the referenced instance of each kind.
-  const Runtime::Instance::FunctionInstance *getFuncInst() const noexcept {
-    return getPtr<const Runtime::Instance::FunctionInstance>();
-  }
-  Runtime::Instance::StructInstance *getStructInst() const noexcept {
-    return getPtr<Runtime::Instance::StructInstance>();
-  }
-  Runtime::Instance::ArrayInstance *getArrayInst() const noexcept {
-    return getPtr<Runtime::Instance::ArrayInstance>();
-  }
-  const Runtime::Instance::ExceptionInstance *
-  getExceptionInst() const noexcept {
-    return getPtr<const Runtime::Instance::ExceptionInstance>();
-  }
-  const Runtime::Instance::CompositeBase *getCompositeInst() const noexcept {
-    return getPtr<const Runtime::Instance::CompositeBase>();
-  }
+  // Getter for the heap offset with its generation, or the tagged i31 value.
+  uint64_t getOffset() const noexcept { return toArray()[1]; }
+
+  // Getters for the referenced instance of each kind. A reference that does
+  // not hold a live instance of the kind gives null.
+  WASMEDGE_EXPORT const Runtime::Instance::FunctionInstance *
+  getFuncInst() const noexcept;
+  WASMEDGE_EXPORT const Runtime::Instance::ExceptionInstance *
+  getExceptionInst() const noexcept;
   // Getter for the host object of an external reference, or null if the
   // reference does not hold a box.
   WASMEDGE_EXPORT const void *getExternHost() const noexcept;
@@ -485,10 +478,7 @@ struct RefVariant {
   // Make an i31 reference from the low 31 bits of the value.
   static RefVariant makeI31(uint32_t Value) noexcept {
     RefVariant Ref(ValType(TypeCode::Ref, TypeCode::I31Ref));
-    const auto Word =
-        static_cast<uint64_t>(((Value & 0x7FFFFFFFU) << 1) | kI31Tag);
-    std::memcpy(reinterpret_cast<unsigned char *>(&Ref.Data) + sizeof(uint64_t),
-                &Word, sizeof(Word));
+    Ref.setWord(((Value & 0x7FFFFFFFU) << 1) | kI31Tag);
     return Ref;
   }
 
@@ -505,16 +495,14 @@ struct RefVariant {
   RawV128 getRawData() const noexcept { return Data; }
 
 private:
-  // Getter for pointer.
-  template <typename T> T *getPtr() const noexcept {
-    return reinterpret_cast<T *>(static_cast<uintptr_t>(toArray()[1]));
-  }
+  // Heap offset of the object at `P`, or 0 if `P` is not a live heap object.
+  WASMEDGE_EXPORT static uint64_t encode(const void *P) noexcept;
 
   // Helper function to make a reference of the given type.
   template <typename T>
   static RefVariant make(const ValType &VT, const T *P) noexcept {
-    RefVariant Ref;
-    Ref.setData(VT, P);
+    RefVariant Ref(VT);
+    Ref.setWord(P != nullptr ? encode(P) : UINT64_C(0));
     return Ref;
   }
 
@@ -523,13 +511,16 @@ private:
     return cxx20::bit_cast<std::array<uint64_t, 2>>(Data);
   }
 
-  // Helper function to set the content.
-  template <typename T>
-  void setData(const ValType &VT, const T *Ptr = nullptr) noexcept {
+  // Helper function to set the type and a null word.
+  void setNull(const ValType &VT) noexcept {
     setType(VT);
-    const uint64_t P = reinterpret_cast<uintptr_t>(Ptr);
-    std::memcpy(reinterpret_cast<unsigned char *>(&Data) + sizeof(uint64_t), &P,
-                sizeof(P));
+    setWord(0U);
+  }
+
+  // Helper function to set the second word.
+  void setWord(uint64_t Off) noexcept {
+    std::memcpy(reinterpret_cast<unsigned char *>(&Data) + sizeof(uint64_t),
+                &Off, sizeof(Off));
   }
 
   // Member data.
@@ -707,16 +698,10 @@ inline ValVariant ValueFromType(ValType Type) noexcept {
 
 inline const Runtime::Instance::FunctionInstance *
 retrieveFuncRef(const RefVariant &Val) {
-  if (Val.getType().getHeapTypeCode() != TypeCode::FuncRef) {
-    return nullptr;
-  }
   return Val.getFuncInst();
 }
 
 template <typename T> inline T *retrieveExternRef(const RefVariant &Val) {
-  if (!Val.getType().isExternRefType()) {
-    return nullptr;
-  }
   return Val.getExternPtr<T>();
 }
 

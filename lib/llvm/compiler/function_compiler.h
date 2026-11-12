@@ -82,6 +82,12 @@ private:
 
   void compileCallOp(const unsigned int FuncIndex) noexcept;
 
+  /// Decode a function reference. Returns the address of the function
+  /// instance, or branches to SlowBB if the reference does not name a live
+  /// function of its generation.
+  LLVM::Value compileFuncSlotDecode(LLVM::Value Ref,
+                                    LLVM::BasicBlock SlowBB) noexcept;
+
   void compileIndirectCallOp(const uint32_t TableIndex,
                              const uint32_t FuncTypeIndex) noexcept;
 

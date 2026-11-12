@@ -34,6 +34,7 @@ target_link_libraries(wasmedgeCommonTests
   PRIVATE
   ${GTEST_BOTH_LIBRARIES}
   wasmedgeCommon
+  wasmedgeSystem
 )
 
 # The SIMD environment tests need the strict floating-point option and skip

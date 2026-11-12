@@ -7,7 +7,13 @@
 #include "system/allocator.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <limits>
 #include <new>
+
+#if !WASMEDGE_OS_WINDOWS && defined(HAVE_MMAP)
+#include <unistd.h>
+#endif
 
 namespace WasmEdge {
 namespace Runtime {
@@ -19,15 +25,58 @@ constexpr uint32_t kBlockMask = RefHeap::kBlockSize - 1;
 constexpr uint32_t kMaxSmallSize = UINT32_C(1) << 15;
 constexpr uint32_t kBitmapWords = RefHeap::kBlockSize / 32 / 64;
 constexpr uint64_t k4G = UINT64_C(1) << 32;
+constexpr uint32_t kChunkGuard = 65536;
+constexpr uint32_t kBlocksPerChunk = RefHeap::kChunkSize / RefHeap::kBlockSize;
 constexpr uint32_t kMaxGeneration = UINT32_MAX;
-// Object offsets in a block.
+// Object offsets in a block and in a chunk.
 constexpr uint32_t kBlockUnits = RefHeap::kBlockSize >> RefHeap::kObjectShift;
+constexpr uint32_t kChunkUnits = RefHeap::kChunkSize >> RefHeap::kObjectShift;
+
+// Whether the host protects and discards memory in units that divide a block.
+// The guards and the discards of the heap work on whole blocks.
+bool hasBlockAlignedPages() noexcept {
+#if WASMEDGE_OS_WINDOWS
+  return true;
+#elif defined(HAVE_MMAP)
+  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  return PageSize > 0 &&
+         RefHeap::kBlockSize % static_cast<unsigned long>(PageSize) == 0;
+#else
+  return false;
+#endif
+}
 
 } // namespace
 
+HeapMode RefHeap::getDefaultMode() noexcept {
+#if defined(WASMEDGE_REFHEAP_FORCE_CHUNK_MODE)
+  return HeapMode::Chunk;
+#else
+  return isModeSupported(HeapMode::Flat) ? HeapMode::Flat : HeapMode::Chunk;
+#endif
+}
+
+bool RefHeap::isModeSupported(HeapMode M) noexcept {
+  if (!hasBlockAlignedPages()) {
+    return false;
+  }
+  if (M == HeapMode::Chunk) {
+#if WASMEDGE_OS_WINDOWS || defined(HAVE_MMAP)
+    return true;
+#else
+    return false;
+#endif
+  }
+#if WASMEDGE_ALLOCATOR_IS_STABLE
+  return sizeof(void *) == 8;
+#else
+  return false;
+#endif
+}
+
 RefHeap::RefHeap(const Limits &L)
-    : DataBlocks(
-          static_cast<uint32_t>(std::min(L.DataBytes, k4G) / kBlockSize)),
+    : Mode(L.Mode), DataBlocks(static_cast<uint32_t>(
+                        std::min(L.DataBytes, k4G) / kBlockSize)),
       Blocks(new (std::nothrow) Block[DataBlocks]()), DataTop(1),
       DataCommitted(0) {
   for (uint32_t I = 0; I < kPartCount; ++I) {
@@ -42,7 +91,9 @@ RefHeap::RefHeap(const Limits &L)
 }
 
 Expect<std::unique_ptr<RefHeap>> RefHeap::create(const Limits &L) noexcept {
-#if WASMEDGE_ALLOCATOR_IS_STABLE
+  if (!isModeSupported(L.Mode)) {
+    return Unexpect(ErrCode::Value::RefHeapUnsupported);
+  }
   std::unique_ptr<RefHeap> Heap;
   try {
     Heap.reset(new RefHeap(L));
@@ -52,16 +103,32 @@ Expect<std::unique_ptr<RefHeap>> RefHeap::create(const Limits &L) noexcept {
   if (!Heap->Blocks) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
-  Heap->DataBase = Allocator::allocate(0);
-  Heap->ObjectBase = Allocator::allocate(0);
-  if (Heap->DataBase == nullptr || Heap->ObjectBase == nullptr) {
+  if (L.Mode == HeapMode::Flat) {
+#if WASMEDGE_ALLOCATOR_IS_STABLE
+    Heap->DataBase = Allocator::allocate(0);
+    Heap->ObjectBase = Allocator::allocate(0);
+#endif
+    if (Heap->DataBase == nullptr || Heap->ObjectBase == nullptr) {
+      return Unexpect(ErrCode::Value::RefHeapFull);
+    }
+    return Heap;
+  }
+  Heap->DataTable.reset(new (std::nothrow) std::atomic<uint8_t *>[kChunkCount]);
+  Heap->ObjectTable.reset(new (std::nothrow)
+                              std::atomic<uint8_t *>[kObjectChunkCount]);
+  Heap->NoAccess = Allocator::allocate_chunk(kChunkSize + kChunkGuard);
+  if (!Heap->DataTable || !Heap->ObjectTable || Heap->NoAccess == nullptr ||
+      !Allocator::set_chunk_no_access(Heap->NoAccess,
+                                      kChunkSize + kChunkGuard)) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
+  for (uint32_t I = 0; I < kChunkCount; ++I) {
+    std::atomic_init(&Heap->DataTable[I], Heap->NoAccess);
+  }
+  for (uint32_t I = 0; I < kObjectChunkCount; ++I) {
+    std::atomic_init(&Heap->ObjectTable[I], Heap->NoAccess);
+  }
   return Heap;
-#else
-  static_cast<void>(L);
-  return Unexpect(ErrCode::Value::RefHeapFull);
-#endif
 }
 
 RefHeap *RefHeap::getGlobal() noexcept {
@@ -79,6 +146,59 @@ RefHeap::~RefHeap() noexcept {
   if (ObjectBase != nullptr) {
     Allocator::release(ObjectBase, 0);
   }
+  for (const auto &[Host, E] : Extents) {
+    Allocator::release_chunk(reinterpret_cast<uint8_t *>(Host),
+                             E.Size + kChunkGuard);
+  }
+  if (NoAccess != nullptr) {
+    Allocator::release_chunk(NoAccess, kChunkSize + kChunkGuard);
+  }
+}
+
+bool RefHeap::mapChunks(bool Object, uint64_t RawOff, uint32_t Count) noexcept {
+  const uint64_t Bytes = static_cast<uint64_t>(Count) * kChunkSize;
+  if (Bytes + kChunkGuard >
+      static_cast<uint64_t>(std::numeric_limits<std::ptrdiff_t>::max())) {
+    return false;
+  }
+  uint8_t *Host = Allocator::allocate_chunk(Bytes + kChunkGuard);
+  if (Host == nullptr) {
+    return false;
+  }
+  if (!Allocator::set_chunk_no_access(Host + Bytes, kChunkGuard)) {
+    Allocator::release_chunk(Host, Bytes + kChunkGuard);
+    return false;
+  }
+  try {
+    std::unique_lock Lock(ExtentMutex);
+    Extents.emplace(reinterpret_cast<uintptr_t>(Host),
+                    Extent{RawOff, Bytes, Object});
+  } catch (const std::bad_alloc &) {
+    Allocator::release_chunk(Host, Bytes + kChunkGuard);
+    return false;
+  }
+  auto *Table = Object ? ObjectTable.get() : DataTable.get();
+  for (uint32_t I = 0; I < Count; ++I) {
+    Table[(RawOff >> kChunkShift) + I].store(Host + I * uint64_t(kChunkSize),
+                                             std::memory_order_release);
+  }
+  return true;
+}
+
+std::optional<uint64_t> RefHeap::findRawOffset(uintptr_t Addr,
+                                               bool &Object) const noexcept {
+  std::shared_lock Lock(ExtentMutex);
+  auto It = Extents.upper_bound(Addr);
+  if (It == Extents.begin()) {
+    return std::nullopt;
+  }
+  --It;
+  const uint64_t Delta = Addr - It->first;
+  if (Delta >= It->second.Size) {
+    return std::nullopt;
+  }
+  Object = It->second.Object;
+  return It->second.RawOff + Delta;
 }
 
 uint32_t RefHeap::getClassIndex(uint64_t Size) noexcept {
@@ -140,12 +260,23 @@ Expect<uint64_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
       return Unexpect(ErrCode::Value::RefHeapFull);
     }
     if (Rel + P.Stride > P.Committed) {
-      const uint32_t BlockCount = P.Committed / kBlockUnits;
-      if (Allocator::resize(ObjectBase + getObjectPos(P.Base), BlockCount,
-                            BlockCount + 1) == nullptr) {
-        return Unexpect(ErrCode::Value::RefHeapFull);
+      const uint64_t PartPos = getObjectPos(P.Base);
+      if (Mode == HeapMode::Flat) {
+        const uint32_t BlockCount = P.Committed / kBlockUnits;
+        if (Allocator::resize(ObjectBase + PartPos, BlockCount,
+                              BlockCount + 1) == nullptr) {
+          return Unexpect(ErrCode::Value::RefHeapFull);
+        }
+        P.Committed += kBlockUnits;
+      } else {
+        if (!mapChunks(true,
+                       PartPos +
+                           (static_cast<uint64_t>(P.Committed) << kObjectShift),
+                       1)) {
+          return Unexpect(ErrCode::Value::RefHeapFull);
+        }
+        P.Committed += kChunkUnits;
       }
-      P.Committed += kBlockUnits;
     }
     Fresh = true;
   }
@@ -177,15 +308,36 @@ Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) noexcept {
     }
     return Start;
   }
-  if (static_cast<uint64_t>(DataTop) + Count > DataBlocks) {
+  uint32_t Start = DataTop;
+  const bool Grow = static_cast<uint64_t>(Start) + Count > DataCommitted;
+  if (Grow && Mode == HeapMode::Chunk && Start < DataCommitted) {
+    Start = DataCommitted;
+  }
+  if (static_cast<uint64_t>(Start) + Count > DataBlocks) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
-  const uint32_t Start = DataTop;
-  if (Start + Count > DataCommitted) {
-    if (Allocator::resize(DataBase, DataCommitted, Start + Count) == nullptr) {
-      return Unexpect(ErrCode::Value::RefHeapFull);
+  if (Grow) {
+    if (Mode == HeapMode::Flat) {
+      if (Allocator::resize(DataBase, DataCommitted, Start + Count) ==
+          nullptr) {
+        return Unexpect(ErrCode::Value::RefHeapFull);
+      }
+      DataCommitted = Start + Count;
+    } else {
+      const uint32_t First = DataCommitted / kBlocksPerChunk;
+      const uint32_t End =
+          (Start + Count + kBlocksPerChunk - 1) / kBlocksPerChunk;
+      if (!mapChunks(false, First << kChunkShift, End - First)) {
+        return Unexpect(ErrCode::Value::RefHeapFull);
+      }
+      if (DataTop < Start) {
+        try {
+          FreeRuns.emplace(Start - DataTop, DataTop);
+        } catch (const std::bad_alloc &) {
+        }
+      }
+      DataCommitted = End * kBlocksPerChunk;
     }
-    DataCommitted = Start + Count;
   }
   DataTop = Start + Count;
   return Start;
@@ -381,6 +533,14 @@ uint64_t RefHeap::getOffset(const void *Obj) const noexcept {
     return makeWord(Off, reinterpret_cast<const HeapHeader *>(getDataAddr(Off))
                              ->Generation.load(std::memory_order_acquire));
   };
+  if (Mode == HeapMode::Chunk) {
+    bool Object = false;
+    const auto Pos = findRawOffset(Addr, Object);
+    if (!Pos) {
+      return 0;
+    }
+    return Object ? CheckObject(*Pos) : CheckData(static_cast<uint32_t>(*Pos));
+  }
   const auto ObjDelta =
       static_cast<uint64_t>(Addr - reinterpret_cast<uintptr_t>(ObjectBase));
   if (ObjDelta < k4G << kObjectShift) {

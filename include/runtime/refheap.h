@@ -16,6 +16,7 @@
 
 #include "common/defines.h"
 #include "common/errcode.h"
+#include "runtime/heapmode.h"
 
 #include <atomic>
 #include <cstddef>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <shared_mutex>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -94,6 +96,20 @@ public:
   static constexpr uint32_t kBlockSize = 65536;
   /// An object offset counts units of `1 << kObjectShift` bytes.
   static constexpr uint32_t kObjectShift = 1;
+  static constexpr uint32_t kChunkShift = 20;
+  static constexpr uint32_t kChunkSize = UINT32_C(1) << kChunkShift;
+  static constexpr uint32_t kChunkCount = UINT32_C(1) << (32 - kChunkShift);
+  static constexpr uint32_t kObjectChunkCount = kChunkCount << kObjectShift;
+
+  /// Address mode of the heap that `getGlobal` creates.
+  static HeapMode getDefaultMode() noexcept;
+
+  /// Whether this host can create a heap in `Mode`. Chunk mode needs memory
+  /// that the allocator gives as zero pages and that it can make
+  /// inaccessible, which the allocator does only with mmap or on Windows. Both
+  /// modes need a host page size that divides the 64 KiB block, because the
+  /// heap protects and discards whole blocks.
+  static bool isModeSupported(HeapMode Mode) noexcept;
 
   /// Whether `Off` has the tag of an object slot. The slot can still be
   /// missing or released.
@@ -123,6 +139,7 @@ public:
   struct Limits {
     uint64_t DataBytes = UINT64_C(1) << 32;
     uint64_t PartBytes = UINT64_C(1) << 32;
+    HeapMode Mode = getDefaultMode();
   };
 
   /// Slot size of an object region kind, or 0 for a data region kind.
@@ -192,8 +209,8 @@ public:
     return getSlotSize(Kind) != 0;
   }
 
-  /// Create a heap. Fails when the host has no flat mode or the reservation
-  /// fails.
+  /// Create a heap. Fails when the host does not support the mode or the
+  /// reservation fails.
   static Expect<std::unique_ptr<RefHeap>> create(const Limits &L) noexcept;
 
   /// The heap shared by the whole process, or null if it cannot be created.
@@ -203,6 +220,8 @@ public:
   ~RefHeap() noexcept;
   RefHeap(const RefHeap &) = delete;
   RefHeap &operator=(const RefHeap &) = delete;
+
+  HeapMode getMode() const noexcept { return Mode; }
 
   /// Allocate a slot of `Size` bytes with the header. Returns its word.
   Expect<uint64_t> allocate(HeapKind Kind, uint64_t Size) noexcept;
@@ -319,16 +338,40 @@ private:
     std::vector<uint32_t> FreeList;
   };
 
+  struct Extent {
+    uint64_t RawOff = 0;
+    uint64_t Size = 0;
+    bool Object = false;
+  };
+
   RefHeap(const Limits &L);
 
-  uint8_t *getDataAddr(uint32_t Off) const noexcept { return DataBase + Off; }
+  static uint8_t *loadChunk(const std::atomic<uint8_t *> *Table,
+                            uint64_t RawOff) noexcept {
+    return Table[RawOff >> kChunkShift].load(std::memory_order_acquire) +
+           (RawOff & (kChunkSize - 1));
+  }
+  uint8_t *getDataAddr(uint32_t Off) const noexcept {
+    if (Mode == HeapMode::Flat) {
+      return DataBase + Off;
+    }
+    return loadChunk(DataTable.get(), Off);
+  }
   /// Byte position of the object offset `Off` in the object region.
   static constexpr uint64_t getObjectPos(uint32_t Off) noexcept {
     return static_cast<uint64_t>(Off & ~kTagObject) << kObjectShift;
   }
   uint8_t *getObjectAddr(uint32_t Off) const noexcept {
-    return ObjectBase + getObjectPos(Off);
+    if (Mode == HeapMode::Flat) {
+      return ObjectBase + getObjectPos(Off);
+    }
+    return loadChunk(ObjectTable.get(), getObjectPos(Off));
   }
+  /// Map `Count` new chunks at the byte position `RawOff` of a region.
+  bool mapChunks(bool Object, uint64_t RawOff, uint32_t Count) noexcept;
+  /// Byte position of `Addr` in its region, or nothing.
+  std::optional<uint64_t> findRawOffset(uintptr_t Addr,
+                                        bool &Object) const noexcept;
 
   static uint32_t getPartIndex(HeapKind Kind) noexcept {
     return static_cast<uint32_t>(Kind) -
@@ -363,10 +406,16 @@ private:
                       uint32_t &SlotSize) const noexcept;
 
   /// Members that lookups read and that do not change after the creation.
-  alignas(kCacheLineSize) uint8_t *DataBase = nullptr;
+  alignas(kCacheLineSize) HeapMode Mode;
+  uint8_t *DataBase = nullptr;
   uint8_t *ObjectBase = nullptr;
+  uint8_t *NoAccess = nullptr;
+  std::unique_ptr<std::atomic<uint8_t *>[]> DataTable;
+  std::unique_ptr<std::atomic<uint8_t *>[]> ObjectTable;
   uint32_t DataBlocks = 0;
   std::unique_ptr<Block[]> Blocks;
+  alignas(kCacheLineSize) mutable std::shared_mutex ExtentMutex;
+  std::map<uintptr_t, Extent> Extents;
   /// Guards the members from here to the partitions.
   alignas(kCacheLineSize) std::mutex DataMutex;
   std::vector<std::unique_ptr<std::atomic<uint64_t>[]>> Bitmaps;

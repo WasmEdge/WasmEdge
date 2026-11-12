@@ -1593,6 +1593,8 @@ E(HostFuncError, 0x041A, "host function failed")
 E(AllocationFailed, 0x041B, "allocation failed")
 // Reference heap full
 E(RefHeapFull, 0x041C, "reference heap full")
+// This host cannot create a reference heap in the requested mode
+E(RefHeapUnsupported, 0x041D, "reference heap mode unsupported")
 // @}
 
 // Component model execution phase

@@ -46,9 +46,22 @@ struct Probe {
   uint32_t &SeenAtDestroy;
 };
 
+class Hidden {
+public:
+  uint64_t getValue() const noexcept { return Value; }
+
+private:
+  friend class WasmEdge::Runtime::RefHeap;
+  explicit Hidden(uint64_t V) noexcept : Value(V) {}
+  uint64_t Value;
+};
+
 } // namespace
 
 namespace WasmEdge::Runtime {
+template <> struct HeapTraits<Hidden> {
+  static constexpr HeapKind Kind = HeapKind::Exception;
+};
 template <> struct HeapTraits<Counted> {
   static constexpr HeapKind Kind = HeapKind::Function;
 };
@@ -484,6 +497,9 @@ TEST(RefHeapTest, UniqueHeapPtr) {
   //
   //   1.  The handle owns the object until a reset or a move.
   //   2.  An object is not live while it is built or destroyed.
+  //   3.  The heap builds an object with a private constructor.
+  //   4.  A released object can be adopted again.
+  //   5.  The heap does not adopt an object that it does not own.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -559,6 +575,66 @@ TEST(RefHeapTest, UniqueHeapPtr) {
     ASSERT_TRUE(R1);
     ASSERT_TRUE(R2);
     EXPECT_NE(*R1, *R2);
+  }
+
+  // The heap builds an object with a private constructor.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto P = Heap->makeUnique<Hidden>(UINT64_C(11));
+    ASSERT_TRUE(P);
+    EXPECT_EQ((*P)->getValue(), 11U);
+    EXPECT_EQ(Heap->decodeObject(HeapKind::Exception, P->getOffset()),
+              P->get());
+  }
+
+  // A released object can be adopted again.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    int Count = 0;
+    auto P = Heap->makeUnique<Counted>(Count, UINT64_C(9));
+    ASSERT_TRUE(P);
+    const uint32_t Off = P->getOffset();
+    Counted *Raw = P->release();
+    EXPECT_FALSE(*P);
+    EXPECT_EQ(P->getOffset(), 0U);
+    EXPECT_EQ(Count, 0);
+    EXPECT_NE(Heap->getHeader(Off), nullptr);
+
+    auto Q = Heap->adopt(Raw);
+    ASSERT_TRUE(Q);
+    EXPECT_EQ(Q.get(), Raw);
+    EXPECT_EQ(Q.getOffset(), Off);
+    EXPECT_EQ(Q->Value, 9U);
+    Q.reset();
+    EXPECT_EQ(Count, 1);
+    EXPECT_EQ(Heap->getHeader(Off), nullptr);
+  }
+
+  // The heap does not adopt an object that it does not own.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto Other = makeHeap(Mode);
+    ASSERT_TRUE(Other) << "heap creation failed";
+    int Count = 0;
+    Counted Local(Count, UINT64_C(1));
+    EXPECT_FALSE(Heap->adopt(&Local));
+    EXPECT_FALSE(Heap->adopt(static_cast<Counted *>(nullptr)));
+
+    auto P = Other->makeUnique<Counted>(Count, UINT64_C(2));
+    ASSERT_TRUE(P);
+    EXPECT_FALSE(Heap->adopt(P->get()));
+    EXPECT_EQ(Count, 0);
+
+    auto H = Heap->makeUnique<Hidden>(UINT64_C(3));
+    ASSERT_TRUE(H);
+    EXPECT_FALSE(Heap->adopt(reinterpret_cast<Counted *>(H->get())));
+    EXPECT_EQ(Count, 0);
   }
 }
 

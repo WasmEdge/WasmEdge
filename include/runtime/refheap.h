@@ -275,6 +275,12 @@ public:
   /// Construct a `T` in a new slot.
   template <typename T, typename... ArgsT>
   Expect<UniqueHeapPtr<T>> makeUnique(ArgsT &&...Args) noexcept;
+  /// New data slot for the empty marker type `T`, with `FieldBytes` zero
+  /// bytes after the header. The header holds `TypeId` and `Length`.
+  template <typename T>
+  Expect<UniqueHeapPtr<T>> makeData(uint32_t TypeId, uint32_t Length,
+                                    uint64_t FieldBytes) noexcept;
+
   /// Box of `Host`, or null for a null `Host`. The same host pointer always
   /// gives the same box. Boxes live until the heap is destroyed.
   WASMEDGE_EXPORT Expect<const ExternBox *>
@@ -326,7 +332,9 @@ private:
     if constexpr (isObjectKind(HeapTraits<T>::Kind)) {
       setLive(Off, false);
     }
-    Ptr->~T();
+    if constexpr (!std::is_trivially_destructible_v<T>) {
+      Ptr->~T();
+    }
     free(Off);
   }
 
@@ -412,7 +420,8 @@ private:
                                                     uint32_t Length) noexcept;
   Expect<uint64_t> allocateObject(HeapKind Kind, uint64_t Size,
                                   bool Live) noexcept;
-  Expect<uint64_t> allocateData(HeapKind Kind, uint64_t Size) noexcept;
+  Expect<uint64_t> allocateData(HeapKind Kind, uint64_t Size, uint32_t TypeId,
+                                uint32_t Length) noexcept;
   Expect<uint32_t> takeBlocks(uint32_t Count) noexcept;
   void setupBlocks(uint32_t Start, uint32_t Count, uint32_t SlotSize);
   void freeObject(uint64_t Off) noexcept;
@@ -580,6 +589,19 @@ template <typename T, typename... ArgsT>
 Expect<UniqueHeapPtr<T>> RefHeap::makeUnique(ArgsT &&...Args) noexcept {
   EXPECTED_TRY(auto Res, construct<T>(std::forward<ArgsT>(Args)...));
   return UniqueHeapPtr<T>(this, Res.Ptr, Res.Off);
+}
+
+template <typename T>
+Expect<UniqueHeapPtr<T>> RefHeap::makeData(uint32_t TypeId, uint32_t Length,
+                                           uint64_t FieldBytes) noexcept {
+  constexpr HeapKind Kind = HeapTraits<T>::Kind;
+  static_assert(Kind == HeapKind::Struct || Kind == HeapKind::Array);
+  static_assert(std::is_empty_v<T> && std::is_trivially_destructible_v<T>);
+  EXPECTED_TRY(const uint64_t Off,
+               allocateDataSlot(Kind, FieldBytes, TypeId, Length));
+  uint8_t *Slot = getDataAddr(getSlotOffset(Off));
+  return UniqueHeapPtr<T>(
+      this, reinterpret_cast<T *>(Slot + sizeof(HeapHeader)), Off);
 }
 
 template <typename T> UniqueHeapPtr<T> RefHeap::adopt(T *Ptr) noexcept {

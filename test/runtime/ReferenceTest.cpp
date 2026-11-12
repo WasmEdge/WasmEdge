@@ -195,4 +195,68 @@ TEST(ReferenceTest, I31Encoding) {
   EXPECT_EQ((*Eq)[0].first.get<uint32_t>(), 1U);
 }
 
+TEST(ReferenceTest, GCData) {
+  // Test the structs and arrays of the interpreter.
+  //
+  //   1.  The array and struct instructions use heap data slots.
+
+  // (module
+  //   (type $b (array (mut i8)))
+  //   (type $l (array (mut i64)))
+  //   (type $e (struct))
+  //   (func (export "len64") (param i32) (result i32)
+  //     (array.len (array.new_default $l (local.get 0))))
+  //   (func (export "get_s") (param i32) (result i32)
+  //     (array.get_s $b
+  //       (array.new $b (local.get 0) (i32.const 1)) (i32.const 0)))
+  //   (func (export "get_u") (param i32) (result i32)
+  //     (array.get_u $b
+  //       (array.new $b (local.get 0) (i32.const 1)) (i32.const 0)))
+  //   (func (export "empty") (result i32)
+  //     (ref.test (ref $e) (struct.new $e))))
+  std::array<WasmEdge::Byte, 122> GCDataWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x05, 0x5e,
+      0x78, 0x01, 0x5e, 0x7e, 0x01, 0x5f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+      0x60, 0x00, 0x01, 0x7f, 0x03, 0x05, 0x04, 0x03, 0x03, 0x03, 0x04, 0x07,
+      0x21, 0x04, 0x05, 0x6c, 0x65, 0x6e, 0x36, 0x34, 0x00, 0x00, 0x05, 0x67,
+      0x65, 0x74, 0x5f, 0x73, 0x00, 0x01, 0x05, 0x67, 0x65, 0x74, 0x5f, 0x75,
+      0x00, 0x02, 0x05, 0x65, 0x6d, 0x70, 0x74, 0x79, 0x00, 0x03, 0x0a, 0x32,
+      0x04, 0x09, 0x00, 0x20, 0x00, 0xfb, 0x07, 0x01, 0xfb, 0x0f, 0x0b, 0x0e,
+      0x00, 0x20, 0x00, 0x41, 0x01, 0xfb, 0x06, 0x00, 0x41, 0x00, 0xfb, 0x0c,
+      0x00, 0x0b, 0x0e, 0x00, 0x20, 0x00, 0x41, 0x01, 0xfb, 0x06, 0x00, 0x41,
+      0x00, 0xfb, 0x0d, 0x00, 0x0b, 0x08, 0x00, 0xfb, 0x00, 0x02, 0xfb, 0x14,
+      0x02, 0x0b};
+
+  WasmEdge::Configure Conf;
+  Conf.addProposal(Proposal::GC);
+  WasmEdge::VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(GCDataWasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  const ValType I32(TypeCode::I32);
+
+  auto Run = [&](std::string_view Name, uint32_t V) -> Expect<uint32_t> {
+    std::vector<ValVariant> Params = {V};
+    EXPECTED_TRY(auto R, VM.execute(Name, Params, std::vector<ValType>{I32}));
+    return R[0].first.get<uint32_t>();
+  };
+  auto Len = Run("len64"sv, 3U);
+  ASSERT_TRUE(Len);
+  EXPECT_EQ(*Len, 3U);
+  auto Big = Run("len64"sv, 0xFFFFFFFFU);
+  ASSERT_FALSE(Big);
+  EXPECT_EQ(Big.error(), ErrCode::Value::RefHeapFull);
+
+  auto S = Run("get_s"sv, 0x80U);
+  ASSERT_TRUE(S);
+  EXPECT_EQ(*S, 0xFFFFFF80U);
+  auto U = Run("get_u"sv, 0x1FFU);
+  ASSERT_TRUE(U);
+  EXPECT_EQ(*U, 0xFFU);
+
+  auto Empty = VM.execute("empty");
+  ASSERT_TRUE(Empty);
+  EXPECT_EQ((*Empty)[0].first.get<uint32_t>(), 1U);
+}
+
 } // namespace

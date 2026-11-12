@@ -243,7 +243,7 @@ public:
   ///
   /// A later allocation can take the same slot, but with a new generation. A
   /// lookup of the word of a released object therefore always fails.
-  HeapHeader *getHeader(uint64_t Off) const noexcept;
+  WASMEDGE_EXPORT HeapHeader *getHeader(uint64_t Off) const noexcept;
 
   /// Object of the live slot of `Kind` at `Off`, or null.
   void *decodeObject(HeapKind Kind, uint64_t Off) const noexcept;

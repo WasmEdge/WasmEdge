@@ -7,20 +7,29 @@
 
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace WasmEdge {
 namespace Wast {
 
-/// Make the opaque host reference that a spec test names by a number. The
-/// offset keeps the pointer of reference 0 away from null.
+/// Make the opaque host reference that a spec test names by a number. Each
+/// number has one host object for the rest of the process, so no number
+/// becomes a pointer and reference 0 is not null.
 inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
-  return RefVariant(Code, RefVariant::makeExtern(reinterpret_cast<void *>(
-                              static_cast<uintptr_t>(Val + 0x100000000ULL))));
+  static std::mutex Mutex;
+  static std::unordered_map<uint64_t, std::unique_ptr<uint64_t>> Objects;
+  std::unique_lock Lock(Mutex);
+  auto &Object = Objects[Val];
+  if (!Object) {
+    Object = std::make_unique<uint64_t>(Val);
+  }
+  return RefVariant(Code, RefVariant::makeExtern(Object.get()));
 }
 
 struct Result {

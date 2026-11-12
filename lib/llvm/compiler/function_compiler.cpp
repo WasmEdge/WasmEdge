@@ -4,9 +4,11 @@
 #include "compiler/function_compiler.h"
 
 #include "runtime/instance/function.h"
+#include "runtime/refheap.h"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <limits>
 
 using namespace std::literals;
@@ -1528,10 +1530,84 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   checkPendingException();
 }
 
+LLVM::Value
+FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
+                                        LLVM::BasicBlock SlowBB) noexcept {
+  using Runtime::HeapKind;
+  using Runtime::RefHeap;
+  using Runtime::RefHeapDescriptor;
+  auto Desc = Context.getRefHeap(Builder, ExecCtx);
+  auto LoadDesc = [&](uint64_t Field, LLVM::Type Ty) {
+    return Builder.createLoad(
+        Ty, Builder.createBitCast(
+                Builder.createInBoundsGEP1(Context.Int8Ty, Desc,
+                                           LLContext.getInt64(Field)),
+                Ty.getPointerTo()));
+  };
+  auto Rel = Builder.createSub(
+      Off, LLContext.getInt32(RefHeap::getPartBase(HeapKind::Function)));
+  auto Top = Builder.createLoad(
+      Context.Int32Ty,
+      LoadDesc(offsetof(RefHeapDescriptor, FuncTop), Context.Int32PtrTy));
+  Top.setOrdering(LLVMAtomicOrderingAcquire);
+  Top.setAlignment(4);
+  auto InPart = Builder.createAnd(
+      Builder.createICmpULT(Rel, Top),
+      Builder.createICmpEQ(
+          Builder.createAnd(
+              Rel,
+              LLContext.getInt32(RefHeap::getSlotSize(HeapKind::Function) - 1)),
+          LLContext.getInt32(0)));
+  auto InPartBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.in_part");
+  Builder.createCondBr(Builder.createLikely(InPart), InPartBB, SlowBB);
+  Builder.positionAtEnd(InPartBB);
+
+  auto Raw = Builder.createAnd(Off, LLContext.getInt32(~RefHeap::kTagObject));
+  LLVM::Value SlotPtr;
+  if (RefHeap::getDefaultMode() == Runtime::HeapMode::Flat) {
+    SlotPtr = Builder.createInBoundsGEP1(
+        Context.Int8Ty,
+        LoadDesc(offsetof(RefHeapDescriptor, ObjectBase), Context.Int8PtrTy),
+        Builder.createZExt(Raw, Context.Int64Ty));
+  } else {
+    auto Table =
+        LoadDesc(offsetof(RefHeapDescriptor, ObjectTable), Context.Int8PtrTy);
+    auto Entry = Builder.createLoad(
+        Context.Int8PtrTy,
+        Builder.createInBoundsGEP1(
+            Context.Int8PtrTy,
+            Builder.createBitCast(Table, Context.Int8PtrPtrTy),
+            Builder.createZExt(
+                Builder.createLShr(Raw,
+                                   LLContext.getInt32(RefHeap::kChunkShift)),
+                Context.Int64Ty)));
+    Entry.setOrdering(LLVMAtomicOrderingMonotonic);
+    Entry.setAlignment(alignof(void *));
+    SlotPtr = Builder.createInBoundsGEP1(
+        Context.Int8Ty, Entry,
+        Builder.createZExt(
+            Builder.createAnd(Raw, LLContext.getInt32(RefHeap::kChunkSize - 1)),
+            Context.Int64Ty));
+  }
+  auto Live = Builder.createLoad(
+      Context.Int8Ty,
+      Builder.createInBoundsGEP1(
+          Context.Int8Ty, SlotPtr,
+          LLContext.getInt64(offsetof(Runtime::HeapHeader, Live))));
+  Live.setOrdering(LLVMAtomicOrderingAcquire);
+  Live.setAlignment(1);
+  auto LiveBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.live");
+  Builder.createCondBr(
+      Builder.createLikely(Builder.createICmpNE(Live, LLContext.getInt8(0))),
+      LiveBB, SlowBB);
+  Builder.positionAtEnd(LiveBB);
+  return Builder.createInBoundsGEP1(
+      Context.Int8Ty, SlotPtr, LLContext.getInt64(sizeof(Runtime::HeapHeader)));
+}
+
 void FunctionCompiler::compileIndirectCallOp(
     const uint32_t TableIndex, const uint32_t FuncTypeIndex) noexcept {
   auto TryFastBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.tryfast");
-  auto NonNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.nonnull");
   auto FastBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.fast");
   auto SlowBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.slow");
   auto NotNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.not_null");
@@ -1585,12 +1661,9 @@ void FunctionCompiler::compileIndirectCallOp(
             Idx64));
     auto FuncInstInt =
         Builder.createExtractElement(FuncRef, LLContext.getInt64(1));
-    Builder.createCondBr(Builder.createLikely(Builder.createICmpNE(
-                             FuncInstInt, LLContext.getInt64(0))),
-                         NonNullBB, SlowBB);
-    Builder.positionAtEnd(NonNullBB);
 
-    auto FuncInstPtr = Builder.createIntToPtr(FuncInstInt, Context.Int8PtrTy);
+    auto FuncInstPtr = compileFuncSlotDecode(
+        Builder.createTrunc(FuncInstInt, Context.Int32Ty), SlowBB);
     auto LoadField = [&](uint64_t Off, LLVM::Type Ty) {
       return Builder.createLoad(
           Ty, Builder.createBitCast(

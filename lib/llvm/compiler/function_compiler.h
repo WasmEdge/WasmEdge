@@ -81,6 +81,12 @@ private:
 
   void compileCallOp(const unsigned int FuncIndex) noexcept;
 
+  /// Decode the heap offset of a function reference. Returns the address of
+  /// the function instance, or branches to SlowBB if the offset is not a live
+  /// function slot.
+  LLVM::Value compileFuncSlotDecode(LLVM::Value Off,
+                                    LLVM::BasicBlock SlowBB) noexcept;
+
   void compileIndirectCallOp(const uint32_t TableIndex,
                              const uint32_t FuncTypeIndex) noexcept;
 

@@ -22,9 +22,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -83,6 +85,28 @@ std::shared_ptr<AST::Module> loadModule(const Configure &Conf,
   }
   return Mod;
 }
+class SevenHost : public Runtime::HostFunction<SevenHost> {
+public:
+  Expect<uint32_t> body(const Runtime::CallingFrame &) { return 7U; }
+};
+
+// Counts the calls that compiled code makes to find the callee of a
+// call_indirect in the runtime.
+struct ModuleContextAccess : Runtime::Instance::ModuleInstance {
+  using ModuleInstance::ModuleContext;
+};
+using ModuleContext = ModuleContextAccess::ModuleContext;
+
+thread_local uint32_t TableGetFuncSymbolCalls = 0;
+void *countTableGetFuncSymbol(const Runtime::Instance::ModuleInstance *ModInst,
+                              uint32_t TableIdx, uint32_t TypeIdx, uint64_t Idx,
+                              ModuleContext **CalleeCtx) {
+  ++TableGetFuncSymbolCalls;
+  auto *Proxy = reinterpret_cast<decltype(&countTableGetFuncSymbol)>(
+      Executor::Executor::Intrinsics[static_cast<uint32_t>(
+          Executable::Intrinsics::kTableGetFuncSymbol)]);
+  return Proxy(ModInst, TableIdx, TypeIdx, Idx, CalleeCtx);
+}
 
 // (module
 //   (func (export "mk") (param i32) (result i31ref) local.get 0 ref.i31)
@@ -138,6 +162,75 @@ static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
   std::array<uint64_t, 2> Words;
   std::memcpy(Words.data(), &Raw, sizeof(Words));
   return Words[1];
+}
+
+TEST(LLVMReferenceTest, CallIndirectDecodesOffset) {
+  // Test the call_indirect of compiled code.
+  //
+  //   1.  Compiled code decodes the heap offset inline.
+
+  // (module
+  //   (type $t (func (result i32)))
+  //   (table (export "tab") 2 funcref)
+  //   (elem (i32.const 0) $f)
+  //   (func $f (type $t) (i32.const 42))
+  //   (func (export "call") (param i32) (result i32)
+  //     (call_indirect (type $t) (local.get 0))))
+  const std::array<WasmEdge::Byte, 72> StaleTableWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00,
+      0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x02, 0x07, 0x0e, 0x02, 0x03, 0x74,
+      0x61, 0x62, 0x01, 0x00, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x01, 0x09,
+      0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0e, 0x02, 0x04,
+      0x00, 0x41, 0x2a, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0b};
+
+  Executable::IntrinsicsTable Table;
+  std::copy(std::begin(Executor::Executor::Intrinsics),
+            std::end(Executor::Executor::Intrinsics), std::begin(Table));
+  Table[static_cast<uint32_t>(Executable::Intrinsics::kTableGetFuncSymbol)] =
+      reinterpret_cast<void *>(&countTableGetFuncSymbol);
+  Configure Conf;
+  auto Mod = compileToJIT(Conf, StaleTableWasm);
+  ASSERT_NE(Mod, nullptr);
+  ASSERT_TRUE(Mod->getSymbol());
+  *Mod->getSymbol() = &Table;
+  TableGetFuncSymbolCalls = 0;
+  Executor::Executor ExecEngine(Conf);
+  Runtime::StoreManager Store;
+  auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+  ASSERT_TRUE(InstOrErr);
+  auto Inst = std::move(*InstOrErr);
+  const auto *Call = Inst->findFuncExports("call");
+  ASSERT_NE(Call, nullptr);
+  ASSERT_TRUE(Call->isCompiledFunction());
+  auto *Tab = Inst->findTableExports("tab");
+  ASSERT_NE(Tab, nullptr);
+  auto Host = Runtime::Instance::FunctionInstance::create(
+      std::make_unique<SevenHost>());
+  ASSERT_TRUE(Host);
+  ASSERT_TRUE(Tab->setRefAddr(1, RefVariant::makeFunc(Host->get())));
+  auto Run = [&](uint32_t I) -> Expect<uint32_t> {
+    std::vector<ValVariant> Params = {I};
+    EXPECTED_TRY(auto R, ExecEngine.invoke(
+                             Call, Params,
+                             std::vector<ValType>{ValType(TypeCode::I32)}));
+    return R[0].first.get<uint32_t>();
+  };
+  auto Live = Run(0U);
+  ASSERT_TRUE(Live);
+  EXPECT_EQ(*Live, 42U);
+  // The inline decoder finds a compiled callee of the same module.
+  EXPECT_EQ(TableGetFuncSymbolCalls, 0U);
+  auto HostCall = Run(1U);
+  ASSERT_TRUE(HostCall);
+  EXPECT_EQ(*HostCall, 7U);
+  EXPECT_EQ(TableGetFuncSymbolCalls, 1U);
+  Host->reset();
+  // No allocation took the freed slot, so the call finds no live function.
+  // A slot that a later allocation takes gives the new function instead.
+  auto Stale = Run(1U);
+  ASSERT_FALSE(Stale);
+  EXPECT_EQ(Stale.error(), ErrCode::Value::UninitializedElement);
 }
 
 TEST(LLVMReferenceTest, I31Encoding) {

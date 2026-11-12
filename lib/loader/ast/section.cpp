@@ -205,8 +205,8 @@ Expect<void> Loader::loadSection(AST::TagSection &Sec) {
 
 namespace {
 
-inline constexpr uint32_t HostVersion() noexcept {
-  return WasmEdge::AOT::kBinaryVersion;
+inline uint32_t HostVersion() noexcept {
+  return WasmEdge::AOT::getBinaryVersion();
 }
 
 inline constexpr uint8_t HostOSType() noexcept {
@@ -253,6 +253,7 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
   if (unlikely(Sec.getVersion() != HostVersion())) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT binary version unmatched."sv);
+    AOT::logHeapModeMismatch(Sec.getVersion(), HostVersion());
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 

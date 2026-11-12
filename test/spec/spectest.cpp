@@ -26,6 +26,7 @@
 #include "runtime/instance/component/component.h"
 #include "runtime/instance/composite.h"
 #include "runtime/instance/module.h"
+#include "runtime/matcher.h"
 #ifdef WASMEDGE_BUILD_WAT
 #include "wast_parser.h"
 #include "wat/parser.h"
@@ -128,35 +129,21 @@ RefHierarchy hierarchyOf(TypeCode Code) noexcept {
   }
 }
 
-// Give the runtime heap type of the reference R, which is not null. A struct,
-// an array, or a function with a defined type holds its type index, so the
-// composite type of its module gives StructRef, ArrayRef, or FuncRef. The
-// other references hold an abstract heap type, such as I31Ref or ExternRef. A
-// converted reference keeps the heap type of its value.
+// Give the runtime heap type of the reference R, which is not null. A struct
+// or an array with a defined type lives in a data slot, whose header gives its
+// kind. A function with a defined type gives FuncRef. The other references
+// hold an abstract heap type, such as I31Ref or ExternRef. A converted
+// reference keeps the heap type of its value.
 TypeCode runtimeHeapType(const RefVariant &R) noexcept {
   const auto Code = R.getType().getHeapTypeCode();
   if (Code != TypeCode::TypeIndex) {
     return Code;
   }
-  const auto *Inst = R.getCompositeInst();
-  const auto *ModInst = Inst->getModule();
-  if (ModInst == nullptr) {
-    return TypeCode::FuncRef;
+  if (const auto *Header = Runtime::Matcher::getDataHeader(R)) {
+    return Header->Kind == Runtime::HeapKind::Struct ? TypeCode::StructRef
+                                                     : TypeCode::ArrayRef;
   }
-  const auto Type = ModInst->getType(Inst->getTypeIndex());
-  if (!Type) {
-    return TypeCode::Epsilon;
-  }
-  switch ((*Type)->getCompositeType().getContentTypeCode()) {
-  case TypeCode::Func:
-    return TypeCode::FuncRef;
-  case TypeCode::Struct:
-    return TypeCode::StructRef;
-  case TypeCode::Array:
-    return TypeCode::ArrayRef;
-  default:
-    return TypeCode::Epsilon;
-  }
+  return R.getFuncInst() != nullptr ? TypeCode::FuncRef : TypeCode::Epsilon;
 }
 
 // Give the hierarchy of the reference Got. The result type gives it, except

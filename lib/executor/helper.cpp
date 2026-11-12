@@ -35,6 +35,9 @@ Executor::SavedThreadLocal::SavedThreadLocal(
 
   SavedExecutionContext = ExecutionContext;
   ExecutionContext.StopToken = &Ex.StopToken;
+  if (auto *Heap = Runtime::RefHeap::getGlobal()) {
+    ExecutionContext.Heap = &Heap->getDescriptor();
+  }
   ExecutionContext.PendingExnTagAddr =
       reinterpret_cast<void *const *>(&PendingExn.TagInst);
   if (Ex.Stat) {
@@ -661,22 +664,20 @@ void Executor::cleanNumericVal(ValVariant &Val,
   }
 }
 
-Expect<uint32_t>
-Executor::getDataOffset(const RefVariant &Ref,
-                        const Runtime::HeapKind Kind) const noexcept {
-  const auto *Obj = static_cast<const void *>(Ref.getStructInst());
-  if (Obj == nullptr) {
+Expect<Runtime::RefHeap::DataView>
+Executor::getDataView(const RefVariant &Ref,
+                      const Runtime::HeapKind Kind) const noexcept {
+  const uint32_t Off = Ref.getOffset();
+  if (Off == 0) {
     return Unexpect(Kind == Runtime::HeapKind::Struct
                         ? ErrCode::Value::AccessNullStruct
                         : ErrCode::Value::AccessNullArray);
   }
   auto *Heap = Runtime::RefHeap::getGlobal();
-  const uint32_t Off = Heap != nullptr ? Heap->getOffset(Obj) : 0;
-  const auto *Header = Off != 0 ? Heap->getHeader(Off) : nullptr;
-  if (Header == nullptr || Header->Kind != Kind) {
+  if (Heap == nullptr) {
     return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
-  return Off;
+  return Heap->getDataView(Off, Kind);
 }
 
 } // namespace Executor

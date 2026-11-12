@@ -182,7 +182,7 @@ public:
   WASMEDGE_EXPORT void free(uint32_t Off) noexcept;
 
   /// Header of the live slot at `Off`, or null.
-  HeapHeader *getHeader(uint32_t Off) const noexcept;
+  WASMEDGE_EXPORT HeapHeader *getHeader(uint32_t Off) const noexcept;
 
   /// Object of the live slot of `Kind` at `Off`, or null.
   void *decodeObject(HeapKind Kind, uint32_t Off) const noexcept;

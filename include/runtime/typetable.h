@@ -46,6 +46,10 @@ public:
   /// The table shared by the whole process. It is never destroyed.
   WASMEDGE_EXPORT static CanonicalTypeTable &getGlobal() noexcept;
 
+  /// Use `Table` as the global table of this runtime copy. Fails if this copy
+  /// already uses a different global table.
+  WASMEDGE_EXPORT static bool attachGlobal(CanonicalTypeTable *Table) noexcept;
+
   /// Register a rec group and return the id of its first sub type.
   ///
   /// `Start` is the module type index of `Group[0]`, and `ModuleIds` holds the
@@ -107,7 +111,10 @@ public:
 private:
   static constexpr uint32_t kBlockSize = 4096;
 
+  /// Hash of a group key. The map keeps the seed, so a plugin that links
+  /// its own copy of this code hashes a key of an attached table the same.
   struct KeyHash {
+    uint64_t Seed;
     size_t operator()(const std::vector<uint64_t> &Key) const noexcept;
   };
 

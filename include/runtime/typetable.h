@@ -33,6 +33,8 @@ namespace Runtime {
 class CanonicalTypeTable {
 public:
   static constexpr uint32_t kDefaultCap = UINT32_C(1) << 24;
+  /// Largest total field size of a struct type.
+  static constexpr uint64_t kMaxFieldBytes = (UINT64_C(1) << 32) - 64;
 
   /// A table that holds at most `Cap` sub types. `Cap` is at most
   /// `kDefaultCap`. The constructor does not allocate.
@@ -65,6 +67,31 @@ public:
     return Blocks[Id / kBlockSize][Id % kBlockSize];
   }
 
+  /// Storage size in bytes of a field of `StorageType`.
+  WASMEDGE_EXPORT static uint32_t
+  getFieldSize(const ValType &StorageType) noexcept;
+
+  /// Layout of the fields of a struct type in the payload of its heap slot,
+  /// which starts after the heap header.
+  struct StructLayout {
+    /// Position of each field in the payload.
+    Span<const uint32_t> FieldPositions;
+    /// Size in bytes of the payload.
+    uint32_t PayloadSize = 0;
+  };
+
+  /// Layout of the struct type `Id`. Has no fields for other types.
+  StructLayout getStructLayout(uint32_t Id) const noexcept {
+    [[maybe_unused]] const uint32_t Count = size();
+    assuming(Id < Count);
+    const auto &Stored = Layouts[Id / kBlockSize][Id % kBlockSize];
+    if (Stored.empty()) {
+      return {};
+    }
+    return {Span<const uint32_t>(Stored.data(), Stored.size() - 1),
+            Stored.back()};
+  }
+
   /// Check whether the type `Got` is `Exp` or one of its declared subtypes.
   bool isSubType(uint32_t Exp, uint32_t Got) const noexcept {
     while (Got != Exp) {
@@ -88,6 +115,9 @@ private:
 
   const uint32_t Cap;
   std::array<AST::SubType *, kMaxBlocks> Blocks = {};
+  /// Field positions of each struct type, then its payload size, which
+  /// getStructLayout splits. Empty for other types.
+  std::array<std::vector<uint32_t> *, kMaxBlocks> Layouts = {};
   std::atomic<uint32_t> Size = 0;
   std::mutex Mutex;
   /// Created on the first registration, because some standard libraries

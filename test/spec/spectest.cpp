@@ -609,12 +609,10 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
     if (Expected.Value.get<RefVariant>().isNull()) {
       return R.isNull();
     }
-    // The value is not null. Compare the pointer values. An externref can hold
-    // a numeric value.
-    auto ExpPtr = reinterpret_cast<uintptr_t>(
-        Expected.Value.get<RefVariant>().getExternPtr<void>());
-    auto GotPtr = reinterpret_cast<uintptr_t>(R.getExternPtr<void>());
-    return static_cast<uint32_t>(ExpPtr) == static_cast<uint32_t>(GotPtr);
+    // The value is not null. Each number of a host reference has one host
+    // object, so the host pointers are the same.
+    const auto *ExpPtr = Expected.Value.get<RefVariant>().getExternPtr<void>();
+    return ExpPtr != nullptr && R.getExternPtr<void>() == ExpPtr;
   };
 
   // These are the scalar numeric types. Compare their bits directly.

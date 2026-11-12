@@ -11,11 +11,12 @@ Prevents unintended symbol exposure from `libwasmedge` by validating against a w
 
 ## Scope
 
-The check covers three exported namespaces:
+The check covers three exported namespaces and one plugin hook:
 
 - `WasmEdge_*` - WasmEdge C API, declared with `WASMEDGE_CAPI_EXPORT`.
 - `wasm_*` - wasm-c-api C functions (`thirdparty/wasm/wasm.h`).
 - `wasm::*` - wasm-c-api C++ classes (`thirdparty/wasm/wasm.hh`); demangled and normalized so the whitelist is toolchain-agnostic (libc++ `std::__1::` and libstdc++ `std::__cxx11::` inline namespaces are stripped to plain `std::`).
+- `wasmedge_refheap_attach` - the hook through which a loaded plugin gets the reference heap and the canonical type table of the runtime (`include/plugin/plugin.h`).
 
 ## Usage
 

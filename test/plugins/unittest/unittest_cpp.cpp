@@ -3,9 +3,12 @@
 
 #include "common/defines.h"
 #include "common/filesystem.h"
+#include "loader/shared_library.h"
 #include "plugin/plugin.h"
 #include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
+#include "runtime/refheap.h"
+#include "runtime/typetable.h"
 
 #include <algorithm>
 #include <array>
@@ -53,6 +56,38 @@ std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance> createModuleCPP() {
   return {};
 }
 } // namespace
+
+TEST(wasmedgePluginTests, CPP_RefHeapHook) {
+  auto Lib = std::make_shared<WasmEdge::Loader::SharedLibrary>();
+  ASSERT_TRUE(Lib->load(
+      WasmEdge::u8path("./" WASMEDGE_LIB_PREFIX
+                       "wasmedgePluginTestModuleCPP" WASMEDGE_LIB_EXTENSION)));
+  auto Attach = Lib->get<decltype(wasmedge_refheap_attach)>(
+      "wasmedge_plugin_refheap_attach");
+  ASSERT_TRUE(Attach);
+  auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
+  ASSERT_NE(Heap, nullptr);
+  EXPECT_TRUE(
+      Attach(Heap, &WasmEdge::Runtime::CanonicalTypeTable::getGlobal()));
+}
+
+TEST(wasmedgePluginTests, CPP_CanonicalTypeIds) {
+  auto TestModCPP = createModuleCPP();
+  ASSERT_TRUE(TestModCPP);
+  const auto *FuncInst = TestModCPP->findFuncExports("arg_len");
+  ASSERT_NE(FuncInst, nullptr);
+  const uint32_t PluginId =
+      TestModCPP->getCanonicalTypeId(FuncInst->getTypeIndex());
+
+  auto &Table = WasmEdge::Runtime::CanonicalTypeTable::getGlobal();
+  const auto Size = Table.size();
+  const WasmEdge::AST::SubType Type(FuncInst->getFuncType());
+  const WasmEdge::AST::SubType *Group[] = {&Type};
+  const auto HostId = Table.registerRecGroup(Group, 0, {});
+  ASSERT_TRUE(HostId);
+  EXPECT_EQ(*HostId, PluginId);
+  EXPECT_EQ(Table.size(), Size);
+}
 
 TEST(wasmedgePluginTests, CPP_Run) {
   // Create the wasmedge_plugintest_cpp_module module instance.

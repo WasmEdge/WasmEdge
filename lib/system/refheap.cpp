@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "runtime/refheap.h"
+#include "runtime/typetable.h"
 
 #include "common/config.h"
 #include "common/types.h"
@@ -131,12 +132,50 @@ void RefHeap::initDescriptor() noexcept {
   Desc.FuncTop = &P.Top;
 }
 
+namespace {
+std::atomic<RefHeap *> GlobalHeap = nullptr;
+std::mutex GlobalHeapMutex;
+} // namespace
+
 RefHeap *RefHeap::getGlobal() noexcept {
-  static RefHeap *Heap = []() noexcept -> RefHeap * {
+  if (auto *Heap = GlobalHeap.load(std::memory_order_acquire)) {
+    return Heap;
+  }
+  std::unique_lock Lock(GlobalHeapMutex);
+  auto *Heap = GlobalHeap.load(std::memory_order_relaxed);
+  if (Heap == nullptr) {
     auto Res = create(Limits{});
-    return Res ? Res->release() : nullptr;
-  }();
+    Heap = Res ? Res->release() : nullptr;
+    GlobalHeap.store(Heap, std::memory_order_release);
+  }
   return Heap;
+}
+
+bool RefHeap::attachGlobal(RefHeap *Heap) noexcept {
+  if (Heap == nullptr || Heap->getMode() != getDefaultMode()) {
+    return false;
+  }
+  std::unique_lock Lock(GlobalHeapMutex);
+  auto *Current = GlobalHeap.load(std::memory_order_relaxed);
+  if (Current == nullptr) {
+    GlobalHeap.store(Heap, std::memory_order_release);
+    return true;
+  }
+  return Current == Heap;
+}
+
+bool RefHeap::attachGlobal(RefHeap *Heap, CanonicalTypeTable *Types) noexcept {
+  if (Heap == nullptr || !isModeSupported(Heap->getMode())) {
+    return false;
+  }
+  std::unique_lock Lock(GlobalHeapMutex);
+  auto *Current = GlobalHeap.load(std::memory_order_relaxed);
+  if ((Current != nullptr && Current != Heap) ||
+      !CanonicalTypeTable::attachGlobal(Types)) {
+    return false;
+  }
+  GlobalHeap.store(Heap, std::memory_order_release);
+  return true;
 }
 
 RefHeap::~RefHeap() noexcept {
@@ -862,3 +901,9 @@ void RefHeap::releasePending() noexcept {
 
 } // namespace Runtime
 } // namespace WasmEdge
+
+bool wasmedge_refheap_attach(void *Heap, void *Types) noexcept {
+  using namespace WasmEdge::Runtime;
+  return RefHeap::attachGlobal(static_cast<RefHeap *>(Heap),
+                               static_cast<CanonicalTypeTable *>(Types));
+}

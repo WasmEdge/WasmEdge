@@ -67,6 +67,10 @@ typedef struct WasmEdge_PluginVersionData {
 typedef struct WasmEdge_PluginDescriptor {
   const char *Name;
   const char *Description;
+  /// Must be `WasmEdge_Plugin_CurrentAPIVersion`. The runtime loads only
+  /// plugins of the current version. Version 7 keeps reference values as
+  /// offsets in the reference heap, so a plugin built for an earlier version
+  /// must be rebuilt, also when it uses only the C API.
   uint32_t APIVersion;
   WasmEdge_PluginVersionData Version;
   uint32_t ModuleCount;

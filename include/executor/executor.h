@@ -467,10 +467,11 @@ private:
   /// Helper function for cleaning unused bits of numeric values in ValVariant.
   void cleanNumericVal(ValVariant &Val, const ValType &Type) const noexcept;
 
-  /// Helper function for getting the data slot offset of a struct or array
+  /// Helper function for getting the checked data slot of a struct or array
   /// reference of the kind `Kind`.
-  Expect<uint32_t> getDataOffset(const RefVariant &Ref,
-                                 const Runtime::HeapKind Kind) const noexcept;
+  Expect<Runtime::RefHeap::DataView>
+  getDataView(const RefVariant &Ref,
+              const Runtime::HeapKind Kind) const noexcept;
   /// @}
 
   /// \name Interpreter - Run instructions functions
@@ -1080,6 +1081,7 @@ private:
     std::atomic_uint32_t *StopToken;
     void *const *PendingExnTagAddr;
     uint8_t *StackLimit;
+    const Runtime::RefHeapDescriptor *Heap;
   };
 
   /// Compiled code reads this struct by field index through the mirrored
@@ -1098,6 +1100,8 @@ private:
                 offsetof(ExecutorContext, PendingExnTagAddr));
   static_assert(offsetof(ExecutorContext, PendingExnTagAddr) <
                 offsetof(ExecutorContext, StackLimit));
+  static_assert(offsetof(ExecutorContext, StackLimit) <
+                offsetof(ExecutorContext, Heap));
 
   /// Restores thread local VM reference after overwriting it.
   struct SavedThreadLocal {

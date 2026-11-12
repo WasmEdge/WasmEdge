@@ -41,6 +41,10 @@ static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
   std::memcpy(Words.data(), &Raw, sizeof(Words));
   return Words[1];
 }
+class StaleSevenHost : public Runtime::HostFunction<StaleSevenHost> {
+public:
+  Expect<uint32_t> body(const Runtime::CallingFrame &) { return 7U; }
+};
 
 TEST(ReferenceTest, Factories) {
   // Test the RefVariant factories.
@@ -49,32 +53,56 @@ TEST(ReferenceTest, Factories) {
 
   using namespace WasmEdge;
   namespace Inst = Runtime::Instance;
+  using Runtime::HeapKind;
   alignas(16) static std::array<std::byte, 64> Storage{};
   auto *Addr = Storage.data();
   const ValType Def(TypeCode::Ref, 3);
+  auto *Heap = Runtime::RefHeap::getGlobal();
+  ASSERT_NE(Heap, nullptr);
+  auto Word = [](const RefVariant &Ref) { return refWord(Ref); };
 
-  const auto Func = RefVariant::makeFunc(
-      reinterpret_cast<const Inst::FunctionInstance *>(Addr));
+  auto FuncObj = Inst::FunctionInstance::create(std::make_unique<NopHost>());
+  ASSERT_TRUE(FuncObj);
+  const auto *FuncPtr = FuncObj->get();
+  const auto Func = RefVariant::makeFunc(FuncPtr);
   EXPECT_EQ(Func.getType(), ValType(TypeCode::RefNull, TypeCode::FuncRef));
-  EXPECT_EQ(static_cast<const void *>(Func.getFuncInst()), Addr);
-  const auto TypedFunc = RefVariant::makeFunc(
-      Def, reinterpret_cast<const Inst::FunctionInstance *>(Addr));
+  EXPECT_EQ(Word(Func), static_cast<uint64_t>(Heap->getOffset(FuncPtr)));
+  EXPECT_EQ(Func.getOffset(), FuncObj->getOffset());
+  EXPECT_EQ(Func.getFuncInst(), FuncPtr);
+  EXPECT_FALSE(Heap->getDataView(Func.getOffset(), HeapKind::Struct));
+  EXPECT_EQ(Func.getExceptionInst(), nullptr);
+  const auto TypedFunc = RefVariant::makeFunc(Def, FuncPtr);
   EXPECT_EQ(TypedFunc.getType(), Def);
-  EXPECT_EQ(static_cast<const void *>(TypedFunc.getCompositeInst()), Addr);
+  EXPECT_EQ(TypedFunc.getFuncInst(), FuncPtr);
 
-  const auto Struct = RefVariant::makeStruct(
-      Def, reinterpret_cast<const Inst::StructInstance *>(Addr + 16));
+  auto StructObj = Heap->makeData(HeapKind::Struct, 0U, 0U, 16U);
+  ASSERT_TRUE(StructObj);
+  const auto Struct = RefVariant::makeStruct(Def, StructObj->Slot.getOffset());
   EXPECT_EQ(Struct.getType(), Def);
-  EXPECT_EQ(static_cast<void *>(Struct.getStructInst()), Addr + 16);
-  const auto Array = RefVariant::makeArray(
-      Def, reinterpret_cast<const Inst::ArrayInstance *>(Addr + 32));
+  EXPECT_EQ(Word(Struct), static_cast<uint64_t>(StructObj->Slot.getOffset()));
+  EXPECT_TRUE(Heap->getDataView(Struct.getOffset(), HeapKind::Struct));
+  EXPECT_FALSE(Heap->getDataView(Struct.getOffset(), HeapKind::Array));
+  EXPECT_EQ(Struct.getFuncInst(), nullptr);
+  auto ArrayObj = Heap->makeData(HeapKind::Array, 0U, 1U, 16U);
+  ASSERT_TRUE(ArrayObj);
+  const auto Array = RefVariant::makeArray(Def, ArrayObj->Slot.getOffset());
   EXPECT_EQ(Array.getType(), Def);
-  EXPECT_EQ(static_cast<void *>(Array.getArrayInst()), Addr + 32);
+  EXPECT_EQ(Word(Array), static_cast<uint64_t>(ArrayObj->Slot.getOffset()));
+  EXPECT_TRUE(Heap->getDataView(Array.getOffset(), HeapKind::Array));
+  EXPECT_FALSE(Heap->getDataView(Array.getOffset(), HeapKind::Struct));
 
-  const auto Exn = RefVariant::makeException(
-      reinterpret_cast<const Inst::ExceptionInstance *>(Addr + 48));
+  auto ExnObj = Inst::ExceptionInstance::create(
+      reinterpret_cast<Inst::TagInstance *>(Addr), {});
+  ASSERT_TRUE(ExnObj);
+  const auto Exn = RefVariant::makeException(ExnObj->get());
   EXPECT_EQ(Exn.getType(), ValType(TypeCode::Ref, TypeCode::ExnRef));
-  EXPECT_EQ(static_cast<const void *>(Exn.getExceptionInst()), Addr + 48);
+  EXPECT_EQ(Word(Exn), static_cast<uint64_t>(ExnObj->getOffset()));
+  EXPECT_EQ(Exn.getExceptionInst(), ExnObj->get());
+  EXPECT_EQ(Exn.getFuncInst(), nullptr);
+
+  EXPECT_TRUE(RefVariant::makeFunc(
+                  reinterpret_cast<const Inst::FunctionInstance *>(Addr))
+                  .isNull());
 
   const auto Extern = RefVariant::makeExtern(Addr + 8);
   EXPECT_EQ(Extern.getType(), ValType(TypeCode::RefNull, TypeCode::ExternRef));
@@ -82,13 +110,13 @@ TEST(ReferenceTest, Factories) {
   EXPECT_EQ(retrieveExternRef<std::byte>(Extern), Addr + 8);
   EXPECT_TRUE(Extern.isSameRef(RefVariant::makeExtern(Addr + 8)));
   EXPECT_FALSE(Extern.isSameRef(RefVariant::makeExtern(Addr + 9)));
-  {
-    auto *Heap = Runtime::RefHeap::getGlobal();
-    ASSERT_NE(Heap, nullptr);
-    const void *Word = RefVariant(Def, Extern).getCompositeInst();
-    EXPECT_NE(Word, static_cast<const void *>(Addr + 8));
-    EXPECT_EQ(Heap->unboxExtern(Word), Addr + 8);
-  }
+  EXPECT_NE(Extern.getOffset() & Runtime::RefHeap::kTagObject, 0U);
+  EXPECT_EQ(Word(Extern) >> 32, 0U);
+  EXPECT_EQ(
+      static_cast<const Runtime::ExternBox *>(
+          Heap->decodeObject(Runtime::HeapKind::ExternBox, Extern.getOffset()))
+          ->Host,
+      Addr + 8);
   {
     const ValType ExternVT(TypeCode::RefNull, TypeCode::ExternRef);
     EXPECT_EQ(RefVariant(ExternVT, Func).getExternPtr<void>(), nullptr);
@@ -107,10 +135,7 @@ TEST(ReferenceTest, Factories) {
         RefVariant(ValType(TypeCode::RefNull, 0)), RefVariant()}) {
     EXPECT_TRUE(Null.isNull());
     EXPECT_EQ(Null.getFuncInst(), nullptr);
-    EXPECT_EQ(Null.getStructInst(), nullptr);
-    EXPECT_EQ(Null.getArrayInst(), nullptr);
     EXPECT_EQ(Null.getExceptionInst(), nullptr);
-    EXPECT_EQ(Null.getCompositeInst(), nullptr);
     EXPECT_EQ(Null.getExternPtr<void>(), nullptr);
     EXPECT_EQ(retrieveExternRef<void>(Null), nullptr);
   }
@@ -121,6 +146,102 @@ TEST(ReferenceTest, Factories) {
   EXPECT_FALSE(RefVariant::makeI31(5).isSameRef(RefVariant::makeI31(6)));
   EXPECT_TRUE(
       RefVariant().isSameRef(RefVariant(ValType(TypeCode::RefNull, 0))));
+}
+
+TEST(ReferenceTest, StaleReference) {
+  // Test the references to freed objects.
+  //
+  //   1.  A reference to a freed function gives no instance.
+  //   2.  A call through a stale table element traps.
+  //   3.  A throw_ref of a stale exception traps.
+
+  // A reference to a freed function gives no instance.
+  {
+    using namespace WasmEdge;
+    auto FuncObj = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<NopHost>());
+    ASSERT_TRUE(FuncObj);
+    const auto Func = RefVariant::makeFunc(FuncObj->get());
+    ASSERT_NE(Func.getFuncInst(), nullptr);
+    FuncObj->reset();
+    EXPECT_EQ(Func.getFuncInst(), nullptr);
+  }
+
+  // A call through a stale table element traps.
+  {
+    // (module
+    //   (type $t (func (result i32)))
+    //   (table (export "tab") 2 funcref)
+    //   (elem (i32.const 0) $f)
+    //   (func $f (type $t) (i32.const 42))
+    //   (func (export "call") (param i32) (result i32)
+    //     (call_indirect (type $t) (local.get 0))))
+    const std::array<WasmEdge::Byte, 72> StaleTableWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+        0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00,
+        0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x02, 0x07, 0x0e, 0x02, 0x03, 0x74,
+        0x61, 0x62, 0x01, 0x00, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x01, 0x09,
+        0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0e, 0x02, 0x04,
+        0x00, 0x41, 0x2a, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0b};
+
+    WasmEdge::Configure Conf;
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(StaleTableWasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto *Tab = VM.getActiveModule()->findTableExports("tab");
+    ASSERT_NE(Tab, nullptr);
+    auto Host = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<StaleSevenHost>());
+    ASSERT_TRUE(Host);
+    ASSERT_TRUE(Tab->setRefAddr(1, RefVariant::makeFunc(Host->get())));
+    auto Run = [&](uint32_t I) -> Expect<uint32_t> {
+      std::vector<ValVariant> Params = {I};
+      EXPECTED_TRY(auto R,
+                   VM.execute("call", Params,
+                              std::vector<ValType>{ValType(TypeCode::I32)}));
+      return R[0].first.get<uint32_t>();
+    };
+    auto Live = Run(0U);
+    ASSERT_TRUE(Live);
+    EXPECT_EQ(*Live, 42U);
+    auto HostCall = Run(1U);
+    ASSERT_TRUE(HostCall);
+    EXPECT_EQ(*HostCall, 7U);
+    Host->reset();
+    auto Stale = Run(1U);
+    ASSERT_FALSE(Stale);
+    EXPECT_EQ(Stale.error(), ErrCode::Value::UninitializedElement);
+  }
+
+  // A throw_ref of a stale exception traps.
+  {
+    // (module
+    //   (func (export "rethrow") (param exnref) (throw_ref (local.get 0))))
+    const std::array<WasmEdge::Byte, 41> StaleThrowRefWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+        0x60, 0x01, 0x69, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x0b, 0x01,
+        0x07, 0x72, 0x65, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x0a,
+        0x07, 0x01, 0x05, 0x00, 0x20, 0x00, 0x0a, 0x0b};
+
+    WasmEdge::Configure Conf;
+    Conf.addProposal(Proposal::ExceptionHandling);
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(StaleThrowRefWasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    alignas(16) static std::array<std::byte, 64> TagStorage{};
+    auto ExnObj = Runtime::Instance::ExceptionInstance::create(
+        reinterpret_cast<Runtime::Instance::TagInstance *>(TagStorage.data()),
+        {});
+    ASSERT_TRUE(ExnObj);
+    std::vector<ValVariant> Params = {RefVariant::makeException(ExnObj->get())};
+    ExnObj->reset();
+    auto R = VM.execute("rethrow"sv, Params,
+                        std::vector<ValType>{ValType(TypeCode::ExnRef)});
+    ASSERT_FALSE(R);
+    EXPECT_EQ(R.error(), ErrCode::Value::AccessNullException);
+  }
 }
 
 TEST(ReferenceTest, I31Encoding) {

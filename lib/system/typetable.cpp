@@ -6,6 +6,7 @@
 #include "common/hash.h"
 
 #include <algorithm>
+#include <memory>
 #include <new>
 #include <optional>
 
@@ -29,7 +30,15 @@ CanonicalTypeTable::CanonicalTypeTable(uint32_t C) noexcept
 CanonicalTypeTable::~CanonicalTypeTable() noexcept {
   for (uint32_t I = 0; I < kMaxBlocks; ++I) {
     delete[] Blocks[I];
+    delete[] Layouts[I];
   }
+}
+
+uint32_t CanonicalTypeTable::getFieldSize(const ValType &StorageType) noexcept {
+  if (StorageType.isRefType()) {
+    return static_cast<uint32_t>(sizeof(RefVariant));
+  }
+  return StorageType.getBitWidth() / 8;
 }
 
 namespace {
@@ -205,6 +214,30 @@ AST::SubType makeCanonicalType(const AST::SubType &Type,
   return Copy;
 }
 
+/// Field positions of a struct type, then its total field size. Empty for
+/// other types. Fails if the fields do not fit in `kMaxFieldBytes`.
+Expect<std::vector<uint32_t>>
+makeFieldLayout(const AST::CompositeType &CompType) {
+  std::vector<uint32_t> Positions;
+  if (CompType.getContentTypeCode() != TypeCode::Struct) {
+    return Positions;
+  }
+  Positions.reserve(CompType.getFieldTypes().size() + 1);
+  uint64_t Pos = 0;
+  for (const auto &Field : CompType.getFieldTypes()) {
+    const uint64_t FieldSize =
+        CanonicalTypeTable::getFieldSize(Field.getStorageType());
+    Pos = (Pos + FieldSize - 1) & ~(FieldSize - 1);
+    if (Pos + FieldSize > CanonicalTypeTable::kMaxFieldBytes) {
+      return Unexpect(ErrCode::Value::TypeTableFull);
+    }
+    Positions.push_back(static_cast<uint32_t>(Pos));
+    Pos += FieldSize;
+  }
+  Positions.push_back(static_cast<uint32_t>(Pos));
+  return Positions;
+}
+
 } // namespace
 
 Expect<uint32_t> CanonicalTypeTable::registerRecGroup(
@@ -227,18 +260,46 @@ Expect<uint32_t> CanonicalTypeTable::registerRecGroup(
     return Unexpect(ErrCode::Value::TypeTableFull);
   }
 
+  // Make every entry, every new block, and the map entry first, so a failure
+  // leaves the table unchanged.
+  std::vector<AST::SubType> Copies;
+  std::vector<std::vector<uint32_t>> Positions;
+  Copies.reserve(N);
+  Positions.reserve(N);
   for (uint32_t I = 0; I < N; ++I) {
-    const uint32_t Id = First + I;
-    auto &Slot = Blocks[Id / kBlockSize];
-    if (Slot == nullptr) {
-      Slot = new (std::nothrow) AST::SubType[kBlockSize];
-      if (Slot == nullptr) {
+    EXPECTED_TRY(auto Layout, makeFieldLayout(Group[I]->getCompositeType()));
+    Positions.push_back(std::move(Layout));
+    Copies.push_back(makeCanonicalType(*Group[I], Index, First, I));
+  }
+  struct NewBlock {
+    uint32_t Index;
+    std::unique_ptr<AST::SubType[]> Types;
+    std::unique_ptr<std::vector<uint32_t>[]> Layouts;
+  };
+  std::vector<NewBlock> NewBlocks;
+  for (uint32_t Block = First / kBlockSize;
+       Block <= (First + N - 1) / kBlockSize; ++Block) {
+    if (Blocks[Block] == nullptr) {
+      NewBlock &New = NewBlocks.emplace_back();
+      New.Index = Block;
+      New.Types.reset(new (std::nothrow) AST::SubType[kBlockSize]);
+      New.Layouts.reset(new (std::nothrow) std::vector<uint32_t>[kBlockSize]);
+      if (!New.Types || !New.Layouts) {
         return Unexpect(ErrCode::Value::TypeTableFull);
       }
     }
-    Slot[Id % kBlockSize] = makeCanonicalType(*Group[I], Index, First, I);
   }
   Groups->emplace(std::move(Key), First);
+
+  for (auto &New : NewBlocks) {
+    Blocks[New.Index] = New.Types.release();
+    Layouts[New.Index] = New.Layouts.release();
+  }
+  for (uint32_t I = 0; I < N; ++I) {
+    const uint32_t Id = First + I;
+    Blocks[Id / kBlockSize][Id % kBlockSize] = std::move(Copies[I]);
+    Layouts[Id / kBlockSize][Id % kBlockSize] = std::move(Positions[I]);
+  }
   Size.store(First + N, std::memory_order_release);
   return First;
 } catch (const std::bad_alloc &) {

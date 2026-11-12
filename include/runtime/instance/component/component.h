@@ -624,10 +624,10 @@ protected:
     return OwnedCoreModInsts.back().get();
   }
   /// A synthesized host function in the core function index space.
-  FunctionInstance *
-  addCoreHostFunction(std::unique_ptr<HostFunctionBase> &&Host) noexcept {
-    OwnedCoreFuncInsts.push_back(
-        std::make_unique<FunctionInstance>(std::move(Host)));
+  Expect<FunctionInstance *>
+  addCoreHostFunction(std::unique_ptr<HostFunctionBase> &&Host) {
+    EXPECTED_TRY(auto Func, FunctionInstance::create(std::move(Host)));
+    OwnedCoreFuncInsts.push_back(std::move(Func));
     CoreFuncInsts.push_back(OwnedCoreFuncInsts.back().get());
     return OwnedCoreFuncInsts.back().get();
   }
@@ -1215,7 +1215,7 @@ private:
   std::vector<std::unique_ptr<ComponentFunctionInstance>> OwnedFuncInsts;
   std::vector<std::unique_ptr<ModuleInstance>> OwnedCoreModInsts;
   /// The synthesized host functions of the canon section.
-  std::vector<std::unique_ptr<FunctionInstance>> OwnedCoreFuncInsts;
+  std::vector<UniqueHeapPtr<FunctionInstance>> OwnedCoreFuncInsts;
 
   /// The `handles` table; a deque keeps entries at stable addresses.
   std::deque<HandleSlot> Handles;

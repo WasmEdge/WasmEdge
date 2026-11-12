@@ -296,8 +296,10 @@ TEST(TypeTableTest, FunctionReference) {
       return (*R)[0].first.get<uint32_t>();
     };
     EXPECT_EQ(Test(Func), 1U);
-    Runtime::Instance::FunctionInstance Standalone(std::make_unique<I32Echo>());
-    EXPECT_EQ(Test(&Standalone), 1U);
+    auto Standalone = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<I32Echo>());
+    ASSERT_TRUE(Standalone);
+    EXPECT_EQ(Test(Standalone->get()), 1U);
   }
 
   // A standalone host function has its canonical id.
@@ -311,22 +313,26 @@ TEST(TypeTableTest, FunctionReference) {
         0x01, 0x04, 0x74, 0x65, 0x73, 0x74, 0x00, 0x00, 0x0a, 0x09, 0x01,
         0x07, 0x00, 0x20, 0x00, 0xfb, 0x14, 0x70, 0x0b};
 
-    Runtime::Instance::FunctionInstance Standalone(std::make_unique<I32Echo>());
-    const auto Id = Standalone.getHostCanonicalTypeId();
+    auto Standalone = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<I32Echo>());
+    ASSERT_TRUE(Standalone);
+    const auto Id = (*Standalone)->getHostCanonicalTypeId();
     ASSERT_TRUE(Id.has_value());
     Runtime::Instance::ModuleInstance Host("host"sv);
     ASSERT_TRUE(Host.addHostFunc("echo"sv, std::make_unique<I32Echo>()));
     EXPECT_EQ(*Id, Host.getCanonicalTypeId(0));
 
-    Runtime::Instance::FunctionInstance Typed(std::make_unique<TypedRefHost>());
-    EXPECT_FALSE(Typed.getHostCanonicalTypeId().has_value());
+    auto Typed = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<TypedRefHost>());
+    ASSERT_TRUE(Typed);
+    EXPECT_FALSE((*Typed)->getHostCanonicalTypeId().has_value());
     WasmEdge::Configure Conf;
     Conf.addProposal(Proposal::GC);
     WasmEdge::VM::VM VM(Conf);
     ASSERT_TRUE(VM.loadWasm(RefTestFuncWasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
-    std::vector<ValVariant> Params = {RefVariant::makeFunc(&Typed)};
+    std::vector<ValVariant> Params = {RefVariant::makeFunc(Typed->get())};
     auto R = VM.execute("test"sv, Params,
                         std::vector<ValType>{ValType(TypeCode::FuncRef)});
     ASSERT_TRUE(R);

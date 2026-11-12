@@ -54,7 +54,10 @@ using Runtime::HeapHeader;
 using Runtime::HeapKind;
 using Runtime::RefHeap;
 
-std::unique_ptr<RefHeap> makeHeap(const RefHeap::Limits &L = {}) {
+using Runtime::HeapMode;
+
+std::unique_ptr<RefHeap> makeHeap(HeapMode Mode, RefHeap::Limits L = {}) {
+  L.Mode = Mode;
   auto Res = RefHeap::create(L);
   if (!Res) {
     return nullptr;
@@ -62,16 +65,14 @@ std::unique_ptr<RefHeap> makeHeap(const RefHeap::Limits &L = {}) {
   return std::move(*Res);
 }
 
-constexpr bool kHasFlatMode = WASMEDGE_ALLOCATOR_IS_STABLE;
-
-#define MAKE_HEAP_OR_SKIP(Name, ...)                                           \
-  auto Name = makeHeap(__VA_ARGS__);                                           \
-  if (!Name) {                                                                 \
-    if (kHasFlatMode) {                                                        \
-      FAIL() << "heap creation failed";                                        \
-    }                                                                          \
-    GTEST_SKIP() << "flat mode is not available on this host";                 \
+class RefHeapModes : public ::testing::TestWithParam<HeapMode> {
+protected:
+  void SetUp() override {
+    if (!RefHeap::isModeSupported(GetParam())) {
+      GTEST_SKIP() << "this address mode is not available on this host";
+    }
   }
+};
 
 TEST(RefHeap, HeaderLayout) {
   EXPECT_EQ(sizeof(HeapHeader), 32U);
@@ -88,8 +89,9 @@ TEST(RefHeap, HeaderLayout) {
   EXPECT_EQ(offsetof(HeapHeader, Reserved1), 28U);
 }
 
-TEST(RefHeap, DataSlots) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, DataSlots) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   auto A = Heap->allocate(HeapKind::Struct, 40);
   auto B = Heap->allocate(HeapKind::Struct, 100);
   ASSERT_TRUE(A);
@@ -122,8 +124,9 @@ TEST(RefHeap, DataSlots) {
   EXPECT_EQ(*C, *A);
 }
 
-TEST(RefHeap, LargeData) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, LargeData) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   auto A = Heap->allocate(HeapKind::Array, 200000);
   ASSERT_TRUE(A);
   EXPECT_TRUE(Heap->getDataSpan(*A, 0, 200000));
@@ -143,8 +146,9 @@ TEST(RefHeap, LargeData) {
   EXPECT_FALSE(Heap->getDataSpan(*A, 65536, 16));
 }
 
-TEST(RefHeap, ObjectSlots) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, ObjectSlots) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   auto A = Heap->allocate(HeapKind::Function, 128);
   ASSERT_TRUE(A);
   EXPECT_EQ(*A & RefHeap::kTagObject, RefHeap::kTagObject);
@@ -188,8 +192,9 @@ TEST(RefHeap, ObjectSlots) {
   EXPECT_FALSE(Heap->allocate(HeapKind::ExternBox, 65));
 }
 
-TEST(RefHeap, Forged) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, Forged) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   auto D = Heap->allocate(HeapKind::Struct, 32);
   ASSERT_TRUE(D);
   EXPECT_FALSE(Heap->getDataSpan(UINT32_C(0xFFFFFFF0), 0, 16));
@@ -218,9 +223,11 @@ TEST(RefHeap, Forged) {
   EXPECT_EQ(Heap->getHeader(UINT32_C(0x7FFFFFF0)), nullptr);
 }
 
-TEST(RefHeap, Full) {
+TEST_P(RefHeapModes, Full) {
   {
-    MAKE_HEAP_OR_SKIP(Heap, RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
+    auto Heap =
+        makeHeap(GetParam(), RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
+    ASSERT_TRUE(Heap) << "heap creation failed";
     auto A = Heap->allocate(HeapKind::Array, 2 * 65536);
     ASSERT_TRUE(A);
     auto B = Heap->allocate(HeapKind::Array, 2 * 65536);
@@ -229,7 +236,8 @@ TEST(RefHeap, Full) {
     EXPECT_FALSE(Heap->allocate(HeapKind::Array, UINT64_C(1) << 33));
   }
   {
-    MAKE_HEAP_OR_SKIP(Heap, RefHeap::Limits{UINT64_C(1) << 32, 65536});
+    auto Heap = makeHeap(GetParam(), RefHeap::Limits{UINT64_C(1) << 32, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
     for (uint32_t I = 0; I < 256; ++I) {
       ASSERT_TRUE(Heap->allocate(HeapKind::Function, 200)) << I;
     }
@@ -240,8 +248,9 @@ TEST(RefHeap, Full) {
   }
 }
 
-TEST(RefHeap, LoadStore) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, LoadStore) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   auto A = Heap->allocate(HeapKind::Struct, 64);
   ASSERT_TRUE(A);
   ASSERT_TRUE(Heap->store<uint64_t>(*A, 32, UINT64_C(0x0123456789ABCDEF)));
@@ -252,8 +261,9 @@ TEST(RefHeap, LoadStore) {
   EXPECT_FALSE(Heap->store<uint32_t>(*A, 62, 1));
 }
 
-TEST(RefHeap, Threads) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, Threads) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   constexpr int kThreads = 4;
   std::vector<std::vector<uint32_t>> Kept(kThreads);
   std::vector<std::thread> Workers;
@@ -292,43 +302,131 @@ TEST(RefHeap, Threads) {
   }
 }
 
-TEST(RefHeap, LargeSlotRace) {
-  MAKE_HEAP_OR_SKIP(Heap);
-  std::atomic<uint32_t> Probe{0};
-  std::atomic<bool> Stop{false};
-  std::atomic<uint32_t> Hits{0};
-  std::thread Reader([&]() {
-    while (!Stop.load(std::memory_order_relaxed)) {
-      const uint32_t Off = Probe.load(std::memory_order_relaxed);
-      if (Off != 0 && Heap->getDataSpan(Off, 65536, 1)) {
-        Hits.fetch_add(1, std::memory_order_relaxed);
+TEST_P(RefHeapModes, LargeSlotRace) {
+  // Each round uses a new heap that keeps at most 2000 slots of 64 KiB, about
+  // 128 MiB, so that the test fits a 32-bit address space.
+  for (int Round = 0; Round < 10; ++Round) {
+    auto Heap = makeHeap(GetParam());
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::atomic<uint32_t> Probe{0};
+    std::atomic<bool> Stop{false};
+    std::atomic<uint32_t> Hits{0};
+    std::atomic<uint32_t> Probes{0};
+    std::thread Reader([&]() {
+      while (!Stop.load(std::memory_order_relaxed)) {
+        const uint32_t Off = Probe.load(std::memory_order_relaxed);
+        if (Off != 0) {
+          if (Heap->getDataSpan(Off, 65536, 1)) {
+            Hits.fetch_add(1, std::memory_order_relaxed);
+          }
+          Probes.fetch_add(1, std::memory_order_relaxed);
+        }
       }
+    });
+    struct JoinReader {
+      std::atomic<bool> &Stop;
+      std::thread &Reader;
+      void join() {
+        Stop.store(true);
+        if (Reader.joinable()) {
+          Reader.join();
+        }
+      }
+      ~JoinReader() { join(); }
+    } Join{Stop, Reader};
+    for (int I = 0; I < 1000; ++I) {
+      auto A = Heap->allocate(HeapKind::Array, 2 * 65536);
+      ASSERT_TRUE(A);
+      Probe.store(*A + 65536, std::memory_order_relaxed);
+      Heap->free(*A);
+      ASSERT_TRUE(Heap->allocate(HeapKind::Array, 65536));
+      ASSERT_TRUE(Heap->allocate(HeapKind::Array, 65536));
     }
-  });
-  for (int I = 0; I < 20000; ++I) {
-    auto A = Heap->allocate(HeapKind::Array, 2 * 65536);
-    ASSERT_TRUE(A);
-    Probe.store(*A + 65536, std::memory_order_relaxed);
-    Heap->free(*A);
-    ASSERT_TRUE(Heap->allocate(HeapKind::Array, 65536));
-    ASSERT_TRUE(Heap->allocate(HeapKind::Array, 65536));
+    while (Probes.load(std::memory_order_relaxed) == 0) {
+      std::this_thread::yield();
+    }
+    Join.join();
+    EXPECT_EQ(Hits.load(), 0U);
   }
-  Stop.store(true);
-  Reader.join();
-  EXPECT_EQ(Hits.load(), 0U);
 }
 
 TEST(RefHeap, Global) {
   auto *Heap = RefHeap::getGlobal();
-  if (Heap == nullptr) {
-    ASSERT_FALSE(kHasFlatMode);
-    GTEST_SKIP() << "flat mode is not available on this host";
-  }
+  ASSERT_NE(Heap, nullptr);
   EXPECT_EQ(RefHeap::getGlobal(), Heap);
+  EXPECT_EQ(Heap->getMode(), RefHeap::getDefaultMode());
 }
 
-TEST(RefHeap, Unique) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST(RefHeap, Modes) {
+  EXPECT_TRUE(RefHeap::isModeSupported(HeapMode::Chunk));
+  EXPECT_EQ(RefHeap::isModeSupported(HeapMode::Flat),
+            WASMEDGE_ALLOCATOR_IS_STABLE && sizeof(void *) == 8);
+  if (!RefHeap::isModeSupported(HeapMode::Flat)) {
+    EXPECT_EQ(RefHeap::getDefaultMode(), HeapMode::Chunk);
+    RefHeap::Limits L;
+    L.Mode = HeapMode::Flat;
+    const auto Heap = RefHeap::create(L);
+    ASSERT_FALSE(Heap);
+    EXPECT_EQ(Heap.error(), ErrCode::Value::RefHeapUnsupported);
+  }
+}
+
+TEST(RefHeap, ChunkRunContiguous) {
+  auto Heap = makeHeap(HeapMode::Chunk);
+  ASSERT_TRUE(Heap) << "heap creation failed";
+  EXPECT_EQ(Heap->getMode(), HeapMode::Chunk);
+  auto S = Heap->allocate(HeapKind::Struct, 64);
+  ASSERT_TRUE(S);
+  EXPECT_EQ(*S, UINT32_C(1) << 16);
+  const uint32_t Size = 20 * 65536;
+  auto A = Heap->allocate(HeapKind::Array, Size);
+  ASSERT_TRUE(A);
+  EXPECT_EQ(*A, RefHeap::kChunkSize);
+  auto Span = Heap->getDataSpan(*A, 0, Size);
+  ASSERT_TRUE(Span);
+  std::memset(*Span, 0x5A, Size);
+  auto Last = Heap->load<uint8_t>(*A, Size - 1);
+  ASSERT_TRUE(Last);
+  EXPECT_EQ(*Last, 0x5AU);
+  EXPECT_FALSE(Heap->getDataSpan(*A, 0, Size + 65536));
+  auto B = Heap->allocate(HeapKind::Array, 10 * 65536);
+  ASSERT_TRUE(B);
+  EXPECT_EQ(*B, UINT32_C(2) << 16);
+  auto BSpan = Heap->getDataSpan(*B, 0, 10 * 65536);
+  ASSERT_TRUE(BSpan);
+  std::memset(*BSpan, 0x3C, 10 * 65536);
+  EXPECT_EQ(Heap->getOffset(*BSpan + sizeof(HeapHeader)), *B);
+}
+
+TEST(RefHeap, ChunkObjectParts) {
+  auto Heap = makeHeap(HeapMode::Chunk);
+  ASSERT_TRUE(Heap) << "heap creation failed";
+  const uint32_t PerChunk = RefHeap::kChunkSize / 256;
+  std::vector<uint32_t> Offs;
+  for (uint32_t I = 0; I <= PerChunk; ++I) {
+    auto F = Heap->allocate(HeapKind::Function, 256);
+    ASSERT_TRUE(F) << I;
+    Offs.push_back(*F);
+  }
+  EXPECT_EQ(Offs.back() - Offs.front(), RefHeap::kChunkSize);
+  for (const uint32_t Off : {Offs.front(), Offs[PerChunk - 1], Offs.back()}) {
+    auto *Obj =
+        static_cast<uint8_t *>(Heap->decodeObject(HeapKind::Function, Off));
+    ASSERT_NE(Obj, nullptr) << Off;
+    std::memset(Obj, 0x11, 256 - sizeof(HeapHeader));
+    EXPECT_EQ(Heap->getOffset(Obj), Off);
+    EXPECT_EQ(Heap->getHeader(Off)->SelfOffset, Off);
+  }
+  auto *Last = static_cast<uint8_t *>(
+      Heap->decodeObject(HeapKind::Function, Offs[PerChunk - 1]));
+  EXPECT_EQ(Heap->getOffset(Last + 256), 0U);
+  int Local = 0;
+  EXPECT_EQ(Heap->getOffset(&Local), 0U);
+}
+
+TEST_P(RefHeapModes, Unique) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   int Count = 0;
   {
     auto P = Heap->makeUnique<Counted>(Count, UINT64_C(42));
@@ -368,8 +466,9 @@ TEST(RefHeap, Unique) {
   EXPECT_EQ(Count, 3);
 }
 
-TEST(RefHeap, NotLiveWhileBuilt) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, NotLiveWhileBuilt) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   uint32_t Built = 1;
   uint32_t Destroyed = 1;
   auto P = Heap->makeUnique<Probe>(*Heap, Built, Destroyed);
@@ -392,8 +491,9 @@ TEST(RefHeap, NotLiveWhileBuilt) {
   EXPECT_NE(*R1, *R2);
 }
 
-TEST(RefHeap, Shared) {
-  MAKE_HEAP_OR_SKIP(Heap);
+TEST_P(RefHeapModes, Shared) {
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
   int Count = 0;
   {
     auto P = Heap->makeShared<Counted>(Count, UINT64_C(5));
@@ -422,5 +522,12 @@ TEST(RefHeap, Shared) {
   }
   EXPECT_EQ(Count, 1);
 }
+
+INSTANTIATE_TEST_SUITE_P(Modes, RefHeapModes,
+                         ::testing::Values(HeapMode::Flat, HeapMode::Chunk),
+                         [](const ::testing::TestParamInfo<HeapMode> &Info) {
+                           return Info.param == HeapMode::Flat ? "Flat"
+                                                               : "Chunk";
+                         });
 
 } // namespace

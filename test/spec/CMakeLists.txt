@@ -89,6 +89,7 @@ if(WASMEDGE_BUILD_WAT)
     PRIVATE
     wasmedgeWat
     wasmedgeCommon
+    wasmedgeSystem
     std::filesystem
   )
 endif()

@@ -271,7 +271,7 @@ inline wasm_val_t conv_val_to_c(const wasm::Val &);
 class wasm_hostfunc_t : public WasmEdge::Runtime::HostFunctionBase {
 public:
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
-                  wasm_func_callback_t cb) noexcept
+                  wasm_func_callback_t cb)
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::C), env(nullptr), finalizer(nullptr) {
     callback.c = cb;
@@ -279,14 +279,14 @@ public:
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
                   wasm_func_callback_with_env_t cb, void *e,
-                  void (*fin)(void *)) noexcept
+                  void (*fin)(void *))
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::C_ENV), env(e), finalizer(fin) {
     callback.c_env = cb;
     DefType = WasmEdge::AST::SubType(make_functype_from_wasm(ft));
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
-                  wasm::Func::callback cb) noexcept
+                  wasm::Func::callback cb)
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::CPP), env(nullptr), finalizer(nullptr) {
     callback.cpp = cb;
@@ -294,7 +294,7 @@ public:
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
                   wasm::Func::callback_with_env cb, void *e,
-                  void (*fin)(void *)) noexcept
+                  void (*fin)(void *))
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::CPP_ENV), env(e), finalizer(fin) {
     callback.cpp_env = cb;
@@ -302,7 +302,7 @@ public:
   }
   // Alias copy: share callback + env without the finalizer, used when
   // importing a host wasm_func_t into another instance.
-  explicit wasm_hostfunc_t(const wasm_hostfunc_t &other) noexcept
+  explicit wasm_hostfunc_t(const wasm_hostfunc_t &other)
       : WasmEdge::Runtime::HostFunctionBase(0), store(other.store),
         type(other.type), callback(other.callback), env(other.env),
         finalizer(nullptr) {
@@ -724,28 +724,24 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm_func_callback_t cb) noexcept
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+    make_inst(s, ft, cb);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm_func_callback_with_env_t cb, void *env,
               void (*fin)(void *)) noexcept
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+    make_inst(s, ft, cb, env, fin);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback cb) noexcept
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+    make_inst(s, ft, cb);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback_with_env cb, void *env,
               void (*fin)(void *)) noexcept
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+    make_inst(s, ft, cb, env, fin);
   }
   // Non-owning view (for wasm_instance_exports and the funcref values).
   wasm_func_t(wasm::Store *s,
@@ -753,14 +749,34 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
       : wasm_ref_base_t<wasm_func_t>(s), owned(false) {
     inst = fi;
   }
-  ~wasm_func_t() {
-    if (owned && inst) {
-      delete inst;
+  static wasm_func_t *checked(wasm_func_t *f) noexcept {
+    if (f && !f->inst) {
+      f->decrease_ref();
+      return nullptr;
     }
+    return f;
   }
   const wasm::ExternKind mkind = wasm::ExternKind::FUNC;
   bool owned;
-  WasmEdge::Runtime::Instance::FunctionInstance *inst;
+  WasmEdge::Runtime::UniqueHeapPtr<
+      WasmEdge::Runtime::Instance::FunctionInstance>
+      holder;
+  WasmEdge::Runtime::Instance::FunctionInstance *inst = nullptr;
+
+private:
+  // Leaves `inst` null if an allocation fails, and checked() then drops the
+  // wrapper.
+  template <typename... ArgsT> void make_inst(ArgsT &&...args) noexcept {
+    try {
+      auto hf = std::make_unique<wasm_hostfunc_t>(std::forward<ArgsT>(args)...);
+      if (auto res = WasmEdge::Runtime::Instance::FunctionInstance::create(
+              std::move(hf))) {
+        holder = std::move(*res);
+        inst = holder.get();
+      }
+    } catch (const std::bad_alloc &) {
+    }
+  }
 };
 
 // wasm_global_t implementation.
@@ -1878,7 +1894,8 @@ WASMEDGE_CAPI_EXPORT OWN wasm_func_t *
 wasm_func_new(wasm_store_t *store, const wasm_functype_t *type,
               wasm_func_callback_t callback) {
   if (store && type && callback) {
-    return new (std::nothrow) wasm_func_t(store, *type, callback);
+    return wasm_func_t::checked(new (std::nothrow)
+                                    wasm_func_t(store, *type, callback));
   }
   return nullptr;
 }
@@ -1888,8 +1905,8 @@ wasm_func_new_with_env(wasm_store_t *store, const wasm_functype_t *type,
                        wasm_func_callback_with_env_t callback, void *env,
                        void (*finalizer)(void *)) {
   if (store && type && callback) {
-    return new (std::nothrow)
-        wasm_func_t(store, *type, callback, env, finalizer);
+    return wasm_func_t::checked(
+        new (std::nothrow) wasm_func_t(store, *type, callback, env, finalizer));
   }
   return nullptr;
 }
@@ -2874,8 +2891,8 @@ wasm::own<wasm::Func> wasm::Func::make(wasm::Store *store,
                                        const wasm::FuncType *type,
                                        wasm::Func::callback callback) {
   if (store && type && callback) {
-    return wasm::make_own(new (std::nothrow)
-                              wasm_func_t(store, *type, callback));
+    return wasm::make_own(wasm_func_t::checked(
+        new (std::nothrow) wasm_func_t(store, *type, callback)));
   }
   return nullptr;
 }
@@ -2885,8 +2902,8 @@ wasm::own<wasm::Func> wasm::Func::make(wasm::Store *store,
                                        wasm::Func::callback_with_env callback,
                                        void *env, void (*finalizer)(void *)) {
   if (store && type && callback) {
-    return wasm::make_own(
-        new (std::nothrow) wasm_func_t(store, *type, callback, env, finalizer));
+    return wasm::make_own(wasm_func_t::checked(new (std::nothrow) wasm_func_t(
+        store, *type, callback, env, finalizer)));
   }
   return nullptr;
 }

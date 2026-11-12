@@ -48,8 +48,12 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   // Instantiate Functions in module. (FunctionSec, CodeSec)
   const AST::FunctionSection &FuncSec = Mod.getFunctionSection();
   const AST::CodeSection &CodeSec = Mod.getCodeSection();
-  // This function will always success.
-  instantiate(ModInst, FuncSec, CodeSec);
+  EXPECTED_TRY(instantiate(ModInst, FuncSec, CodeSec).map_error([](auto E) {
+    spdlog::error(E);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Sec_Function));
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return E;
+  }));
 
   // Instantiate MemorySection (MemorySec)
   const AST::MemorySection &MemSec = Mod.getMemorySection();

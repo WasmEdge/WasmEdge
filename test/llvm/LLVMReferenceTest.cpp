@@ -14,6 +14,7 @@
 
 #include "executor/executor.h"
 #include "loader/loader.h"
+#include "runtime/refheap.h"
 #include "validator/validator.h"
 #include "vm/vm.h"
 #include "llvm/compiler.h"

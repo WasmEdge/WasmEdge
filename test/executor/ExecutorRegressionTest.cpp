@@ -1976,7 +1976,8 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
         0x0b, 0x06, 0x00, 0x20, 0x00, 0xfd, 0x7a, 0x0b, 0x07, 0x00, 0x20, 0x00,
         0xfd, 0x94, 0x01, 0x0b};
     std::vector<RunMode> Modes{RunMode::Interpreter};
-#ifdef WASMEDGE_USE_LLVM
+    // LLVM cannot select the SIMD rounding of 32-bit ARM.
+#if defined(WASMEDGE_USE_LLVM) && !defined(__arm__)
     Modes.push_back(RunMode::JIT);
 #endif
     for (const auto Mode : Modes) {

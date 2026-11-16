@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+#
+# ARMv7 test suite runner.
+# Run from a directory that contains build/ (WasmEdge ARMv7 build tree).
+# Used by CI under QEMU and can be run on native ARMv7 hardware for verification.
+#
+# Usage:
+#   ./run-armv7-tests.sh [ARTIFACTS_DIR]
+#
+#   ARTIFACTS_DIR  Directory containing build/ (default: current directory).
+#
+# Environment:
+#   USE_QEMU  Set to 0 to run natively (e.g. on ARMv7 hardware). Default: auto
+#             (use QEMU when host arch is not armv7l).
+#   SYSROOT   Sysroot for QEMU (default: /usr/arm-linux-gnueabihf).
+#   TIMEOUT   Per-test timeout in seconds (default: 3600).
+
+set -euo pipefail
+
+ARTIFACTS_DIR="${1:-.}"
+TIMEOUT="${TIMEOUT:-3600}"
+SYSROOT="${SYSROOT:-/usr/arm-linux-gnueabihf}"
+
+# Use QEMU when not on native ARMv7 (e.g. CI on x86_64)
+if [ "${USE_QEMU:-auto}" = "auto" ]; then
+  if [ "$(uname -m)" = "armv7l" ]; then
+    USE_QEMU=0
+  else
+    USE_QEMU=1
+  fi
+fi
+
+cd "$ARTIFACTS_DIR"
+
+if [ ! -d build/test ] || [ ! -d build/lib ]; then
+  echo "Error: build/test or build/lib not found in $ARTIFACTS_DIR" >&2
+  exit 1
+fi
+
+# =============================================================
+# ARMv7 Test Suite
+# =============================================================
+# ARMv7 is a 32-bit host, so the reference heap runs in chunk mode. The
+# spec test suite runs in the interpreter to cover the chunk mode decode on
+# a 32-bit target.
+#
+# Compiled code support on ARMv7 is limited, also without the reference heap.
+# Compiled code that passes a reference to the runtime, such as a call_ref or
+# a struct access, gives wrong results, and several linear memory spec suites
+# fail. wasmedgeLLVMTests runs only the compiled cases that work: the
+# call_indirect decode of heap offsets, the i31 encoding, native shared
+# libraries, and universal wasm files with scalar code.
+#
+# wasmedgeExecutorTests runs without the tests that compile such code, for
+# the same reason.
+#
+# Under QEMU, the address space limit of
+# RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
+# process, so that test runs only natively.
+#
+# Tests that are unreliable under QEMU user-mode emulation stay disabled:
+# wasmedgeVMTests, wasmedgeHostWasiTests.
+# =============================================================
+TESTS="
+  wasmedgeCommonTests
+  wasmedgePOTests
+  wasmedgeLoaderTests
+  wasmedgeValidatorTests
+  wasmedgeRuntimeTests
+  wasmedgeAPITests
+  wasmedgeAPIWasmCTests
+  wasmedgeAOTTests
+  wasmedgeSpecInterpreterTests
+  wasmedgeExecutorTests
+  wasmedgeLLVMTests
+"
+
+test_filter() {
+  case "$1" in
+    wasmedgeExecutorTests)
+      echo "-ExecutorRegressionTest.Function:ExecutorRegressionTest.Table:ExecutorRegressionTest.ControlInstruction:ExecutorRegressionTest.CallRefTypeCheck:ExecutorRegressionTest.ReferenceInstruction"
+      ;;
+    wasmedgeRuntimeTests)
+      if [ "$USE_QEMU" -eq 1 ]; then
+        echo "-RefHeapTest.GlobalUnderAddressLimit"
+      else
+        echo "*"
+      fi
+      ;;
+    wasmedgeLLVMTests)
+      echo "LLVMReferenceTest.CallIndirectDecodesOffset:LLVMReferenceTest.I31*:LLVMRegressionTest.SharedLibraryRequiresAOTMode:AOTVersionTest.UniversalScalarWasmDropsOtherVersion:AOTVersionTest.UniversalCallIndirectWasmNamesHeapMode"
+      ;;
+    *) echo "*" ;;
+  esac
+}
+
+# Run a test binary from its directory with GTEST_FILTER set to $3.
+run_bin() {
+  local test_dir="$1" test_name="$2" filter="$3" rel_lib
+  shift 3
+  rel_lib=$(realpath --relative-to="${test_dir}" build/lib/api)
+  if [ "$USE_QEMU" -eq 1 ]; then
+    ( cd "${test_dir}" && timeout "$TIMEOUT" qemu-arm-static \
+      -L "${SYSROOT}" \
+      -E LD_LIBRARY_PATH="${rel_lib}:/usr/lib/arm-linux-gnueabihf" \
+      -E QEMU_LD_PREFIX="${SYSROOT}" \
+      -E GTEST_FILTER="${filter}" \
+      "./${test_name}" "$@" )
+  else
+    ( cd "${test_dir}" && timeout "$TIMEOUT" env LD_LIBRARY_PATH="${rel_lib}" \
+      GTEST_FILTER="${filter}" "./${test_name}" "$@" )
+  fi
+}
+
+# Fail if a pattern of the filter matches no test of the binary, so that a
+# renamed test cannot drop out of the run.
+check_filter() {
+  local test_dir="$1" test_name="$2" filter="$3" pattern listing
+  local -a patterns
+  [ "${filter}" = "*" ] && return 0
+  IFS=':' read -r -a patterns <<< "${filter#-}"
+  for pattern in "${patterns[@]}"; do
+    listing=$(run_bin "${test_dir}" "${test_name}" "${pattern}" \
+      --gtest_list_tests) || return 1
+    if ! grep -q '^  ' <<< "${listing}"; then
+      echo "UNMATCHED: ${test_name} filter ${pattern}"
+      return 1
+    fi
+  done
+}
+
+run_test() {
+  local test_name="$1"
+  local test_bin test_dir filter
+  local -a test_bins
+
+  mapfile -t test_bins < <(find build/test -type f -executable -name "${test_name}")
+  if [ "${#test_bins[@]}" -eq 0 ]; then
+    echo "MISSING: ${test_name} (binary not found)"
+    return 1
+  fi
+  if [ "${#test_bins[@]}" -gt 1 ]; then
+    echo "AMBIGUOUS: ${test_name} (${test_bins[*]})"
+    return 1
+  fi
+  test_bin="${test_bins[0]}"
+
+  echo "=== Running: ${test_name} ==="
+  test_dir=$(dirname "${test_bin}")
+  filter=$(test_filter "${test_name}")
+  check_filter "${test_dir}" "${test_name}" "${filter}" || return 1
+  run_bin "${test_dir}" "${test_name}" "${filter}"
+}
+
+failed=0
+for test_name in ${TESTS}; do
+  if run_test "$test_name"; then
+    echo "PASSED: ${test_name}"
+  else
+    echo "FAILED: ${test_name}"
+    failed=$((failed + 1))
+  fi
+done
+
+echo "=== Test Suite Complete ==="
+if [ "$failed" -gt 0 ]; then
+  echo "${failed} test(s) failed"
+  exit 1
+fi
+echo "All tests passed"

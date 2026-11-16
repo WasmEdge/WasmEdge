@@ -718,7 +718,14 @@ private:
       return Value;
     } else if constexpr (sizeof(T) == 1) {
       return Value;
-    } else if constexpr (std::is_integral_v<T>) {
+    } else if constexpr (std::is_same_v<T, uint128>) {
+      return uint128(WasmEdge::byteswap(Value.high()),
+                     WasmEdge::byteswap(Value.low()));
+    } else if constexpr (std::is_same_v<T, int128>) {
+      return int128(static_cast<int64_t>(WasmEdge::byteswap(
+                        static_cast<uint64_t>(Value.high()))),
+                    WasmEdge::byteswap(Value.low()));
+    } else if constexpr (IsByteswapInteger<T>::value) {
       return WasmEdge::byteswap(Value);
     } else if constexpr (std::is_floating_point_v<T>) {
       uint64_t Tmp = 0U;

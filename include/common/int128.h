@@ -549,6 +549,20 @@ public:
 } // namespace std
 
 namespace WasmEdge {
+template <typename T> struct IsByteswapInteger;
+template <typename T> T byteswap(T V);
+
+template <> struct IsByteswapInteger<uint128> : std::true_type {};
+template <> struct IsByteswapInteger<int128> : std::true_type {};
+
+template <> inline uint128 byteswap<uint128>(uint128 V) {
+  return uint128(byteswap(V.low()), byteswap(V.high()));
+}
+template <> inline int128 byteswap<int128>(int128 V) {
+  return int128(static_cast<int64_t>(byteswap(V.low())),
+                byteswap(static_cast<uint64_t>(V.high())));
+}
+
 // If there is a built-in type __int128, then use it directly
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)

@@ -1,0 +1,148 @@
+name: Build and Test WasmEdge on armv7 arch
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/build_for_armv7.yml"
+      - ".github/scripts/run-armv7-tests.sh"
+      - ".github/scripts/setup-armhf.sh"
+      - "include/**"
+      - "lib/**"
+      - "test/**"
+      - "!test/plugins/**"
+      - "thirdparty/**"
+      - "tools/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+  pull_request:
+    branches:
+      - master
+      - 'proposal/**'
+    paths:
+      - ".github/workflows/build_for_armv7.yml"
+      - ".github/scripts/run-armv7-tests.sh"
+      - ".github/scripts/setup-armhf.sh"
+      - "include/**"
+      - "lib/**"
+      - "test/**"
+      - "!test/plugins/**"
+      - "thirdparty/**"
+      - "tools/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+
+permissions:
+  contents: read
+
+jobs:
+  # TODO: Refactor `lint` with `on.workflow_run`
+  # https://docs.github.com/en/actions/using-workflows/triggering-a-workflow
+  lint:
+    uses: ./.github/workflows/reusable-call-linter.yml
+
+  cross_compile:
+    name: Cross-Compile for ARMv7
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    needs: lint
+    steps:
+    - name: Harden the runner (Audit all outbound calls)
+      uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+      with:
+        egress-policy: audit
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Install the cross toolchain and the armhf libraries
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates
+        git config --global --add safe.directory $(pwd)
+        ./.github/scripts/setup-armhf.sh build
+
+    - name: Build WasmEdge
+      run: |
+        cmake -Bbuild \
+          -DCMAKE_TOOLCHAIN_FILE=$(pwd)/cmake/arm-linux-gnueabihf.cmake \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DWASMEDGE_BUILD_TESTS=ON \
+          -DWASMEDGE_BUILD_TOOLS=ON \
+          -DWASMEDGE_BUILD_SHARED_LIB=ON \
+          -DWASMEDGE_USE_LLVM=ON \
+          -DLLVM_DIR=/usr/lib/arm-linux-gnueabihf/cmake/llvm-20 \
+          .
+        cmake --build build -j $(nproc)
+
+    - name: Package build artifacts
+      run: |
+        mkdir -p armv7-artifacts/build
+        cp -a build/tools armv7-artifacts/build/
+        cp -a build/lib armv7-artifacts/build/
+        # Copy the full test directory: executables, test data files, and
+        # spec test suites (fetched by FetchContent during CMake configure).
+        # Tests expect data files relative to their binary directory.
+        cp -a build/test armv7-artifacts/build/
+        # Remove build intermediates to reduce artifact size. The runner needs
+        # only the executables, their shared libraries, and the test data.
+        find armv7-artifacts/build -type d -name CMakeFiles -exec rm -rf {} + 2>/dev/null || true
+        find armv7-artifacts/build \( -name '*.o' -o -name '*.d' -o -name '*.a' \) -delete 2>/dev/null || true
+        du -sh armv7-artifacts
+        tar -czf armv7-artifacts.tar.gz armv7-artifacts/
+        ls -l armv7-artifacts.tar.gz
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: armv7-build-artifacts
+        path: armv7-artifacts.tar.gz
+        retention-days: 1
+
+  test_armv7:
+    name: Test on ARMv7 (QEMU)
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    needs: cross_compile
+    steps:
+    - name: Harden the runner (Audit all outbound calls)
+      uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+      with:
+        egress-policy: audit
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Download build artifacts
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: armv7-build-artifacts
+
+    - name: Set up armhf runtime environment
+      run: ./.github/scripts/setup-armhf.sh runtime
+
+    - name: Extract artifacts and run the test suite
+      run: |
+        tar -xzf armv7-artifacts.tar.gz
+        ./.github/scripts/run-armv7-tests.sh armv7-artifacts
+
+    - name: Verify WasmEdge CLI tools
+      run: |
+        cd armv7-artifacts
+        qemu-arm-static \
+          -L /usr/arm-linux-gnueabihf \
+          -E LD_LIBRARY_PATH=build/lib/api:/usr/lib/arm-linux-gnueabihf \
+          build/tools/wasmedge/wasmedge -v
+        cd ../examples/wasm
+        wat2wasm fibonacci.wat -o fibonacci.wasm
+        qemu-arm-static \
+          -L /usr/arm-linux-gnueabihf \
+          -E LD_LIBRARY_PATH=../../armv7-artifacts/build/lib/api:/usr/lib/arm-linux-gnueabihf \
+          ../../armv7-artifacts/build/tools/wasmedge/wasmedge --reactor fibonacci.wasm fib 30

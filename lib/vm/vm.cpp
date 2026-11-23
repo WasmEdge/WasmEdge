@@ -115,11 +115,11 @@ void VM::unsafeLoadPlugInHosts() {
   // Load the modules of the installed plugins. The executor stands in for the
   // imports of uninstalled official plugins.
   cleanupModInstContainer(PlugInModInsts);
-  for (const auto &Plugin : Plugin::Plugin::plugins()) {
-    if (Conf.isForbiddenPlugins(Plugin.name())) {
+  for (const auto *Plugin : Plugin::Plugin::plugins()) {
+    if (Conf.isForbiddenPlugins(Plugin->name())) {
       continue;
     }
-    for (const auto &Module : Plugin.modules()) {
+    for (const auto &Module : Plugin->modules()) {
       PlugInModInsts.push_back(Module.create());
     }
   }

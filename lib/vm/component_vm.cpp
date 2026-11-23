@@ -50,11 +50,11 @@ void ComponentVM::unsafeInitVM() {
 void ComponentVM::unsafeLoadPlugInHosts() {
   // Load the component instances of the plug-ins.
   cleanupCompInstContainer(PlugInCompInsts);
-  for (const auto &Plugin : Plugin::Plugin::plugins()) {
-    if (Conf.isForbiddenPlugins(Plugin.name())) {
+  for (const auto *Plugin : Plugin::Plugin::plugins()) {
+    if (Conf.isForbiddenPlugins(Plugin->name())) {
       continue;
     }
-    for (const auto &Component : Plugin.components()) {
+    for (const auto &Component : Plugin->components()) {
       PlugInCompInsts.push_back(Component.create());
     }
   }

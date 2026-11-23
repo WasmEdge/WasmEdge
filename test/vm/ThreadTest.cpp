@@ -23,16 +23,39 @@
 
 #include "gtest/gtest.h"
 
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
 
 using namespace std::literals;
+
+// (module
+//   (memory (export "memory") 1 1 shared)
+//   (func (export "notify") (param i32 i32) (result i32)
+//     (memory.atomic.notify (local.get 0) (local.get 1)))
+//   (func (export "wait32") (param i32 i32 i64) (result i32)
+//     (memory.atomic.wait32 (local.get 0) (local.get 1) (local.get 2)))
+//   (func (export "wait64") (param i32 i64 i64) (result i32)
+//     (memory.atomic.wait64 (local.get 0) (local.get 1) (local.get 2))))
+std::array<WasmEdge::Byte, 122> AtomicWasm32{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x03, 0x60,
+    0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x03, 0x7f, 0x7f, 0x7e, 0x01, 0x7f,
+    0x60, 0x03, 0x7f, 0x7e, 0x7e, 0x01, 0x7f, 0x03, 0x04, 0x03, 0x00, 0x01,
+    0x02, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x07, 0x25, 0x04, 0x06, 0x6d,
+    0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x06, 0x6e, 0x6f, 0x74, 0x69,
+    0x66, 0x79, 0x00, 0x00, 0x06, 0x77, 0x61, 0x69, 0x74, 0x33, 0x32, 0x00,
+    0x01, 0x06, 0x77, 0x61, 0x69, 0x74, 0x36, 0x34, 0x00, 0x02, 0x0a, 0x26,
+    0x03, 0x0a, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfe, 0x00, 0x02, 0x00, 0x0b,
+    0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfe, 0x01, 0x02, 0x00,
+    0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfe, 0x02, 0x03,
+    0x00, 0x0b};
 
 TEST(ThreadTest, AtomicWaitNotify) {
   // Test memory.atomic.wait and memory.atomic.notify.
@@ -42,26 +65,6 @@ TEST(ThreadTest, AtomicWaitNotify) {
 
   // On a 32-bit memory.
   {
-    // (module
-    //   (memory (export "memory") 1 1 shared)
-    //   (func (export "notify") (param i32 i32) (result i32)
-    //     (memory.atomic.notify (local.get 0) (local.get 1)))
-    //   (func (export "wait32") (param i32 i32 i64) (result i32)
-    //     (memory.atomic.wait32 (local.get 0) (local.get 1) (local.get 2)))
-    //   (func (export "wait64") (param i32 i64 i64) (result i32)
-    //     (memory.atomic.wait64 (local.get 0) (local.get 1) (local.get 2))))
-    std::array<WasmEdge::Byte, 122> Wasm{
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x03, 0x60,
-        0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x03, 0x7f, 0x7f, 0x7e, 0x01, 0x7f,
-        0x60, 0x03, 0x7f, 0x7e, 0x7e, 0x01, 0x7f, 0x03, 0x04, 0x03, 0x00, 0x01,
-        0x02, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x07, 0x25, 0x04, 0x06, 0x6d,
-        0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x06, 0x6e, 0x6f, 0x74, 0x69,
-        0x66, 0x79, 0x00, 0x00, 0x06, 0x77, 0x61, 0x69, 0x74, 0x33, 0x32, 0x00,
-        0x01, 0x06, 0x77, 0x61, 0x69, 0x74, 0x36, 0x34, 0x00, 0x02, 0x0a, 0x26,
-        0x03, 0x0a, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfe, 0x00, 0x02, 0x00, 0x0b,
-        0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfe, 0x01, 0x02, 0x00,
-        0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfe, 0x02, 0x03,
-        0x00, 0x0b};
     std::vector<WasmEdge::RunMode> Modes{WasmEdge::RunMode::Interpreter};
 #ifdef WASMEDGE_USE_LLVM
     Modes.push_back(WasmEdge::RunMode::JIT);
@@ -72,7 +75,7 @@ TEST(ThreadTest, AtomicWaitNotify) {
       Conf.addProposal(WasmEdge::Proposal::Threads);
       Conf.getRuntimeConfigure().setRunMode(Mode);
       WasmEdge::VM::VM VM(Conf);
-      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.loadWasm(AtomicWasm32));
       ASSERT_TRUE(VM.validate());
       ASSERT_TRUE(VM.instantiate());
       for (const auto Name : {"notify"sv, "wait32"sv, "wait64"sv}) {
@@ -475,13 +478,9 @@ TEST(ThreadTest, AtomicWaitNotify) {
       ASSERT_NE(MemInst, nullptr);
       {
         std::unique_lock<std::mutex> Locker(MemInst->getWaiterMapMutex());
-        auto &WaiterMap = MemInst->getWaiterMap();
-        WaiterMap.emplace(std::piecewise_construct,
-                          std::forward_as_tuple(UINT64_C(8)),
-                          std::forward_as_tuple());
-        WaiterMap.emplace(std::piecewise_construct,
-                          std::forward_as_tuple(UINT64_C(8)),
-                          std::forward_as_tuple());
+        auto &Queue = MemInst->getWaiterMap()[UINT64_C(8)];
+        Queue.emplace_back();
+        Queue.emplace_back();
       }
       {
         auto Result =
@@ -494,6 +493,65 @@ TEST(ThreadTest, AtomicWaitNotify) {
       }
     }
   }
+}
+
+// A waiter leaves the waiter map when it returns, also after the map moved
+// it to a new bucket array.
+TEST(ThreadTest, RehashWhileWaiting) {
+  WasmEdge::Configure Conf;
+  Conf.addProposal(WasmEdge::Proposal::Threads);
+  WasmEdge::VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(AtomicWasm32));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  auto &MemInst = *VM.getActiveModule()->findMemoryExports("memory"sv);
+  auto &Mutex = MemInst.getWaiterMapMutex();
+  auto &WaiterMap = MemInst.getWaiterMap();
+  constexpr auto Bound = 20s;
+  const auto Timeout = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(Bound).count());
+
+  auto Waiter = VM.asyncExecute("wait32"sv,
+                                std::initializer_list<WasmEdge::ValVariant>{
+                                    UINT32_C(0), UINT32_C(0), Timeout},
+                                {WasmEdge::ValType(WasmEdge::TypeCode::I32),
+                                 WasmEdge::ValType(WasmEdge::TypeCode::I32),
+                                 WasmEdge::ValType(WasmEdge::TypeCode::I64)});
+  struct Join {
+    WasmEdge::VM::VM &VM;
+    decltype(Waiter) &Worker;
+    ~Join() {
+      VM.stop();
+      Worker.wait();
+    }
+  } Joined{VM, Waiter};
+  bool Registered = false;
+  const auto Deadline = std::chrono::steady_clock::now() + Bound;
+  while (!Registered && std::chrono::steady_clock::now() < Deadline) {
+    {
+      std::unique_lock<std::mutex> Locker(Mutex);
+      if (!WaiterMap.empty()) {
+        WaiterMap.rehash(WaiterMap.bucket_count() * 64);
+        Registered = true;
+      }
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_TRUE(Registered);
+
+  auto Notified = VM.execute(
+      "notify"sv,
+      std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), UINT32_C(1)},
+      {WasmEdge::ValType(WasmEdge::TypeCode::I32),
+       WasmEdge::ValType(WasmEdge::TypeCode::I32)});
+  ASSERT_TRUE(Notified);
+  EXPECT_EQ((*Notified)[0].first.get<uint32_t>(), UINT32_C(1));
+  ASSERT_TRUE(Waiter.waitFor(Bound));
+  auto Result = Waiter.get();
+  ASSERT_TRUE(Result);
+  EXPECT_EQ((*Result)[0].first.get<uint32_t>(), UINT32_C(0));
+  std::unique_lock<std::mutex> Locker(Mutex);
+  EXPECT_TRUE(WaiterMap.empty());
 }
 
 // Concurrent asynchronous executions give the right answers with and without

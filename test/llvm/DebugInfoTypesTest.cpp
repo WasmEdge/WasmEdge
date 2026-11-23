@@ -98,7 +98,8 @@ TEST(DebugInfoTypes, MembersKeepTheirAttributes) {
   // 1. An inheritance keeps public access.
   // 2. A member keeps protected access.
   // 3. An artificial member stays artificial.
-  // 4. Member pointers get the Itanium sizes.
+  // 4. A static member keeps its constant value.
+  // 5. Member pointers get the Itanium sizes.
   namespace dwarf = llvm::dwarf;
   auto Member = [](std::string_view Name, uint32_t Type,
                    std::vector<TestDie::Attribute> Extra) {
@@ -177,8 +178,13 @@ TEST(DebugInfoTypes, MembersKeepTheirAttributes) {
   // 3. An artificial member stays artificial.
   EXPECT_TRUE(Element(2)->isArtificial());
   EXPECT_FALSE(Element(1)->isArtificial());
-  EXPECT_TRUE(Element(3)->isStaticMember());
-  // 4. Member pointers get the Itanium sizes.
+  // 4. A static member keeps its constant value.
+  ASSERT_TRUE(Element(3)->isStaticMember());
+  auto *K =
+      llvm::dyn_cast_or_null<llvm::ConstantInt>(Element(3)->getConstant());
+  ASSERT_NE(K, nullptr);
+  EXPECT_EQ(K->getSExtValue(), 42);
+  // 5. Member pointers get the Itanium sizes.
   auto Bits = [&](uint32_t Id) {
     return llvm::cast<llvm::DIType>(
                llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(Id))))
@@ -414,6 +420,27 @@ TEST(DebugInfoTypes, BitFieldBeforeTheParentIsDropped) {
   EXPECT_FALSE(llvm::verifyModule(M, &llvm::errs()));
 }
 
+TEST(DebugInfoTypes, NamespacedStaticGetsGlobalVariable) {
+  TypeFixture F;
+  ASSERT_TRUE(F.load("dwarf_enum_O0.wasm"sv));
+  auto *MB = F.M->getGlobalVariable("__wasmedge_debug_membase");
+  ASSERT_NE(MB, nullptr);
+  llvm::SmallVector<llvm::DIGlobalVariableExpression *, 4> GVEs;
+  MB->getDebugInfo(GVEs);
+  const llvm::DIGlobalVariable *Calls = nullptr;
+  for (auto *GVE : GVEs) {
+    if (GVE->getVariable()->getName() == "CALLS") {
+      Calls = GVE->getVariable();
+    }
+  }
+  ASSERT_NE(Calls, nullptr);
+  auto *NS = llvm::dyn_cast_or_null<llvm::DINamespace>(Calls->getScope());
+  ASSERT_NE(NS, nullptr);
+  EXPECT_EQ(NS->getName(), "dwarf_enum");
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+}
+
 TEST(DebugInfoTypes, RustEnumKeepsSignedValues) {
   TypeFixture F;
   ASSERT_TRUE(F.load("dwarf_enum_O0.wasm"sv));
@@ -625,7 +652,169 @@ TEST(DebugInfoTypes, NativePointersUseTheTargetWidth) {
     auto *Pointee = llvm::cast<llvm::DIDerivedType>(Ptr->getElements()[1]);
     auto *Array = llvm::cast<llvm::DICompositeType>(Pointee->getBaseType());
     EXPECT_EQ(Array->getBaseType()->getSizeInBits(), Bits) << Triple;
+    auto *MB = F.M->getGlobalVariable("__wasmedge_debug_membase");
+    ASSERT_NE(MB, nullptr);
+    llvm::SmallVector<llvm::DIGlobalVariableExpression *, 4> GVEs;
+    MB->getDebugInfo(GVEs);
+    const auto It = std::find_if(GVEs.begin(), GVEs.end(), [](auto *GVE) {
+      return GVE->getVariable()->getName() == "__wasmedge_debug_membase";
+    });
+    ASSERT_NE(It, GVEs.end());
+    EXPECT_EQ((*It)->getVariable()->getType()->getSizeInBits(), Bits) << Triple;
   }
+}
+
+TEST(DebugInfoTypes, BigEndianTargetGetsOnlyLines) {
+  for (const auto &[Triple, Variables] :
+       {std::pair{"x86_64-unknown-linux-gnu"sv, true},
+        std::pair{"s390x-unknown-linux-gnu"sv, false}}) {
+    TypeFixture F;
+    ASSERT_TRUE(F.load("dwarf_basic_O0.wasm"sv, Triple));
+    EXPECT_EQ(F.DI->getMemoryBaseGlobal() != nullptr, Variables) << Triple;
+  }
+}
+
+TEST(DebugInfoTypes, StaticInAFunctionBlockIsAGlobal) {
+  namespace dwarf = llvm::dwarf;
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang"),
+       {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_subprogram,
+        {strAttr(dwarf::DW_AT_name, "count")},
+        {{dwarf::DW_TAG_lexical_block,
+          {},
+          {{dwarf::DW_TAG_variable,
+            {strAttr(dwarf::DW_AT_name, "Calls"),
+             refAttr(dwarf::DW_AT_type, 1),
+             {dwarf::DW_AT_location,
+              dwarf::DW_FORM_exprloc,
+              0,
+              {dwarf::DW_OP_addr, 0x10, 0, 0, 0}}}}}}}}}};
+  TypeFixture F;
+  ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, writeDwarfUnit(4, Unit))));
+  EXPECT_TRUE(F.Reader->hasGlobalVariables());
+  EXPECT_NE(F.M->getGlobalVariable("__wasmedge_debug_membase"), nullptr);
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+}
+
+TEST(DebugInfoTypes, DiscardedGlobalKeepsItsName) {
+  namespace dwarf = llvm::dwarf;
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang"),
+       {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_variable,
+        {strAttr(dwarf::DW_AT_name, "Dropped"),
+         refAttr(dwarf::DW_AT_type, 1),
+         {dwarf::DW_AT_location,
+          dwarf::DW_FORM_exprloc,
+          0,
+          {dwarf::DW_OP_addr, 0xFF, 0xFF, 0xFF, 0xFF}}}}}};
+  TypeFixture F;
+  ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, writeDwarfUnit(4, Unit))));
+  EXPECT_FALSE(F.Reader->hasGlobalVariables());
+  EXPECT_EQ(F.M->getGlobalVariable("__wasmedge_debug_membase"), nullptr);
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+  bool Found = false;
+  for (const auto *CU : F.M->debug_compile_units()) {
+    for (const auto *GVE : CU->getGlobalVariables()) {
+      Found |= GVE->getVariable()->getName() == "Dropped";
+    }
+  }
+  EXPECT_TRUE(Found);
+}
+
+TEST(DebugInfoTypes, OutOfLineDefinitionKeepsTheDeclaredScope) {
+  namespace dwarf = llvm::dwarf;
+  auto Declaration = [](std::string_view Name, uint32_t Id) {
+    return TestDie{dwarf::DW_TAG_member,
+                   {strAttr(dwarf::DW_AT_name, Name),
+                    refAttr(dwarf::DW_AT_type, 1),
+                    {dwarf::DW_AT_external, dwarf::DW_FORM_flag_present},
+                    {dwarf::DW_AT_declaration, dwarf::DW_FORM_flag_present}},
+                   {},
+                   Id};
+  };
+  auto Definition = [](uint32_t Declared, uint8_t Address) {
+    return TestDie{dwarf::DW_TAG_variable,
+                   {refAttr(dwarf::DW_AT_specification, Declared),
+                    {dwarf::DW_AT_location,
+                     dwarf::DW_FORM_exprloc,
+                     0,
+                     {dwarf::DW_OP_addr, Address, 0x04, 0, 0}}}};
+  };
+  auto InNamespace = Declaration("Y", 3);
+  InNamespace.Tag = dwarf::DW_TAG_variable;
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang"),
+       {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+        dwarf::DW_LANG_C_plus_plus_14}},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_namespace,
+        {strAttr(dwarf::DW_AT_name, "N")},
+        {InNamespace}},
+       {dwarf::DW_TAG_structure_type,
+        {strAttr(dwarf::DW_AT_name, "A"),
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
+        {Declaration("X", 5)},
+        4},
+       Definition(3, 0x00),
+       Definition(5, 0x04)}};
+  TypeFixture F;
+  ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, writeDwarfUnit(4, Unit))));
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+  std::map<std::string, const llvm::DIGlobalVariable *> Globals;
+  for (const auto *CU : F.M->debug_compile_units()) {
+    for (const auto *GVE : CU->getGlobalVariables()) {
+      Globals[GVE->getVariable()->getName().str()] = GVE->getVariable();
+    }
+  }
+  ASSERT_EQ(Globals.count("Y"), 1U);
+  const auto *Namespace =
+      llvm::dyn_cast_or_null<llvm::DINamespace>(Globals["Y"]->getScope());
+  ASSERT_NE(Namespace, nullptr);
+  EXPECT_EQ(Namespace->getName(), "N");
+  ASSERT_EQ(Globals.count("X"), 1U);
+  const auto *Member = Globals["X"]->getStaticDataMemberDeclaration();
+  ASSERT_NE(Member, nullptr);
+  EXPECT_TRUE(Member->isStaticMember());
+  const auto *Class =
+      llvm::dyn_cast_or_null<llvm::DICompositeType>(Member->getScope());
+  ASSERT_NE(Class, nullptr);
+  EXPECT_EQ(Class->getName(), "A");
+  ASSERT_EQ(Class->getElements().size(), 1U);
+  EXPECT_EQ(Class->getElements()[0], Member);
+}
+
+TEST(DebugInfoTypes, NoGlobalsMeansNoMemoryBaseGlobal) {
+  TypeFixture F;
+  ASSERT_TRUE(F.load("dwarf_scope_Og.wasm"sv));
+  EXPECT_FALSE(F.Reader->hasGlobalVariables());
+  EXPECT_EQ(F.M->getGlobalVariable("__wasmedge_debug_membase"), nullptr);
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
 }
 
 void loadWithLanguage(TypeFixture &F, uint16_t Language) {
@@ -789,6 +978,10 @@ TEST(DebugInfoTypes, EnumWithoutByteSizeKeepsItsWidth) {
   for (const auto &[Id, Bits] : {std::pair{2U, 32U}, std::pair{3U, 16U}}) {
     const auto D = Ctx.getDIEForOffset(Dwarf.Offsets.at(Id));
     EXPECT_EQ(LLVM::DebugInfo::storageBits(D), Bits) << Id;
+    const auto Integer = LLVM::DebugInfo::integerType(D);
+    ASSERT_TRUE(Integer) << Id;
+    EXPECT_EQ(Integer->first, Bits) << Id;
+    EXPECT_TRUE(Integer->second) << Id;
     auto *T = llvm::dyn_cast_or_null<llvm::DICompositeType>(
         llvm::unwrap(F.DI->translateType(D.getOffset())));
     ASSERT_NE(T, nullptr) << Id;
@@ -1267,6 +1460,127 @@ TEST(DebugInfoTypes, VariantWithAnUnreadableFieldIsOmitted) {
   EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
 }
 
+TEST(DebugInfoTypes, GlobalsWithoutAPlainAddressKeepTheirNames) {
+#if LLVM_VERSION_MAJOR < 12
+  GTEST_SKIP() << "the test writes a DWARF 5 location list";
+#else
+  namespace dwarf = llvm::dwarf;
+  std::vector<uint8_t> LocLists = {0, 0, 0, 0, 5, 0, 4, 0, 0, 0, 0, 0};
+  auto AddressEntry = [&LocLists](uint8_t Kind, std::vector<uint8_t> Range,
+                                  uint32_t Address) {
+    LocLists.push_back(Kind);
+    LocLists.insert(LocLists.end(), Range.begin(), Range.end());
+    LocLists.insert(LocLists.end(),
+                    {5, dwarf::DW_OP_addr, static_cast<uint8_t>(Address),
+                     static_cast<uint8_t>(Address >> 8), 0, 0});
+  };
+  AddressEntry(dwarf::DW_LLE_default_location, {}, 0x400);
+  LocLists.push_back(dwarf::DW_LLE_end_of_list);
+  const uint64_t GapList = LocLists.size();
+  AddressEntry(dwarf::DW_LLE_start_end, {0x10, 0, 0, 0, 0x20, 0, 0, 0}, 0x500);
+  AddressEntry(dwarf::DW_LLE_start_end, {0x30, 0, 0, 0, 0x40, 0, 0, 0}, 0x500);
+  LocLists.push_back(dwarf::DW_LLE_end_of_list);
+  LocLists[0] = static_cast<uint8_t>(LocLists.size() - 4);
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang"),
+       {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_variable,
+        {strAttr(dwarf::DW_AT_name, "Limit"),
+         refAttr(dwarf::DW_AT_type, 1),
+         {dwarf::DW_AT_const_value, dwarf::DW_FORM_sdata, 7}}},
+       {dwarf::DW_TAG_variable,
+        {strAttr(dwarf::DW_AT_name, "Floor"),
+         refAttr(dwarf::DW_AT_type, 1),
+         {dwarf::DW_AT_const_value, dwarf::DW_FORM_sdata,
+          static_cast<uint64_t>(INT64_C(-1))}}},
+       {dwarf::DW_TAG_variable,
+        {strAttr(dwarf::DW_AT_name, "Base"),
+         refAttr(dwarf::DW_AT_type, 1),
+         {dwarf::DW_AT_location, dwarf::DW_FORM_sec_offset, 12}}},
+       {dwarf::DW_TAG_variable,
+        {strAttr(dwarf::DW_AT_name, "Gap"),
+         refAttr(dwarf::DW_AT_type, 1),
+         {dwarf::DW_AT_location, dwarf::DW_FORM_sec_offset, GapList}}}}};
+  const auto Dwarf = writeDwarfUnit(5, Unit);
+  TypeFixture F;
+  ASSERT_TRUE(
+      F.adopt(moduleWithDwarf(F.Conf, Dwarf, {{".debug_loclists", LocLists}})));
+  EXPECT_TRUE(F.Reader->hasGlobalVariables());
+  F.DI->finalize();
+  std::map<std::string, std::vector<uint64_t>> Expressions;
+  for (const auto *CU : F.M->debug_compile_units()) {
+    for (const auto *GVE : CU->getGlobalVariables()) {
+      const auto *E = GVE->getExpression();
+      Expressions[GVE->getVariable()->getName().str()] = {E->elements_begin(),
+                                                          E->elements_end()};
+    }
+  }
+#if LLVM_VERSION_MAJOR < 13
+  EXPECT_EQ(Expressions["Limit"],
+            (std::vector<uint64_t>{dwarf::DW_OP_constu, 7,
+                                   dwarf::DW_OP_stack_value}));
+  EXPECT_EQ(Expressions["Floor"],
+            (std::vector<uint64_t>{dwarf::DW_OP_constu, 0xFFFFFFFFU,
+                                   dwarf::DW_OP_stack_value}));
+#else
+  EXPECT_EQ(Expressions["Limit"],
+            (std::vector<uint64_t>{dwarf::DW_OP_consts, 7,
+                                   dwarf::DW_OP_stack_value}));
+  EXPECT_EQ(Expressions["Floor"],
+            (std::vector<uint64_t>{dwarf::DW_OP_consts,
+                                   static_cast<uint64_t>(INT64_C(-1)),
+                                   dwarf::DW_OP_stack_value}));
+#endif
+  EXPECT_EQ(Expressions["Base"],
+            (std::vector<uint64_t>{dwarf::DW_OP_deref, dwarf::DW_OP_plus_uconst,
+                                   0x400}));
+  ASSERT_EQ(Expressions.count("Gap"), 1U);
+  EXPECT_TRUE(Expressions["Gap"].empty());
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+#endif
+}
+
+TEST(DebugInfoTypes, LocalStaticWithADefaultLocationNeedsTheMemoryBase) {
+#if LLVM_VERSION_MAJOR < 12
+  GTEST_SKIP() << "the test writes a DWARF 5 location list";
+#else
+  namespace dwarf = llvm::dwarf;
+  std::vector<uint8_t> LocLists = {0, 0, 0, 0, 5, 0, 4, 0, 0, 0, 0, 0};
+  LocLists.insert(LocLists.end(),
+                  {dwarf::DW_LLE_default_location, 5, dwarf::DW_OP_addr, 0x00,
+                   0x04, 0, 0, dwarf::DW_LLE_end_of_list});
+  LocLists[0] = static_cast<uint8_t>(LocLists.size() - 4);
+  TestDie Unit{
+      dwarf::DW_TAG_compile_unit,
+      {strAttr(dwarf::DW_AT_producer, "clang"),
+       {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+      {{dwarf::DW_TAG_base_type,
+        {strAttr(dwarf::DW_AT_name, "int"),
+         {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+         {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+        {},
+        1},
+       {dwarf::DW_TAG_subprogram,
+        {strAttr(dwarf::DW_AT_name, "count")},
+        {{dwarf::DW_TAG_variable,
+          {strAttr(dwarf::DW_AT_name, "Calls"),
+           refAttr(dwarf::DW_AT_type, 1),
+           {dwarf::DW_AT_location, dwarf::DW_FORM_sec_offset, 12}}}}}}};
+  TypeFixture F;
+  ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, writeDwarfUnit(5, Unit),
+                                      {{".debug_loclists", LocLists}})));
+  EXPECT_TRUE(F.Reader->hasGlobalVariables());
+  EXPECT_NE(F.M->getGlobalVariable("__wasmedge_debug_membase"), nullptr);
+#endif
+}
+
 TEST(DebugInfoTypes, ArrayStorageOrderMatchesTheStrides) {
   namespace dwarf = llvm::dwarf;
   auto Subrange = [](uint64_t Count, uint64_t Stride) {
@@ -1453,6 +1767,270 @@ TEST(DebugInfoTypes, UnsupportedTypeDoesNotAddItsUnit) {
     Units.push_back(CU->getFilename().str());
   }
   EXPECT_EQ(Units, std::vector<std::string>{"second.c"});
+}
+
+TEST(DebugInfoTypes, LocalTypeBelongsToItsFunction) {
+  namespace dwarf = llvm::dwarf;
+  auto Local = [](uint64_t Size, uint32_t Id) {
+    return TestDie{dwarf::DW_TAG_structure_type,
+                   {strAttr(dwarf::DW_AT_name, "Local"),
+                    {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, Size}},
+                   {},
+                   Id};
+  };
+  const auto Dwarf = writeDwarfUnits(
+      4, {{dwarf::DW_TAG_compile_unit,
+           {strAttr(dwarf::DW_AT_producer, "clang"),
+            {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11},
+            strAttr(dwarf::DW_AT_name, "local.c")},
+           {{dwarf::DW_TAG_subprogram,
+             {strAttr(dwarf::DW_AT_name, "first")},
+             {Local(4, 1)}},
+            {dwarf::DW_TAG_subprogram,
+             {strAttr(dwarf::DW_AT_name, "second")},
+             {{dwarf::DW_TAG_lexical_block, {}, {Local(8, 2)}}}},
+            {dwarf::DW_TAG_subprogram,
+             {strAttr(dwarf::DW_AT_name, "third")},
+             {{dwarf::DW_TAG_try_block, {}, {Local(12, 3)}}}}}}});
+  TypeFixture F;
+  ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, Dwarf)));
+  for (const auto &[Id, Function] :
+       {std::pair{1, "first"}, std::pair{2, "second"}, std::pair{3, "third"}}) {
+    auto *T = llvm::dyn_cast_or_null<llvm::DICompositeType>(
+        llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(Id))));
+    ASSERT_NE(T, nullptr) << Function;
+    auto *SP = llvm::dyn_cast_or_null<llvm::DISubprogram>(T->getScope());
+    ASSERT_NE(SP, nullptr) << Function;
+    EXPECT_EQ(SP->getName().str(), Function);
+  }
+  F.DI->finalize();
+  EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+}
+
+TEST(DebugInfoTypes, LocalReturnTypeStaysInTheSignature) {
+  namespace dwarf = llvm::dwarf;
+  auto Struct = [](std::string_view Name, uint32_t Id) {
+    return TestDie{dwarf::DW_TAG_structure_type,
+                   {strAttr(dwarf::DW_AT_name, Name),
+                    {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+                   {},
+                   Id};
+  };
+  const auto Dwarf = writeDwarfUnits(
+      4,
+      {{dwarf::DW_TAG_compile_unit,
+        {strAttr(dwarf::DW_AT_producer, "clang"),
+         {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+          dwarf::DW_LANG_C_plus_plus_14},
+         strAttr(dwarf::DW_AT_name, "returned.cpp")},
+        {{dwarf::DW_TAG_subprogram,
+          {strAttr(dwarf::DW_AT_name, "make"), refAttr(dwarf::DW_AT_type, 1)},
+          {Struct("Returned", 1), Struct("Other", 2)}}}}});
+  for (const bool ReturnedFirst : {true, false}) {
+    TypeFixture F;
+    ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, Dwarf))) << ReturnedFirst;
+    if (!ReturnedFirst) {
+      ASSERT_NE(F.DI->translateType(Dwarf.Offsets.at(2)), nullptr);
+    }
+    auto *T = llvm::dyn_cast_or_null<llvm::DICompositeType>(
+        llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(1))));
+    ASSERT_NE(T, nullptr) << ReturnedFirst;
+    auto *SP = llvm::dyn_cast_or_null<llvm::DISubprogram>(T->getScope());
+    ASSERT_NE(SP, nullptr) << ReturnedFirst;
+    EXPECT_EQ(SP->getName().str(), "make") << ReturnedFirst;
+    ASSERT_NE(SP->getType(), nullptr) << ReturnedFirst;
+    EXPECT_FALSE(SP->getType()->isTemporary()) << ReturnedFirst;
+    auto Sig = SP->getType()->getTypeArray();
+    ASSERT_GE(Sig.size(), 1u) << ReturnedFirst;
+    EXPECT_EQ(Sig[0], T) << ReturnedFirst;
+    F.DI->finalize();
+    EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs())) << ReturnedFirst;
+  }
+}
+
+TEST(DebugInfoTypes, SignatureFindsOnlyTranslatedLocalTypes) {
+  namespace dwarf = llvm::dwarf;
+  const TestDie::Attribute Size{dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1,
+                                4};
+  const TestDie::Attribute Offset{dwarf::DW_AT_data_member_location,
+                                  dwarf::DW_FORM_data1, 0};
+  constexpr uint32_t Int = 1;
+  constexpr uint32_t Local = 2;
+  constexpr uint32_t Returned = 3;
+  constexpr uint32_t Discr = 4;
+  auto Member = [&](uint32_t Type, uint32_t Id = 0) {
+    return TestDie{dwarf::DW_TAG_member,
+                   {strAttr(dwarf::DW_AT_name, "Field"),
+                    refAttr(dwarf::DW_AT_type, Type), Offset},
+                   {},
+                   Id};
+  };
+  auto Variant = [&](std::vector<TestDie::Attribute> Attributes) {
+    return TestDie{
+        dwarf::DW_TAG_variant, std::move(Attributes), {Member(Local)}};
+  };
+  auto Holder = [&](std::vector<TestDie::Attribute> Attributes,
+                    std::vector<TestDie> Children) {
+    return TestDie{dwarf::DW_TAG_structure_type,
+                   {strAttr(dwarf::DW_AT_name, "Holder"), Size},
+                   {{dwarf::DW_TAG_variant_part, std::move(Attributes),
+                     std::move(Children)}},
+                   Returned};
+  };
+  const TestDie Subrange{dwarf::DW_TAG_subrange_type,
+                         {{dwarf::DW_AT_count, dwarf::DW_FORM_data1, 1}}};
+  const TestDie::Attribute One{dwarf::DW_AT_discr_value, dwarf::DW_FORM_data1,
+                               1};
+  const TestDie::Attribute List{
+      dwarf::DW_AT_discr_list, dwarf::DW_FORM_block, 0, {0, 1}};
+  constexpr uint32_t Inner = 6;
+  const TestDie InnerArray{dwarf::DW_TAG_array_type,
+                           {refAttr(dwarf::DW_AT_type, Local)},
+                           {{dwarf::DW_TAG_subrange_type,
+                             {{dwarf::DW_AT_count, dwarf::DW_FORM_data1, 2}}}},
+                           Inner};
+  struct Case {
+    std::string_view Name;
+    bool Inside;
+    bool Expected;
+    TestDie Type;
+  };
+  const std::vector<Case> Cases = {
+      {"pointer to a local type",
+       false,
+       true,
+       {dwarf::DW_TAG_pointer_type,
+        {refAttr(dwarf::DW_AT_type, Local)},
+        {},
+        Returned}},
+      {"pointer inside the function",
+       true,
+       false,
+       {dwarf::DW_TAG_pointer_type,
+        {refAttr(dwarf::DW_AT_type, Int)},
+        {},
+        Returned}},
+      {"typedef inside the function",
+       true,
+       true,
+       {dwarf::DW_TAG_typedef,
+        {strAttr(dwarf::DW_AT_name, "Alias"), refAttr(dwarf::DW_AT_type, Int)},
+        {},
+        Returned}},
+      {"pointer to a member",
+       false,
+       false,
+       {dwarf::DW_TAG_ptr_to_member_type,
+        {refAttr(dwarf::DW_AT_type, Local), Size},
+        {},
+        Returned}},
+      {"array",
+       false,
+       true,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Local)},
+        {Subrange},
+        Returned}},
+      {"array of unknown rank",
+       false,
+       false,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Local),
+         {dwarf::DW_AT_rank, dwarf::DW_FORM_data1, 1}},
+        {Subrange},
+        Returned}},
+      {"array with gaps",
+       false,
+       false,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Local),
+         {dwarf::DW_AT_byte_stride, dwarf::DW_FORM_data1, 8}},
+        {Subrange},
+        Returned}},
+      {"array with an explicit stride",
+       false,
+       true,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Local),
+         {dwarf::DW_AT_byte_stride, dwarf::DW_FORM_data1, 4}},
+        {Subrange},
+        Returned}},
+      {"nested array with gaps",
+       false,
+       false,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Inner),
+         {dwarf::DW_AT_byte_stride, dwarf::DW_FORM_data1, 12}},
+        {Subrange},
+        Returned}},
+      {"nested array",
+       false,
+       true,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Inner),
+         {dwarf::DW_AT_byte_stride, dwarf::DW_FORM_data1, 8}},
+        {Subrange},
+        Returned}},
+      {"variant with a bit field before its parent", false, false,
+       Holder({refAttr(dwarf::DW_AT_discr, Discr)},
+              {Member(Int, Discr),
+               {dwarf::DW_TAG_variant,
+                {One},
+                {Member(Local),
+                 {dwarf::DW_TAG_member,
+                  {refAttr(dwarf::DW_AT_type, Int),
+                   Offset,
+                   {dwarf::DW_AT_bit_size, dwarf::DW_FORM_data1, 1},
+                   {dwarf::DW_AT_bit_offset, dwarf::DW_FORM_data1, 64}}}}}})},
+      {"variant", false, true,
+       Holder({refAttr(dwarf::DW_AT_discr, Discr)},
+              {Member(Int, Discr), Variant({One})})},
+      {"variant with a value list", false, false,
+       Holder({refAttr(dwarf::DW_AT_discr, Discr)},
+              {Member(Int, Discr), Variant({List})})},
+      {"variant without a discriminant", false, false,
+       Holder({}, {Variant({One})})},
+      {"local discriminant", false, true,
+       Holder({refAttr(dwarf::DW_AT_discr, Discr)}, {Member(Local, Discr)})},
+      {"variant part member that is not the discriminant", false, false,
+       Holder({refAttr(dwarf::DW_AT_discr, Discr)},
+              {Member(Int, Discr), Member(Local)})},
+  };
+  for (const auto &C : Cases) {
+    TestDie Function{dwarf::DW_TAG_subprogram,
+                     {strAttr(dwarf::DW_AT_name, "make"),
+                      refAttr(dwarf::DW_AT_type, Returned)},
+                     {{dwarf::DW_TAG_structure_type,
+                       {strAttr(dwarf::DW_AT_name, "Local"), Size},
+                       {},
+                       Local}},
+                     5};
+    TestDie Unit{
+        dwarf::DW_TAG_compile_unit,
+        {strAttr(dwarf::DW_AT_producer, "clang"),
+         {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+          dwarf::DW_LANG_C_plus_plus_14}},
+        {{dwarf::DW_TAG_base_type,
+          {strAttr(dwarf::DW_AT_name, "int"),
+           {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+           Size},
+          {},
+          Int}}};
+    (C.Inside ? Function : Unit).Children.push_back(C.Type);
+    Unit.Children.push_back(InnerArray);
+    Unit.Children.push_back(Function);
+    const auto Dwarf = writeDwarfUnit(5, Unit);
+    Configure Conf;
+    auto Mod = moduleWithDwarf(Conf, Dwarf);
+    ASSERT_NE(Mod, nullptr) << C.Name;
+    auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+    ASSERT_NE(R, nullptr) << C.Name;
+    auto D = R->getContext().getDIEForOffset(Dwarf.Offsets.at(5));
+    ASSERT_TRUE(D) << C.Name;
+    llvm::LLVMContext Ctx;
+    LLVM::DebugInfo::TypeTranslator Translator(Ctx, 64);
+    EXPECT_EQ(Translator.usesLocalType(D), C.Expected) << C.Name;
+  }
 }
 
 TEST(DebugInfoTypes, DataBitOffsetPlacesAnOrdinaryMember) {

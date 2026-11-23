@@ -23,6 +23,7 @@ file(COPY
 wasmedge_add_executable(wasmedgeLLVMTests
   DebugInfoAOTTest.cpp
   DebugInfoReaderTest.cpp
+  DebugInfoRunTest.cpp
   DebugInfoTypesTest.cpp
   LazyJITTest.cpp
   LLVMInterruptTest.cpp
@@ -55,6 +56,7 @@ if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
     DebugInfoReaderTest.cpp
     DebugInfoTypesTest.cpp
     DebugInfoAOTTest.cpp
+    DebugInfoRunTest.cpp
     PROPERTIES COMPILE_OPTIONS -fno-rtti)
 endif()
 target_include_directories(wasmedgeLLVMTests

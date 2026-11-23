@@ -9,6 +9,7 @@
 #include "debuginfo/type_translator.h"
 
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Module.h>
@@ -28,11 +29,13 @@ namespace WasmEdge::LLVM::DebugInfo {
 class ModuleDebugInfoImpl final : public ModuleDebugInfo {
 public:
   ModuleDebugInfoImpl(llvm::Module &M, std::unique_ptr<DwarfReader> R, Part P,
-                      bool Optimized) noexcept;
+                      bool HasMemory, bool LinesOnly, bool Optimized) noexcept;
 
   ~ModuleDebugInfoImpl() noexcept override { finalize(); }
 
   LLVMMetadataRef translateType(uint64_t DieOffset) noexcept override;
+
+  bool linesOnly() const noexcept { return LinesOnly; }
 
   LLVMValueRef getMemoryBaseGlobal() const noexcept override {
     return llvm::wrap(MemoryBase);
@@ -61,11 +64,41 @@ public:
   const llvm::DWARFDebugLine::LineTable *
   liveLineTable(const llvm::DWARFDebugLine::LineTable *LT) noexcept;
 
+  llvm::DIScope *lexicalBlock(UnitState &S, llvm::DIScope *Scope,
+                              DWARFDie Block) noexcept;
+
+  llvm::DIFile *variableFile(UnitState &S, DWARFDie Var,
+                             llvm::DIFile *Fallback) noexcept;
+
+  llvm::ConstantInt *constantOf(DWARFDie Var) noexcept;
+
+  llvm::ConstantInt *integerValue(unsigned Width, uint64_t Value) noexcept;
+
+  /// The scope and the static member from the declaration of D, else Scope.
+  std::pair<llvm::DIScope *, llvm::DIDerivedType *>
+  declaredScope(UnitState &S, llvm::DIScope *Scope, DWARFDie D) noexcept;
+
+  void addGlobal(UnitState &S, llvm::DIScope *Scope, DWARFDie D,
+                 uint64_t Address) noexcept;
+
+  TypeTranslator &types() noexcept { return Translator; }
+
 private:
+  void createMemoryBase() noexcept;
+
+  /// Describes a global without a plain address.
+  void addGlobalWithoutAddress(UnitState &S, llvm::DIScope *Scope,
+                               DWARFDie D) noexcept;
+
+  void addUnitGlobals() noexcept;
+
+  void addScopeGlobals(DWARFDie Parent, uint32_t Depth) noexcept;
+
+  /// Null while it creates that subprogram.
   llvm::DISubprogram *subprogramFor(DWARFDie D) noexcept;
 
-  /// An unshared definition. One source subprogram can cover several wasm
-  /// functions.
+  /// An unshared definition with a placeholder signature. One source subprogram
+  /// can cover several wasm functions.
   llvm::DISubprogram *createSubprogram(UnitState &S, DWARFDie D) noexcept;
 
   UnitState &artificialUnit() noexcept;
@@ -115,8 +148,10 @@ private:
     }
   };
   std::map<ScopeFileKey, llvm::DIScope *, ScopeFileLess> FileScopes;
+  std::unordered_set<uint64_t> Globals;
   UnitState Artificial;
   Part P;
+  bool LinesOnly;
   bool Optimized;
   bool Finalized = false;
   llvm::GlobalVariable *MemoryBase = nullptr;

@@ -17,11 +17,17 @@ class FunctionCompiler {
   struct Control;
 
 public:
+  struct DebugInputs {
+    uint32_t FuncIndex = 0;
+    uint32_t DefinedIndex = 0;
+    bool LocalsInMemory = false;
+  };
+
   FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                    LLVM::FunctionCallee F, Span<const ValType> Locals,
                    bool Interruptible, bool InstructionCounting,
                    bool GasMeasuring, bool IsLazyJIT, bool StackCheck,
-                   uint32_t FuncIndex, uint32_t DefinedIndex) noexcept;
+                   const DebugInputs &Debug) noexcept;
 
   LLVM::BasicBlock getTrapBB(ErrCode::Value Error) noexcept;
 
@@ -75,6 +81,24 @@ public:
   void updateGasAtTrap() noexcept;
 
 private:
+  /// Must come before the stack check, so nothing writes the frame earlier.
+  void allocateDebugFrame() noexcept;
+  void bindDebugFrame(bool LocalsInMemory) noexcept;
+  void storeMemoryBase() noexcept;
+  /// For raw debugger global lookup. The helpers read the frame slot.
+  void publishMemoryBase(LLVM::Value Base) noexcept;
+  void reloadMemoryBase() noexcept;
+  void reloadAfterCall() noexcept;
+  bool isBindable(const LLVM::DebugInfo::AddressSlot &Slot) const noexcept;
+  void refreshAddressSlots(bool MemoryMoved) noexcept;
+  /// Reloads all imported globals, because two can name one instance.
+  void refreshImportedGlobalSlots(uint32_t Written, LLVM::Value Value) noexcept;
+  /// Value is the local or global of slot I, if just written.
+  void updateAddressSlot(size_t I, LLVM::Value Value = {}) noexcept;
+  void updateAddressSlots(LLVM::DebugInfo::AddressSlot::Kind K, uint32_t Index,
+                          LLVM::Value Value) noexcept;
+  void localWritten(uint32_t Index, LLVM::Value Value) noexcept;
+
   void compileTryTableOp(const AST::Instruction &Instr) noexcept;
 
   void compileThrowOp(const uint32_t TagIndex) noexcept;
@@ -265,6 +289,14 @@ private:
   LLVM::Value TmpValues = nullptr;
   size_t TmpValuesSize = 0;
   uint64_t TmpValuesUsed = 0;
+  struct DebugFrameSlots {
+    /// Host address of memory 0.
+    LLVM::Value Memory;
+    std::vector<LLVM::Value> Addresses;
+    /// Slots of wasm globals, which a call can change.
+    std::vector<size_t> GlobalAddresses;
+  };
+  std::unique_ptr<DebugFrameSlots> DebugFrame;
   std::unordered_map<ErrCode::Value, LLVM::BasicBlock> TrapBB;
   bool IsUnreachable = false;
   bool Interruptible = false;

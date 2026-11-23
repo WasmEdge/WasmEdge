@@ -804,14 +804,14 @@ llvm::Metadata *TypeTranslator::variantPart(UnitState &S, llvm::DIScope *Scope,
 llvm::DIDerivedType *TypeTranslator::staticMember(UnitState &S,
                                                   llvm::DIScope *Scope,
                                                   DWARFDie C) noexcept {
-  auto *M =
-      S.DB->createStaticMemberType(Scope, name(C), file(S, C), line(C),
-                                   variableType(S, C), memberFlags(C), nullptr,
+  auto *M = S.DB->createStaticMemberType(Scope, name(C), file(S, C), line(C),
+                                         variableType(S, C), memberFlags(C),
+                                         integerConstantOf(Ctx, C),
 #if LLVM_VERSION_MAJOR < 18
 #else
-                                   dwarf::DW_TAG_member,
+                                         dwarf::DW_TAG_member,
 #endif
-                                   0);
+                                         0);
   StaticMembers[dieKey(C)] = M;
   return M;
 }

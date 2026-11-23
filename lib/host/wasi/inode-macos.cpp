@@ -106,12 +106,11 @@ createNullTerminatedString(std::string_view View) noexcept {
 } // namespace
 
 void FdHolder::reset() noexcept {
-  if (unlikely(ok())) {
-    if (likely(!isSpecialFd(Fd))) {
-      close(Fd);
-    }
-    Fd = -1;
+  if (unlikely(ok()) && Cleanup && likely(!isSpecialFd(Fd))) {
+    close(Fd);
   }
+  Fd = -1;
+  Cleanup = true;
 }
 
 void DirHolder::reset() noexcept {

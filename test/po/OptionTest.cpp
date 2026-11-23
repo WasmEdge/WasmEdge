@@ -257,6 +257,7 @@ TEST(OptionTest, ExternalStorage) {
   //
   //   1.  A value option.
   //   2.  A toggle.
+  //   3.  The default values are stored.
 
   // A value option.
   {
@@ -306,6 +307,20 @@ TEST(OptionTest, ExternalStorage) {
     EXPECT_TRUE(A.argument("false"));
     EXPECT_FALSE(Value);
     EXPECT_FALSE(A.argument("maybe"));
+  }
+
+  // The default values are stored.
+  {
+    bool Flag = false;
+    const bool FlagDefault = true;
+    int32_t Number = 0;
+    const int32_t NumberDefault = 3;
+    Option<Toggle *> T(Description("t option"sv), &Flag, &FlagDefault);
+    Option<int32_t *> N(Description("n option"sv), &Number, &NumberDefault);
+    EXPECT_TRUE(Flag);
+    EXPECT_EQ(Number, 3);
+    EXPECT_EQ(T.min_narg(), 0U);
+    EXPECT_EQ(N.min_narg(), 0U);
   }
 }
 

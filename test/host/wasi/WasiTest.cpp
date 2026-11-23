@@ -5224,6 +5224,8 @@ TEST(WasiTest, FdReaddir) {
   // Test fd_readdir.
   //
   //   1.  Zero-length read.
+  //   2.  First read of a new fd with a cookie.
+  //   3.  Read at the last cookie.
 
   TestRoot Root("wasmedge-wasi-readdir");
   writeFile(Root.Path / "a", ""sv);
@@ -5251,6 +5253,37 @@ TEST(WasiTest, FdReaddir) {
   Entries = readDirEntries(Env, RootFd, Reference.front().Next);
   EXPECT_EQ(dirEntryNames(Entries.begin(), Entries.end()),
             dirEntryNames(Reference.begin() + 1, Reference.end()));
+
+  // The first read of a new fd starts at the given cookie.
+  for (size_t I = 0; I + 1 < Reference.size(); ++I) {
+    SCOPED_TRACE(I);
+    auto DirFd = Env.pathOpen(
+        RootFd, "."sv, static_cast<__wasi_lookupflags_t>(0),
+        __WASI_OFLAGS_DIRECTORY, __WASI_RIGHTS_FD_READDIR,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(DirFd);
+    Entries = readDirEntries(Env, *DirFd, Reference[I].Next);
+    EXPECT_EQ(
+        dirEntryNames(Entries.begin(), Entries.end()),
+        dirEntryNames(Reference.begin() + static_cast<std::ptrdiff_t>(I) + 1,
+                      Reference.end()));
+    EXPECT_TRUE(Env.fdClose(*DirFd));
+  }
+
+#if !WASMEDGE_OS_WINDOWS
+  // A read at the last cookie returns no entries.
+  {
+    auto DirFd = Env.pathOpen(
+        RootFd, "."sv, static_cast<__wasi_lookupflags_t>(0),
+        __WASI_OFLAGS_DIRECTORY, __WASI_RIGHTS_FD_READDIR,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(DirFd);
+    Entries = readDirEntries(Env, *DirFd, 0);
+    ASSERT_FALSE(Entries.empty());
+    EXPECT_TRUE(readDirEntries(Env, *DirFd, Entries.back().Next).empty());
+    EXPECT_TRUE(Env.fdClose(*DirFd));
+  }
+#endif
 
   Env.fini();
 }

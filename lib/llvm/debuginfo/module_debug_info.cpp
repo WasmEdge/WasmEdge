@@ -134,7 +134,8 @@ ModuleDebugInfoImpl::translateType(uint64_t DieOffset) noexcept {
 
 std::unique_ptr<FunctionDebugInfo>
 ModuleDebugInfoImpl::beginFunction(uint32_t FuncIndex, uint32_t DefinedIndex,
-                                   LLVMValueRef Fn) noexcept {
+                                   LLVMValueRef Fn,
+                                   bool ExtendLiveness) noexcept {
   if (P == Part::GlobalsOnly) {
     return nullptr;
   }
@@ -146,7 +147,8 @@ ModuleDebugInfoImpl::beginFunction(uint32_t FuncIndex, uint32_t DefinedIndex,
       SP = createSubprogram(S, Die);
       Translator.completePending();
     }
-    return std::make_unique<FunctionDebugInfoImpl>(*this, S, F, SP, Die);
+    return std::make_unique<FunctionDebugInfoImpl>(*this, S, F, SP, Die,
+                                                   ExtendLiveness);
   }
   auto &S = artificialUnit();
   auto *SP = S.DB->createFunction(
@@ -157,7 +159,8 @@ ModuleDebugInfoImpl::beginFunction(uint32_t FuncIndex, uint32_t DefinedIndex,
       Optimized ? llvm::DISubprogram::SPFlagDefinition |
                       llvm::DISubprogram::SPFlagOptimized
                 : llvm::DISubprogram::SPFlagDefinition);
-  return std::make_unique<FunctionDebugInfoImpl>(*this, S, F, SP, DWARFDie());
+  return std::make_unique<FunctionDebugInfoImpl>(*this, S, F, SP, DWARFDie(),
+                                                 ExtendLiveness);
 }
 
 void ModuleDebugInfoImpl::finalize() noexcept {

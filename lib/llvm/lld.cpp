@@ -148,6 +148,52 @@ Expect<Linker::TempFile> createSibling(const std::filesystem::path &Output,
   return Temp;
 }
 
+#if WASMEDGE_OS_MACOS
+// Create the object that the debug map of a library names. Its name starts
+// with the name of the library, cut to fit in the 255 bytes that file systems
+// allow.
+Expect<Linker::TempFile>
+createDebugObject(const std::filesystem::path &Output) noexcept {
+  std::error_code Error;
+  const auto Absolute = std::filesystem::absolute(Output, Error);
+  if (Error) {
+    spdlog::error("temporary file creation failed:{}"sv, u8string(Output));
+    return Unexpect(ErrCode::Value::IllegalPath);
+  }
+  constexpr auto Suffix = ".o"sv;
+  constexpr size_t RandomSize = 16;
+  auto Prefix = u8string(Absolute.stem());
+  if (size_t Size = 255 - 1 - RandomSize - Suffix.size();
+      Prefix.size() > Size) {
+    while (Size > 0 && (static_cast<uint8_t>(Prefix[Size]) & 0xC0U) == 0x80U) {
+      --Size;
+    }
+    Prefix.resize(Size);
+  }
+  Prefix += '.';
+  auto Temp = Linker::createUniqueSibling(Absolute, Suffix, 0666, Prefix);
+  if (!Temp) {
+    spdlog::error("temporary file creation failed:{}"sv, u8string(Output));
+  }
+  return Temp;
+}
+#endif
+
+Expect<Linker::TempFile>
+createObject(const std::filesystem::path &Output,
+             [[maybe_unused]] bool DebugInfo) noexcept {
+#if WASMEDGE_OS_MACOS
+  if (DebugInfo) {
+    return createDebugObject(Output);
+  }
+#endif
+#if WASMEDGE_OS_WINDOWS
+  return createSibling(Output, ".obj"sv);
+#else
+  return createSibling(Output, ".o"sv);
+#endif
+}
+
 } // namespace
 
 void prepareModule([[maybe_unused]] Context LLContext,
@@ -176,15 +222,11 @@ void prepareModule([[maybe_unused]] Context LLContext,
 
 namespace {
 
-// Link the object with lld into OutputPath, which the caller owns.
+// Write the object, then link it with lld into OutputPath. The caller owns
+// both files.
 Expect<void> linkLibrary(const std::filesystem::path &OutputPath,
-                         const MemoryBuffer &OSVec) noexcept {
-#if WASMEDGE_OS_WINDOWS
-  EXPECTED_TRY(auto ObjectFile, createSibling(OutputPath, ".obj"sv));
-#else
-  EXPECTED_TRY(auto ObjectFile, createSibling(OutputPath, ".o"sv));
-#endif
-  Linker::TempGuard Object(std::move(ObjectFile.Path), ObjectFile.File);
+                         const MemoryBuffer &OSVec, Linker::TempGuard &Object,
+                         [[maybe_unused]] bool DebugInfo) noexcept {
   {
     Linker::Writer OS(Object.release());
     if (!OS.write(Span<const Byte>(reinterpret_cast<const Byte *>(OSVec.data()),
@@ -249,7 +291,7 @@ Expect<void> linkLibrary(const std::filesystem::path &OutputPath,
   LinkResult = lld::coff::link(
       std::initializer_list<const char *>{
           "lld-link", "-dll", "-base:0", "-nologo",
-          u8string(ObjectName).c_str(),
+          DebugInfo ? "-debug:dwarf" : "-nologo", u8string(ObjectName).c_str(),
           ("-out:" + u8string(OutputPath)).c_str()},
 #endif
 
@@ -283,11 +325,14 @@ Expect<void> linkLibrary(const std::filesystem::path &OutputPath,
   return {};
 }
 
-// Link into a temporary sibling of Output that the guard removes.
+// Link into a temporary sibling of Output. The guards remove it and the object.
 Expect<std::filesystem::path>
 linkTemporaryLibrary(const std::filesystem::path &Output,
-                     const MemoryBuffer &OSVec,
+                     const MemoryBuffer &OSVec, bool DebugInfo,
+                     std::optional<Linker::TempGuard> &Object,
                      std::optional<Linker::TempGuard> &Guard) noexcept {
+  EXPECTED_TRY(auto ObjectFile, createObject(Output, DebugInfo));
+  Object.emplace(std::move(ObjectFile.Path), ObjectFile.File);
   EXPECTED_TRY(auto SharedObjectFile,
                createSibling(Output, WASMEDGE_LIB_EXTENSION ""sv));
   Guard.emplace(std::move(SharedObjectFile.Path), SharedObjectFile.File);
@@ -296,7 +341,7 @@ linkTemporaryLibrary(const std::filesystem::path &Output,
                   u8string(Guard->getPath()));
     return Unexpect(ErrCode::Value::IllegalPath);
   }
-  EXPECTED_TRY(linkLibrary(Guard->getPath(), OSVec));
+  EXPECTED_TRY(linkLibrary(Guard->getPath(), OSVec, *Object, DebugInfo));
   return Guard->getPath();
 }
 
@@ -318,13 +363,19 @@ bool isThumbSymbol(const llvm::object::SymbolRef &Symbol) noexcept {
 } // namespace
 
 Expect<void> outputNativeLibrary(const std::filesystem::path &OutputPath,
-                                 const MemoryBuffer &OSVec) noexcept {
+                                 const MemoryBuffer &OSVec,
+                                 bool DebugInfo) noexcept {
   spdlog::info("output start"sv);
+  std::optional<Linker::TempGuard> Object;
   std::optional<Linker::TempGuard> SharedObject;
-  EXPECTED_TRY(auto SharedObjectName,
-               linkTemporaryLibrary(OutputPath, OSVec, SharedObject));
+  EXPECTED_TRY(
+      auto SharedObjectName,
+      linkTemporaryLibrary(OutputPath, OSVec, DebugInfo, Object, SharedObject));
   EXPECTED_TRY(Linker::publishOutputFile(SharedObjectName, OutputPath,
                                          Linker::getHostNativeOutputKind()));
+  if (WASMEDGE_OS_MACOS && DebugInfo) {
+    Object->publish();
+  }
   spdlog::info("codegen done"sv);
   return {};
 }
@@ -333,9 +384,11 @@ Expect<void> outputWasmLibrary(Context LLContext,
                                const std::filesystem::path &OutputPath,
                                Span<const Byte> Data,
                                const MemoryBuffer &OSVec) noexcept {
+  std::optional<Linker::TempGuard> Object;
   std::optional<Linker::TempGuard> SharedObject;
-  EXPECTED_TRY(auto SharedObjectName,
-               linkTemporaryLibrary(OutputPath, OSVec, SharedObject));
+  EXPECTED_TRY(
+      auto SharedObjectName,
+      linkTemporaryLibrary(OutputPath, OSVec, false, Object, SharedObject));
 
   MemoryBuffer SOFile;
   if (auto [Res, ErrorMessage] =

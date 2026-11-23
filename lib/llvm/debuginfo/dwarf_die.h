@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge::LLVM::DebugInfo {
@@ -23,6 +24,48 @@ using llvm::DWARFDie;
 namespace dwarf = llvm::dwarf;
 
 inline constexpr uint32_t MaxDepth = 128;
+
+struct VariableLocation {
+  std::optional<WasmLocation> Single;
+  std::vector<LocationEntry> Ranges;
+};
+
+/// The location of D. ConstantsUsable lets a constant entry of a location
+/// list win over an overlapping entry that is not in a wasm local.
+std::optional<VariableLocation>
+locationOf(DWARFDie D, bool ConstantsUsable = false) noexcept;
+
+/// The linear memory address of a global variable: a single address
+/// location, or a location list that gives one address at every address,
+/// such as one DWARF 5 default entry. A list with a gap gives no address,
+/// because the variable is unavailable in the gap.
+std::optional<uint64_t>
+globalAddress(const std::optional<VariableLocation> &L) noexcept;
+
+/// The address of the variable D, with the same location that the function
+/// variables use, so the memory base and the variables agree on each global.
+std::optional<uint64_t> globalAddress(DWARFDie D) noexcept;
+
+/// The sorted address ranges where the declaration D is in scope, from its
+/// DW_AT_start_scope in Scope. Gives std::nullopt when D has no such
+/// attribute, and no ranges when the attribute cannot be read.
+std::optional<std::vector<std::pair<uint64_t, uint64_t>>>
+startScopeRanges(DWARFDie Scope, DWARFDie D) noexcept;
+
+/// The entries of L, cut to the sorted address ranges. The entries of L
+/// must be sorted and disjoint, as locationOf() gives them.
+std::vector<LocationEntry>
+limitToRanges(const VariableLocation &L,
+              const std::vector<std::pair<uint64_t, uint64_t>> &Ranges);
+
+bool coversScope(DWARFDie Scope,
+                 const std::vector<LocationEntry> &Entries) noexcept;
+
+/// Tells if the sorted and merged ranges, as startScopeRanges() gives them,
+/// cover each address range of Scope.
+bool coversScope(
+    DWARFDie Scope,
+    const std::vector<std::pair<uint64_t, uint64_t>> &Ranges) noexcept;
 
 std::string lineTableFile(const llvm::DWARFDebugLine::LineTable *LT,
                           llvm::DWARFUnit *U, uint64_t Index) noexcept;
@@ -76,6 +119,9 @@ uint64_t byteSize(DWARFDie D) noexcept;
 /// DW_AT_bit_size rounded up to whole bytes. An enumeration without either
 /// takes the size of its underlying type. Gives 0 when no size is known.
 uint64_t storageBits(DWARFDie T) noexcept;
+
+/// The width and signedness of an integer, boolean, or enumeration type.
+std::optional<std::pair<unsigned, bool>> integerType(DWARFDie T) noexcept;
 
 bool isAggregate(dwarf::Tag Tag) noexcept;
 

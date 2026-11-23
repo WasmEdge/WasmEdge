@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 wasmedge_add_executable(wasmedgeRuntimeTests
+  FaultTest.cpp
   MemInstanceTest.cpp
   ModuleInstanceTest.cpp
   RefLifetimeTest.cpp

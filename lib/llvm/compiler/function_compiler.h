@@ -21,6 +21,7 @@ public:
   struct DebugInputs {
     uint32_t FuncIndex = 0;
     uint32_t DefinedIndex = 0;
+    bool ExtendLiveness = false;
     bool LocalsInMemory = false;
   };
 

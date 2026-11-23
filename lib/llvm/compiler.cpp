@@ -709,6 +709,7 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
   FunctionCompiler::DebugInputs Debug;
   Debug.FuncIndex = GlobalFuncIndex;
   Debug.DefinedIndex = LocalFuncIndex;
+  Debug.ExtendLiveness = Level == CompilerConfigure::OptimizationLevel::Og;
   Debug.LocalsInMemory = Level == CompilerConfigure::OptimizationLevel::O0;
   FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
                       Conf.getCompilerConfigure().isInterruptible(),

@@ -26,7 +26,7 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
   if (F.Fn) {
     if (Context.DI) {
       DI = Context.DI->beginFunction(Debug.FuncIndex, Debug.DefinedIndex,
-                                     F.Fn.unwrap());
+                                     F.Fn.unwrap(), Debug.ExtendLiveness);
     }
     Builder.positionAtEnd(LLVM::BasicBlock::create(LLContext, F.Fn, "entry"));
     if (DI) {

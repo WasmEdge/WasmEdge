@@ -262,9 +262,8 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 #else
-  // x86 has no rounding instruction before SSE4.1. The rounding works on the
-  // bit pattern with integer instructions, so it does not depend on the MXCSR
-  // rounding mode or on denormals-are-zero.
+  // Without SSE4.1, round the bit pattern with integer instructions, so the
+  // result ignores MXCSR and raises no floating-point exception.
   static constexpr bool integer_rounding = true;
   using int_type = integer_from_t<sizeof(T)>;
   static constexpr int mantissa_bits = std::numeric_limits<T>::digits - 1;
@@ -274,18 +273,28 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
   using unsigned_backend =
       simd_backend<std::make_unsigned_t<int_type>, m128i_abi<N>>;
 
-  // For a biased exponent E with 0 <= E - bias < mantissa_bits, returns the
-  // integer 2^(mantissa_bits - (E - bias)), which is one unit in the place of
-  // the lowest integer bit of the significand. Other lanes are unspecified.
-  static storage_type integer_unit(const storage_type &Exponent) noexcept {
+  // Returns 2^(mantissa_bits - (E - bias)) for a biased exponent E in [bias,
+  // bias + mantissa_bits). Other lanes are unspecified.
+  static storage_type integer_unit(const storage_type &Abs) noexcept {
     if constexpr (is_float) {
-      // The float 2^K converts exactly to the integer 2^K.
-      const __m128i Pow = _mm_slli_epi32(
-          _mm_sub_epi32(_mm_set1_epi32(2 * exponent_bias + mantissa_bits),
-                        Exponent),
-          mantissa_bits);
+      // Clamp so each lane converts an exact power of two. The field is at
+      // most 0x7F80 over a zero low half, so 16-bit min and max work in place.
+      constexpr std::uint32_t FieldMask = (2U * exponent_bias + 1U)
+                                          << mantissa_bits;
+      constexpr std::uint32_t MinField = std::uint32_t(exponent_bias)
+                                         << mantissa_bits;
+      constexpr std::uint32_t MaxField =
+          std::uint32_t(exponent_bias + mantissa_bits) << mantissa_bits;
+      const auto Splat = [](std::uint32_t Value) {
+        return _mm_set1_epi32(cxx20::bit_cast<int>(Value));
+      };
+      const __m128i InRange = _mm_min_epi16(
+          _mm_max_epi16(_mm_and_si128(Abs, Splat(FieldMask)), Splat(MinField)),
+          Splat(MaxField));
+      const __m128i Pow = _mm_sub_epi32(Splat(MinField + MaxField), InRange);
       return _mm_cvttps_epi32(_mm_castsi128_ps(Pow));
     } else {
+      const __m128i Exponent = unsigned_backend::shr(Abs, mantissa_bits);
       const __m128i Shift = _mm_sub_epi64(
           _mm_set1_epi64x(exponent_bias + mantissa_bits), Exponent);
       const __m128i One = _mm_set1_epi64x(1);
@@ -325,7 +334,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
 
     // 1 <= |A| < 2^mantissa_bits clears the fraction bits, then adds one unit
     // when the rounding goes away from zero.
-    const storage_type Unit = integer_unit(ub::shr(Abs, mantissa_bits));
+    const storage_type Unit = integer_unit(Abs);
     const storage_type FractionMask = ib::sub(Unit, Splat(1));
     const storage_type Fraction = bit_and(Abs, FractionMask);
     const storage_type Truncated = _mm_andnot_si128(FractionMask, A);

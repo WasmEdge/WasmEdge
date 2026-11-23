@@ -202,38 +202,40 @@ template <class F, class To, class From> void checkConversion() {
   });
 }
 
+template <class T> WasmEdge::FloatBits<T> signalingNaNBits() {
+  return static_cast<WasmEdge::FloatBits<T>>(
+      bitsOf(std::numeric_limits<T>::infinity()) | 1U);
+}
+
+// The values end with a signaling NaN.
 template <class T> std::vector<T> roundingValues() {
   using L = std::numeric_limits<T>;
   const T Magic = static_cast<T>(1ULL << (L::digits - 1));
   const T BelowHalf = std::nextafter(T(0.5), T(0));
-  std::vector<T> V{T(0),
-                   T(-0.0),
-                   T(0.5),
-                   T(-0.5),
-                   T(1.5),
-                   T(-1.5),
-                   T(2.5),
-                   T(-2.5),
-                   T(0.75),
-                   T(-0.25),
-                   BelowHalf,
-                   -BelowHalf,
-                   T(6.25),
-                   L::denorm_min(),
-                   -L::denorm_min(),
-                   L::min(),
-                   L::max(),
-                   L::lowest(),
-                   L::infinity(),
-                   -L::infinity(),
-                   L::quiet_NaN(),
-                   -L::quiet_NaN(),
-                   L::signaling_NaN()};
+  std::vector<T> V{
+      T(0),           T(-0.0),         T(0.5),           T(-0.5),
+      T(1.5),         T(-1.5),         T(2.5),           T(-2.5),
+      T(0.75),        T(-0.25),        BelowHalf,        -BelowHalf,
+      T(6.25),        L::denorm_min(), -L::denorm_min(), L::min(),
+      L::max(),       L::lowest(),     L::infinity(),    -L::infinity(),
+      L::quiet_NaN(), -L::quiet_NaN(), T(0.001),         T(-0.001),
+      T(1e-30),       T(1e30)};
   for (const T B : {Magic, -Magic, Magic / 2, -Magic / 2}) {
     V.insert(V.end(), {B - T(1), B - T(0.5), B, B + T(0.5), B + T(1),
                        std::nextafter(B, T(0))});
   }
+  // An x87 copy quiets a signaling NaN, so write it from its bits, last.
+  const auto Signaling = signalingNaNBits<T>();
+  V.emplace_back();
+  std::memcpy(&V.back(), &Signaling, sizeof(T));
   return V;
+}
+
+// Whether the last value is still the signaling NaN.
+template <class T> bool endsWithSignalingNaN(const std::vector<T> &Values) {
+  WasmEdge::FloatBits<T> Bits;
+  std::memcpy(&Bits, &Values.back(), sizeof(T));
+  return Bits == signalingNaNBits<T>();
 }
 
 // Reads Got as bytes, so a signaling NaN stays signaling.
@@ -344,6 +346,8 @@ void checkBatches(const LaneOp<F, T> &Op, WasmEdge::Span<const T> Values,
 }
 
 #if defined(_M_X64) || defined(__SSE2__)
+constexpr unsigned int MxcsrExceptionFlags = 0x003FU;
+constexpr unsigned int MxcsrInexact = 0x0020U;
 constexpr unsigned int MxcsrDenormalsAreZero = 0x0040U;
 constexpr unsigned int MxcsrFlushToZero = 0x8000U;
 // Round to nearest, all exceptions masked, no flag set, DAZ and FTZ off.
@@ -392,6 +396,7 @@ template <class F, class T> void checkRounding() {
   const FloatEnvGuard Guard;
   ASSERT_TRUE(Guard.ready());
   const auto Values = roundingValues<T>();
+  ASSERT_TRUE(endsWithSignalingNaN(Values));
   const auto Apply = [](const LaneOp<F, T> &Op, const V &X, V &Y) {
     Y = Op.Vector(X);
   };
@@ -509,6 +514,7 @@ template <class F, class T> void checkRoundingIgnoresRoundingMode() {
   const FloatEnvGuard Guard;
   ASSERT_TRUE(Guard.ready());
   const auto Values = roundingValues<T>();
+  ASSERT_TRUE(endsWithSignalingNaN(Values));
   const auto In = loadLanes<F, T>(std::array<T, 2>{T(1), T(-1)});
   for (const int Mode : {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
     SCOPED_TRACE(Mode);
@@ -565,6 +571,42 @@ template <class F, class T> void checkRoundingIgnoresDenormalsAreZero() {
                          applyOpaque<F, T>(O.Vector, X, Y);
                          setDenormalsAreZeroAndFlushToZero(false);
                        });
+  }
+}
+
+// Clears the standard and MXCSR flags. FE_ALL_EXCEPT lacks the denormal flag.
+[[maybe_unused]] void clearExceptionFlags() noexcept {
+  std::feclearexcept(FE_ALL_EXCEPT);
+  _mm_setcsr(_mm_getcsr() & ~MxcsrExceptionFlags);
+}
+
+// Clears the flags right before the rounding and reads them right after.
+// RoundingMatchesScalar checks the results.
+template <class F, class T> void checkRoundingRaisesNoException() {
+  using V = V16<F, T>;
+  const FloatEnvGuard Guard;
+  ASSERT_TRUE(Guard.ready());
+  const auto One = toVector<F, T>(loadLanes<F, T>(std::array<T, 1>{T(1)}));
+  V Sum{};
+  // 1 + epsilon / 4 is inexact.
+  clearExceptionFlags();
+  applyOpaque<F, T>(addQuarterEpsilon<F, T>(), One, Sum);
+  ASSERT_NE(std::fetestexcept(FE_INEXACT), 0) << "no flag was detected";
+  ASSERT_NE(_mm_getcsr() & MxcsrInexact, 0U) << "no MXCSR flag was detected";
+  const auto Values = roundingValues<T>();
+  ASSERT_TRUE(endsWithSignalingNaN(Values));
+  for (const auto &Op : roundOps<F, T>()) {
+    forEachBatch<F, T>(Values, [&Op](const Lanes<F, T> &In, const V &X) {
+      V Y{};
+      clearExceptionFlags();
+      applyOpaque<F, T>(Op.Vector, X, Y);
+      const int Raised = std::fetestexcept(FE_ALL_EXCEPT);
+      const unsigned int Flags = _mm_getcsr() & MxcsrExceptionFlags;
+      EXPECT_EQ(Raised, 0) << Op.Name << " of " << ::testing::PrintToString(In)
+                           << " raised the exceptions 0x" << std::hex << Raised;
+      EXPECT_EQ(Flags, 0U) << Op.Name << " of " << ::testing::PrintToString(In)
+                           << " set the MXCSR flags 0x" << std::hex << Flags;
+    });
   }
 }
 #endif
@@ -807,6 +849,17 @@ TYPED_TEST(SimdTest, RoundingIgnoresDenormalsAreZero) {
     }
     checkRoundingIgnoresDenormalsAreZero<TypeParam, float>();
     checkRoundingIgnoresDenormalsAreZero<TypeParam, double>();
+  }
+}
+
+TYPED_TEST(SimdTest, RoundingRaisesNoException) {
+  if constexpr (constexpr const char *Reason =
+                    environmentSkipReason<TypeParam>();
+                Reason != nullptr) {
+    GTEST_SKIP() << Reason;
+  } else {
+    checkRoundingRaisesNoException<TypeParam, float>();
+    checkRoundingRaisesNoException<TypeParam, double>();
   }
 }
 #endif

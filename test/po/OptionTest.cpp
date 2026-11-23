@@ -98,6 +98,43 @@ TEST(OptionTest, RejectInvalidValue) {
   }
 }
 
+TEST(OptionTest, RepeatedOption) {
+  // Test giving an option more than once.
+  //
+  //   1.  A later occurrence requires a value as well.
+  //   2.  A later bare occurrence stores the default value.
+  //   3.  A later bare occurrence of a list keeps the earlier values.
+
+  Option<std::string> N(Description("n option"sv));
+  Option<std::string> D(Description("d option"sv),
+                        DefaultValue<std::string>("d"));
+  List<std::string> L(Description("l option"sv));
+  Option<Toggle> A(Description("a option"sv));
+  ArgumentParser Parser;
+  Parser.add_option("name"sv, N)
+      .add_option("d"sv, D)
+      .add_option("l"sv, L)
+      .add_option("a"sv, A);
+  auto Parse = [&Parser](std::vector<const char *> Args) {
+    return Parser.parse(stdout, static_cast<int>(Args.size()), Args.data());
+  };
+
+  // A later occurrence requires a value as well.
+  EXPECT_FALSE(Parse({"test", "--name", "x", "--name"}));
+  EXPECT_FALSE(Parse({"test", "--name", "x", "--name", "--a"}));
+
+  // A later bare occurrence stores the default value.
+  EXPECT_TRUE(Parse({"test", "--d", "x", "--d"}));
+  EXPECT_EQ(D.value(), "d");
+  EXPECT_TRUE(Parse({"test", "--d", "y", "--d", "--a"}));
+  EXPECT_EQ(D.value(), "d");
+
+  // A later bare occurrence of a list keeps the earlier values.
+  EXPECT_TRUE(Parse({"test", "--l", "x", "--l"}));
+  ASSERT_EQ(L.value().size(), 1U);
+  EXPECT_EQ(L.value()[0], "x");
+}
+
 TEST(OptionTest, ValueTypes) {
   // Test the value types of the options.
   //

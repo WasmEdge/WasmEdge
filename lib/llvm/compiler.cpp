@@ -539,6 +539,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto AddrType = MemType.getLimit().getAddrType();
       auto Type = toLLVMType(Context->LLContext, AddrType);
       Context->MemoryAddrTypes.push_back(Type);
+      Context->ImportedMemoryCount++;
       break;
     }
     case ExternalType::Global: // Global type
@@ -548,6 +549,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto &ValType = GlobType.getValType();
       auto Type = toLLVMType(Context->LLContext, ValType);
       Context->Globals.push_back(Type);
+      Context->ImportedGlobalCount++;
       break;
     }
     case ExternalType::Tag: // Tag type
@@ -703,13 +705,18 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                                             return false;
                                           }
                                         });
+  const auto Level = Conf.getCompilerConfigure().getOptimizationLevel();
+  FunctionCompiler::DebugInputs Debug;
+  Debug.FuncIndex = GlobalFuncIndex;
+  Debug.DefinedIndex = LocalFuncIndex;
+  Debug.LocalsInMemory = Level == CompilerConfigure::OptimizationLevel::O0;
   FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
                       Conf.getCompilerConfigure().isInterruptible(),
                       Conf.getStatisticsConfigure().isInstructionCounting(),
                       Conf.getStatisticsConfigure().isCostMeasuring(),
                       Conf.getRuntimeConfigure().getRunMode() ==
                           RunMode::LazyJIT,
-                      !IsSmallLeaf, GlobalFuncIndex, LocalFuncIndex);
+                      !IsSmallLeaf, Debug);
   EXPECTED_TRY(FC.compile(*Code, std::move(Type)));
   F.Fn.eliminateUnreachableBlocks();
 

@@ -5,10 +5,12 @@
 
 #include "ast/module.h"
 
+#include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/DebugInfo/DWARF/DWARFContext.h>
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
 #include <llvm/DebugInfo/DWARF/DWARFFormValue.h>
+#include <llvm/DebugInfo/DWARF/DWARFUnit.h>
 #include <llvm/Support/MemoryBuffer.h>
 
 #include <algorithm>
@@ -83,6 +85,32 @@ std::vector<AddressSpan<T>> sweepIntervals(llvm::ArrayRef<Interval> Intervals,
   return Result;
 }
 
+/// For Constant, Index holds the bits of the value.
+struct WasmLocation {
+  enum class Kind : uint8_t {
+    None,
+    Local,
+    Global,
+    FrameBaseOffset,
+    Address,
+    Constant
+  };
+  Kind K = Kind::None;
+  uint64_t Index = 0;
+  int64_t Offset = 0;
+  bool Indirect = false;
+};
+
+inline bool sameLocation(const WasmLocation &L,
+                         const WasmLocation &R) noexcept {
+  return L.K == R.K && L.Index == R.Index && L.Offset == R.Offset &&
+         L.Indirect == R.Indirect;
+}
+
+inline bool operator==(const WasmLocation &L, const WasmLocation &R) noexcept {
+  return sameLocation(L, R);
+}
+
 /// Address 0 is valid in linear memory.
 inline bool isTombstoneDataAddress(uint64_t Address) noexcept {
   return Address == UINT32_C(0xFFFFFFFF) || Address == UINT32_C(0xFFFFFFFE) ||
@@ -93,6 +121,47 @@ inline bool isTombstoneDataAddress(uint64_t Address) noexcept {
 inline bool isTombstoneAddress(uint64_t Address) noexcept {
   return Address == 0 || isTombstoneDataAddress(Address);
 }
+
+/// The meaning of DW_OP_WASM_location without DW_OP_stack_value.
+enum class WasmLocationConvention : uint8_t {
+  /// The address of the value.
+  LLVM,
+  /// The value.
+  Standard,
+  /// No location.
+  Unknown,
+};
+
+/// From DW_AT_producer.
+WasmLocationConvention locationConvention(llvm::DWARFUnit *U) noexcept;
+
+WasmLocation decodeLocation(llvm::ArrayRef<uint8_t> Bytes, llvm::DWARFUnit *U,
+                            WasmLocationConvention Convention) noexcept;
+
+inline WasmLocation decodeLocation(llvm::ArrayRef<uint8_t> Bytes,
+                                   llvm::DWARFUnit *U) noexcept {
+  return decodeLocation(Bytes, U, locationConvention(U));
+}
+
+struct LocationEntry {
+  uint64_t Low;
+  uint64_t High;
+  WasmLocation L;
+};
+
+/// Sorts entries into disjoint intervals. Priority: wasm locals, usable
+/// constants, other supported entries, unsupported entries, default entries.
+std::vector<LocationEntry>
+normalizeLocationEntries(std::vector<LocationEntry> Bounded,
+                         llvm::ArrayRef<WasmLocation> Defaults,
+                         bool ConstantsUsable = false) noexcept;
+
+std::optional<size_t> findLocationEntry(llvm::ArrayRef<LocationEntry> Entries,
+                                        uint64_t Address) noexcept;
+
+/// Entries must be sorted and disjoint.
+bool coversRange(llvm::ArrayRef<LocationEntry> Entries, uint64_t Low,
+                 uint64_t High) noexcept;
 
 struct IntegerConstant {
   bool Signed = false;
@@ -156,6 +225,7 @@ public:
   std::string getFunctionName(uint32_t FuncIndex) const;
   /// Excludes errors that lookups return.
   uint32_t getErrorCount() const noexcept { return *Errors; }
+  bool hasGlobalVariables() const noexcept { return HasGlobals; }
 
 private:
   DwarfReader() = default;
@@ -167,6 +237,7 @@ private:
   std::unique_ptr<llvm::DWARFContext> Ctx;
   std::shared_ptr<uint32_t> Errors = std::make_shared<uint32_t>(0);
   uint64_t CodeOffset = 0;
+  bool HasGlobals = false;
   std::vector<llvm::DWARFDie> Subprograms;
   std::unordered_map<uint32_t, std::string> Names;
 };

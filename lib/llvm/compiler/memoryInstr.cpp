@@ -124,6 +124,10 @@ FunctionCompiler::compileMemoryOp(const AST::Instruction &Instr) noexcept {
             {Context.getModuleInst(Builder, ModCtx),
              LLContext.getInt32(Instr.getTargetIndex()), NewPageSize}),
         Context.MemoryAddrTypes[Instr.getTargetIndex()]));
+    if (Instr.getTargetIndex() == 0 ||
+        Instr.getTargetIndex() < Context.ImportedMemoryCount) {
+      reloadMemoryBase();
+    }
     break;
   }
   case OpCode::Memory__init: {

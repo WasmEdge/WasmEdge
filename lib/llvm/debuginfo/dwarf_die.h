@@ -10,12 +10,15 @@
 #include <llvm/DebugInfo/DWARF/DWARFDebugLine.h>
 #include <llvm/DebugInfo/DWARF/DWARFDie.h>
 #include <llvm/DebugInfo/DWARF/DWARFUnit.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/LLVMContext.h>
 
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge::LLVM::DebugInfo {
@@ -24,6 +27,39 @@ using llvm::DWARFDie;
 namespace dwarf = llvm::dwarf;
 
 inline constexpr uint32_t MaxDepth = 128;
+
+struct VariableLocation {
+  std::optional<WasmLocation> Single;
+  std::vector<LocationEntry> Ranges;
+};
+
+/// ConstantsUsable: see normalizeLocationEntries.
+std::optional<VariableLocation>
+locationOf(DWARFDie D, bool ConstantsUsable = false) noexcept;
+
+/// Gives nothing for a location list with a gap.
+std::optional<uint64_t>
+globalAddress(const std::optional<VariableLocation> &L) noexcept;
+
+std::optional<uint64_t> globalAddress(DWARFDie D) noexcept;
+
+/// The scope ranges from DW_AT_start_scope: std::nullopt without it, empty if
+/// unreadable.
+std::optional<std::vector<std::pair<uint64_t, uint64_t>>>
+startScopeRanges(DWARFDie Scope, DWARFDie D) noexcept;
+
+/// Entries must be sorted and disjoint.
+std::vector<LocationEntry>
+limitToRanges(const VariableLocation &L,
+              const std::vector<std::pair<uint64_t, uint64_t>> &Ranges);
+
+bool coversScope(DWARFDie Scope,
+                 const std::vector<LocationEntry> &Entries) noexcept;
+
+/// Ranges must be sorted and merged.
+bool coversScope(
+    DWARFDie Scope,
+    const std::vector<std::pair<uint64_t, uint64_t>> &Ranges) noexcept;
 
 std::string lineTableFile(const llvm::DWARFDebugLine::LineTable *LT,
                           llvm::DWARFUnit *U, uint64_t Index) noexcept;
@@ -64,6 +100,12 @@ uint64_t byteSize(DWARFDie D) noexcept;
 
 /// In bits, or 0 if unknown.
 uint64_t storageBits(DWARFDie T) noexcept;
+
+std::optional<std::pair<unsigned, bool>> integerType(DWARFDie T) noexcept;
+
+/// The integer DW_AT_const_value of D, in the width of its type.
+llvm::ConstantInt *integerConstantOf(llvm::LLVMContext &Ctx,
+                                     DWARFDie D) noexcept;
 
 bool isAggregate(dwarf::Tag Tag) noexcept;
 

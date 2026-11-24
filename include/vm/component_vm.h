@@ -187,6 +187,14 @@ public:
   Statistics::Statistics &getStatistics() noexcept { return Stat; }
 
 private:
+  template <typename> friend class WasmEdge::Async;
+
+  /// Create a run that stop() can stop before it starts. See
+  /// Executor::startRun().
+  std::shared_ptr<Executor::Executor::StopState> startRun() {
+    return CoreExecutorEngine.startRun();
+  }
+
   /// Release and terminate the component instances of a container, then clear
   /// it.
   void cleanupCompInstContainer(

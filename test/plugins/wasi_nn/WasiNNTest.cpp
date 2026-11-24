@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "wasinn_tempfile.h"
+#include "wasinntypes.h"
 
 #include <gtest/gtest.h>
 
@@ -18,6 +19,42 @@
 namespace WasmEdge {
 namespace Host {
 namespace WASINN {
+
+TEST(WasiNNTest, DenseTensorSize) {
+  // Test the dense tensor data size.
+  //
+  //   1.  Match a data size with the dimensions.
+  //   2.  Check a tensor without dimensions.
+  //   3.  Check a tensor with a zero dimension.
+  //   4.  Reject dimensions whose element count overflows.
+  //   5.  Get the element size of the tensor types.
+
+  // 1. Match a data size with the dimensions.
+  const std::vector<uint32_t> Dims{2, 3};
+  EXPECT_TRUE(isDenseTensorSize(Dims, 4, 24));
+  EXPECT_FALSE(isDenseTensorSize(Dims, 4, 20));
+  EXPECT_FALSE(isDenseTensorSize(Dims, 4, 28));
+  EXPECT_FALSE(isDenseTensorSize(Dims, 4, 26));
+
+  // 2. Check a tensor without dimensions.
+  EXPECT_TRUE(isDenseTensorSize({}, 4, 4));
+  EXPECT_FALSE(isDenseTensorSize({}, 4, 0));
+
+  // 3. Check a tensor with a zero dimension.
+  const std::vector<uint32_t> Empty{0xFFFFFFFF, 0xFFFFFFFF, 0};
+  EXPECT_TRUE(isDenseTensorSize(Empty, 4, 0));
+  EXPECT_FALSE(isDenseTensorSize(Empty, 4, 4));
+
+  // 4. Reject dimensions whose element count overflows.
+  const std::vector<uint32_t> Huge{0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+  EXPECT_FALSE(isDenseTensorSize(Huge, 4, 4));
+
+  // 5. Get the element size of the tensor types.
+  EXPECT_EQ(tensorElementSize(TensorType::U8), 1U);
+  EXPECT_EQ(tensorElementSize(TensorType::F16), 2U);
+  EXPECT_EQ(tensorElementSize(TensorType::F32), 4U);
+  EXPECT_EQ(tensorElementSize(TensorType::I64), 8U);
+}
 
 // The host file written for a load from guest bytes is unique per load and
 // goes away with its owner; this runs in every build.

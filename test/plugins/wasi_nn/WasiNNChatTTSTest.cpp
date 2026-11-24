@@ -339,6 +339,7 @@ TEST(WasiNNChatTTSTest, BackendContextState) {
   //
   //   1.  A SystemExit from Python fails only the compute that raised it.
   //   2.  Metadata applies all at once, and a failed update changes nothing.
+  //   3.  The metadata of one context does not reach another context.
 
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -414,6 +415,11 @@ TEST(WasiNNChatTTSTest, BackendContextState) {
             ErrNo::InvalidArgument);
   EXPECT_EQ(SetInput(Context, 1, R"(["prompt"])"), ErrNo::InvalidArgument);
   EXPECT_EQ(Output(Context), Applied);
+
+  // 3. The metadata of one context does not reach another context.
+  const uint32_t Sibling = InitContext();
+  EXPECT_EQ(SetInput(Sibling, 0, "hello"), ErrNo::Success);
+  EXPECT_EQ(Output(Sibling), "('hello', None, None)");
 
   runPython(RestoreChatTTSModule);
 }

@@ -8,9 +8,13 @@
 #include "plugin/plugin.h"
 #include "po/argument_parser.h"
 
+#include <gtest/gtest.h>
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
 #include <ios>
 #include <memory>
 #include <string>
@@ -79,6 +83,28 @@ void writeFatPointer(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
                      uint32_t PtrVal, uint32_t PtrSize, uint32_t &Ptr) {
   writeUInt32(MemInst, PtrVal, Ptr);
   writeUInt32(MemInst, PtrSize, Ptr);
+}
+
+void writeTensorDescriptor(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+                           uint32_t DimPtr, uint32_t DimCount, TensorType Type,
+                           uint32_t DataLength, uint32_t &Ptr) {
+  writeFatPointer(MemInst, DimPtr, DimCount, Ptr);
+  writeUInt32(MemInst, static_cast<uint32_t>(Type), Ptr);
+  writeFatPointer(MemInst, DimPtr + DimCount * 4, DataLength, Ptr);
+}
+
+ErrNo runHostFunc(WasmEdge::Host::WasiNNModule &NNMod,
+                  const WasmEdge::Runtime::CallingFrame &CallFrame,
+                  std::string_view Name,
+                  std::initializer_list<WasmEdge::ValVariant> Args) {
+  auto *FuncInst = NNMod.findFuncExports(Name);
+  EXPECT_NE(FuncInst, nullptr);
+  if (FuncInst == nullptr) {
+    return ErrNo::NotFound;
+  }
+  std::array<WasmEdge::ValVariant, 1> Errno = {UINT32_C(0)};
+  EXPECT_TRUE(FuncInst->getHostFunc().run(CallFrame, Args, Errno));
+  return static_cast<ErrNo>(Errno[0].get<uint32_t>());
 }
 
 } // namespace WASINN

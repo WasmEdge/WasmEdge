@@ -414,6 +414,8 @@ TEST(WasiNNPyTorchTest, BackendContextState) {
   // Test the state of an execution context.
   //
   //   1.  A rejected set_input keeps the earlier input.
+  //   2.  Each compute replaces the outputs, and a failed one leaves none.
+  //   3.  A tuple output with an integer publishes no outputs.
 
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -482,6 +484,25 @@ def forward(self, x):
   EXPECT_EQ(Run("compute", {Context}), ErrNo::Success);
   EXPECT_EQ(GetOutput(Context, 0), ErrNo::Success);
   EXPECT_EQ(Output(), 2.0f);
+
+  // 2. Each compute replaces the outputs, and a failed one leaves none.
+  EXPECT_EQ(SetInput(Context, 0, 3.0f, 4), ErrNo::Success);
+  EXPECT_EQ(Run("compute", {Context}), ErrNo::Success);
+  EXPECT_EQ(GetOutput(Context, 0), ErrNo::Success);
+  EXPECT_EQ(Output(), 6.0f);
+  EXPECT_EQ(GetOutput(Context, 1), ErrNo::InvalidArgument);
+  EXPECT_EQ(SetInput(Context, 0, -1.0f, 4), ErrNo::Success);
+  EXPECT_EQ(Run("compute", {Context}), ErrNo::RuntimeError);
+  EXPECT_EQ(GetOutput(Context, 0), ErrNo::InvalidArgument);
+
+  // 3. A tuple output with an integer publishes no outputs.
+  const uint32_t TupleContext = LoadModel(R"(
+def forward(self, x):
+    return (x * 2.0, 1)
+)");
+  EXPECT_EQ(SetInput(TupleContext, 0, 1.0f, 4), ErrNo::Success);
+  EXPECT_EQ(Run("compute", {TupleContext}), ErrNo::RuntimeError);
+  EXPECT_EQ(GetOutput(TupleContext, 0), ErrNo::InvalidArgument);
 }
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_TORCH
 

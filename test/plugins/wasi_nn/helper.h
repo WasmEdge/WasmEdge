@@ -6,13 +6,16 @@
 #include "wasinnmodule.h"
 
 #include "common/span.h"
+#include "common/types.h"
 #include "host/wasi/wasimodule.h"
+#include "runtime/callingframe.h"
 #include "runtime/instance/memory.h"
 #include "runtime/instance/module.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -44,6 +47,17 @@ void writeUInt32(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
 
 void writeFatPointer(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
                      uint32_t PtrVal, uint32_t PtrSize, uint32_t &Ptr);
+
+// Writes a set_input tensor descriptor at Ptr. The dimensions start at DimPtr
+// and the data follows the dimensions.
+void writeTensorDescriptor(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+                           uint32_t DimPtr, uint32_t DimCount, TensorType Type,
+                           uint32_t DataLength, uint32_t &Ptr);
+
+ErrNo runHostFunc(WasmEdge::Host::WasiNNModule &NNMod,
+                  const WasmEdge::Runtime::CallingFrame &CallFrame,
+                  std::string_view Name,
+                  std::initializer_list<WasmEdge::ValVariant> Args);
 
 template <typename T>
 std::vector<size_t> classSort(WasmEdge::Span<const T> Array) {

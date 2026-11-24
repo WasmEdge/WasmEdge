@@ -338,6 +338,7 @@ TEST(WasiNNChatTTSTest, BackendContextState) {
   // Test the state of an execution context.
   //
   //   1.  A SystemExit from Python fails only the compute that raised it.
+  //   2.  Metadata applies all at once, and a failed update changes nothing.
 
   auto NNMod = createModule();
   ASSERT_TRUE(NNMod);
@@ -399,6 +400,20 @@ TEST(WasiNNChatTTSTest, BackendContextState) {
   EXPECT_EQ(Run("compute", {Context}), ErrNo::RuntimeError);
   runPython("sys.modules['ChatTTS'].Chat.exit_on_infer_lookup = False");
   EXPECT_EQ(Output(Context), "('hello', None, None)");
+
+  // 2. Metadata applies all at once, and a failed update changes nothing.
+  const std::string Applied =
+      "('hello', [('prompt', 'a')], [('temperature', 0.5)])";
+  EXPECT_EQ(SetInput(Context, 1, R"({"prompt":"a","temperature":0.5})"),
+            ErrNo::Success);
+  EXPECT_EQ(Output(Context), Applied);
+  EXPECT_EQ(SetInput(Context, 1, R"({"prompt":"exit"})"), ErrNo::RuntimeError);
+  EXPECT_EQ(SetInput(Context, 1, R"({"prompt":"b","top_P":2.0})"),
+            ErrNo::RuntimeError);
+  EXPECT_EQ(SetInput(Context, 1, R"({"prompt":"b","top_P":"x"})"),
+            ErrNo::InvalidArgument);
+  EXPECT_EQ(SetInput(Context, 1, R"(["prompt"])"), ErrNo::InvalidArgument);
+  EXPECT_EQ(Output(Context), Applied);
 
   runPython(RestoreChatTTSModule);
 }

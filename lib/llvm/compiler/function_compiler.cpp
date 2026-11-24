@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdint>
 #include <limits>
 
 using namespace std::literals;
@@ -2190,35 +2192,23 @@ FunctionCompiler::Control FunctionCompiler::leaveBlock() noexcept {
   return Entry;
 }
 
+static_assert(sizeof(std::atomic_uint32_t) == sizeof(uint32_t) &&
+                  alignof(std::atomic_uint32_t) >= alignof(uint32_t),
+              "compiled code reads the stop token as a plain i32");
+static_assert(std::atomic_uint32_t::is_always_lock_free,
+              "compiled code reads the stop token without a lock");
+
 void FunctionCompiler::checkStop() noexcept {
   if (!Interruptible) {
     return;
   }
   auto NotStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "NotStop");
-  auto MaybeStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "MaybeStop");
-  auto StopTokenPtr = Context.getStopToken(Builder, ExecCtx);
-
-  // Fast path: read the token. It is almost always zero, and a load does not
-  // take the cache line exclusively the way an exchange does. The load is
-  // atomic (monotonic), so it is not hoisted out of the loop.
-  auto Loaded = Builder.createLoad(Context.Int32Ty, StopTokenPtr);
-  Loaded.setOrdering(LLVMAtomicOrderingMonotonic);
-  Loaded.setAlignment(4);
-  auto NotRequested =
-      Builder.createLikely(Builder.createICmpEQ(Loaded, LLContext.getInt32(0)));
-  Builder.createCondBr(NotRequested, NotStopBB, MaybeStopBB);
-
-  // Slow path: a stop was requested. Consume it with the exchange, so that
-  // exactly one checker takes each request.
-  Builder.positionAtEnd(MaybeStopBB);
-  auto StopToken = Builder.createAtomicRMW(LLVMAtomicRMWBinOpXchg, StopTokenPtr,
-                                           LLContext.getInt32(0),
-                                           LLVMAtomicOrderingMonotonic);
-#if LLVM_VERSION_MAJOR < 13
-#else
-  StopToken.setAlignment(32);
-#endif
-  auto NotStop = Builder.createICmpEQ(StopToken, LLContext.getInt32(0));
+  auto StopToken = Builder.createLoad(Context.Int32Ty,
+                                      Context.getStopToken(Builder, ExecCtx));
+  StopToken.setAlignment(alignof(uint32_t));
+  StopToken.setOrdering(LLVMAtomicOrderingMonotonic);
+  auto NotStop = Builder.createLikely(
+      Builder.createICmpEQ(StopToken, LLContext.getInt32(0)));
   Builder.createCondBr(NotStop, NotStopBB,
                        getTrapBB(ErrCode::Value::Interrupted));
 

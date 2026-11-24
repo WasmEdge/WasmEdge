@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 wasmedge_add_executable(wasmedgeVMTests
+  StopTest.cpp
   ThreadTest.cpp
   VMTest.cpp
 )

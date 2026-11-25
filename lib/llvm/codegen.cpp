@@ -7,6 +7,7 @@
 #include "data.h"
 #include "linker/native_linker.h"
 #include "llvm.h"
+#include "runtime_libcalls.h"
 #ifdef WASMEDGE_USE_LLD
 #include "lld.h"
 #endif
@@ -32,6 +33,15 @@ std::pair<uint32_t, uint32_t> getSDKVersionPair() noexcept {
 
 namespace WasmEdge::LLVM {
 
+bool CodeGen::usesNativeLinker(
+    [[maybe_unused]] const Configure &Conf) noexcept {
+#ifdef WASMEDGE_USE_LLD
+  return Conf.getCompilerConfigure().isNativeLinker();
+#else
+  return true;
+#endif
+}
+
 Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
                               std::filesystem::path OutputPath) noexcept {
   // CompileFromBuffer skips the loader, so reject empty path here.
@@ -51,7 +61,7 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
   auto &LLModule = D.extract().LLModule;
   auto &TM = D.extract().TM;
 #ifdef WASMEDGE_USE_LLD
-  const bool NativeLinker = Conf.getCompilerConfigure().isNativeLinker();
+  const bool NativeLinker = D.extract().NativeLinker;
   if (!NativeLinker) {
     LLD::prepareModule(LLContext, LLModule);
   }
@@ -124,6 +134,10 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
     }
   }
 
+  if (NativeLinker) {
+    EXPECTED_TRY(validateARMRuntimeLibcallsForNativeLinker(
+        hostARMRuntimeLibcallProfile()));
+  }
 #if LLVM_VERSION_MAJOR < 15
 #else
   if (NativeLinker && Conf.getCompilerConfigure().getOutputFormat() ==

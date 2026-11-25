@@ -128,13 +128,6 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       if (!SupportSSSE3 && Feature == "ssse3"sv) {
         SupportSSSE3 = true;
       }
-      if (!SupportSSE2 && Feature == "sse2"sv) {
-        SupportSSE2 = true;
-      }
-#elif defined(__aarch64__)
-      if (!SupportNEON && Feature == "neon"sv) {
-        SupportNEON = true;
-      }
 #endif
     }
   }

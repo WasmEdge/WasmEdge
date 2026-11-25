@@ -1142,7 +1142,7 @@ void FunctionCompiler::compileVectorExtAddPairwise(LLVM::Type VectorTy,
                 {V, Builder.createVectorSplat(16, LLContext.getInt8(1))});
           }
         }
-        if (Context.SupportSSE2 && Count == 8) {
+        if (Count == 8) {
           assuming(LLVM::Core::X86SSE2PMAddWd != LLVM::Core::NotIntrinsic);
           if (Signed) {
             return Builder.createIntrinsic(
@@ -1161,17 +1161,14 @@ void FunctionCompiler::compileVectorExtAddPairwise(LLVM::Type VectorTy,
 #endif
 
 #if defined(__aarch64__)
-        if (Context.SupportNEON) {
-          const auto ID = Signed ? LLVM::Core::AArch64NeonSAddLP
-                                 : LLVM::Core::AArch64NeonUAddLP;
-          assuming(ID != LLVM::Core::NotIntrinsic);
-          return Builder.createIntrinsic(ID, {ExtTy, VectorTy}, {V});
-        }
+        const auto ID = Signed ? LLVM::Core::AArch64NeonSAddLP
+                               : LLVM::Core::AArch64NeonUAddLP;
+        assuming(ID != LLVM::Core::NotIntrinsic);
+        return Builder.createIntrinsic(ID, {ExtTy, VectorTy}, {V});
 #endif
 
         // Fallback case.
-        // If the XOP, SSSE3, or SSE2 is not supported on the x86_64 platform
-        // or the NEON is not supported on the aarch64 platform,
+        // If the XOP or SSSE3 is not supported on the x86_64 platform,
         // then fallback to this.
         auto Width = LLVM::Value::getConstInt(
             ExtTy.getElementType(),
@@ -1276,15 +1273,13 @@ void FunctionCompiler::compileVectorFNearest(LLVM::Type VectorTy) noexcept {
 #endif
 
 #if defined(__aarch64__)
-    if (Context.SupportNEON &&
-        LLVM::Core::AArch64NeonFRIntN != LLVM::Core::NotIntrinsic) {
+    if (LLVM::Core::AArch64NeonFRIntN != LLVM::Core::NotIntrinsic) {
       return Builder.createUnaryIntrinsic(LLVM::Core::AArch64NeonFRIntN, V);
     }
 #endif
 
     // Fallback case.
-    // If the SSE4.1 is not supported on the x86_64 platform or
-    // the NEON is not supported on the aarch64 platform,
+    // If the SSE4.1 is not supported on the x86_64 platform,
     // then fallback to this.
     assuming(LLVM::Core::Nearbyint != LLVM::Core::NotIntrinsic);
     return Builder.createUnaryIntrinsic(LLVM::Core::Nearbyint, V);
@@ -1515,14 +1510,12 @@ void FunctionCompiler::compileVectorSwizzle() noexcept {
 #endif
 
 #if defined(__aarch64__)
-  if (Context.SupportNEON) {
-    assuming(LLVM::Core::AArch64NeonTbl1 != LLVM::Core::NotIntrinsic);
-    stackPush(Builder.createBitCast(
-        Builder.createIntrinsic(LLVM::Core::AArch64NeonTbl1,
-                                {Context.Int8x16Ty}, {Vector, Index}),
-        Context.Int64x2Ty));
-    return;
-  }
+  assuming(LLVM::Core::AArch64NeonTbl1 != LLVM::Core::NotIntrinsic);
+  stackPush(Builder.createBitCast(
+      Builder.createIntrinsic(LLVM::Core::AArch64NeonTbl1, {Context.Int8x16Ty},
+                              {Vector, Index}),
+      Context.Int64x2Ty));
+  return;
 #endif
 
   auto Mask = Builder.createVectorSplat(16, LLContext.getInt8(15));
@@ -1540,8 +1533,7 @@ void FunctionCompiler::compileVectorSwizzle() noexcept {
 #endif
 
   // Fallback case.
-  // If the SSSE3 is not supported on the x86_64 platform or
-  // the NEON is not supported on the aarch64 platform,
+  // If the SSSE3 is not supported on the x86_64 platform,
   // then fallback to this.
   auto IsOver = Builder.createICmpUGT(Index, Mask);
   auto InboundIndex = Builder.createAnd(Index, Mask);
@@ -1784,16 +1776,13 @@ void FunctionCompiler::compileVectorVectorQ15MulSat() noexcept {
 #endif
 
 #if defined(__aarch64__)
-        if (Context.SupportNEON) {
-          assuming(LLVM::Core::AArch64NeonSQRDMulH != LLVM::Core::NotIntrinsic);
-          return Builder.createIntrinsic(LLVM::Core::AArch64NeonSQRDMulH,
-                                         {Context.Int16x8Ty}, {LHS, RHS});
-        }
+        assuming(LLVM::Core::AArch64NeonSQRDMulH != LLVM::Core::NotIntrinsic);
+        return Builder.createIntrinsic(LLVM::Core::AArch64NeonSQRDMulH,
+                                       {Context.Int16x8Ty}, {LHS, RHS});
 #endif
 
         // Fallback case.
-        // If the SSSE3 is not supported on the x86_64 platform or
-        // the NEON is not supported on the aarch64 platform,
+        // If the SSSE3 is not supported on the x86_64 platform,
         // then fallback to this.
         auto ExtTy = Context.Int16x8Ty.getExtendedElementVectorType();
         auto Offset =
@@ -1856,39 +1845,27 @@ void FunctionCompiler::compileVectorVectorSubSat(LLVM::Type VectorTy,
 }
 
 void FunctionCompiler::compileVectorVectorUAvgr(LLVM::Type VectorTy) noexcept {
-  auto ExtendTy = VectorTy.getExtendedElementVectorType();
   compileVectorVectorOp(
-      VectorTy,
-      [this, VectorTy, ExtendTy](auto LHS, auto RHS) noexcept -> LLVM::Value {
+      VectorTy, [this, VectorTy](auto LHS, auto RHS) noexcept -> LLVM::Value {
 #if defined(__x86_64__)
-        if (Context.SupportSSE2) {
-          const auto ID = [VectorTy]() noexcept {
-            switch (VectorTy.getElementType().getIntegerBitWidth()) {
-            case 8:
-              return LLVM::Core::X86SSE2PAvgB;
-            case 16:
-              return LLVM::Core::X86SSE2PAvgW;
-            default:
-              assumingUnreachable();
-            }
-          }();
-          assuming(ID != LLVM::Core::NotIntrinsic);
-          return Builder.createIntrinsic(ID, {}, {LHS, RHS});
-        }
-#endif
-
-#if defined(__aarch64__)
-        if (Context.SupportNEON) {
-          assuming(LLVM::Core::AArch64NeonURHAdd != LLVM::Core::NotIntrinsic);
-          return Builder.createIntrinsic(LLVM::Core::AArch64NeonURHAdd,
-                                         {VectorTy}, {LHS, RHS});
-        }
-#endif
-
-        // Fallback case.
-        // If the SSE2 is not supported on the x86_64 platform or
-        // the NEON is not supported on the aarch64 platform,
-        // then fallback to this.
+        const auto ID = [VectorTy]() noexcept {
+          switch (VectorTy.getElementType().getIntegerBitWidth()) {
+          case 8:
+            return LLVM::Core::X86SSE2PAvgB;
+          case 16:
+            return LLVM::Core::X86SSE2PAvgW;
+          default:
+            assumingUnreachable();
+          }
+        }();
+        assuming(ID != LLVM::Core::NotIntrinsic);
+        return Builder.createIntrinsic(ID, {}, {LHS, RHS});
+#elif defined(__aarch64__)
+        assuming(LLVM::Core::AArch64NeonURHAdd != LLVM::Core::NotIntrinsic);
+        return Builder.createIntrinsic(LLVM::Core::AArch64NeonURHAdd,
+                                       {VectorTy}, {LHS, RHS});
+#else
+        auto ExtendTy = VectorTy.getExtendedElementVectorType();
         auto EL = Builder.createZExt(LHS, ExtendTy);
         auto ER = Builder.createZExt(RHS, ExtendTy);
         auto One = Builder.createZExt(
@@ -1899,6 +1876,7 @@ void FunctionCompiler::compileVectorVectorUAvgr(LLVM::Type VectorTy) noexcept {
             Builder.createLShr(
                 Builder.createAdd(Builder.createAdd(EL, ER), One), One),
             VectorTy);
+#endif
       });
 }
 

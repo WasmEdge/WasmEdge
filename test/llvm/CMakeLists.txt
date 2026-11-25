@@ -36,6 +36,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   NativeWriterPETest.cpp
   NativeWriterTest.cpp
   NativeWriterUniversalWasmTest.cpp
+  RuntimeLibcallsTest.cpp
 )
 
 add_test(wasmedgeLLVMTests wasmedgeLLVMTests)
@@ -73,6 +74,10 @@ if(NOT WASMEDGE_LINK_LLVM_STATIC)
         endif()
       endforeach()
     endforeach()
+    if(NOT LLVMMCJIT IN_LIST LLVM_AVAILABLE_LIBS)
+      message(FATAL_ERROR "wasmedgeLLVMTests needs the LLVM MCJIT component")
+    endif()
+    list(APPEND WASMEDGE_LLVM_TEST_TARGET_COMPONENTS MCJIT)
     llvm_map_components_to_libnames(WASMEDGE_LLVM_TEST_TARGET_LIBS
       ${WASMEDGE_LLVM_TEST_TARGET_COMPONENTS})
   endif()
@@ -86,6 +91,16 @@ if(NOT WASMEDGE_LINK_LLVM_STATIC)
       target_compile_options(wasmedgeLLVMTests PRIVATE -fno-rtti)
     endif()
   endif()
+endif()
+
+if(WASMEDGE_LINK_LLVM_STATIC)
+  set(WASMEDGE_LLVM_MCJIT_LIBRARY
+    "${LLVM_LIBRARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}LLVMMCJIT${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  if(NOT EXISTS "${WASMEDGE_LLVM_MCJIT_LIBRARY}")
+    message(FATAL_ERROR "wasmedgeLLVMTests needs ${WASMEDGE_LLVM_MCJIT_LIBRARY}")
+  endif()
+  target_link_libraries(wasmedgeLLVMTests PRIVATE
+    ${WASMEDGE_LLVM_MCJIT_LIBRARY})
 endif()
 
 target_include_directories(wasmedgeLLVMTests

@@ -547,7 +547,8 @@ TEST(ThreadTest, IndependentCompilersRunConcurrently) {
         auto Module = Loader.parseModule(Modules[Thread]);
         if (!Module || !Validator.validate(**Module))
           return false;
-        auto Data = Compiler.compile(**Module);
+        auto Data = Compiler.compile(
+            **Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
         if (!Data || !CodeGen.codegen(Modules[Thread], std::move(*Data), Path))
           return false;
         WasmEdge::VM::VM VM(Conf);
@@ -740,7 +741,8 @@ TEST(ThreadTest, AsyncExecute) {
         ASSERT_TRUE(Compiler.checkConfigure());
         auto Module = *Loader.parseModule(Wasm);
         ASSERT_TRUE(ValidatorEngine.validate(*Module));
-        auto Data = Compiler.compile(*Module);
+        auto Data = Compiler.compile(
+            *Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
         ASSERT_TRUE(Data);
         ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
       }

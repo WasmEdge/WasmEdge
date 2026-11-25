@@ -3,8 +3,10 @@
 
 #include "LinkerCommonTestHelpers.h"
 #include "LinkerTestHelpers.h"
+#include "linker/byte_io.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/object_reader.h"
 #include "linker/relocation.h"
 
 #include <gtest/gtest.h>
@@ -40,6 +42,25 @@ namespace {
 using namespace WasmEdge::LLVM::Linker;
 
 using namespace WasmEdge::LLVM::Test;
+
+struct FailingRelocationCase {
+  const char *Triple;
+  Target Architecture;
+  Endianness WrongEndian;
+  uint32_t AbsoluteType;
+  uint8_t Width;
+  const char *Features;
+};
+
+[[maybe_unused]] std::string failingRelocationCaseName(
+    const testing::TestParamInfo<FailingRelocationCase> &Info) {
+  return getArchitectureName(Info.param.Architecture);
+}
+
+std::vector<WasmEdge::Byte> makeX86AssemblyObject(std::string Assembly) {
+  return makeAssemblyObject(llvm::Triple("x86_64-unknown-linux-gnu"),
+                            std::move(Assembly));
+}
 
 TEST(LinkerRelocationTest, RelocationField) {
   // Test relocation fields.
@@ -472,6 +493,192 @@ TEST(LinkerRelocationTest, AppliesMachOSignedSuffixBiasExactly) {
       EXPECT_EQ(*ExplicitValue,
                 static_cast<int64_t>(Target) + 7 - 0x1000 - 4 - Test.Suffix);
     }
+  }
+}
+
+TEST(LinkerRelocationTest, X86GeneratedObject) {
+  // Test relocations in generated x86-64 objects.
+  //
+  //   1.  Read, lay out, and relocate an ELF object.
+  //   2.  Read, lay out, and relocate Mach-O and COFF objects.
+  //   3.  Apply the Mach-O signed relocation with a suffix.
+  //   4.  Apply the ELF PC32 and PLT32 relocations.
+
+  // Read, lay out, and relocate an ELF object.
+  {
+    const auto Object = makeX86ELFReaderFixture();
+    ASSERT_EQ(Object.size(), 848U);
+    auto Graph = ObjectReader::read(Object, Target::X86_64);
+    ASSERT_TRUE(Graph) << Graph.error().Message;
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    const auto Text = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const Section &Value) { return Value.Name == ".text"; });
+    ASSERT_NE(Text, Graph->getSections().end());
+    ASSERT_GE(Text->Content.size(), 7U);
+    EXPECT_EQ(Text->Content[1], 0x8DU);
+    auto Displacement =
+        Internal::readSigned(Text->Content, 3, 4, Endianness::Little);
+    ASSERT_TRUE(Displacement);
+    const auto &Relocation = Graph->getRelocations()[0];
+    const auto &Symbol = Graph->getSymbols()[Relocation.Symbol];
+    EXPECT_EQ(
+        *Displacement,
+        static_cast<int64_t>(Graph->getSections()[Symbol.Section].Address +
+                             Symbol.Offset) -
+            static_cast<int64_t>(Text->Address + Relocation.Offset) - 4);
+  }
+
+  REQUIRE_LLVM_TARGET("x86_64-apple-macosx");
+
+  // Read, lay out, and relocate Mach-O and COFF objects.
+  {
+    struct Case {
+      const char *Triple;
+      ObjectFormat Format;
+      uint32_t Type;
+    };
+    const std::array<Case, 2> Cases{
+        {{"x86_64-apple-macosx", ObjectFormat::MachO, 1},
+         {"x86_64-pc-windows-msvc", ObjectFormat::COFF, 4}}};
+    for (const auto &Test : Cases) {
+      SCOPED_TRACE(Test.Triple);
+      const llvm::Triple Triple(Test.Triple);
+      auto Graph = ObjectReader::read(makeObject(Triple), Target::X86_64);
+      ASSERT_TRUE(Graph);
+      ASSERT_EQ(Graph->getRelocations().size(), 1U);
+      EXPECT_EQ(Graph->getRelocations()[0].Format, Test.Format);
+      EXPECT_EQ(Graph->getRelocations()[0].Type, Test.Type);
+      EXPECT_EQ(Graph->getRelocations()[0].PatchSize, 4U);
+      ASSERT_TRUE(layout(*Graph, 0x1000));
+      const auto &Relocation = Graph->getRelocations()[0];
+      const auto &Symbol = Graph->getSymbols()[Relocation.Symbol];
+      const int64_t S = static_cast<int64_t>(
+          Graph->getSections()[Symbol.Section].Address + Symbol.Offset);
+      const int64_t P = static_cast<int64_t>(
+          Graph->getSections()[Relocation.Section].Address + Relocation.Offset);
+      auto Before =
+          Internal::readSigned(Graph->getSections()[Relocation.Section].Content,
+                               Relocation.Offset, 4, Endianness::Little);
+      ASSERT_TRUE(Before);
+      ASSERT_TRUE(applyRelocations(*Graph));
+      auto After =
+          Internal::readSigned(Graph->getSections()[Relocation.Section].Content,
+                               Relocation.Offset, 4, Endianness::Little);
+      ASSERT_TRUE(After);
+      EXPECT_EQ(*After, S + *Before - P - 4);
+    }
+  }
+
+  // Apply the Mach-O signed relocation with a suffix.
+  {
+    const auto Original = makeObject(llvm::Triple("x86_64-apple-macosx"));
+    auto Parsed =
+        llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(
+            llvm::StringRef(reinterpret_cast<const char *>(Original.data()),
+                            Original.size()),
+            "signed.o"));
+    ASSERT_TRUE(static_cast<bool>(Parsed));
+    const auto *MachO =
+        llvm::dyn_cast<llvm::object::MachOObjectFile>(&**Parsed);
+    ASSERT_NE(MachO, nullptr);
+    size_t RelocationOffset = 0;
+    for (const auto &Section : MachO->sections()) {
+      if (Section.relocation_begin() == Section.relocation_end()) {
+        continue;
+      }
+      const auto Ref = Section.relocation_begin()->getRawDataRefImpl();
+      llvm::object::DataRefImpl SectionRef;
+      SectionRef.d.a = Ref.d.a;
+      RelocationOffset = MachO->getSection64(SectionRef).reloff + Ref.d.b * 8;
+      break;
+    }
+    ASSERT_NE(RelocationOffset, 0U);
+    for (const uint32_t Type : {llvm::MachO::X86_64_RELOC_SIGNED_1,
+                                llvm::MachO::X86_64_RELOC_SIGNED_2,
+                                llvm::MachO::X86_64_RELOC_SIGNED_4}) {
+      auto Object = Original;
+      const uint32_t Word = read32le(Object, RelocationOffset + 4);
+      write32le(Object, RelocationOffset + 4,
+                (Word & UINT32_C(0x0FFFFFFF)) | (Type << 28));
+      auto Graph = ObjectReader::read(Object, Target::X86_64);
+      ASSERT_TRUE(Graph) << Type;
+      ASSERT_EQ(Graph->getRelocations().size(), 1U);
+      EXPECT_EQ(Graph->getRelocations()[0].Type, Type);
+      ASSERT_TRUE(layout(*Graph, 0, 4096));
+      const auto Relocation = Graph->getRelocations()[0];
+      ASSERT_TRUE(applyRelocations(*Graph));
+      const auto &Symbol = Graph->getSymbols()[Relocation.Symbol];
+      const uint64_t S =
+          Graph->getSections()[Symbol.Section].Address + Symbol.Offset;
+      const uint64_t P =
+          Graph->getSections()[Relocation.Section].Address + Relocation.Offset;
+      auto Value =
+          Internal::readSigned(Graph->getSections()[Relocation.Section].Content,
+                               Relocation.Offset, 4, Endianness::Little);
+      ASSERT_TRUE(Value);
+      EXPECT_EQ(*Value, static_cast<int64_t>(S) - static_cast<int64_t>(P) - 4);
+    }
+  }
+
+  // Apply the ELF PC32 and PLT32 relocations.
+  {
+    auto Graph = ObjectReader::read(
+        makeX86AssemblyObject(
+            ".data\n.globl target_data\ntarget_data:\n.quad 0\n"
+            ".globl absolute\nabsolute:\n.quad target_data + 5\n"
+            ".text\n.globl caller\ncaller:\n"
+            "movl target_data(%rip), %eax\ncall target_func\nret\n"
+            ".section .text.target,\"ax\",@progbits\n"
+            ".globl target_func\ntarget_func:\nret\n"),
+        Target::X86_64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 3U);
+    std::array<bool, 3> Seen{};
+    for (const auto &Relocation : Graph->getRelocations()) {
+      ASSERT_TRUE(Relocation.Type == 1 || Relocation.Type == 2 ||
+                  Relocation.Type == 4);
+      Seen[Relocation.Type == 1 ? 0 : Relocation.Type == 2 ? 1 : 2] = true;
+      EXPECT_EQ(Relocation.Format, ObjectFormat::ELF);
+      EXPECT_EQ(Relocation.PatchSize, Relocation.Type == 1 ? 8U : 4U);
+      EXPECT_FALSE(Relocation.AddendIsImplicit);
+      EXPECT_EQ(Relocation.Addend, Relocation.Type == 1 ? 5 : -4);
+    }
+    EXPECT_EQ(Seen, (std::array<bool, 3>{true, true, true}));
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    struct ExpectedPatch {
+      SectionId Section;
+      uint64_t Offset;
+      uint8_t Width;
+      uint64_t Bits;
+    };
+    std::vector<ExpectedPatch> Expected;
+    for (const auto &Relocation : Graph->getRelocations()) {
+      const auto &Symbol = Graph->getSymbols()[Relocation.Symbol];
+      const uint64_t S =
+          Graph->getSections()[Symbol.Section].Address + Symbol.Offset;
+      const uint64_t P =
+          Graph->getSections()[Relocation.Section].Address + Relocation.Offset;
+      Expected.push_back(
+          ExpectedPatch{Relocation.Section, Relocation.Offset,
+                        static_cast<uint8_t>(Relocation.Type == 1 ? 8 : 4),
+                        Relocation.Type == 1
+                            ? S + static_cast<uint64_t>(Relocation.Addend)
+                            : static_cast<uint32_t>(static_cast<int64_t>(S) +
+                                                    Relocation.Addend -
+                                                    static_cast<int64_t>(P))});
+    }
+    ASSERT_TRUE(applyRelocations(*Graph));
+    for (const auto &Patch : Expected) {
+      auto Value =
+          Internal::readUnsigned(Graph->getSections()[Patch.Section].Content,
+                                 Patch.Offset, Patch.Width, Endianness::Little);
+      ASSERT_TRUE(Value);
+      EXPECT_EQ(*Value, Patch.Bits);
+    }
+    ASSERT_EQ(Graph->getRebases().size(), 1U);
+    EXPECT_EQ(Graph->getRebases()[0].Width, 8U);
   }
 }
 
@@ -1053,6 +1260,300 @@ TEST(LinkerRelocationTest, ARMThumbBranch) {
   }
 }
 
+TEST(LinkerRelocationTest, ARMCantUnwind) {
+  // Test ARM functions without unwind data.
+  //
+  //   1.  Read a generated object.
+  //   2.  Relocate a generated object.
+
+  REQUIRE_LLVM_TARGET("armv7-unknown-linux-gnueabihf");
+
+  // Read a generated object.
+  {
+    const auto ObjectBytes =
+        makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
+                           R"(.syntax unified
+.thumb
+.section .text,"ax",%progbits
+.globl caller
+.thumb_func
+.type caller,%function
+caller:
+.fnstart
+  bl target
+  bx lr
+.cantunwind
+.fnend
+.section .text.target,"ax",%progbits
+.thumb_func
+.type target,%function
+target:
+  bx lr
+)",
+                           "+thumb-mode");
+    auto Object =
+        llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(
+            llvm::StringRef(reinterpret_cast<const char *>(ObjectBytes.data()),
+                            ObjectBytes.size()),
+            "thumb.o"));
+    ASSERT_TRUE(static_cast<bool>(Object));
+    std::set<uint64_t> Types;
+    for (const auto &Section : (*Object)->sections()) {
+      for (const auto &Relocation : Section.relocations()) {
+        Types.insert(Relocation.getType());
+      }
+    }
+    EXPECT_EQ(Types, (std::set<uint64_t>{llvm::ELF::R_ARM_THM_CALL,
+                                         llvm::ELF::R_ARM_PREL31}));
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    const auto TargetSymbol =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Value) { return Value.Name == "target"; });
+    ASSERT_NE(TargetSymbol, Graph->getSymbols().end());
+    EXPECT_TRUE(TargetSymbol->Thumb);
+    EXPECT_EQ(TargetSymbol->Offset & 1, 0U);
+    const auto Exidx = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const auto &Section) { return Section.Name == ".ARM.exidx"; });
+    ASSERT_NE(Exidx, Graph->getSections().end());
+    EXPECT_EQ(Exidx->Kind, SectionKind::Unwind);
+    EXPECT_FALSE(Exidx->Content.empty());
+    ASSERT_TRUE(Exidx->LinkedSection);
+    EXPECT_EQ(Graph->getSections()[*Exidx->LinkedSection].Name, ".text");
+    const auto ExidxId =
+        static_cast<SectionId>(Exidx - Graph->getSections().begin());
+    EXPECT_TRUE(std::any_of(Graph->getRelocations().begin(),
+                            Graph->getRelocations().end(),
+                            [&](const auto &Value) {
+                              return Value.Section == ExidxId &&
+                                     Value.Type == llvm::ELF::R_ARM_PREL31;
+                            }));
+  }
+
+  // Relocate a generated object.
+  {
+    const auto ObjectBytes =
+        makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
+                           R"(.syntax unified
+.thumb
+.section .text,"ax",%progbits
+.globl caller
+.thumb_func
+.type caller,%function
+caller:
+.fnstart
+  bl target
+  bx lr
+.cantunwind
+.fnend
+.section .text.target,"ax",%progbits
+.thumb_func
+.type target,%function
+target:
+  bx lr
+)",
+                           "+thumb-mode");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+}
+
+TEST(LinkerRelocationTest, ARMGeneratedBranch) {
+  // Test branches in generated ARM objects.
+  //
+  //   1.  Keep the link bit of a conditional call.
+  //   2.  Relocate a self call and packed data at image base zero.
+  //   3.  Relocate a Thumb self call at image base zero.
+
+  REQUIRE_LLVM_TARGET("armv7-unknown-linux-gnueabihf");
+
+  // Keep the link bit of a conditional call.
+  {
+    const auto ObjectBytes =
+        makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
+                           R"(.syntax unified
+.arm
+.section .text,"ax",%progbits
+.globl caller
+.type caller,%function
+caller:
+  cmp r0, #0
+  bleq target
+  bne target
+  bx lr
+.section .text.target,"ax",%progbits
+.type target,%function
+target:
+  bx lr
+)",
+                           "");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    std::vector<uint32_t> Types;
+    for (const auto &Relocation : Graph->getRelocations()) {
+      Types.push_back(Relocation.Type);
+    }
+    ASSERT_EQ(Types, (std::vector<uint32_t>{llvm::ELF::R_ARM_JUMP24,
+                                            llvm::ELF::R_ARM_JUMP24}));
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    const auto Text = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const auto &Section) { return Section.Name == ".text"; });
+    ASSERT_NE(Text, Graph->getSections().end());
+    const auto Call =
+        Internal::readUnsigned(Text->Content, 4, 4, Endianness::Little);
+    const auto Jump =
+        Internal::readUnsigned(Text->Content, 8, 4, Endianness::Little);
+    ASSERT_TRUE(Call);
+    ASSERT_TRUE(Jump);
+    EXPECT_EQ(*Call & UINT32_C(0xFF000000), UINT32_C(0x0B000000));
+    EXPECT_EQ(*Jump & UINT32_C(0xFF000000), UINT32_C(0x1A000000));
+  }
+
+  // Relocate a self call and packed data at image base zero.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.arm
+.text
+.globl self
+.type self,%function
+self:
+  bl self
+.section .data.packed,"aw",%progbits
+.byte 0
+.long self
+.long self-.
+)");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(layout(*Graph));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+
+  // Relocate a Thumb self call at image base zero.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.thumb
+.text
+.globl self
+.thumb_func
+self:
+  bl self
+)",
+        "+thumb-mode");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(layout(*Graph));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+}
+
+TEST(LinkerRelocationTest, ARMUndefinedSymbol) {
+  // Test undefined symbols in ARM objects.
+  //
+  //   1.  Accept the marker of a personality routine.
+  //   2.  Reject a reference to a personality routine.
+  //   3.  Reject markers for other symbols.
+  //   4.  Reject an undefined division helper.
+
+  REQUIRE_LLVM_TARGET("armv7-unknown-linux-gnueabihf");
+
+  // Accept the marker of a personality routine.
+  {
+    const auto ObjectBytes =
+        makeObject(llvm::Triple("armv7-unknown-linux-gnueabihf"), false, false,
+                   "f0", {}, true, true, "generic", "+thumb-mode", true);
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    for (const auto &Relocation : Graph->getRelocations()) {
+      EXPECT_NE(Relocation.Type, llvm::ELF::R_ARM_NONE);
+    }
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+
+  // Reject a reference to a personality routine.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.thumb
+.text
+.globl handler
+.thumb_func
+handler:
+  bx lr
+.section .ARM.extab,"a",%progbits
+.align 2
+  .word __aeabi_unwind_cpp_pr0(prel31)
+)",
+        "+thumb-mode");
+    auto Result = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Message, "undefined symbol");
+    EXPECT_EQ(Result.error().SymbolName, "__aeabi_unwind_cpp_pr0");
+  }
+
+  // Reject markers for other symbols.
+  {
+    for (const char *Name : {"other_marker", "__aeabi_unwind_cpp_pr0"}) {
+      SCOPED_TRACE(Name);
+      const auto ObjectBytes =
+          makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
+                             std::string(".syntax unified\n.globl ") + Name +
+                                 "\n.text\n.globl handler\nhandler:\n"
+                                 "  .reloc ., R_ARM_NONE, " +
+                                 Name + "\n  bx lr\n");
+      auto Object = llvm::object::ObjectFile::createObjectFile(
+          llvm::MemoryBufferRef(llvm::StringRef(reinterpret_cast<const char *>(
+                                                    ObjectBytes.data()),
+                                                ObjectBytes.size()),
+                                "marker.o"));
+      ASSERT_TRUE(static_cast<bool>(Object));
+      std::vector<std::string> Targets;
+      for (const auto &Section : (*Object)->sections()) {
+        for (const auto &Relocation : Section.relocations()) {
+          ASSERT_EQ(Relocation.getType(), llvm::ELF::R_ARM_NONE);
+          const auto Symbol = Relocation.getSymbol();
+          ASSERT_NE(Symbol, (*Object)->symbol_end());
+          auto SymbolName = Symbol->getName();
+          ASSERT_TRUE(static_cast<bool>(SymbolName));
+          Targets.emplace_back(SymbolName->str());
+        }
+      }
+      EXPECT_EQ(Targets, (std::vector<std::string>{Name}));
+      auto Result = ObjectReader::read(ObjectBytes, Target::ARM);
+      ASSERT_FALSE(Result);
+      EXPECT_EQ(Result.error().Message, "undefined symbol");
+      EXPECT_EQ(Result.error().SymbolName, Name);
+    }
+  }
+
+  // Reject an undefined division helper.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.thumb
+.text
+.globl divide
+.thumb_func
+divide:
+  bl __aeabi_uldivmod
+  bx lr
+)",
+        "+thumb-mode");
+    auto Result = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Message, "undefined symbol");
+    EXPECT_EQ(Result.error().SymbolName, "__aeabi_uldivmod");
+  }
+}
+
 std::vector<WasmEdge::Byte> makeLittleEndianWords(std::vector<uint32_t> Words,
                                                   size_t Size = 16) {
   std::vector<WasmEdge::Byte> Bytes(Size);
@@ -1473,6 +1974,92 @@ TEST(LinkerRelocationTest, AArch64Low12) {
   }
 }
 
+TEST(LinkerRelocationTest, AArch64GeneratedObject) {
+  // Test relocations in generated AArch64 objects.
+  //
+  //   1.  Relocate ADRP pairs.
+  //   2.  Relocate loads of FP and SIMD registers.
+
+  REQUIRE_LLVM_TARGET("aarch64-unknown-linux-gnu");
+
+  // Relocate ADRP pairs.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("aarch64-unknown-linux-gnu"),
+                           R"(.text
+.globl f
+.type f,%function
+f:
+  adrp x0, data
+  add x0, x0, :lo12:data
+  adrp x1, data
+  ldr x1, [x1, :lo12:data]
+  ret
+.data
+.p2align 3
+data:
+  .xword 0
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 4U);
+    const std::array<uint32_t, 4> Types{{
+        llvm::ELF::R_AARCH64_ADR_PREL_PG_HI21,
+        llvm::ELF::R_AARCH64_ADD_ABS_LO12_NC,
+        llvm::ELF::R_AARCH64_ADR_PREL_PG_HI21,
+        llvm::ELF::R_AARCH64_LDST64_ABS_LO12_NC,
+    }};
+    for (size_t I = 0; I < Types.size(); ++I) {
+      EXPECT_EQ(Graph->getRelocations()[I].Type, Types[I]);
+    }
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    const auto &First = Graph->getRelocations()[0];
+    const auto &Symbol = Graph->getSymbols()[First.Symbol];
+    const uint64_t TargetAddress =
+        Graph->getSections()[Symbol.Section].Address + Symbol.Offset;
+    const uint32_t Low12 = static_cast<uint32_t>(TargetAddress & 0xFFF);
+    const auto &Text = Graph->getSections()[First.Section];
+    EXPECT_EQ(*Internal::readUnsigned(Text.Content, 4, 4, Endianness::Little),
+              UINT32_C(0x91000000) | (Low12 << 10));
+    EXPECT_EQ(*Internal::readUnsigned(Text.Content, 12, 4, Endianness::Little),
+              UINT32_C(0xF9400021) | ((Low12 >> 3) << 10));
+  }
+
+  // Relocate loads of FP and SIMD registers.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("aarch64-unknown-linux-gnu"),
+                           R"(.text
+.globl f
+.type f,%function
+f:
+  adrp x0, hdata
+  ldr h0, [x0, :lo12:hdata]
+  adrp x1, sdata
+  ldr s0, [x1, :lo12:sdata]
+  ret
+.data
+.p2align 1
+hdata:
+  .hword 0
+.p2align 2
+sdata:
+  .word 0
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 4U);
+    EXPECT_EQ(Graph->getRelocations()[1].Type,
+              llvm::ELF::R_AARCH64_LDST16_ABS_LO12_NC);
+    EXPECT_EQ(Graph->getRelocations()[3].Type,
+              llvm::ELF::R_AARCH64_LDST32_ABS_LO12_NC);
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    auto Result = applyRelocations(*Graph);
+    ASSERT_TRUE(Result) << Result.error().Message;
+  }
+}
+
 TEST(LinkerRelocationTest, AArch64COFFAddend) {
   // Test AArch64 COFF implicit addends.
   //
@@ -1683,6 +2270,92 @@ TEST(LinkerRelocationTest, RISCVDataAndCall) {
     EXPECT_EQ(*Internal::readUnsigned(Store.getSections()[0].Content, 4, 4,
                                       Endianness::Little),
               UINT32_C(0x2252AA23));
+  }
+}
+
+TEST(LinkerRelocationTest, RISCVGeneratedDifference) {
+  // Test symbol differences in generated RISC-V objects.
+  //
+  //   1.  Read a 32-bit difference.
+  //   2.  Read a byte difference.
+
+#if LLVM_VERSION_MAJOR < 15
+  GTEST_SKIP() << "the RISC-V assembler cannot represent cross-section "
+                  "symbol differences before LLVM 15; direct relocation logic "
+                  "is tested separately";
+#endif
+  REQUIRE_LLVM_TARGET("riscv64-unknown-linux-gnu");
+
+  // Read a 32-bit difference.
+  {
+    constexpr std::string_view Assembly = R"(
+    .pushsection .rodata.symbol_begin,"a",@progbits
+  begin:
+    .byte 0
+    .popsection
+    .pushsection .rodata.symbol_end,"a",@progbits
+  end:
+    .byte 0
+    .popsection
+    .pushsection .rodata.symbol_difference,"a",@progbits
+    .globl symbol_difference
+  symbol_difference:
+    .word end - begin
+    .popsection
+  )";
+    const auto Object =
+        makeObject(llvm::Triple("riscv64-unknown-linux-gnu"), false, false,
+                   "f0", {}, true, true, "generic-rv64", "+a", false, false,
+                   false, false, false, false, Assembly.data());
+    auto Graph = ObjectReader::read(Object, Target::RISCV64);
+    ASSERT_TRUE(Graph);
+    std::set<uint32_t> Types;
+    for (const auto &Relocation : Graph->getRelocations()) {
+      if (Relocation.Type == llvm::ELF::R_RISCV_ADD32 ||
+          Relocation.Type == llvm::ELF::R_RISCV_SUB32) {
+        Types.insert(Relocation.Type);
+        EXPECT_EQ(Relocation.PatchSize, 4U);
+      }
+    }
+    EXPECT_EQ(Types, (std::set<uint32_t>{llvm::ELF::R_RISCV_ADD32,
+                                         llvm::ELF::R_RISCV_SUB32}));
+  }
+
+  // Read a byte difference.
+  {
+    constexpr std::string_view Assembly = R"(
+    .pushsection .rodata.symbol_begin,"a",@progbits
+  begin:
+    .byte 0
+    .popsection
+    .pushsection .rodata.symbol_end,"a",@progbits
+  end:
+    .byte 0
+    .popsection
+    .pushsection .rodata.symbol_difference,"a",@progbits
+  symbol_difference:
+    .byte end - begin
+    .popsection
+  )";
+    const auto Object =
+        makeObject(llvm::Triple("riscv64-unknown-linux-gnu"), false, false,
+                   "f0", {}, true, true, "generic-rv64", "+a", false, false,
+                   false, false, false, false, Assembly.data());
+    auto Graph = ObjectReader::read(Object, Target::RISCV64);
+    ASSERT_TRUE(Graph);
+    std::set<uint32_t> Types;
+    for (const auto &Relocation : Graph->getRelocations()) {
+      if (Relocation.Type == llvm::ELF::R_RISCV_ADD8 ||
+          Relocation.Type == llvm::ELF::R_RISCV_SET8 ||
+          Relocation.Type == llvm::ELF::R_RISCV_SUB8) {
+        Types.insert(Relocation.Type);
+        EXPECT_EQ(Relocation.PatchSize, 1U);
+      }
+    }
+    EXPECT_TRUE(Types == (std::set<uint32_t>{llvm::ELF::R_RISCV_ADD8,
+                                             llvm::ELF::R_RISCV_SUB8}) ||
+                Types == (std::set<uint32_t>{llvm::ELF::R_RISCV_SET8,
+                                             llvm::ELF::R_RISCV_SUB8}));
   }
 }
 
@@ -2003,6 +2676,69 @@ TEST(LinkerRelocationTest, RISCVPcrelPair) {
   }
 }
 
+TEST(LinkerRelocationTest, RISCVMisalignedSites) {
+  REQUIRE_LLVM_TARGET("riscv64-unknown-linux-gnu");
+#if LLVM_VERSION_MAJOR < 11
+  GTEST_SKIP() << "the RISC-V assembler resolves local calls without a "
+                  "relocation before LLVM 11";
+#endif
+  const auto ObjectBytes =
+      makeAssemblyObject(llvm::Triple("riscv64-unknown-linux-gnu"), R"(
+.text
+.globl caller
+caller:
+  c.nop
+  call target
+.Lhi:
+  auipc a0, %pcrel_hi(gvar)
+  lw a1, %pcrel_lo(.Lhi)(a0)
+  ret
+.globl target
+target:
+  ret
+.data
+.globl gvar
+gvar:
+  .word 0
+)",
+                         "+c");
+  auto Graph = ObjectReader::read(ObjectBytes, Target::RISCV64);
+  ASSERT_TRUE(Graph);
+  std::set<uint64_t> Offsets;
+  for (const auto &Relocation : Graph->getRelocations()) {
+    Offsets.insert(Relocation.Offset);
+  }
+  EXPECT_NE(Offsets.find(2), Offsets.end());
+  ASSERT_TRUE(layout(*Graph, 0x1000));
+  EXPECT_TRUE(applyRelocations(*Graph));
+}
+
+TEST(LinkerRelocationTest, RISCVFloatLoadsAndStores) {
+  REQUIRE_LLVM_TARGET("riscv64-unknown-linux-gnu");
+  const auto ObjectBytes =
+      makeAssemblyObject(llvm::Triple("riscv64-unknown-linux-gnu"), R"(
+.text
+.globl fpaccess
+fpaccess:
+.Lstore:
+  auipc a0, %pcrel_hi(gvar)
+  fsd fa0, %pcrel_lo(.Lstore)(a0)
+.Lload:
+  auipc a1, %pcrel_hi(gvar)
+  fld fa1, %pcrel_lo(.Lload)(a1)
+  ret
+.data
+.globl gvar
+gvar:
+  .dword 0
+)",
+                         "+d");
+  auto Graph = ObjectReader::read(ObjectBytes, Target::RISCV64);
+  ASSERT_TRUE(Graph);
+  ASSERT_TRUE(layout(*Graph, 0x1000));
+  EXPECT_TRUE(applyRelocations(*Graph));
+}
+
 TEST(LinkerRelocationTest, S390X) {
   // Test s390x relocations.
   //
@@ -2139,6 +2875,73 @@ TEST(LinkerRelocationTest, ManyAdjacentRelocations) {
                                           llvm::ELF::R_390_64, 8);
   }
 }
+
+class LinkerRelocationTest
+    : public testing::Test,
+      public testing::WithParamInterface<FailingRelocationCase> {};
+
+TEST_P(LinkerRelocationTest, FailingGeneratedObject) {
+  // Test generated objects that fail to relocate.
+  //
+  //   1.  Reject a wrong endianness and another architecture.
+  //   2.  Reject a failing relocation without a change to the graph.
+
+  const auto &Test = GetParam();
+  REQUIRE_LLVM_TARGET(Test.Triple);
+  const auto ObjectBytes =
+      makeObject(llvm::Triple(Test.Triple), false, false, "representative", {},
+                 true, true, "generic", Test.Features, false, false, true, true,
+                 true, Test.Architecture != Target::ARM);
+
+  // Reject a wrong endianness and another architecture.
+  {
+    LinkGraph WrongEndianGraph(Test.Architecture, Test.WrongEndian);
+    ASSERT_TRUE(WrongEndianGraph.beginInput("wrong-endian.o"));
+    const auto WrongEndianSnapshot = WrongEndianGraph;
+    EXPECT_FALSE(applyRelocations(WrongEndianGraph)) << Test.Triple;
+    expectGraphStateEquals(WrongEndianGraph, WrongEndianSnapshot);
+
+    const auto Mismatch =
+        Test.Architecture == Target::ARM ? Target::AArch64 : Target::ARM;
+    EXPECT_FALSE(ObjectReader::read(ObjectBytes, Mismatch)) << Test.Triple;
+  }
+
+  // Reject a failing relocation without a change to the graph.
+  {
+    auto Graph = ObjectReader::read(ObjectBytes, Test.Architecture);
+    ASSERT_TRUE(Graph) << Test.Triple;
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    auto Patch = Graph->addSection(
+        Section{".failure", SectionKind::Data, Test.Width, Test.Width, 0, 0,
+                std::vector<WasmEdge::Byte>(Test.Width)});
+    auto TargetSection = Graph->addSection(
+        Section{".failure.target", SectionKind::Data, 1, 0, UINT64_MAX});
+    ASSERT_TRUE(Patch && TargetSection);
+    auto TargetSymbol =
+        Graph->addSymbol(Symbol{"failure.target", *TargetSection, 0, 0, false});
+    ASSERT_TRUE(TargetSymbol);
+    ASSERT_TRUE(Graph->addRelocation(
+        Relocation{*Patch, 0, Test.AbsoluteType, *TargetSymbol, 1, false,
+                   ObjectFormat::ELF, Test.Width}));
+    const auto Snapshot = *Graph;
+    EXPECT_FALSE(applyRelocations(*Graph)) << Test.Triple;
+    expectGraphStateEquals(*Graph, Snapshot);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Architectures, LinkerRelocationTest,
+    testing::Values(
+        FailingRelocationCase{"armv7-unknown-linux-gnueabihf", Target::ARM,
+                              Endianness::Big, llvm::ELF::R_ARM_ABS32, 4, ""},
+        FailingRelocationCase{"aarch64-unknown-linux-gnu", Target::AArch64,
+                              Endianness::Big, llvm::ELF::R_AARCH64_ABS64, 8,
+                              ""},
+        FailingRelocationCase{"riscv64-unknown-linux-gnu", Target::RISCV64,
+                              Endianness::Big, llvm::ELF::R_RISCV_64, 8, "+a"},
+        FailingRelocationCase{"s390x-unknown-linux-gnu", Target::S390X,
+                              Endianness::Little, llvm::ELF::R_390_64, 8, ""}),
+    failingRelocationCaseName);
 
 TEST(LinkerRelocationTest, COFFAddr32NB) {
   // Test COFF image-relative relocations.
@@ -2300,23 +3103,54 @@ TEST(LinkerRelocationTest, RISCVInvalidRelocation) {
 }
 
 TEST(LinkerRelocationTest, ByteArithmetic) {
-  uint64_t Unsigned = 1;
-  EXPECT_TRUE(Internal::checkedMul(0, UINT64_MAX, Unsigned));
-  EXPECT_EQ(Unsigned, 0U);
-  EXPECT_FALSE(Internal::checkedMul(2, UINT64_MAX / 2 + 1, Unsigned));
-  EXPECT_TRUE(Internal::checkedAddSigned(UINT64_C(5), INT64_C(-5), Unsigned));
-  EXPECT_EQ(Unsigned, 0U);
-  EXPECT_FALSE(Internal::checkedAddSigned(UINT64_C(5), INT64_C(-6), Unsigned));
-  int64_t Signed = 0;
-  EXPECT_FALSE(Internal::checkedAddSigned(INT64_MAX, INT64_C(1), Signed));
-  EXPECT_FALSE(Internal::checkedAddSigned(INT64_MIN, INT64_C(-1), Signed));
-  EXPECT_FALSE(Internal::getSignedDelta(UINT64_MAX, 0, Signed));
-  EXPECT_FALSE(Internal::getSignedDelta(0, UINT64_MAX, Signed));
-  ASSERT_TRUE(Internal::getSignedDelta(0, UINT64_C(1) << 63, Signed));
-  EXPECT_EQ(Signed, INT64_MIN);
-  std::array<WasmEdge::Byte, 8> Bytes{};
-  EXPECT_FALSE(Internal::writeSigned(Bytes, 0, 3, Endianness::Little, 0));
-  EXPECT_EQ(Bytes, (std::array<WasmEdge::Byte, 8>{}));
+  // Test the arithmetic helpers of byte_io.h.
+  //
+  //   1.  Round a division toward negative infinity.
+  //   2.  Extend the sign of values of each width.
+  //   3.  Reject overflow in checked operations.
+
+  // Round a division toward negative infinity.
+  EXPECT_EQ(Internal::floorDivide(0, 4096), 0);
+  EXPECT_EQ(Internal::floorDivide(4095, 4096), 0);
+  EXPECT_EQ(Internal::floorDivide(4096, 4096), 1);
+  EXPECT_EQ(Internal::floorDivide(-1, 4096), -1);
+  EXPECT_EQ(Internal::floorDivide(-4096, 4096), -1);
+  EXPECT_EQ(Internal::floorDivide(-4097, 4096), -2);
+  EXPECT_EQ(Internal::floorDivide(-6, 4), -2);
+  EXPECT_EQ(Internal::floorDivide(INT64_MIN, 4096), INT64_MIN / 4096);
+
+  // Extend the sign of values of each width.
+  EXPECT_EQ(Internal::signExtend(0x7F, 8), 127);
+  EXPECT_EQ(Internal::signExtend(0x80, 8), -128);
+  EXPECT_EQ(Internal::signExtend(0xFFFF, 16), -1);
+  EXPECT_EQ(Internal::signExtend(UINT64_C(0x1FFFF), 16), -1);
+  EXPECT_EQ(Internal::signExtend(UINT64_C(0x40000000), 31),
+            -INT64_C(0x40000000));
+  EXPECT_EQ(Internal::signExtend(UINT64_C(0x7FFFFFFFFFFFFFFF), 64), INT64_MAX);
+  EXPECT_EQ(Internal::signExtend(UINT64_C(0x8000000000000000), 64), INT64_MIN);
+  EXPECT_EQ(Internal::signExtend(~UINT64_C(0), 64), -1);
+
+  // Reject overflow in checked operations.
+  {
+    uint64_t Unsigned = 1;
+    EXPECT_TRUE(Internal::checkedMul(0, UINT64_MAX, Unsigned));
+    EXPECT_EQ(Unsigned, 0U);
+    EXPECT_FALSE(Internal::checkedMul(2, UINT64_MAX / 2 + 1, Unsigned));
+    EXPECT_TRUE(Internal::checkedAddSigned(UINT64_C(5), INT64_C(-5), Unsigned));
+    EXPECT_EQ(Unsigned, 0U);
+    EXPECT_FALSE(
+        Internal::checkedAddSigned(UINT64_C(5), INT64_C(-6), Unsigned));
+    int64_t Signed = 0;
+    EXPECT_FALSE(Internal::checkedAddSigned(INT64_MAX, INT64_C(1), Signed));
+    EXPECT_FALSE(Internal::checkedAddSigned(INT64_MIN, INT64_C(-1), Signed));
+    EXPECT_FALSE(Internal::getSignedDelta(UINT64_MAX, 0, Signed));
+    EXPECT_FALSE(Internal::getSignedDelta(0, UINT64_MAX, Signed));
+    ASSERT_TRUE(Internal::getSignedDelta(0, UINT64_C(1) << 63, Signed));
+    EXPECT_EQ(Signed, INT64_MIN);
+    std::array<WasmEdge::Byte, 8> Bytes{};
+    EXPECT_FALSE(Internal::writeSigned(Bytes, 0, 3, Endianness::Little, 0));
+    EXPECT_EQ(Bytes, (std::array<WasmEdge::Byte, 8>{}));
+  }
 }
 
 } // namespace

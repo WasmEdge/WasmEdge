@@ -74,6 +74,7 @@ QUICK_TESTS="
 
 run_test() {
   local test_name="$1"
+  shift
   local test_bin test_dir rel_lib
 
   test_bin=$(find build/test -type f -executable -name "${test_name}" 2>/dev/null | head -1)
@@ -90,9 +91,9 @@ run_test() {
     ( cd "${test_dir}" && timeout "$TIMEOUT" qemu-riscv64-static \
       -L /usr/riscv64-linux-gnu \
       -E LD_LIBRARY_PATH="/usr/lib/riscv64-linux-gnu:${rel_lib}" \
-      "./${test_name}" )
+      "./${test_name}" "$@" )
   else
-    ( cd "${test_dir}" && timeout "$TIMEOUT" env LD_LIBRARY_PATH="${rel_lib}" "./${test_name}" )
+    ( cd "${test_dir}" && timeout "$TIMEOUT" env LD_LIBRARY_PATH="${rel_lib}" "./${test_name}" "$@" )
   fi
 }
 
@@ -105,6 +106,57 @@ for test_name in ${QUICK_TESTS}; do
     failed=$((failed + 1))
   fi
 done
+
+# Succeed if the log has a passed test named $2. A name that ends with a dot
+# names a suite, and then any passed test in that suite matches.
+has_passed() {
+  awk -v want="$2" '
+    index($0, "[       OK ] ") == 1 {
+      if (substr(want, length(want)) == ".") {
+        if (index($4, want) == 1) found = 1
+      } else if ($4 == want) {
+        found = 1
+      }
+    }
+    END { exit !found }' "$1"
+}
+
+# Run the tests of a group. Each name after the filter is a test or a suite
+# that must pass, and a skipped test fails the group.
+run_group() {
+  local name="$1" filter="$2" output required result=PASSED
+  shift 2
+  output=$(mktemp)
+  run_test wasmedgeLLVMTests --gtest_color=no --gtest_filter="$filter" | tee "$output" || result=FAILED
+  if grep -qF '[  SKIPPED ] ' "$output"; then
+    echo "A test in ${name} was skipped"
+    result=FAILED
+  fi
+  for required in "$@"; do
+    if ! has_passed "$output" "$required"; then
+      echo "No passed test matches ${required}"
+      result=FAILED
+    fi
+  done
+  if [ "$result" = FAILED ]; then
+    failed=$((failed + 1))
+  fi
+  echo "${result}: ${name}"
+  rm -f "$output"
+}
+
+if [ ! -x build/test/llvm/wasmedgeLLVMTests ]; then
+  echo "FAILED: wasmedgeLLVMTests (required binary not found)"
+  failed=$((failed + 1))
+else
+  run_group "native linker AOT tests" \
+    'CodeGenTest.NativeLinkerNativeOutput:CodeGenTest.NativeLinkerWasmOutput' \
+    CodeGenTest.NativeLinkerNativeOutput CodeGenTest.NativeLinkerWasmOutput
+  run_group "RISC-V linker subset" \
+    'LinkerHostTest.*:RISCVRelocationTest.*:RoundingLibcallsTest.*RISCV64*' \
+    LinkerHostTest. RISCVRelocationTest. \
+    RoundingLibcallsTest.ResolvesExplicitRISCV64MinMaxCalls
+fi
 
 echo "=== Quick Test Suite Complete ==="
 if [ "$failed" -gt 0 ]; then

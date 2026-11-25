@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -94,6 +95,36 @@ private:
 
 } // namespace
 
+namespace {
+/// Allocations that the replaced `operator new` allows on this thread before
+/// it throws, or a negative number for no limit.
+thread_local int AllowedNews = -1;
+thread_local uint64_t NewCount = 0;
+} // namespace
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define REFHEAP_TEST_NOINLINE __attribute__((noinline))
+#else
+#define REFHEAP_TEST_NOINLINE
+#endif
+REFHEAP_TEST_NOINLINE void *operator new(std::size_t Size) {
+  ++NewCount;
+  if (AllowedNews == 0) {
+    throw std::bad_alloc();
+  }
+  if (AllowedNews > 0) {
+    --AllowedNews;
+  }
+  if (void *P = std::malloc(Size == 0 ? 1 : Size)) {
+    return P;
+  }
+  throw std::bad_alloc();
+}
+REFHEAP_TEST_NOINLINE void operator delete(void *P) noexcept { std::free(P); }
+REFHEAP_TEST_NOINLINE void operator delete(void *P, std::size_t) noexcept {
+  std::free(P);
+}
+
 namespace WasmEdge::Runtime {
 template <> struct HeapTraits<Hidden> {
   static constexpr HeapKind Kind = HeapKind::Exception;
@@ -138,6 +169,13 @@ const char *modeName(HeapMode Mode) noexcept {
   return Mode == HeapMode::Flat ? "Flat" : "Chunk";
 }
 
+/// Whether the replaced `operator new` sees the allocations of the library.
+bool newReachesLibrary() {
+  const uint64_t Before = NewCount;
+  static_cast<void>(makeHeap(RefHeap::getDefaultMode()));
+  return NewCount != Before;
+}
+
 static const void *boxedHost(const RefHeap &Heap, uint32_t Off) noexcept {
   const auto *Box = static_cast<const WasmEdge::Runtime::ExternBox *>(
       Heap.decodeObject(HeapKind::ExternBox, Off));
@@ -171,7 +209,8 @@ TEST(RefHeapTest, DataSlot) {
   //   3.  Loads and stores stay inside the slot.
   //   4.  Forged offsets reach no slot and no object.
   //   5.  An allocation past the heap limits reports RefHeapFull.
-  //   6.  In chunk mode, a large slot is contiguous.
+  //   6.  The blocks of freed small slots serve other sizes.
+  //   7.  In chunk mode, a large slot is contiguous.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -310,6 +349,29 @@ TEST(RefHeapTest, DataSlot) {
       EXPECT_EQ(F.error(), ErrCode::Value::RefHeapFull);
       EXPECT_TRUE(Heap->allocate(HeapKind::Exception, 64));
     }
+  }
+
+  // The blocks of freed small slots serve other sizes.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint32_t> Small;
+    while (auto S = Heap->allocate(HeapKind::Struct, 64)) {
+      Small.push_back(*S);
+    }
+    EXPECT_EQ(Small.size(), 3U * 65536 / 64);
+    for (const auto Off : Small) {
+      Heap->free(Off);
+    }
+    auto A = Heap->allocate(HeapKind::Array, 3 * 65536);
+    ASSERT_TRUE(A);
+    EXPECT_TRUE(dataSpan(*Heap, *A, 0, 3 * 65536));
+    Heap->free(*A);
+    for (uint32_t I = 0; I < 3 * 65536 / 128; ++I) {
+      ASSERT_TRUE(Heap->allocate(HeapKind::Struct, 128)) << I;
+    }
+    EXPECT_FALSE(Heap->allocate(HeapKind::Struct, 64));
   }
 
   // In chunk mode, a large slot is contiguous.
@@ -458,6 +520,222 @@ TEST(RefHeapTest, ObjectSlot) {
     EXPECT_EQ(static_cast<void *>(Slot + sizeof(HeapHeader)),
               static_cast<void *>(P->get()));
     EXPECT_GE(D.FuncTop->load(), Rel + SlotSize);
+  }
+}
+
+TEST(RefHeapTest, NoAllocationNeeded) {
+  // Test the heap operations that must not allocate.
+  //
+  //   1.  A data slot in a partly used block needs no allocation.
+  //   2.  A free in a partly used block needs no allocation.
+  //   3.  The reuse of a freed data slot needs no allocation.
+  //   4.  A free next to a free run needs no allocation.
+  //   5.  The free of object slots needs no allocation.
+
+  const std::vector<HeapMode> Modes = supportedModes();
+  if (Modes.empty()) {
+    GTEST_SKIP() << "this host supports no heap address mode";
+  }
+
+  // A data slot in a partly used block needs no allocation.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{8 * 65536, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto A = Heap->allocate(HeapKind::Struct, 64);
+    ASSERT_TRUE(A);
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    auto B = Heap->allocate(HeapKind::Struct, 64);
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    ASSERT_TRUE(B);
+    EXPECT_EQ(*B >> 16, *A >> 16);
+  }
+
+  // A free in a partly used block needs no allocation.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{8 * 65536, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto A = Heap->allocate(HeapKind::Struct, 64);
+    auto B = Heap->allocate(HeapKind::Struct, 64);
+    auto C = Heap->allocate(HeapKind::Struct, 1024);
+    ASSERT_TRUE(A);
+    ASSERT_TRUE(B);
+    ASSERT_TRUE(C);
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    Heap->free(*A);
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    EXPECT_EQ(Heap->getHeader(*A), nullptr);
+    auto Again = Heap->allocate(HeapKind::Struct, 64);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(*Again, *A);
+  }
+
+  // The reuse of a freed data slot needs no allocation.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    for (const uint64_t Size : {UINT64_C(64), UINT64_C(2) * 65536}) {
+      auto Heap = makeHeap(Mode, RefHeap::Limits{8 * 65536, 65536});
+      ASSERT_TRUE(Heap) << "heap creation failed";
+      auto First = Heap->allocate(HeapKind::Array, Size);
+      ASSERT_TRUE(First) << Size;
+      Heap->free(*First);
+      const uint64_t Before = NewCount;
+      AllowedNews = 0;
+      auto Again = Heap->allocate(HeapKind::Array, Size);
+      AllowedNews = -1;
+      EXPECT_EQ(NewCount, Before) << Size;
+      ASSERT_TRUE(Again) << Size;
+      EXPECT_EQ(*Again, *First) << Size;
+    }
+  }
+
+  // A free next to a free run needs no allocation.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{17 * 65536, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto A = Heap->allocate(HeapKind::Array, 2 * 65536);
+    auto B = Heap->allocate(HeapKind::Array, 2 * 65536);
+    auto C = Heap->allocate(HeapKind::Array, 2 * 65536);
+    ASSERT_TRUE(A);
+    ASSERT_TRUE(B);
+    ASSERT_TRUE(C);
+    Heap->free(*A);
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    Heap->free(*B);
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    EXPECT_EQ(Heap->getHeader(*B), nullptr);
+    auto Joined = Heap->allocate(HeapKind::Array, 4 * 65536);
+    ASSERT_TRUE(Joined);
+    EXPECT_EQ(*Joined, *A);
+  }
+
+  // The free of object slots needs no allocation.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint32_t> Offs;
+    Offs.reserve(65536 / RefHeap::getSlotSize(HeapKind::Function));
+    while (auto Off = Heap->allocate(HeapKind::Function, 64)) {
+      Offs.push_back(*Off);
+    }
+    ASSERT_FALSE(Offs.empty());
+    AllowedNews = 0;
+    for (const auto Off : Offs) {
+      Heap->free(Off);
+    }
+    AllowedNews = -1;
+    for (size_t I = 0; I < Offs.size(); ++I) {
+      ASSERT_TRUE(Heap->allocate(HeapKind::Function, 64)) << I;
+    }
+    EXPECT_FALSE(Heap->allocate(HeapKind::Function, 64));
+  }
+}
+
+TEST(RefHeapTest, AllocationFailure) {
+  // Test the heap operations whose allocations fail.
+  //
+  //   1.  A failed allocation or free keeps the blocks.
+  //   2.  A free without memory waits for the next free.
+
+  const std::vector<HeapMode> Modes = supportedModes();
+  if (Modes.empty()) {
+    GTEST_SKIP() << "this host supports no heap address mode";
+  }
+
+  if (!newReachesLibrary()) {
+    GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
+
+  // A failed allocation or free keeps the blocks.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    AllowedNews = 0;
+    auto First = Heap->allocate(HeapKind::Array, 2 * 65536);
+    AllowedNews = -1;
+    ASSERT_FALSE(First);
+    EXPECT_EQ(First.error(), ErrCode::Value::RefHeapFull);
+
+    for (int N = 1; N < 16; ++N) {
+      std::vector<uint32_t> Offs;
+      Offs.reserve(4);
+      AllowedNews = N;
+      for (const uint64_t Size :
+           {UINT64_C(40), UINT64_C(2) * 65536, UINT64_C(64), UINT64_C(1000)}) {
+        if (auto Off = Heap->allocate(HeapKind::Struct, Size)) {
+          Offs.push_back(*Off);
+        }
+      }
+      AllowedNews = -1;
+      for (const auto Off : Offs) {
+        Heap->free(Off);
+      }
+    }
+    auto All = Heap->allocate(HeapKind::Array, 3 * 65536);
+    ASSERT_TRUE(All);
+    Heap->free(*All);
+
+    auto Fresh = makeHeap(Mode, RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
+    ASSERT_TRUE(Fresh) << "heap creation failed";
+    auto Large = Fresh->allocate(HeapKind::Array, 2 * 65536);
+    ASSERT_TRUE(Large);
+    AllowedNews = 0;
+    Fresh->free(*Large);
+    AllowedNews = -1;
+    EXPECT_EQ(Fresh->getHeader(*Large), nullptr);
+    EXPECT_FALSE(dataSpan(*Fresh, *Large, 0, 32));
+    auto Again = Fresh->allocate(HeapKind::Array, 2 * 65536);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(*Again, *Large);
+    auto Small = Fresh->allocate(HeapKind::Struct, 64);
+    ASSERT_TRUE(Small);
+    AllowedNews = 0;
+    Fresh->free(*Small);
+    AllowedNews = -1;
+    EXPECT_EQ(Fresh->getHeader(*Small), nullptr);
+    auto Block = Fresh->allocate(HeapKind::Array, 65536);
+    ASSERT_TRUE(Block);
+    EXPECT_EQ(*Block, *Small);
+  }
+
+  // A free without memory waits for the next free.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, RefHeap::Limits{17 * 65536, 65536});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint32_t> Offs;
+    Offs.reserve(8);
+    while (auto Off = Heap->allocate(HeapKind::Array, 2 * 65536)) {
+      Offs.push_back(*Off);
+    }
+    ASSERT_GE(Offs.size(), 4U);
+    size_t Freed = 0;
+    AllowedNews = 0;
+    for (size_t I = 0; I < Offs.size(); I += 2) {
+      Heap->free(Offs[I]);
+      ++Freed;
+    }
+    AllowedNews = -1;
+    for (size_t I = 0; I < Offs.size(); I += 2) {
+      EXPECT_EQ(Heap->getHeader(Offs[I]), nullptr) << I;
+    }
+    Heap->free(Offs[1]);
+    ++Freed;
+    size_t Reused = 0;
+    while (Heap->allocate(HeapKind::Array, 2 * 65536)) {
+      ++Reused;
+    }
+    EXPECT_EQ(Reused, Freed);
   }
 }
 

@@ -571,6 +571,101 @@ LinkExpect<void> LinkGraph::addEHFrameReference(EHFrameReference Value) {
   return {};
 }
 
+LinkExpect<void> LinkGraph::commitNormalizedEHFrame(
+    std::vector<std::pair<SectionId, std::vector<Byte>>> Content,
+    Span<const uint8_t> RemoveRelocations,
+    std::vector<EHFrameReference> AddReferences) {
+  EXPECTED_TRY(checkNotRelocated());
+  if (RemoveRelocations.size() != Relocations.size())
+    return diagnosticError(
+        "EH frame relocation mask size does not match relocations");
+
+  std::vector<uint8_t> Seen(Sections.size());
+  for (const auto &[Id, Bytes] : Content) {
+    if (Id >= Sections.size()) {
+      return diagnosticError(
+          sectionIdDiag("invalid normalized EH frame section ID", Id));
+    }
+    const auto &TargetSection = Sections[Id];
+    if (TargetSection.Purpose != SectionPurpose::EHFrame) {
+      return sectionError("normalized content targets a non-EH-frame section",
+                          TargetSection, Id);
+    }
+    if (Seen[Id]) {
+      return sectionError("duplicate normalized EH frame section",
+                          TargetSection, Id);
+    }
+    Seen[Id] = true;
+    if (Bytes.size() > TargetSection.VirtualSize) {
+      return sectionError("normalized EH frame content exceeds virtual size",
+                          TargetSection, Id, Bytes.size());
+    }
+  }
+
+  const auto ContentSize = [&](SectionId Id) {
+    const auto Found = std::find_if(Content.begin(), Content.end(),
+                                    [&](auto &V) { return V.first == Id; });
+    return Found == Content.end() ? Sections[Id].Content.size()
+                                  : Found->second.size();
+  };
+  std::vector<Relocation> NewRelocations;
+  NewRelocations.reserve(Relocations.size());
+  for (size_t I = 0; I < Relocations.size(); ++I) {
+    if (RemoveRelocations[I]) {
+      const auto Section = Relocations[I].Section;
+      if (Section >= Sections.size() ||
+          Sections[Section].Purpose != SectionPurpose::EHFrame) {
+        return diagnosticError(relocationDiag(
+            "cannot remove a non-EH-frame relocation", Relocations[I]));
+      }
+      continue;
+    }
+    NewRelocations.push_back(Relocations[I]);
+  }
+  for (const auto &Value : NewRelocations) {
+    const auto Canonical = relocationPatchSize(Value.Format, TargetValue,
+                                               Value.Type, Value.PatchSize);
+    if (Value.Section >= Sections.size() || Value.Symbol >= Symbols.size() ||
+        !Canonical || *Canonical != Value.PatchSize ||
+        extendsBeyond(Value.Offset, Value.PatchSize,
+                      ContentSize(Value.Section))) {
+      return diagnosticError(relocationDiag(
+          "normalized EH frame invalidates a relocation", Value));
+    }
+  }
+  EXPECTED_TRY(checkRelocationOverlaps(TargetValue, NewRelocations));
+  for (const auto &Value : Rebases) {
+    if (Value.Section >= Sections.size() ||
+        extendsBeyond(Value.Offset, rebaseWidth(Value),
+                      ContentSize(Value.Section))) {
+      return diagnosticError(
+          rebaseDiag("normalized EH frame invalidates a rebase", Value));
+    }
+  }
+  for (const auto *Values : {&EHFrameReferences, &AddReferences}) {
+    for (const auto &Value : *Values) {
+      if (!isValidEHFrameReference(Value, Sections, Symbols.size(),
+                                   ContentSize)) {
+        Diagnostic Diag{
+            "normalized EH frame invalidates an EH frame reference"};
+        Diag.Section = Value.Section;
+        Diag.Symbol = Value.Symbol;
+        Diag.Offset = Value.Offset;
+        return diagnosticError(std::move(Diag));
+      }
+    }
+  }
+  EHFrameReferences.reserve(EHFrameReferences.size() + AddReferences.size());
+
+  for (auto &[Id, Bytes] : Content)
+    Sections[Id].Content.swap(Bytes);
+  Relocations.swap(NewRelocations);
+  EHFrameReferences.insert(EHFrameReferences.end(), AddReferences.begin(),
+                           AddReferences.end());
+  RelocationOverlapsChecked = false;
+  return {};
+}
+
 LinkExpect<void> LinkGraph::addCompactUnwind(CompactUnwindRecord Value) {
   EXPECTED_TRY(checkMutable());
   if (FormatValue != ObjectFormat::MachO) {
@@ -724,6 +819,69 @@ LinkExpect<void> LinkGraph::pruneUnreferencedMachOEHFrame() {
   RelocationOverlapsChecked = false;
   Rebases.swap(Candidate.Rebases);
   CompactUnwind.swap(Candidate.CompactUnwind);
+  return {};
+}
+
+LinkExpect<void> LinkGraph::reserveMachOUnwindInfoSection(Section Value) {
+  if (RelocationsApplied || UnwindInfoState != MachOUnwindInfoState::None ||
+      FormatValue != ObjectFormat::MachO || CompactUnwind.empty() ||
+      !isUnwindInfoSection(Value) || Value.Content.size() != Value.VirtualSize)
+    return diagnosticError("invalid Mach-O unwind info reservation");
+  if (Sections.size() >= InvalidSectionId)
+    return diagnosticError("too many sections");
+  static_assert(std::is_nothrow_move_constructible_v<Section>);
+  Sections.push_back(std::move(Value));
+  UnwindInfoState = MachOUnwindInfoState::Reserved;
+  return {};
+}
+
+LinkExpect<void>
+LinkGraph::populateMachOUnwindInfoSection(SectionId Id,
+                                          std::vector<Byte> Content) {
+  if (!RelocationsApplied ||
+      UnwindInfoState != MachOUnwindInfoState::Reserved ||
+      Id >= Sections.size() || !isUnwindInfoSection(Sections[Id]) ||
+      Content.size() != Sections[Id].VirtualSize)
+    return diagnosticError("invalid Mach-O unwind info population");
+  Sections[Id].Content.swap(Content);
+  UnwindInfoState = MachOUnwindInfoState::Populated;
+  return {};
+}
+
+LinkExpect<void>
+LinkGraph::addSynthesizedEHFrame(std::optional<SectionId> Existing,
+                                 Section Value,
+                                 std::vector<EHFrameReference> References) {
+  if (RelocationsApplied ||
+      UnwindInfoState == MachOUnwindInfoState::Populated ||
+      Value.Purpose != SectionPurpose::EHFrame ||
+      Value.Kind != SectionKind::Unwind ||
+      Value.Content.size() != Value.VirtualSize)
+    return diagnosticError("invalid synthesized EH frame");
+  if (Existing && (*Existing >= Sections.size() ||
+                   Sections[*Existing].Purpose != SectionPurpose::EHFrame))
+    return diagnosticError("invalid synthesized EH frame section");
+  if (!Existing && Sections.size() >= InvalidSectionId)
+    return diagnosticError("too many sections");
+  const SectionId Id =
+      Existing ? *Existing : static_cast<SectionId>(Sections.size());
+  for (auto &Reference : References) {
+    if (Reference.Section != InvalidSectionId ||
+        Reference.Symbol >= Symbols.size() ||
+        extendsBeyond(Reference.Offset, EHFrameReferenceSize,
+                      Value.Content.size()))
+      return diagnosticError("invalid synthesized EH frame reference");
+    Reference.Section = Id;
+  }
+  static_assert(std::is_nothrow_move_assignable_v<Section>);
+  static_assert(std::is_nothrow_move_constructible_v<Section>);
+  EHFrameReferences.reserve(EHFrameReferences.size() + References.size());
+  if (Existing)
+    Sections[*Existing] = std::move(Value);
+  else
+    Sections.push_back(std::move(Value));
+  EHFrameReferences.insert(EHFrameReferences.end(), References.begin(),
+                           References.end());
   return {};
 }
 

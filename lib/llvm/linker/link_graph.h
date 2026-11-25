@@ -263,6 +263,10 @@ private:
   friend LinkExpect<bool> insertBranchThunks(LinkGraph &);
   friend LinkExpect<bool> splitTextSections(LinkGraph &, uint64_t);
   friend class ObjectReader;
+  friend Expect<void> compactUnwindToEHFrame(LinkGraph &);
+  friend Expect<void> reserveMachOUnwindInfo(LinkGraph &);
+  friend Expect<void> populateMachOUnwindInfo(LinkGraph &, uint64_t);
+  friend Expect<void> normalizeMachOEHFrame(LinkGraph &);
   std::optional<SymbolId> findSymbol(const std::string &Name) const;
   LinkExpect<void> checkNotRelocated() const;
   LinkExpect<void> checkMutable() const;
@@ -281,6 +285,18 @@ private:
   static LinkExpect<void>
   checkRelocationOverlaps(Target TargetValue, Span<const Relocation> Values);
   static LinkExpect<void> checkRebaseOverlaps(Span<const Rebase> Values);
+  /// Replace EH frame contents, drop the relocations they absorbed, and keep
+  /// each absorbed function association as an EH frame reference.
+  LinkExpect<void> commitNormalizedEHFrame(
+      std::vector<std::pair<SectionId, std::vector<Byte>>> Content,
+      Span<const uint8_t> RemoveRelocations,
+      std::vector<EHFrameReference> AddReferences);
+  LinkExpect<void>
+  addSynthesizedEHFrame(std::optional<SectionId> Existing, Section Value,
+                        std::vector<EHFrameReference> References);
+  LinkExpect<void> reserveMachOUnwindInfoSection(Section Value);
+  LinkExpect<void> populateMachOUnwindInfoSection(SectionId Id,
+                                                  std::vector<Byte> Content);
 };
 
 namespace Internal {

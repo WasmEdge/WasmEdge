@@ -16,6 +16,7 @@
 #include "loader/loader.h"
 
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <limits>
 #include <vector>
@@ -703,8 +704,8 @@ TEST(SectionTest, LoadAOTSectionFailureAfterEHFrame) {
 
 #if WASMEDGE_OS_MACOS
 TEST(SectionTest, LoadAOTSectionEHFrameRecordLength) {
-  // On macOS the unwind section is walked record by record with the lengths
-  // read from it, so a record which does not fit in the section ends the walk.
+  // On macOS the loader rejects an unwind section with a record which does
+  // not fit in the section.
   auto CraftAOTSection = [](std::vector<WasmEdge::Byte> EHFrame) {
     WasmEdge::AST::AOTSection Sec;
     Sec.setIntrinsicsAddress(0);
@@ -719,7 +720,7 @@ TEST(SectionTest, LoadAOTSectionEHFrameRecordLength) {
     WasmEdge::AST::AOTSection Sec = CraftAOTSection(
         {0xFCU, 0xFFU, 0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x00U});
     WasmEdge::Loader::AOTSection Exec;
-    EXPECT_TRUE(Exec.load(Sec));
+    EXPECT_FALSE(Exec.load(Sec));
   }
 
   // A CIE followed by a record longer than the rest of the section.
@@ -729,8 +730,48 @@ TEST(SectionTest, LoadAOTSectionEHFrameRecordLength) {
          0x01U, 0x00U, 0x01U, 0x78U, 0x10U, 0x00U, 0x00U, 0x00U,
          0xFCU, 0xFFU, 0xFFU, 0xFFU, 0x00U, 0x00U, 0x00U, 0x00U});
     WasmEdge::Loader::AOTSection Exec;
-    EXPECT_TRUE(Exec.load(Sec));
+    EXPECT_FALSE(Exec.load(Sec));
   }
 }
 #endif
+
+TEST(SectionTest, FindsBoundedEHFrameRecords) {
+  using WasmEdge::Loader::findEHFrameFDEs;
+  using Bytes = std::vector<uint8_t>;
+  auto Words = [](std::initializer_list<uint32_t> Values) {
+    Bytes Result(Values.size() * sizeof(uint32_t));
+    std::memcpy(Result.data(), Values.begin(), Result.size());
+    return Result;
+  };
+  const Bytes CIE = Words({8, 0, 1});
+  const Bytes FDE = Words({8, 0x10, 0});
+  const Bytes SecondFDE = Words({8, 0x1C, 0});
+  const Bytes Terminator = Words({0});
+  auto Join = [](std::initializer_list<Bytes> Parts) {
+    Bytes Result;
+    for (const auto &Part : Parts) {
+      Result.insert(Result.end(), Part.begin(), Part.end());
+    }
+    return Result;
+  };
+
+  const Bytes Valid = Join({CIE, FDE, SecondFDE, Terminator, {0x00U, 0x00U}});
+  const auto Records = findEHFrameFDEs(Valid);
+  ASSERT_TRUE(Records);
+  EXPECT_EQ(*Records, (std::vector<size_t>{12, 24}));
+  EXPECT_EQ(findEHFrameFDEs(Join({CIE, FDE})), (std::vector<size_t>{12}));
+  EXPECT_EQ(findEHFrameFDEs(Bytes{}), std::vector<size_t>{});
+  EXPECT_EQ(findEHFrameFDEs(Bytes{0x00U, 0x00U}), std::vector<size_t>{});
+
+  Bytes Truncated = Join({CIE, FDE});
+  Truncated.pop_back();
+  EXPECT_FALSE(findEHFrameFDEs(Truncated));
+  EXPECT_FALSE(findEHFrameFDEs(Join({CIE, Words({2})})));
+  EXPECT_FALSE(findEHFrameFDEs(Join({CIE, {0x08U, 0x00U, 0x08U}})));
+  EXPECT_FALSE(findEHFrameFDEs(Join({CIE, FDE, FDE})));
+  EXPECT_FALSE(findEHFrameFDEs(Join({CIE, Words({8, 0x20, 0})})));
+  EXPECT_FALSE(
+      findEHFrameFDEs(Join({{0xFFU, 0xFFU, 0xFFU, 0xFFU}, Bytes(12, 0x00U)})));
+  EXPECT_FALSE(findEHFrameFDEs(Join({CIE, Terminator, {0x00U, 0x01U}})));
+}
 } // namespace

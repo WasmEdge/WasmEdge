@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+#include "linker/native_linker.h"
+
+#include "common/defines.h"
+#include "common/filesystem.h"
+#include "common/spdlog.h"
+#include "linker/architecture.h"
+#include "linker/compact_unwind.h"
+#include "linker/eh_frame.h"
+#include "linker/elf_writer.h"
+#include "linker/layout.h"
+#include "linker/macho_writer.h"
+#include "linker/object_reader.h"
+#include "linker/output_file.h"
+#include "linker/pe_writer.h"
+#include "linker/relocation.h"
+#include "linker/thunks.h"
+#include "linker/universal_wasm_writer.h"
+#include "linker/writer.h"
+
+#include <llvm/BinaryFormat/ELF.h>
+#include <llvm/Config/llvm-config.h>
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace WasmEdge {
+namespace LLVM {
+namespace Linker {
+
+namespace {
+
+using namespace std::literals;
+
+Expect<void> linkError() noexcept {
+  return Unexpect(ErrCode::Value::IllegalPath);
+}
+
+Unexpected<ErrCode> stageError(std::string_view Stage) noexcept {
+  spdlog::error("native linker: {} failed"sv, Stage);
+  return Unexpect(ErrCode::Value::IllegalPath);
+}
+
+template <typename T>
+Expect<T> logStage(Expect<T> Result, std::string_view Stage) noexcept {
+  if (!Result)
+    spdlog::error("native linker: {} failed"sv, Stage);
+  return Result;
+}
+
+ErrCode reportDiagnostic(const Diagnostic &Value) {
+  std::string Message = "native linker: " + Value.Message;
+  if (Value.Section)
+    Message += "; section=" + std::to_string(*Value.Section);
+  if (Value.Symbol)
+    Message += "; symbol=" + std::to_string(*Value.Symbol);
+  if (Value.RelocationType)
+    Message += "; relocation=" + std::to_string(*Value.RelocationType);
+  if (Value.Offset)
+    Message += "; offset=" + std::to_string(*Value.Offset);
+  if (!Value.SectionName.empty())
+    Message += "; section name='" + Value.SectionName + "'";
+  if (!Value.SymbolName.empty())
+    Message += "; symbol name='" + Value.SymbolName + "'";
+  spdlog::error("{}"sv, Message);
+  switch (Value.Kind) {
+  case DiagnosticKind::Malformed:
+    return ErrCode::Value::MalformedSection;
+  case DiagnosticKind::Unsupported:
+    return ErrCode::Value::AOTNotImpl;
+  case DiagnosticKind::IO:
+    return ErrCode::Value::IllegalPath;
+  }
+  assumingUnreachable();
+}
+
+template <typename T> Expect<T> report(LinkExpect<T> Result) {
+  if (Result) {
+    if constexpr (std::is_void_v<T>)
+      return {};
+    else
+      return std::move(*Result);
+  }
+  return Unexpect(reportDiagnostic(Result.error()));
+}
+
+std::optional<Target> hostTarget() noexcept {
+  return Internal::target(AOT::kHostArchitecture);
+}
+
+ObjectFormat hostFormat() noexcept {
+#if WASMEDGE_OS_LINUX
+  return ObjectFormat::ELF;
+#elif WASMEDGE_OS_MACOS
+  return ObjectFormat::MachO;
+#elif WASMEDGE_OS_WINDOWS
+  return ObjectFormat::COFF;
+#else
+#error Unsupported host object format
+#endif
+}
+
+} // namespace
+
+bool Internal::armFloatABICompatible(ObjectFormat Format, Target TargetValue,
+                                     uint32_t Flags,
+                                     bool HardFloatHost) noexcept {
+  if (Format != ObjectFormat::ELF || TargetValue != Target::ARM)
+    return true;
+  constexpr uint32_t Mask =
+      llvm::ELF::EF_ARM_ABI_FLOAT_SOFT | llvm::ELF::EF_ARM_ABI_FLOAT_HARD;
+  const uint32_t Expected = HardFloatHost ? llvm::ELF::EF_ARM_ABI_FLOAT_HARD
+                                          : llvm::ELF::EF_ARM_ABI_FLOAT_SOFT;
+  return (Flags & Mask) == Expected;
+}
+
+namespace {
+
+Expect<void> validateOutputKind(const std::filesystem::path &Output,
+                                OutputKind Kind, ObjectFormat Format) noexcept {
+  if (Output.empty()) {
+    return stageError("output path validation"sv);
+  }
+  const bool Matches =
+      Kind == OutputKind::UniversalWasm ||
+      (Kind == OutputKind::ELF && Format == ObjectFormat::ELF) ||
+      (Kind == OutputKind::MachO && Format == ObjectFormat::MachO) ||
+      (Kind == OutputKind::PE && Format == ObjectFormat::COFF);
+  if (!Matches)
+    return stageError("output kind validation"sv);
+  return {};
+}
+
+Expect<void> prepareLayout(LinkGraph &Graph, OutputKind Kind) {
+  if (Kind == OutputKind::MachO && !Graph.compactUnwind().empty()) {
+    EXPECTED_TRY(report(Graph.pruneUnreferencedMachOEHFrame()));
+    EXPECTED_TRY(
+        logStage(reserveMachOUnwindInfo(Graph), "unwind info reservation"sv));
+  }
+  if (Kind == OutputKind::ELF) {
+    EXPECTED_TRY(report(addARMExidxBoundaries(Graph)));
+  }
+  if (Kind == OutputKind::UniversalWasm &&
+      Graph.format() == ObjectFormat::MachO) {
+    EXPECTED_TRY(
+        logStage(compactUnwindToEHFrame(Graph), "compact unwind conversion"sv));
+  }
+  return {};
+}
+
+Expect<void> placeSections(LinkGraph &Graph, OutputKind Kind) {
+  switch (Kind) {
+  case OutputKind::ELF:
+    return report(ELFWriter::layout(Graph));
+  case OutputKind::MachO:
+    return report(MachOWriter::layout(Graph));
+  case OutputKind::PE:
+    return report(PEWriter::layout(Graph));
+  case OutputKind::UniversalWasm: {
+    const uint64_t ImageBase =
+        Graph.format() == ObjectFormat::COFF ? PEImageBase : 0;
+    return report(
+        layout(Graph, ImageBase,
+               Internal::maximumPageSize(Graph.format(), Graph.target())));
+  }
+  }
+  assumingUnreachable();
+}
+
+Expect<void> checkLoaderExports(const LinkGraph &Graph) {
+  constexpr std::array<std::string_view, 4> Required{
+      "version"sv, "intrinsics"sv, "wasm.code"sv, "wasm.size"sv};
+  std::array<bool, Required.size()> Found{};
+  for (const auto &Value : Graph.symbols()) {
+    if (!Value.Exported)
+      continue;
+    const auto Name = Internal::semanticSymbolName(Graph, Value);
+    if (!Name)
+      continue;
+    for (size_t I = 0; I < Required.size(); ++I)
+      Found[I] |= *Name == Required[I];
+  }
+  for (size_t I = 0; I < Required.size(); ++I) {
+    if (!Found[I]) {
+      spdlog::error("native linker: object does not export {}"sv, Required[I]);
+      return Unexpect(ErrCode::Value::IllegalPath);
+    }
+  }
+  return {};
+}
+
+Expect<void> layoutForOutput(LinkGraph &Graph, OutputKind Kind) {
+  constexpr unsigned MaxThunkPasses = 4;
+  EXPECTED_TRY(prepareLayout(Graph, Kind));
+  EXPECTED_TRY(report(splitTextSections(Graph, AArch64TextPieceSize)));
+  EXPECTED_TRY(placeSections(Graph, Kind));
+  for (unsigned Pass = 0; Pass < MaxThunkPasses; ++Pass) {
+    EXPECTED_TRY(const bool Inserted, report(insertBranchThunks(Graph)));
+    if (!Inserted)
+      return {};
+    EXPECTED_TRY(placeSections(Graph, Kind));
+  }
+  EXPECTED_TRY(const bool Inserted, report(insertBranchThunks(Graph)));
+  if (Inserted)
+    return stageError("branch thunk placement"sv);
+  return {};
+}
+
+Expect<void> prepareGraph(LinkGraph &Graph, OutputKind Kind,
+                          ObjectFormat Format) {
+  if (Graph.format() != Format)
+    return stageError("object format validation"sv);
+#if defined(__arm__)
+#if defined(__ARM_PCS_VFP)
+  constexpr bool HardFloatHost = true;
+#else
+  constexpr bool HardFloatHost = false;
+#endif
+  if (!Internal::armFloatABICompatible(Graph.format(), Graph.target(),
+                                       Graph.elfFlags(), HardFloatHost)) {
+    spdlog::error("native linker: incompatible ARM float ABI"sv);
+    return Unexpect(ErrCode::Value::AOTNotImpl);
+  }
+#endif
+  EXPECTED_TRY(layoutForOutput(Graph, Kind));
+  if (Graph.format() == ObjectFormat::MachO) {
+    EXPECTED_TRY(
+        logStage(normalizeMachOEHFrame(Graph), "EH frame normalization"sv));
+    EXPECTED_TRY(logStage(validateMachOEHFrameCoverage(Graph),
+                          "EH frame coverage validation"sv));
+  }
+  EXPECTED_TRY(report(applyRelocations(Graph)));
+  if (Kind == OutputKind::MachO && !Graph.compactUnwind().empty()) {
+    EXPECTED_TRY(
+        logStage(populateMachOUnwindInfo(Graph), "unwind info population"sv));
+  }
+  return {};
+}
+
+Expect<void> writeGraph(const LinkGraph &Graph, Span<const Byte> Wasm,
+                        std::string_view DLLName, OutputKind Kind,
+                        Writer &OutputWriter) {
+  switch (Kind) {
+  case OutputKind::ELF:
+    return report(ELFWriter::write(Graph, OutputWriter));
+  case OutputKind::MachO:
+    return report(MachOWriter::write(Graph, OutputWriter));
+  case OutputKind::PE:
+    return report(PEWriter::write(Graph, DLLName, OutputWriter));
+  case OutputKind::UniversalWasm:
+    return report(UniversalWasmWriter::write(Graph, Wasm, OutputWriter));
+  }
+  assumingUnreachable();
+}
+
+} // namespace
+
+Expect<void> Internal::linkForTarget(Span<const Byte> Object,
+                                     Span<const Byte> Wasm,
+                                     const std::filesystem::path &Output,
+                                     OutputKind Kind, Target TargetValue,
+                                     ObjectFormat Format) noexcept {
+  try {
+    EXPECTED_TRY(validateOutputKind(Output, Kind, Format));
+    if (Kind == OutputKind::UniversalWasm &&
+        (Format != hostFormat() || hostTarget() != TargetValue))
+      return stageError("universal Wasm host validation"sv);
+    const auto InputPolicy = Internal::nativeObjectInputPolicy(Format);
+    EXPECTED_TRY(auto Graph,
+                 report(ObjectReader::read(Object, TargetValue, InputPolicy)));
+    if (Kind != OutputKind::UniversalWasm) {
+      EXPECTED_TRY(checkLoaderExports(Graph));
+    }
+    EXPECTED_TRY(prepareGraph(Graph, Kind, Format));
+    const auto Name = u8string(Output.filename());
+    return writeOutputFile(Output, Kind, [&](Writer &OutputWriter) {
+      return writeGraph(Graph, Wasm, Name, Kind, OutputWriter);
+    });
+  } catch (...) {
+    return linkError();
+  }
+}
+
+Expect<void> NativeLinker::link(Span<const Byte> Object, Span<const Byte> Wasm,
+                                const std::filesystem::path &Output,
+                                OutputKind Kind) noexcept {
+  if (Kind != OutputKind::UniversalWasm && Kind != hostNativeOutputKind())
+    return stageError("output kind validation"sv);
+  const auto TargetValue = hostTarget();
+  if (!TargetValue) {
+    spdlog::error("native linker: unsupported host architecture"sv);
+    return Unexpect(ErrCode::Value::AOTNotImpl);
+  }
+  return Internal::linkForTarget(Object, Wasm, Output, Kind, *TargetValue,
+                                 hostFormat());
+}
+
+} // namespace Linker
+} // namespace LLVM
+} // namespace WasmEdge

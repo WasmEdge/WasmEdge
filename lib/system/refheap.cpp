@@ -9,9 +9,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <new>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #if !WASMEDGE_OS_WINDOWS && defined(HAVE_MMAP)
 #include <unistd.h>
 #endif
@@ -32,6 +37,20 @@ constexpr uint32_t kMaxGeneration = UINT32_MAX;
 // Object offsets in a block and in a chunk.
 constexpr uint32_t kBlockUnits = RefHeap::kBlockSize >> RefHeap::kObjectShift;
 constexpr uint32_t kChunkUnits = RefHeap::kChunkSize >> RefHeap::kObjectShift;
+
+// Index of the lowest set bit of `V`, which is not zero.
+uint32_t getLowestSetBit(uint64_t V) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+  unsigned long Idx = 0;
+  if (_BitScanForward(&Idx, static_cast<unsigned long>(V))) {
+    return static_cast<uint32_t>(Idx);
+  }
+  _BitScanForward(&Idx, static_cast<unsigned long>(V >> 32));
+  return static_cast<uint32_t>(Idx) + 32;
+#else
+  return static_cast<uint32_t>(__builtin_ctzll(V));
+#endif
+}
 
 // Whether the host protects and discards memory in units that divide a block.
 // The guards and the discards of the heap work on whole blocks.
@@ -270,9 +289,10 @@ Expect<uint64_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
   std::unique_lock Lock(P.Mutex);
   uint32_t Rel;
   bool Fresh = false;
-  if (!P.FreeList.empty()) {
-    Rel = P.FreeList.back();
-    P.FreeList.pop_back();
+  if (P.FreeHead != kNoFreeSlot) {
+    Rel = P.FreeHead;
+    P.FreeHead =
+        reinterpret_cast<HeapHeader *>(getObjectAddr(P.Base + Rel))->TypeId;
   } else {
     Rel = P.Top.load(std::memory_order_relaxed);
     if (static_cast<uint64_t>(Rel) + P.Stride > P.Limit) {
@@ -315,15 +335,19 @@ Expect<uint64_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
   return Off;
 }
 
-Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) noexcept {
-  if (auto It = FreeRuns.lower_bound(Count); It != FreeRuns.end()) {
-    const uint32_t Have = It->first;
-    const uint32_t Start = It->second;
+Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) {
+  const auto It = FreeRuns.lower_bound({Count, 0});
+  if (It != FreeRuns.end()) {
+    const auto [Have, Start] = *It;
+    reserveBlocks(Start, false);
     auto Node = FreeRuns.extract(It);
+    auto StartNode = RunStarts.extract(Start);
     if (Have > Count) {
-      Node.key() = Have - Count;
-      Node.mapped() = Start + Count;
+      Node.value() = {Have - Count, Start + Count};
       FreeRuns.insert(std::move(Node));
+      StartNode.key() = Start + Count;
+      StartNode.mapped() = Have - Count;
+      RunStarts.insert(std::move(StartNode));
     }
     return Start;
   }
@@ -335,6 +359,7 @@ Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) noexcept {
   if (static_cast<uint64_t>(Start) + Count > DataBlocks) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
+  reserveBlocks(Start, DataTop < Start);
   if (Grow) {
     if (Mode == HeapMode::Flat) {
       if (Allocator::resize(DataBase, DataCommitted, Start + Count) ==
@@ -350,10 +375,7 @@ Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) noexcept {
         return Unexpect(ErrCode::Value::RefHeapFull);
       }
       if (DataTop < Start) {
-        try {
-          FreeRuns.emplace(Start - DataTop, DataTop);
-        } catch (const std::bad_alloc &) {
-        }
+        addRun(DataTop, Start - DataTop);
       }
       DataCommitted = End * kBlocksPerChunk;
     }
@@ -362,19 +384,130 @@ Expect<uint32_t> RefHeap::takeBlocks(uint32_t Count) noexcept {
   return Start;
 }
 
-void RefHeap::setupBlocks(uint32_t Start, uint32_t Count, uint32_t SlotSize) {
-  for (uint32_t B = Start; B < Start + Count; ++B) {
-    auto &Blk = Blocks[B];
-    if (Blk.LiveBits.load(std::memory_order_relaxed) == nullptr) {
-      auto Bits = std::make_unique<std::atomic<uint64_t>[]>(kBitmapWords);
-      for (uint32_t I = 0; I < kBitmapWords; ++I) {
-        std::atomic_init(&Bits[I], UINT64_C(0));
-      }
-      Bitmaps.push_back(std::move(Bits));
-      Blk.LiveBits.store(Bitmaps.back().get(), std::memory_order_release);
+void RefHeap::reserveRun() {
+  if (!SpareRun) {
+    decltype(FreeRuns) Tmp;
+    Tmp.emplace(0, 0);
+    SpareRun = Tmp.extract(Tmp.begin());
+  }
+  if (!SpareStart) {
+    decltype(RunStarts) Tmp;
+    Tmp.emplace(0, 0);
+    SpareStart = Tmp.extract(Tmp.begin());
+  }
+}
+
+void RefHeap::reserveClass() {
+  if (!SpareClass) {
+    std::set<uint32_t> Tmp;
+    Tmp.insert(0);
+    SpareClass = Tmp.extract(Tmp.begin());
+  }
+}
+
+void RefHeap::reserveRelease(uint32_t BlockIdx, uint32_t SlotSize) {
+  if (SlotSize > kMaxSmallSize) {
+    if (!joinsRun(BlockIdx, SlotSize / kBlockSize)) {
+      reserveRun();
     }
-    Blk.Info.store((static_cast<uint64_t>(Start) << 32) | SlotSize,
-                   std::memory_order_release);
+  } else if (Blocks[BlockIdx].Used == 1) {
+    if (!joinsRun(BlockIdx, 1)) {
+      reserveRun();
+    }
+  } else if (Blocks[BlockIdx].Used == kBlockSize / SlotSize) {
+    reserveClass();
+  }
+}
+
+void RefHeap::reserveBlocks(uint32_t Start, bool AddsRun) {
+  if (AddsRun) {
+    reserveRun();
+  }
+  if (Blocks[Start].LiveBits.load(std::memory_order_relaxed) != nullptr) {
+    return;
+  }
+  if (!SpareBitmap) {
+    auto Bits = std::make_unique<std::atomic<uint64_t>[]>(kBitmapWords);
+    for (uint32_t I = 0; I < kBitmapWords; ++I) {
+      std::atomic_init(&Bits[I], UINT64_C(0));
+    }
+    SpareBitmap = std::move(Bits);
+  }
+  if (Bitmaps.size() == Bitmaps.capacity()) {
+    Bitmaps.reserve(Bitmaps.size() * 2 + 1);
+  }
+}
+
+bool RefHeap::isAdjacent(uint32_t First, uint32_t Count,
+                         uint32_t Next) const noexcept {
+  return First + Count == Next &&
+         reinterpret_cast<uintptr_t>(getDataAddr(First << kBlockShift)) +
+                 (static_cast<uintptr_t>(Count) << kBlockShift) ==
+             reinterpret_cast<uintptr_t>(getDataAddr(Next << kBlockShift));
+}
+
+bool RefHeap::joinsRun(uint32_t Start, uint32_t Count) const noexcept {
+  auto Next = RunStarts.lower_bound(Start);
+  if (Next != RunStarts.end() && isAdjacent(Start, Count, Next->first)) {
+    return true;
+  }
+  if (Next != RunStarts.begin()) {
+    auto Prev = std::prev(Next);
+    return isAdjacent(Prev->first, Prev->second, Start);
+  }
+  return false;
+}
+
+void RefHeap::addRun(uint32_t Start, uint32_t Count) noexcept {
+  decltype(RunStarts)::node_type StartNode;
+  decltype(FreeRuns)::node_type RunNode;
+  auto Take = [&](decltype(RunStarts)::iterator It) noexcept {
+    auto Run = FreeRuns.extract({It->second, It->first});
+    auto Node = RunStarts.extract(It);
+    if (!StartNode) {
+      StartNode = std::move(Node);
+      RunNode = std::move(Run);
+    } else if (!SpareStart) {
+      SpareStart = std::move(Node);
+      SpareRun = std::move(Run);
+    }
+  };
+  auto Next = RunStarts.lower_bound(Start);
+  if (Next != RunStarts.end() && isAdjacent(Start, Count, Next->first)) {
+    Count += Next->second;
+    Take(Next++);
+  }
+  if (Next != RunStarts.begin()) {
+    if (auto Prev = std::prev(Next);
+        isAdjacent(Prev->first, Prev->second, Start)) {
+      Start = Prev->first;
+      Count += Prev->second;
+      Take(Prev);
+    }
+  }
+  if (!StartNode) {
+    assuming(SpareStart && SpareRun);
+    StartNode = std::move(SpareStart);
+    RunNode = std::move(SpareRun);
+  }
+  StartNode.key() = Start;
+  StartNode.mapped() = Count;
+  RunStarts.insert(std::move(StartNode));
+  RunNode.value() = {Count, Start};
+  FreeRuns.insert(std::move(RunNode));
+}
+
+void RefHeap::setupBlocks(uint32_t Start, uint32_t Count,
+                          uint32_t SlotSize) noexcept {
+  auto &First = Blocks[Start];
+  if (First.LiveBits.load(std::memory_order_relaxed) == nullptr) {
+    assuming(SpareBitmap && Bitmaps.size() < Bitmaps.capacity());
+    Bitmaps.push_back(std::move(SpareBitmap));
+    First.LiveBits.store(Bitmaps.back().get(), std::memory_order_release);
+  }
+  for (uint32_t B = Start; B < Start + Count; ++B) {
+    Blocks[B].Info.store((static_cast<uint64_t>(Start) << 32) | SlotSize,
+                         std::memory_order_release);
   }
 }
 
@@ -395,27 +528,45 @@ Expect<RefHeap::DataView> RefHeap::allocateData(HeapKind Kind, uint64_t Size,
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
   std::unique_lock Lock(DataMutex);
+  releasePending();
   uint32_t Off;
   uint32_t SlotIdx = 0;
   uint32_t SlotSize;
   if (Size <= kMaxSmallSize) {
     const uint32_t Class = getClassIndex(Size);
     SlotSize = UINT32_C(1) << (Class + kMinClassShift);
-    auto &FreeList = ClassFree[Class];
-    // A block whose generations ran out gives no more slots.
-    do {
-      if (FreeList.empty()) {
-        EXPECTED_TRY(const uint32_t Start, takeBlocks(1));
-        setupBlocks(Start, 1, SlotSize);
-        const uint32_t BlockOff = Start << kBlockShift;
-        for (uint32_t Pos = kBlockSize; Pos > 0; Pos -= SlotSize) {
-          FreeList.push_back(BlockOff + Pos - SlotSize);
-        }
+    const uint32_t SlotCount = kBlockSize / SlotSize;
+    auto &Partial = ClassBlocks[Class];
+    if (Partial.empty()) {
+      reserveClass();
+      EXPECTED_TRY(const uint32_t Start, takeBlocks(1));
+      setupBlocks(Start, 1, SlotSize);
+      SpareClass.value() = Start;
+      Partial.insert(std::move(SpareClass));
+    }
+    const uint32_t B = *Partial.begin();
+    const auto *Bits = Blocks[B].LiveBits.load(std::memory_order_relaxed);
+    uint32_t Word = 0;
+    uint64_t Free = 0;
+    for (; Word * 64 < SlotCount; ++Word) {
+      Free = ~Bits[Word].load(std::memory_order_relaxed);
+      if (SlotCount - Word * 64 < 64) {
+        Free &= (UINT64_C(1) << (SlotCount - Word * 64)) - 1;
       }
-      Off = FreeList.back();
-      FreeList.pop_back();
-    } while (Blocks[Off >> kBlockShift].Generation == kMaxGeneration);
-    SlotIdx = (Off & kBlockMask) / SlotSize;
+      if (Free != 0) {
+        break;
+      }
+    }
+    assuming(Free != 0);
+    SlotIdx = Word * 64 + getLowestSetBit(Free);
+    auto &Blk = Blocks[B];
+    if (++Blk.Used == SlotCount || Blk.Generation == kMaxGeneration - 1) {
+      auto Node = Partial.extract(Partial.begin());
+      if (!SpareClass) {
+        SpareClass = std::move(Node);
+      }
+    }
+    Off = (B << kBlockShift) + SlotIdx * SlotSize;
   } else {
     const auto Count =
         static_cast<uint32_t>((Size + kBlockSize - 1) / kBlockSize);
@@ -697,12 +848,9 @@ void RefHeap::freeObject(uint64_t Off) noexcept {
   Header->Kind = HeapKind::Free;
   std::memset(Slot + sizeof(HeapHeader), 0,
               (P.Stride << kObjectShift) - sizeof(HeapHeader));
-  if (Header->Length == kMaxGeneration) {
-    return;
-  }
-  try {
-    P.FreeList.push_back(SlotOff - P.Base);
-  } catch (const std::bad_alloc &) {
+  if (Header->Length != kMaxGeneration) {
+    Header->TypeId = P.FreeHead;
+    P.FreeHead = SlotOff - P.Base;
   }
 }
 
@@ -713,24 +861,74 @@ void RefHeap::freeData(uint64_t Off) noexcept {
     return;
   }
   const auto [Slot, BlockIdx, SlotIdx, SlotSize] = *Found;
+  try {
+    reserveRelease(BlockIdx, SlotSize);
+  } catch (const std::bad_alloc &) {
+    auto *Header = reinterpret_cast<HeapHeader *>(Slot);
+    Header->Generation.store(0, std::memory_order_release);
+    Header->Kind = HeapKind::Free;
+    Header->TypeId = PendingFree;
+    std::memset(Slot + sizeof(HeapHeader), 0, SlotSize - sizeof(HeapHeader));
+    PendingFree = getSlotOffset(Off);
+    return;
+  }
   auto *Bits = Blocks[BlockIdx].LiveBits.load(std::memory_order_relaxed);
   Bits[SlotIdx / 64].fetch_and(~(UINT64_C(1) << (SlotIdx % 64)),
                                std::memory_order_acq_rel);
+  std::destroy_at(reinterpret_cast<HeapHeader *>(Slot));
   std::memset(Slot, 0, SlotSize);
+  releaseData(BlockIdx, SlotSize);
+  releasePending();
+}
+
+void RefHeap::releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept {
   if (Blocks[BlockIdx].Generation == kMaxGeneration) {
     return;
   }
-  try {
-    if (SlotSize <= kMaxSmallSize) {
-      ClassFree[getClassIndex(SlotSize)].push_back(getSlotOffset(Off));
+  if (SlotSize <= kMaxSmallSize) {
+    auto &Blk = Blocks[BlockIdx];
+    auto &Partial = ClassBlocks[getClassIndex(SlotSize)];
+    if (--Blk.Used == 0) {
+      auto Node = Partial.extract(BlockIdx);
+      if (!SpareClass) {
+        SpareClass = std::move(Node);
+      }
+      Blk.Info.store(0, std::memory_order_release);
+      addRun(BlockIdx, 1);
+    } else if (Blk.Used + 1 == kBlockSize / SlotSize) {
+      SpareClass.value() = BlockIdx;
+      Partial.insert(std::move(SpareClass));
+    }
+    return;
+  }
+  const uint32_t Count = SlotSize / kBlockSize;
+  for (uint32_t B = BlockIdx; B < BlockIdx + Count; ++B) {
+    Blocks[B].Info.store(0, std::memory_order_release);
+  }
+  addRun(BlockIdx, Count);
+}
+
+void RefHeap::releasePending() noexcept {
+  while (PendingFree != 0) {
+    const uint32_t Off = PendingFree;
+    const uint32_t BlockIdx = Off >> kBlockShift;
+    const auto SlotSize = static_cast<uint32_t>(
+        Blocks[BlockIdx].Info.load(std::memory_order_relaxed));
+    try {
+      reserveRelease(BlockIdx, SlotSize);
+    } catch (const std::bad_alloc &) {
       return;
     }
-    const uint32_t Count = SlotSize / kBlockSize;
-    for (uint32_t B = BlockIdx; B < BlockIdx + Count; ++B) {
-      Blocks[B].Info.store(0, std::memory_order_release);
-    }
-    FreeRuns.emplace(Count, BlockIdx);
-  } catch (const std::bad_alloc &) {
+    auto *Header = reinterpret_cast<HeapHeader *>(getDataAddr(Off));
+    PendingFree = Header->TypeId;
+    const uint32_t SlotIdx =
+        SlotSize <= kMaxSmallSize ? (Off & kBlockMask) / SlotSize : 0;
+    auto *Bits = Blocks[BlockIdx].LiveBits.load(std::memory_order_relaxed);
+    Bits[SlotIdx / 64].fetch_and(~(UINT64_C(1) << (SlotIdx % 64)),
+                                 std::memory_order_acq_rel);
+    std::destroy_at(Header);
+    std::memset(getDataAddr(Off), 0, sizeof(HeapHeader));
+    releaseData(BlockIdx, SlotSize);
   }
 }
 

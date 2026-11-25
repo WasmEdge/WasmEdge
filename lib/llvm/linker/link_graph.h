@@ -107,6 +107,7 @@ struct Symbol {
   std::optional<std::string> ExportName = std::nullopt;
   bool Global = false;
   bool Thumb = false;
+  bool Protected = false;
   bool Function = true;
 
   const std::string &exportedName() const noexcept {

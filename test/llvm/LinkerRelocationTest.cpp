@@ -1212,7 +1212,10 @@ TEST(LinkerRelocationTest, ARMThumbBranch) {
   // Test Thumb branch relocations.
   //
   //   1.  Encode the call limits and an implicit addend.
-  //   2.  Reject a malformed call without a change to the graph.
+  //   2.  Encode a jump and reject an ARM target.
+  //   3.  Decode the implicit addends of jumps.
+  //   4.  Reject a wrong opcode without a change to the graph.
+  //   5.  Reject a malformed call without a change to the graph.
 
   // Encode the call limits and an implicit addend.
   {
@@ -1261,17 +1264,141 @@ TEST(LinkerRelocationTest, ARMThumbBranch) {
               UINT32_C(0xF800F000));
   }
 
+  // Encode a jump and reject an ARM target.
+  {
+    constexpr uint32_t ThumbBW = UINT32_C(0xB800F000);
+    std::vector<WasmEdge::Byte> Bytes(16);
+    ASSERT_TRUE(
+        Internal::writeUnsigned(Bytes, 0, 4, Endianness::Little, ThumbBW));
+    auto SameState = makeELFRelocationGraph(Target::ARM, Endianness::Little,
+                                            llvm::ELF::R_ARM_THM_JUMP24, 4,
+                                            0x1004, 0x1000, 0, 0, false, Bytes);
+    setTargetThumb(SameState);
+    ASSERT_TRUE(applyRelocations(SameState));
+    EXPECT_EQ(*Internal::readUnsigned(SameState.getSections()[0].Content, 0, 4,
+                                      Endianness::Little),
+              UINT32_C(0xB802F000));
+
+    auto CrossState = makeELFRelocationGraph(
+        Target::ARM, Endianness::Little, llvm::ELF::R_ARM_THM_JUMP24, 4, 0x1004,
+        0x1000, 0, 0, false, std::move(Bytes));
+    const auto Snapshot = CrossState;
+    auto Result = applyRelocations(CrossState);
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Kind, DiagnosticKind::Unsupported);
+    expectGraphStateEquals(CrossState, Snapshot);
+
+    constexpr uint64_t PatchAddress = UINT64_C(0x2000000);
+    for (const auto &[Delta, Accepted] :
+         std::array<std::pair<int64_t, bool>, 6>{{
+             {-INT64_C(16777216), true},
+             {INT64_C(16777214), true},
+             {-INT64_C(16777218), false},
+             {INT64_C(16777216), false},
+             {-2, true},
+             {1, false},
+         }}) {
+      const uint64_t TargetAddress =
+          Delta < 0 ? PatchAddress - static_cast<uint64_t>(-Delta)
+                    : PatchAddress + static_cast<uint64_t>(Delta);
+      std::vector<WasmEdge::Byte> RangeBytes(16);
+      ASSERT_TRUE(Internal::writeUnsigned(RangeBytes, 0, 4, Endianness::Little,
+                                          ThumbBW));
+      auto Range = makeELFRelocationGraph(
+          Target::ARM, Endianness::Little, llvm::ELF::R_ARM_THM_JUMP24, 4,
+          TargetAddress, PatchAddress, 0, 0, false, std::move(RangeBytes));
+      setTargetThumb(Range);
+      const auto RangeSnapshot = Range;
+      EXPECT_EQ(static_cast<bool>(applyRelocations(Range)), Accepted);
+      if (!Accepted) {
+        expectGraphStateEquals(Range, RangeSnapshot);
+      }
+    }
+  }
+
+  // Decode the implicit addends of jumps.
+  {
+    struct Case {
+      int64_t Addend;
+      uint32_t Input;
+      uint32_t Output;
+    };
+    const std::array<Case, 2> Cases{{
+        {6, UINT32_C(0xB803F000), UINT32_C(0xB883F000)},
+        {-6, UINT32_C(0xBFFDF7FF), UINT32_C(0xB87DF000)},
+    }};
+    for (const auto &Test : Cases) {
+      std::vector<WasmEdge::Byte> Bytes(16);
+      ASSERT_TRUE(
+          Internal::writeUnsigned(Bytes, 0, 4, Endianness::Little, Test.Input));
+      auto Graph = makeELFRelocationGraph(
+          Target::ARM, Endianness::Little, llvm::ELF::R_ARM_THM_JUMP24, 4,
+          0x1100, 0x1000, 0, 0, true, std::move(Bytes));
+      setTargetThumb(Graph);
+      ASSERT_EQ(Graph.getRelocations().size(), 1U);
+      EXPECT_TRUE(Graph.getRelocations()[0].AddendIsImplicit);
+      ASSERT_TRUE(applyRelocations(Graph));
+      const auto Encoded = Internal::readUnsigned(
+          Graph.getSections()[0].Content, 0, 4, Endianness::Little);
+      ASSERT_TRUE(Encoded);
+      EXPECT_EQ(*Encoded, Test.Output);
+
+      const uint16_t First = static_cast<uint16_t>(*Encoded);
+      const uint16_t Second = static_cast<uint16_t>(*Encoded >> 16);
+      const uint32_t Sign = (First >> 10) & 1;
+      const uint32_t I1 = !(((Second >> 13) & 1) ^ Sign);
+      const uint32_t I2 = !(((Second >> 11) & 1) ^ Sign);
+      uint32_t Displacement =
+          (Sign << 24) | (I1 << 23) | (I2 << 22) |
+          (static_cast<uint32_t>(First & UINT16_C(0x03FF)) << 12) |
+          (static_cast<uint32_t>(Second & UINT16_C(0x07FF)) << 1);
+      if (Sign != 0) {
+        Displacement |= UINT32_C(0xFE000000);
+      }
+      EXPECT_EQ(INT64_C(0x1000) + static_cast<int32_t>(Displacement),
+                INT64_C(0x1100) + Test.Addend);
+    }
+  }
+
+  // Reject a wrong opcode without a change to the graph.
+  {
+    struct Case {
+      uint32_t Type;
+      uint32_t Instruction;
+    };
+    const std::array<Case, 3> Cases{{
+        {llvm::ELF::R_ARM_THM_JUMP24, UINT32_C(0xF800F000)},
+        {llvm::ELF::R_ARM_THM_JUMP24, UINT32_C(0xE800F000)},
+        {llvm::ELF::R_ARM_THM_CALL, UINT32_C(0xB800F000)},
+    }};
+    for (const auto &Test : Cases) {
+      std::vector<WasmEdge::Byte> Bytes(16);
+      ASSERT_TRUE(Internal::writeUnsigned(Bytes, 0, 4, Endianness::Little,
+                                          Test.Instruction));
+      auto Graph =
+          makeELFRelocationGraph(Target::ARM, Endianness::Little, Test.Type, 4,
+                                 0x1004, 0x1000, 0, 0, false, std::move(Bytes));
+      setTargetThumb(Graph);
+      const auto Snapshot = Graph;
+      EXPECT_FALSE(applyRelocations(Graph));
+      expectGraphStateEquals(Graph, Snapshot);
+    }
+  }
+
   // Reject a malformed call without a change to the graph.
   {
-    std::vector<WasmEdge::Byte> Bytes(16);
-    ASSERT_TRUE(Internal::writeUnsigned(Bytes, 0, 4, Endianness::Little,
-                                        UINT32_C(0x8000F000)));
-    auto Graph = makeELFRelocationGraph(Target::ARM, Endianness::Little,
-                                        llvm::ELF::R_ARM_THM_CALL, 4, 0x1004,
-                                        0x1000, 0, 0, false, std::move(Bytes));
-    const auto Snapshot = Graph;
-    EXPECT_FALSE(applyRelocations(Graph));
-    expectGraphStateEquals(Graph, Snapshot);
+    for (const uint32_t Instruction :
+         {UINT32_C(0x8000F000), UINT32_C(0xE801F000)}) {
+      std::vector<WasmEdge::Byte> Bytes(16);
+      ASSERT_TRUE(Internal::writeUnsigned(Bytes, 0, 4, Endianness::Little,
+                                          Instruction));
+      auto Graph = makeELFRelocationGraph(
+          Target::ARM, Endianness::Little, llvm::ELF::R_ARM_THM_CALL, 4, 0x1004,
+          0x1000, 0, 0, false, std::move(Bytes));
+      const auto Snapshot = Graph;
+      EXPECT_FALSE(applyRelocations(Graph));
+      expectGraphStateEquals(Graph, Snapshot);
+    }
 
     std::vector<WasmEdge::Byte> MisalignedBytes(16);
     ASSERT_TRUE(Internal::writeUnsigned(
@@ -1282,6 +1409,144 @@ TEST(LinkerRelocationTest, ARMThumbBranch) {
     const auto MisalignedSnapshot = Misaligned;
     EXPECT_FALSE(applyRelocations(Misaligned));
     expectGraphStateEquals(Misaligned, MisalignedSnapshot);
+  }
+}
+
+TEST(LinkerRelocationTest, ARMGeneratedBranch) {
+  // Test branches in generated ARM objects.
+  //
+  //   1.  Read and apply a wide Thumb jump.
+  //   2.  Keep the link bit of a conditional call.
+  //   3.  Relocate a self call and packed data at image base zero.
+  //   4.  Relocate a Thumb self call at image base zero.
+
+  REQUIRE_LLVM_TARGET("armv7-unknown-linux-gnueabi");
+
+  // Read and apply a wide Thumb jump.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabi"), R"(.syntax unified
+.thumb
+.section .text.caller,"ax",%progbits
+.globl caller
+.thumb_func
+.type caller,%function
+caller:
+  b.w target
+.section .text.target,"ax",%progbits
+.globl target
+.hidden target
+.thumb_func
+.type target,%function
+target:
+  bx lr
+)",
+        "+thumb-mode");
+    auto Object =
+        llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(
+            llvm::StringRef(reinterpret_cast<const char *>(ObjectBytes.data()),
+                            ObjectBytes.size()),
+            "thumb-wide-jump.o"));
+    ASSERT_TRUE(static_cast<bool>(Object));
+    std::vector<uint64_t> Types;
+    for (const auto &Section : (*Object)->sections()) {
+      for (const auto &Relocation : Section.relocations()) {
+        Types.push_back(Relocation.getType());
+      }
+    }
+    EXPECT_EQ(Types, (std::vector<uint64_t>{llvm::ELF::R_ARM_THM_JUMP24}));
+
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 1U);
+    EXPECT_EQ(Graph->getRelocations()[0].Type, llvm::ELF::R_ARM_THM_JUMP24);
+    EXPECT_EQ(Graph->getRelocations()[0].PatchSize, 4U);
+    EXPECT_TRUE(Graph->getRelocations()[0].AddendIsImplicit);
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+
+  // Keep the link bit of a conditional call.
+  {
+    const auto ObjectBytes =
+        makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
+                           R"(.syntax unified
+.arm
+.section .text,"ax",%progbits
+.globl caller
+.type caller,%function
+caller:
+  cmp r0, #0
+  bleq target
+  bne target
+  bx lr
+.section .text.target,"ax",%progbits
+.type target,%function
+target:
+  bx lr
+)",
+                           "");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    std::vector<uint32_t> Types;
+    for (const auto &Relocation : Graph->getRelocations()) {
+      Types.push_back(Relocation.Type);
+    }
+    ASSERT_EQ(Types, (std::vector<uint32_t>{llvm::ELF::R_ARM_JUMP24,
+                                            llvm::ELF::R_ARM_JUMP24}));
+    ASSERT_TRUE(layout(*Graph, 0x1000));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    const auto Text = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const auto &Section) { return Section.Name == ".text"; });
+    ASSERT_NE(Text, Graph->getSections().end());
+    const auto Call =
+        Internal::readUnsigned(Text->Content, 4, 4, Endianness::Little);
+    const auto Jump =
+        Internal::readUnsigned(Text->Content, 8, 4, Endianness::Little);
+    ASSERT_TRUE(Call);
+    ASSERT_TRUE(Jump);
+    EXPECT_EQ(*Call & UINT32_C(0xFF000000), UINT32_C(0x0B000000));
+    EXPECT_EQ(*Jump & UINT32_C(0xFF000000), UINT32_C(0x1A000000));
+  }
+
+  // Relocate a self call and packed data at image base zero.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.arm
+.text
+.globl self
+.type self,%function
+self:
+  bl self
+.section .data.packed,"aw",%progbits
+.byte 0
+.long self
+.long self-.
+)");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(layout(*Graph));
+    EXPECT_TRUE(applyRelocations(*Graph));
+  }
+
+  // Relocate a Thumb self call at image base zero.
+  {
+    const auto ObjectBytes = makeAssemblyObject(
+        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
+.thumb
+.text
+.globl self
+.thumb_func
+self:
+  bl self
+)",
+        "+thumb-mode");
+    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(layout(*Graph));
+    EXPECT_TRUE(applyRelocations(*Graph));
   }
 }
 
@@ -1463,99 +1728,6 @@ d:
     ASSERT_NE(End, Entries.end());
     EXPECT_EQ(End->second, 1U);
     EXPECT_EQ(Entries.size(), 5U);
-  }
-}
-
-TEST(LinkerRelocationTest, ARMGeneratedBranch) {
-  // Test branches in generated ARM objects.
-  //
-  //   1.  Keep the link bit of a conditional call.
-  //   2.  Relocate a self call and packed data at image base zero.
-  //   3.  Relocate a Thumb self call at image base zero.
-
-  REQUIRE_LLVM_TARGET("armv7-unknown-linux-gnueabihf");
-
-  // Keep the link bit of a conditional call.
-  {
-    const auto ObjectBytes =
-        makeAssemblyObject(llvm::Triple("armv7-unknown-linux-gnueabihf"),
-                           R"(.syntax unified
-.arm
-.section .text,"ax",%progbits
-.globl caller
-.type caller,%function
-caller:
-  cmp r0, #0
-  bleq target
-  bne target
-  bx lr
-.section .text.target,"ax",%progbits
-.type target,%function
-target:
-  bx lr
-)",
-                           "");
-    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
-    ASSERT_TRUE(Graph);
-    std::vector<uint32_t> Types;
-    for (const auto &Relocation : Graph->getRelocations()) {
-      Types.push_back(Relocation.Type);
-    }
-    ASSERT_EQ(Types, (std::vector<uint32_t>{llvm::ELF::R_ARM_JUMP24,
-                                            llvm::ELF::R_ARM_JUMP24}));
-    ASSERT_TRUE(layout(*Graph, 0x1000));
-    ASSERT_TRUE(applyRelocations(*Graph));
-    const auto Text = std::find_if(
-        Graph->getSections().begin(), Graph->getSections().end(),
-        [](const auto &Section) { return Section.Name == ".text"; });
-    ASSERT_NE(Text, Graph->getSections().end());
-    const auto Call =
-        Internal::readUnsigned(Text->Content, 4, 4, Endianness::Little);
-    const auto Jump =
-        Internal::readUnsigned(Text->Content, 8, 4, Endianness::Little);
-    ASSERT_TRUE(Call);
-    ASSERT_TRUE(Jump);
-    EXPECT_EQ(*Call & UINT32_C(0xFF000000), UINT32_C(0x0B000000));
-    EXPECT_EQ(*Jump & UINT32_C(0xFF000000), UINT32_C(0x1A000000));
-  }
-
-  // Relocate a self call and packed data at image base zero.
-  {
-    const auto ObjectBytes = makeAssemblyObject(
-        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
-.arm
-.text
-.globl self
-.type self,%function
-self:
-  bl self
-.section .data.packed,"aw",%progbits
-.byte 0
-.long self
-.long self-.
-)");
-    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
-    ASSERT_TRUE(Graph);
-    ASSERT_TRUE(layout(*Graph));
-    EXPECT_TRUE(applyRelocations(*Graph));
-  }
-
-  // Relocate a Thumb self call at image base zero.
-  {
-    const auto ObjectBytes = makeAssemblyObject(
-        llvm::Triple("armv7-unknown-linux-gnueabihf"), R"(.syntax unified
-.thumb
-.text
-.globl self
-.thumb_func
-self:
-  bl self
-)",
-        "+thumb-mode");
-    auto Graph = ObjectReader::read(ObjectBytes, Target::ARM);
-    ASSERT_TRUE(Graph);
-    ASSERT_TRUE(layout(*Graph));
-    EXPECT_TRUE(applyRelocations(*Graph));
   }
 }
 

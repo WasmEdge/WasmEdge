@@ -20,6 +20,7 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),
+      NoBuiltins(LLVM::Attribute::createString(C, "no-builtins"sv, {})),
       NoInline(LLVM::Attribute::createEnum(C, LLVM::Core::NoInline, 0)),
       NoReturn(LLVM::Attribute::createEnum(C, LLVM::Core::NoReturn, 0)),
       ReadOnly(LLVM::Attribute::createEnum(C, LLVM::Core::ReadOnly, 0)),
@@ -127,13 +128,6 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       }
       if (!SupportSSSE3 && Feature == "ssse3"sv) {
         SupportSSSE3 = true;
-      }
-      if (!SupportSSE2 && Feature == "sse2"sv) {
-        SupportSSE2 = true;
-      }
-#elif defined(__aarch64__)
-      if (!SupportNEON && Feature == "neon"sv) {
-        SupportNEON = true;
       }
 #endif
     }

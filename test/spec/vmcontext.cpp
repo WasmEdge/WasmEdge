@@ -280,7 +280,9 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   auto Path = u8path(FileName);
   Path.replace_extension(u8path(
       IsNative ? std::string_view(WASMEDGE_LIB_EXTENSION) : ".aot.wasm"sv));
-  EXPECTED_TRY(auto Compiled, Compiler.compile(*Module));
+  EXPECTED_TRY(
+      auto Compiled,
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen));
   EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
   WasmEdge::Loader::Loader Ld(CompileConf,
                               &WasmEdge::Executor::Executor::Intrinsics);

@@ -102,8 +102,7 @@ FunctionCompiler::compileNumericOp(const AST::Instruction &Instr) noexcept {
 #endif
 
 #if defined(__aarch64__)
-    if (Context.SupportNEON &&
-        LLVM::Core::AArch64NeonFRIntN != LLVM::Core::NotIntrinsic) {
+    if (LLVM::Core::AArch64NeonFRIntN != LLVM::Core::NotIntrinsic) {
       auto Zero = LLContext.getInt64(0);
       auto VectorTy = LLVM::Type::getVectorType(Value.getType(), VectorSize);
       LLVM::Value Ret = LLVM::Value::getUndef(VectorTy);
@@ -116,8 +115,7 @@ FunctionCompiler::compileNumericOp(const AST::Instruction &Instr) noexcept {
 #endif
 
     // Fallback case.
-    // If the SSE4.1 is not supported on the x86_64 platform or
-    // the NEON is not supported on the aarch64 platform,
+    // If the SSE4.1 is not supported on the x86_64 platform,
     // then fallback to this.
     assuming(LLVM::Core::Nearbyint != LLVM::Core::NotIntrinsic);
     stackPush(Builder.createUnaryIntrinsic(LLVM::Core::Nearbyint, Value));

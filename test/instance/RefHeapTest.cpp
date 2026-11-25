@@ -5,6 +5,8 @@
 #include "runtime/typetable.h"
 
 #include "common/config.h"
+#include "runtime/hostfunc.h"
+#include "runtime/instance/module.h"
 #include "system/allocator.h"
 
 #include <gtest/gtest.h>
@@ -124,6 +126,7 @@ template <> struct HeapTraits<Probe> {
 namespace {
 
 using namespace WasmEdge;
+using namespace std::literals;
 using Runtime::HeapHeader;
 using Runtime::HeapKind;
 using Runtime::RefHeap;
@@ -521,6 +524,92 @@ TEST_P(RefHeapModes, ObjectFreeNeedsNoAllocation) {
     ASSERT_TRUE(Heap->allocate(HeapKind::Function, 64)) << I;
   }
   EXPECT_FALSE(Heap->allocate(HeapKind::Function, 64));
+}
+
+class NopHost : public Runtime::HostFunction<NopHost> {
+public:
+  Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+};
+
+TEST(RefHeap, HostModuleKeepsAddError) {
+  Runtime::Instance::ModuleInstance Mod("host"sv);
+  EXPECT_FALSE(Mod.getHostAddError());
+  auto Func = std::make_unique<NopHost>();
+  const uint64_t Before = NewCount;
+  AllowedNews = 0;
+  auto Res = Mod.addHostFunc("nop"sv, std::move(Func));
+  AllowedNews = -1;
+  if (NewCount == Before) {
+    GTEST_SKIP() << "the replaced operator new does not reach the module";
+  }
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TypeTableFull);
+  ASSERT_TRUE(Mod.getHostAddError());
+  EXPECT_EQ(*Mod.getHostAddError(), ErrCode::Value::TypeTableFull);
+  EXPECT_EQ(Mod.findFuncExports("nop"sv), nullptr);
+}
+
+class UnknownTypeHost : public Runtime::HostFunction<UnknownTypeHost> {
+public:
+  UnknownTypeHost() {
+    DefType.getCompositeType().getFuncType().getParamTypes().push_back(
+        ValType(TypeCode::Ref, 99U));
+  }
+  Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+};
+
+TEST(RefHeap, HostModuleKeepsFirstAddError) {
+  Runtime::Instance::ModuleInstance Mod("host"sv);
+  auto First = Mod.addHostFunc("bad"sv, std::make_unique<UnknownTypeHost>());
+  ASSERT_FALSE(First);
+  EXPECT_EQ(First.error(), ErrCode::Value::IncompatibleImportType);
+  auto Func = std::make_unique<NopHost>();
+  const uint64_t Before = NewCount;
+  AllowedNews = 0;
+  auto Second = Mod.addHostFunc("nop"sv, std::move(Func));
+  AllowedNews = -1;
+  if (NewCount == Before) {
+    GTEST_SKIP() << "the replaced operator new does not reach the module";
+  }
+  ASSERT_FALSE(Second);
+  EXPECT_EQ(Second.error(), ErrCode::Value::TypeTableFull);
+  ASSERT_TRUE(Mod.getHostAddError());
+  EXPECT_EQ(*Mod.getHostAddError(), ErrCode::Value::IncompatibleImportType);
+}
+
+TEST(RefHeap, HostFunctionAddFailureKeepsModule) {
+  const uint64_t Before = NewCount;
+  bool Added = false;
+  for (int N = 0; N < 32 && !Added; ++N) {
+    Runtime::Instance::ModuleInstance Mod("host"sv);
+    ASSERT_TRUE(Mod.addHostFunc("first"sv, std::make_unique<NopHost>()));
+    auto Func = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<NopHost>());
+    ASSERT_TRUE(Func);
+    Expect<void> Res;
+    bool Threw = false;
+    AllowedNews = N;
+    try {
+      Res = Mod.addHostFunc("second"sv, std::move(*Func));
+    } catch (const std::bad_alloc &) {
+      Threw = true;
+    }
+    AllowedNews = -1;
+    if (!Threw && Res) {
+      Added = true;
+      EXPECT_NE(Mod.findFuncExports("second"sv), nullptr);
+      continue;
+    }
+    EXPECT_NE(Func->get(), nullptr) << N;
+    EXPECT_EQ(Mod.findFuncExports("second"sv), nullptr) << N;
+    EXPECT_EQ(Mod.getFuncExportNum(), 1U) << N;
+    ASSERT_TRUE(Mod.addHostFunc("third"sv, std::make_unique<NopHost>())) << N;
+    EXPECT_EQ(Mod.getFuncExportNum(), 2U) << N;
+  }
+  if (NewCount == Before) {
+    GTEST_SKIP() << "the replaced operator new does not reach the module";
+  }
+  EXPECT_TRUE(Added);
 }
 
 TEST_P(RefHeapModes, LoadStore) {

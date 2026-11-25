@@ -3,6 +3,7 @@
 
 #include "LinkerCommonTestHelpers.h"
 #include "LinkerTestHelpers.h"
+#include "linker/compact_unwind.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
 #include "linker/relocation.h"
@@ -2003,6 +2004,19 @@ TEST(LinkerGraphTest, PruneMachOEHFrame) {
       EXPECT_EQ(Graph.getSymbols().size(), 3U);
     }
   }
+}
+
+TEST(LinkerGraphTest, ValidatesMutatedMachOUnwindInfoSection) {
+  auto Graph = makeCompactUnwindGraph(Target::AArch64, 0x02000000);
+  ASSERT_TRUE(reserveMachOUnwindInfo(Graph));
+  ASSERT_TRUE(Graph.validate());
+  auto &Sections = const_cast<std::vector<Section> &>(Graph.getSections());
+  ASSERT_EQ(Sections.back().Purpose, SectionPurpose::UnwindInfo);
+  ASSERT_FALSE(Sections.back().Content.empty());
+  Sections.back().Content.pop_back();
+  auto Result = Graph.validate();
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error().Message, "incoherent Mach-O unwind info section");
 }
 
 TEST(LinkerGraphTest, BranchThunk) {

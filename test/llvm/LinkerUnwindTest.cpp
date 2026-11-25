@@ -7,6 +7,7 @@
 #include "linker/eh_frame.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/object_reader.h"
 #include "linker/relocation.h"
 
 #include <gtest/gtest.h>
@@ -46,12 +47,100 @@ class LinkerUnwindTest
     : public testing::Test,
       public testing::WithParamInterface<ObjectArchitectureCase> {};
 
+TEST_P(LinkerUnwindTest, NormalizesGeneratedMachOFrames) {
+  const auto &Test = GetParam();
+  REQUIRE_LLVM_TARGET(Test.Triple);
+  const auto Triple = Test.Triple;
+  const auto Architecture = Test.Architecture;
+  const auto Object = makeObject(llvm::Triple(Triple), false, false, "f0", {},
+                                 false, false, "generic", {}, true, false,
+                                 false, false, false, false, {}, false, true);
+  auto Graph = ObjectReader::read(Object, Architecture);
+  ASSERT_TRUE(Graph) << Triple;
+  ASSERT_TRUE(convertCompactUnwindToEHFrame(*Graph)) << Triple;
+  ASSERT_TRUE(layout(*Graph, 0, 0x4000));
+  ASSERT_TRUE(normalizeMachOEHFrame(*Graph)) << Triple;
+  constexpr uint64_t FirstBase = UINT64_C(0x100000000);
+  constexpr uint64_t SecondBase = UINT64_C(0x700000000);
+  const auto First = getMachOEHFrameStarts(*Graph, FirstBase);
+  const auto Second = getMachOEHFrameStarts(*Graph, SecondBase);
+  ASSERT_TRUE(First) << Triple;
+  ASSERT_TRUE(Second) << Triple;
+  ASSERT_EQ(First->size(), Second->size());
+  EXPECT_EQ(First->size(), 2U) << Triple;
+  for (size_t I = 0; I < First->size(); ++I) {
+    EXPECT_EQ((*First)[I] - FirstBase, (*Second)[I] - SecondBase) << Triple;
+  }
+  for (const std::string_view Name : {"_f0", "_t0"}) {
+    const auto Symbol =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [&](const auto &Value) { return Value.Name == Name; });
+    ASSERT_NE(Symbol, Graph->getSymbols().end()) << Triple << " " << Name;
+    const uint64_t Address = FirstBase +
+                             Graph->getSections()[Symbol->Section].Address +
+                             Symbol->Offset;
+    EXPECT_NE(std::find(First->begin(), First->end(), Address), First->end())
+        << Triple << " " << Name;
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Architectures, LinkerUnwindTest,
     testing::Values(
         ObjectArchitectureCase{"x86_64-apple-macosx", Target::X86_64},
         ObjectArchitectureCase{"arm64-apple-macosx", Target::AArch64}),
     objectArchitectureCaseName);
+
+TEST(LinkerUnwindTest, EHFrameRelocation) {
+  // Test the relocation of an FDE.
+  //
+  //   1.  Use the relocation for the address and apply its addend.
+  //   2.  Reject a relocation without the pointer width.
+
+  REQUIRE_LLVM_TARGET("x86_64-apple-macosx");
+
+  // Use the relocation for the address and apply its addend.
+  {
+    auto Fixture = makeX86MachOEHFrameFixture(false);
+    auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 1U);
+    auto &RelocationValue =
+        const_cast<Relocation &>(Graph->getRelocations().front());
+    ASSERT_EQ(RelocationValue.Offset, Fixture.Field);
+    RelocationValue.Addend = 1;
+    RelocationValue.AddendIsImplicit = false;
+    const auto ReferencedSymbol = RelocationValue.Symbol;
+    auto &EH =
+        const_cast<Section &>(Graph->getSections()[RelocationValue.Section]);
+    ASSERT_TRUE(Internal::writeUnsigned(EH.Content, Fixture.Field, 8,
+                                        Endianness::Little,
+                                        UINT64_C(0x7FFFFFFFFFFFFFFF)));
+
+    ASSERT_TRUE(layout(*Graph, 0, 0x4000));
+    ASSERT_TRUE(normalizeMachOEHFrame(*Graph));
+    const auto Starts = getMachOEHFrameStarts(*Graph, 0);
+    ASSERT_TRUE(Starts);
+    ASSERT_EQ(Starts->size(), 1U);
+    const auto &Symbol = Graph->getSymbols()[ReferencedSymbol];
+    EXPECT_EQ(Starts->front(),
+              Graph->getSections()[Symbol.Section].Address + Symbol.Offset + 1);
+    ASSERT_EQ(Graph->getEHFrameReferences().size(), 1U);
+    EXPECT_EQ(Graph->getEHFrameReferences().front().Symbol, ReferencedSymbol);
+    EXPECT_EQ(Graph->getEHFrameReferences().front().Addend, 1);
+  }
+
+  // Reject a relocation without the pointer width.
+  {
+    auto Fixture = makeX86MachOEHFrameFixture(false);
+    auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getRelocations().size(), 1U);
+    ASSERT_TRUE(layout(*Graph, 0, 0x4000));
+    const_cast<Relocation &>(Graph->getRelocations().front()).PatchSize = 4;
+    EXPECT_FALSE(normalizeMachOEHFrame(*Graph));
+  }
+}
 
 TEST_P(LinkerUnwindTest, GeneratedCompactUnwindRecords) {
   struct Fixture {
@@ -585,6 +674,128 @@ TEST(LinkerUnwindTest, EHFrameCoverage) {
     EXPECT_TRUE(validateMachOEHFrameCoverage(ELF));
     EXPECT_EQ(ELF.getSections()[0].Content,
               (std::vector<WasmEdge::Byte>{1, 2, 3, 4}));
+  }
+}
+
+TEST(LinkerUnwindTest, GeneratedEHFrameCoverage) {
+  // Test the coverage of generated objects.
+  //
+  //   1.  Require a frame for each type wrapper.
+  //   2.  Accept one frame for functions at the same address.
+
+  REQUIRE_LLVM_TARGET("arm64-apple-macosx");
+
+  // Require a frame for each type wrapper.
+  {
+    auto Object = makeObject(llvm::Triple("arm64-apple-macosx"), false, false,
+                             "f0", {}, false, false, "generic", {}, true, false,
+                             false, false, false, false, {}, false, true);
+    auto Graph = ObjectReader::read(Object, Target::AArch64);
+    ASSERT_TRUE(Graph);
+    ASSERT_TRUE(convertCompactUnwindToEHFrame(*Graph));
+    ASSERT_TRUE(layout(*Graph, 0, 0x4000));
+    ASSERT_TRUE(normalizeMachOEHFrame(*Graph));
+    ASSERT_TRUE(validateMachOEHFrameCoverage(*Graph));
+
+    const auto Starts = getMachOEHFrameStarts(*Graph, 0);
+    ASSERT_TRUE(Starts);
+    const auto T0 =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Symbol) { return Symbol.Name == "_t0"; });
+    const auto F0 =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Symbol) { return Symbol.Name == "_f0"; });
+    ASSERT_NE(T0, Graph->getSymbols().end());
+    ASSERT_NE(F0, Graph->getSymbols().end());
+    const uint64_t T0Address =
+        Graph->getSections()[T0->Section].Address + T0->Offset;
+    const uint64_t F0Address =
+        Graph->getSections()[F0->Section].Address + F0->Offset;
+    ASSERT_NE(std::find(Starts->begin(), Starts->end(), T0Address),
+              Starts->end());
+    ASSERT_NE(std::find(Starts->begin(), Starts->end(), F0Address),
+              Starts->end());
+
+    const auto EH =
+        std::find_if(Graph->getSections().begin(), Graph->getSections().end(),
+                     [](const auto &Section) {
+                       return Section.Purpose == SectionPurpose::EHFrame;
+                     });
+    ASSERT_NE(EH, Graph->getSections().end());
+    const SectionId EHId =
+        static_cast<SectionId>(EH - Graph->getSections().begin());
+    auto Content = Graph->getSections()[EHId].Content;
+    bool Mutated = false;
+    for (size_t Offset = 0; Offset + 16 <= Content.size();) {
+      const uint32_t Length = read32le(Content, Offset);
+      if (Length == 0) {
+        break;
+      }
+      const uint32_t CIE = read32le(Content, Offset + 4);
+      if (CIE != 0) {
+        const size_t Field = Offset + 8;
+        int64_t Delta = static_cast<int64_t>(read64le(Content, Field));
+        if (static_cast<int64_t>(Graph->getSections()[EHId].Address + Field) +
+                Delta ==
+            static_cast<int64_t>(T0Address)) {
+          Delta = static_cast<int64_t>(
+              F0Address - (Graph->getSections()[EHId].Address + Field));
+          write64le(Content, Field, static_cast<uint64_t>(Delta));
+          Mutated = true;
+          break;
+        }
+      }
+      Offset += Length + 4;
+    }
+    ASSERT_TRUE(Mutated);
+    LinkGraph Corrupted(Graph->getTarget(), Graph->getEndianness(),
+                        Graph->getFormat());
+    ASSERT_TRUE(Corrupted.beginInput("corrupted-eh-frame"));
+    for (SectionId I = 0; I < Graph->getSections().size(); ++I) {
+      auto SectionValue = Graph->getSections()[I];
+      if (I == EHId) {
+        SectionValue.Content = std::move(Content);
+      }
+      ASSERT_TRUE(Corrupted.addSection(std::move(SectionValue)));
+    }
+    for (const auto &Symbol : Graph->getSymbols()) {
+      ASSERT_TRUE(Corrupted.addSymbol(Symbol));
+    }
+    for (const auto &Relocation : Graph->getRelocations()) {
+      ASSERT_TRUE(Corrupted.addRelocation(Relocation));
+    }
+    for (const auto &Rebase : Graph->getRebases()) {
+      ASSERT_TRUE(Corrupted.addRebase(Rebase));
+    }
+    for (const auto &Reference : Graph->getEHFrameReferences()) {
+      ASSERT_TRUE(Corrupted.addEHFrameReference(Reference));
+    }
+    EXPECT_FALSE(validateMachOEHFrameCoverage(Corrupted));
+  }
+
+  // Accept one frame for functions at the same address.
+  {
+    auto Object = makeObject(llvm::Triple("arm64-apple-macosx"), false, false,
+                             "f0", {}, false, false, "generic", {}, true, false,
+                             false, false, false, false, {}, false, true);
+    auto Covered = ObjectReader::read(Object, Target::AArch64);
+    ASSERT_TRUE(Covered);
+    ASSERT_TRUE(convertCompactUnwindToEHFrame(*Covered));
+    ASSERT_TRUE(layout(*Covered, 0, 0x4000));
+    auto &Symbols = const_cast<std::vector<Symbol> &>(Covered->getSymbols());
+    const auto T0 =
+        std::find_if(Symbols.begin(), Symbols.end(),
+                     [](const auto &Symbol) { return Symbol.Name == "_t0"; });
+    ASSERT_NE(T0, Symbols.end());
+    const SectionId T0Section = T0->Section;
+    const uint64_t T0Offset = T0->Offset;
+    const uint64_t T0Size = T0->Size;
+    Symbols.push_back(
+        Symbol{"_t1", T0Section, T0Offset, T0Size, true, std::nullopt, true});
+    ASSERT_TRUE(normalizeMachOEHFrame(*Covered));
+    EXPECT_TRUE(validateMachOEHFrameCoverage(*Covered));
+    Symbols.back().Offset = T0Offset + 1;
+    EXPECT_FALSE(validateMachOEHFrameCoverage(*Covered));
   }
 }
 

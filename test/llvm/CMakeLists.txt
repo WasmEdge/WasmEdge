@@ -23,6 +23,7 @@ file(COPY
 wasmedge_add_executable(wasmedgeLLVMTests
   LazyJITTest.cpp
   LinkerGraphTest.cpp
+  LinkerObjectReaderTest.cpp
   LinkerRelocationTest.cpp
   LinkerUnwindTest.cpp
   LLVMInterruptTest.cpp

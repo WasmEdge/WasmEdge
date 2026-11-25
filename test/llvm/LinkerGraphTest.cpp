@@ -6,6 +6,7 @@
 #include "linker/compact_unwind.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/object_reader.h"
 #include "linker/relocation.h"
 #include "linker/thunks.h"
 
@@ -2038,6 +2039,419 @@ TEST(LinkerGraphTest, BranchThunk) {
   ASSERT_TRUE(Inserted);
   EXPECT_FALSE(*Inserted);
   EXPECT_EQ(Graph.getSections().size(), 1U);
+}
+
+std::vector<SectionId> getTextPieces(const LinkGraph &Graph,
+                                     std::string_view Name) {
+  std::vector<SectionId> Pieces;
+  for (SectionId Id = 0; Id < Graph.getSections().size(); ++Id) {
+    if (Graph.getSections()[Id].Name == Name &&
+        !Graph.getSections()[Id].Anchor) {
+      Pieces.push_back(Id);
+    }
+  }
+  std::sort(Pieces.begin(), Pieces.end(), [&](SectionId L, SectionId R) {
+    return Graph.getSections()[L].InputAddress <
+           Graph.getSections()[R].InputAddress;
+  });
+  return Pieces;
+}
+
+struct TextSplitCase {
+  const char *Name;
+  const char *Triple;
+  const char *TextName;
+  const char *Assembly;
+  size_t Pieces;
+};
+
+class LinkerGraphTest : public testing::TestWithParam<TextSplitCase> {};
+
+TEST_P(LinkerGraphTest, SplitsLargeTextAtFunctionStarts) {
+  constexpr std::array<std::pair<uint64_t, uint64_t>, 5> Branches{{
+      {0, 24},
+      {4, 16},
+      {8, 16},
+      {16, 0},
+      {24, 16},
+  }};
+  const auto &Test = GetParam();
+  REQUIRE_LLVM_TARGET(Test.Triple);
+  auto Graph = ObjectReader::read(
+      makeAssemblyObject(llvm::Triple(Test.Triple), Test.Assembly),
+      Target::AArch64);
+  ASSERT_TRUE(Graph);
+  const auto InitialPieces = getTextPieces(*Graph, Test.TextName);
+  ASSERT_FALSE(InitialPieces.empty());
+  const uint64_t Base =
+      Graph->getSections()[InitialPieces.front()].InputAddress;
+  auto Split = splitTextSections(*Graph, 8);
+  ASSERT_TRUE(Split);
+  EXPECT_TRUE(*Split);
+  const auto Pieces = getTextPieces(*Graph, Test.TextName);
+  ASSERT_EQ(Pieces.size(), Test.Pieces);
+  Section Padding{"__padding",
+                  SectionKind::Text,
+                  4,
+                  256,
+                  0,
+                  0,
+                  std::vector<WasmEdge::Byte>(256)};
+  Padding.Anchor = SectionAnchor{Pieces.front(), true};
+  ASSERT_TRUE(Graph->addSection(std::move(Padding)));
+  ASSERT_TRUE(layout(*Graph));
+
+  auto PieceOf = [&](uint64_t Original) {
+    const Section *Result = &Graph->getSections()[Pieces.front()];
+    for (const SectionId Piece : Pieces) {
+      if (Graph->getSections()[Piece].InputAddress - Base <= Original) {
+        Result = &Graph->getSections()[Piece];
+      }
+    }
+    return Result;
+  };
+  auto AddressOf = [&](uint64_t Original) {
+    const auto *Piece = PieceOf(Original);
+    return Piece->Address + Original - (Piece->InputAddress - Base);
+  };
+  if (Graph->getFormat() == ObjectFormat::ELF) {
+    std::vector<uint64_t> Frames;
+    for (const auto &Rel : Graph->getRelocations()) {
+      if (Graph->getSections()[Rel.Section].Purpose !=
+          SectionPurpose::EHFrame) {
+        continue;
+      }
+      const auto &Target = Graph->getSymbols()[Rel.Symbol];
+      Frames.push_back(Graph->getSections()[Target.Section].Address +
+                       Target.Offset + static_cast<uint64_t>(Rel.Addend));
+    }
+    std::sort(Frames.begin(), Frames.end());
+    EXPECT_EQ(Frames, (std::vector<uint64_t>{AddressOf(0), AddressOf(16),
+                                             AddressOf(24)}));
+  }
+  ASSERT_TRUE(applyRelocations(*Graph));
+  for (const auto &[From, To] : Branches) {
+    SCOPED_TRACE(From);
+    const auto *Piece = PieceOf(From);
+    const uint32_t Instruction =
+        read32le(Piece->Content, From - (Piece->InputAddress - Base));
+    const uint64_t Destination =
+        AddressOf(From) +
+        static_cast<uint64_t>(
+            llvm::SignExtend64<26>(Instruction & 0x03FFFFFFU) * 4);
+    EXPECT_EQ(Destination, AddressOf(To));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ObjectFormats, LinkerGraphTest,
+    testing::Values(
+        TextSplitCase{"ELF", "aarch64-unknown-linux-gnu", ".text", R"(.text
+.p2align 2
+.weak f0
+.type f0,%function
+f0:
+  .cfi_startproc
+  bl f2
+  bl .Lhidden
+  b .Lhidden
+  ret
+  .cfi_endproc
+.size f0, .-f0
+.p2align 2
+.Lhidden:
+  .cfi_startproc
+  bl f0
+  ret
+  .cfi_endproc
+.p2align 2
+.weak f2
+.type f2,%function
+f2:
+  .cfi_startproc
+  bl .Lhidden
+  ret
+  .cfi_endproc
+.size f2, .-f2
+)",
+                      3},
+        TextSplitCase{"MachO", "arm64-apple-macosx", "__text", R"(.text
+.p2align 2
+.globl _f0
+_f0:
+  .cfi_startproc
+  bl _f2
+  bl Lhidden
+  b Lhidden
+  ret
+  .cfi_endproc
+.p2align 2
+Lhidden:
+  .cfi_startproc
+  bl _f0
+  ret
+  .cfi_endproc
+.p2align 2
+.globl _f2
+_f2:
+  .cfi_startproc
+  bl Lhidden
+  ret
+  .cfi_endproc
+.subsections_via_symbols
+)",
+                      2},
+        TextSplitCase{"COFF", "aarch64-pc-windows-msvc", ".text", R"(.text
+.p2align 2
+.globl f0
+.def f0
+.scl 2
+.type 32
+.endef
+f0:
+.seh_proc f0
+.seh_endprologue
+  bl f2
+  bl hidden
+  b hidden
+  ret
+.seh_endproc
+.p2align 2
+.def hidden
+.scl 3
+.type 32
+.endef
+hidden:
+.seh_proc hidden
+.seh_endprologue
+  bl f0
+  ret
+.seh_endproc
+.p2align 2
+.globl f2
+.def f2
+.scl 2
+.type 32
+.endef
+f2:
+.seh_proc f2
+.seh_endprologue
+  bl hidden
+  adrp x0, f0
+  add x0, x0, :lo12:f0
+  ldr x1, [x0, :lo12:f0]
+  ret
+.seh_endproc
+.data
+.p2align 3
+.xword f2
+)",
+                      3}),
+    [](const testing::TestParamInfo<TextSplitCase> &Info) {
+      return std::string(Info.param.Name);
+    });
+
+TEST(LinkerGraphTest, TextSplitPoints) {
+  // Test the points where text sections can be split.
+  //
+  //   1.  Keep the text whole when data refers into a function.
+  //   2.  Split ELF text only at function starts with unwind data.
+  //   3.  Split Mach-O text at FDE starts without compact unwind.
+  //   4.  Keep an FDE target with an addend in its piece.
+  //   5.  Keep resolved conditional branches in one piece.
+
+  REQUIRE_LLVM_TARGET("aarch64-unknown-linux-gnu");
+
+  // Keep the text whole when data refers into a function.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("aarch64-unknown-linux-gnu"), R"(.text
+.globl f0
+.type f0,%function
+f0:
+  ret
+.size f0, .-f0
+.globl f1
+.type f1,%function
+f1:
+  nop
+.Linside:
+  ret
+.size f1, .-f1
+.section .rodata
+.word .Linside - .
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    auto Split = splitTextSections(*Graph, 4);
+    ASSERT_TRUE(Split);
+    EXPECT_FALSE(*Split);
+    EXPECT_EQ(getTextPieces(*Graph, ".text").size(), 1U);
+  }
+
+  // Split ELF text only at function starts with unwind data.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("aarch64-unknown-linux-gnu"), R"(.text
+.globl f0
+.type f0,%function
+f0:
+  .cfi_startproc
+  nop
+.globl inner
+.type inner,%function
+inner:
+  nop
+  ret
+.size inner, .-inner
+  .cfi_endproc
+.globl f1
+.type f1,%function
+f1:
+  .cfi_startproc
+  ret
+  .cfi_endproc
+.size f1, .-f1
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    const auto Pieces = getTextPieces(*Graph, ".text");
+    ASSERT_EQ(Pieces.size(), 1U);
+    const SectionId Original = Pieces.front();
+    auto Split = splitTextSections(*Graph, 4);
+    ASSERT_TRUE(Split);
+    for (const auto &Value : Graph->getSymbols()) {
+      if (Value.Name == "inner") {
+        EXPECT_EQ(Value.Section, Original);
+        EXPECT_EQ(Value.Offset, 4U);
+      }
+    }
+  }
+
+  // Split Mach-O text at FDE starts without compact unwind.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("arm64-apple-macosx"), R"(.text
+.p2align 2
+.globl _f0
+_f0:
+  .cfi_startproc
+  .cfi_escape 0
+  nop
+  ret
+  .cfi_endproc
+.p2align 2
+.globl _f1
+_f1:
+  .cfi_startproc
+  .cfi_escape 0
+  ret
+  .cfi_endproc
+.subsections_via_symbols
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getEHFrameReferences().size(), 2U);
+    const_cast<std::vector<CompactUnwindRecord> &>(Graph->getCompactUnwind())
+        .clear();
+    auto Split = splitTextSections(*Graph, 4);
+    ASSERT_TRUE(Split);
+    EXPECT_EQ(getTextPieces(*Graph, "__text").size(), 2U);
+  }
+
+  // Keep an FDE target with an addend in its piece.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("arm64-apple-macosx"), R"(.text
+.p2align 2
+.globl _f0
+_f0:
+  .cfi_startproc
+  .cfi_escape 0
+  nop
+  ret
+  .cfi_endproc
+.p2align 2
+.globl _f1
+_f1:
+  .cfi_startproc
+  .cfi_escape 0
+  ret
+  .cfi_endproc
+.subsections_via_symbols
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getEHFrameReferences().size(), 2U);
+    const_cast<std::vector<CompactUnwindRecord> &>(Graph->getCompactUnwind())
+        .clear();
+    const auto F0 =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Value) { return Value.Name == "_f0"; });
+    ASSERT_NE(F0, Graph->getSymbols().end());
+    auto &References = const_cast<std::vector<EHFrameReference> &>(
+        Graph->getEHFrameReferences());
+    for (auto &Reference : References) {
+      if (Graph->getSymbols()[Reference.Symbol].Name == "_f1") {
+        Reference.Symbol =
+            static_cast<SymbolId>(F0 - Graph->getSymbols().begin());
+        Reference.Addend = 8;
+      }
+    }
+    auto Split = splitTextSections(*Graph, 4);
+    ASSERT_TRUE(Split);
+    EXPECT_FALSE(*Split);
+    EXPECT_EQ(getTextPieces(*Graph, "__text").size(), 1U);
+  }
+
+  // Keep resolved conditional branches in one piece.
+  {
+    auto Graph = ObjectReader::read(
+        makeAssemblyObject(llvm::Triple("aarch64-unknown-linux-gnu"), R"(.text
+.globl f0
+.type f0,%function
+f0:
+  .cfi_startproc
+  cbz x0, .Linside
+  ret
+  .cfi_endproc
+.size f0, .-f0
+.globl f1
+.type f1,%function
+f1:
+  .cfi_startproc
+  nop
+.Linside:
+  ret
+  .cfi_endproc
+.size f1, .-f1
+.globl f2
+.type f2,%function
+f2:
+  .cfi_startproc
+  ret
+  .cfi_endproc
+.size f2, .-f2
+)"),
+        Target::AArch64);
+    ASSERT_TRUE(Graph);
+    const auto Pieces = getTextPieces(*Graph, ".text");
+    ASSERT_EQ(Pieces.size(), 1U);
+    const SectionId Original = Pieces.front();
+    auto Split = splitTextSections(*Graph, 4);
+    ASSERT_TRUE(Split);
+    EXPECT_TRUE(*Split);
+    EXPECT_EQ(getTextPieces(*Graph, ".text").size(), 2U);
+    for (const auto &Value : Graph->getSymbols()) {
+      if (Value.Name == "f1") {
+        EXPECT_EQ(Value.Section, Original);
+      }
+      if (Value.Name == "f2") {
+        EXPECT_NE(Value.Section, Original);
+        EXPECT_EQ(Value.Offset, 0U);
+      }
+    }
+  }
 }
 
 } // namespace

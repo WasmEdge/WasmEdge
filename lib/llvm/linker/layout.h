@@ -6,6 +6,7 @@
 #include "linker/link_graph.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace WasmEdge {
@@ -25,6 +26,36 @@ std::vector<SectionId> placeAnchoredSections(const LinkGraph &Graph,
 LinkExpect<void> applyPlacements(LinkGraph &Graph,
                                  Span<const Placement> Placements,
                                  uint64_t ImageBase);
+
+struct SectionOwner {
+  SectionId Id;
+  const Section *Value;
+  uint64_t Offset;
+};
+
+// Nonempty laid-out sections that a filter selects, sorted by address. The
+// sections do not overlap, so only the last section at or before an address
+// can own it.
+class SectionIndex {
+public:
+  template <typename Filter>
+  SectionIndex(const LinkGraph &Graph, Filter &&Matches) : Graph(Graph) {
+    for (SectionId I = 0; I < Graph.sections().size(); ++I)
+      if (Graph.sections()[I].VirtualSize != 0 && Matches(Graph.sections()[I]))
+        Ids.push_back(I);
+    sortByAddress();
+  }
+  explicit SectionIndex(const LinkGraph &Graph)
+      : SectionIndex(Graph, [](const Section &) { return true; }) {}
+
+  std::optional<SectionOwner> owner(uint64_t Address) const noexcept;
+
+private:
+  void sortByAddress();
+
+  const LinkGraph &Graph;
+  std::vector<SectionId> Ids;
+};
 
 } // namespace Internal
 

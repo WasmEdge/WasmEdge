@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <numeric>
 #include <tuple>
 #include <unordered_map>
@@ -107,6 +108,30 @@ LinkExpect<void> Internal::applyPlacements(LinkGraph &Graph,
     EXPECTED_TRY(Graph.setSectionFileOffset(Id, Placements[Id].FileOffset));
   }
   return {};
+}
+
+void Internal::SectionIndex::sortByAddress() {
+  std::stable_sort(
+      Ids.begin(), Ids.end(), [this](SectionId Left, SectionId Right) {
+        return Graph.sections()[Left].Address < Graph.sections()[Right].Address;
+      });
+}
+
+std::optional<Internal::SectionOwner>
+Internal::SectionIndex::owner(uint64_t Address) const noexcept {
+  auto Iter =
+      std::upper_bound(Ids.begin(), Ids.end(), Address,
+                       [this](uint64_t Value, SectionId Candidate) {
+                         return Value < Graph.sections()[Candidate].Address;
+                       });
+  if (Iter == Ids.begin())
+    return std::nullopt;
+  const SectionId Id = *std::prev(Iter);
+  const auto &Value = Graph.sections()[Id];
+  const uint64_t Offset = Address - Value.Address;
+  if (Offset >= Value.VirtualSize)
+    return std::nullopt;
+  return SectionOwner{Id, &Value, Offset};
 }
 
 LinkExpect<void> layout(LinkGraph &Graph, uint64_t ImageBase,

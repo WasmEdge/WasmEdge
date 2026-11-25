@@ -3,10 +3,12 @@
 
 #include "LinkerTestHelpers.h"
 #include "LinkerTestUtils.h"
+#include "linker/byte_io.h"
 #include "linker/compact_unwind.h"
 #include "linker/eh_frame.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/macho_writer.h"
 #include "linker/object_reader.h"
 #include "linker/relocation.h"
 
@@ -767,6 +769,87 @@ TEST(CompactUnwindTest, RejectsMalformedX86_64FramelessEncodings) {
 TEST(CompactUnwindTest, RejectsMalformedAArch64FramelessEncoding) {
   auto Reserved = makeCompactUnwindGraph(Target::AArch64, 0x02001020);
   EXPECT_FALSE(validateCompactUnwind(Reserved));
+}
+
+LinkGraph makeX86DwarfFallbackGraph(bool CompactRecord) {
+  auto Existing = makeCompactUnwindGraph(Target::X86_64, 0x02010000);
+  EXPECT_TRUE(compactUnwindToEHFrame(Existing));
+  const auto EH =
+      std::find_if(Existing.sections().begin(), Existing.sections().end(),
+                   [](const auto &Section) {
+                     return Section.Purpose == SectionPurpose::EHFrame;
+                   });
+  EXPECT_NE(EH, Existing.sections().end());
+
+  LinkGraph Graph(Target::X86_64, Endianness::Little, ObjectFormat::MachO);
+  EXPECT_TRUE(Graph.beginInput("x86-dwarf.o"));
+  auto Text = Graph.addSection(Section{"__text", SectionKind::Text, 1, 16, 0, 0,
+                                       std::vector<WasmEdge::Byte>(16, 0xC3)});
+  auto Frame = Graph.addSection(*EH);
+  EXPECT_TRUE(Text && Frame);
+  const auto Fields = machOEHFrameFields(EH->Content, Target::X86_64);
+  EXPECT_TRUE(Fields && !Fields->empty());
+  const uint64_t Field = Fields && !Fields->empty() ? *Fields->begin() : 8;
+  auto Function = Graph.addSymbol(Symbol{"_f0", *Text, 0, 16, true, {}, true});
+  auto FDE = Graph.addSymbol(Symbol{"fde", *Frame, Field - 8, 0, false});
+  EXPECT_TRUE(Function && FDE);
+  EXPECT_TRUE(Graph.addRelocation(
+      Relocation{*Frame, Field, llvm::MachO::X86_64_RELOC_UNSIGNED, *Function,
+                 0, false, ObjectFormat::MachO, 8}));
+  if (CompactRecord) {
+    EXPECT_TRUE(Graph.addCompactUnwind(
+        CompactUnwindRecord{*Function, 16, 0x04000000, {}, {}, *FDE}));
+  }
+  return Graph;
+}
+
+// Runs the Mach-O stages of the native linker from reservation to
+// population, so EH frame normalization sits between the two.
+void expectMachOUnwindStages(LinkGraph &Graph) {
+  ASSERT_TRUE(reserveMachOUnwindInfo(Graph));
+  ASSERT_TRUE(MachOWriter::layout(Graph));
+  ASSERT_TRUE(normalizeMachOEHFrame(Graph));
+  EXPECT_TRUE(Graph.relocations().empty());
+  ASSERT_TRUE(applyRelocations(Graph));
+  ASSERT_TRUE(populateMachOUnwindInfo(Graph));
+}
+
+TEST(CompactUnwindTest, KeepsX86DwarfAssociationThroughMachOEmission) {
+  auto Graph = makeX86DwarfFallbackGraph(true);
+  expectMachOUnwindStages(Graph);
+}
+
+TEST(CompactUnwindTest, IndexesRelocatedIndependentFDEsThroughMachOEmission) {
+  auto Graph = makeX86DwarfFallbackGraph(false);
+  ASSERT_TRUE(Graph.addCompactUnwind(CompactUnwindRecord{
+      Graph.addSymbol(Symbol{"_f1", 0, 15, 1, true, {}, true}).value(),
+      1,
+      0x02010000,
+      {},
+      {},
+      {}}));
+  expectMachOUnwindStages(Graph);
+  const auto Find = [&](SectionPurpose Purpose) {
+    return std::find_if(
+        Graph.sections().begin(), Graph.sections().end(),
+        [Purpose](const auto &Section) { return Section.Purpose == Purpose; });
+  };
+  const auto EH = Find(SectionPurpose::EHFrame);
+  const auto Info = Find(SectionPurpose::UnwindInfo);
+  ASSERT_NE(EH, Graph.sections().end());
+  ASSERT_NE(Info, Graph.sections().end());
+  const auto Fields = machOEHFrameFields(EH->Content, Target::X86_64);
+  ASSERT_TRUE(Fields && Fields->size() == 1U);
+  const uint32_t Encoding =
+      Internal::CompactUnwindX86_64DwarfMode |
+      static_cast<uint32_t>(*Fields->begin() -
+                            Internal::EHFrameRecordHeaderSize);
+  bool Found = false;
+  for (size_t Offset = 0; Offset + 4 <= Info->Content.size(); Offset += 4)
+    Found = Found ||
+            Internal::readUnsigned(Info->Content, Offset, 4, Endianness::Little)
+                    .value_or(0) == Encoding;
+  EXPECT_TRUE(Found);
 }
 
 TEST(CompactUnwindTest, AcceptsX86DwarfFallbackRelocationAssociation) {

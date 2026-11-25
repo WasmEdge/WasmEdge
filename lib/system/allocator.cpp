@@ -18,6 +18,8 @@
 #include <limits>
 #endif
 
+#include <new>
+
 namespace WasmEdge {
 
 namespace {
@@ -249,6 +251,15 @@ bool Allocator::set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept {
 #else
   return true;
 #endif
+}
+
+bool Allocator::tryAllocate(void (*Fn)(void *), void *Data) noexcept {
+  try {
+    Fn(Data);
+  } catch (const std::bad_alloc &) {
+    return false;
+  }
+  return true;
 }
 
 } // namespace WasmEdge

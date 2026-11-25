@@ -4,6 +4,7 @@
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "experimental/span.hpp"
+#include "runtime/instance/module.h"
 #include "runtime/refheap.h"
 #include "wasmedge/wasmedge.h"
 
@@ -21,6 +22,9 @@
 
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
+#endif
+#if defined(__ELF__) && (defined(__linux__) || defined(__ANDROID__))
+#include <dlfcn.h>
 #endif
 
 using namespace std::literals;
@@ -3735,6 +3739,73 @@ TEST(APIUnitTest, FunctionInstanceInHeap) {
   WasmEdge_StringDelete(Name);
   WasmEdge_FunctionTypeDelete(FuncType);
 }
+
+TEST(APIUnitTest, ModuleInstanceRecordsMissingFunction) {
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("plugin");
+  WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+  WasmEdge_StringDelete(Name);
+  ASSERT_NE(Mod, nullptr);
+  const auto *Inst =
+      reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+          Mod);
+  EXPECT_FALSE(Inst->getHostAddError());
+  Name = WasmEdge_StringCreateByCString("func");
+  EXPECT_FALSE(WasmEdge_ResultOK(
+      WasmEdge_ModuleInstanceAddFunction(Mod, Name, nullptr)));
+  WasmEdge_StringDelete(Name);
+  ASSERT_TRUE(Inst->getHostAddError());
+  EXPECT_EQ(*Inst->getHostAddError(),
+            WasmEdge::ErrCode::Value::WrongInstanceAddress);
+  WasmEdge_ModuleInstanceDelete(Mod);
+}
+
+TEST(APIUnitTest, FinalizedModuleInstanceRecordsNothing) {
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("plugin");
+  WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+  WasmEdge_StringDelete(Name);
+  ASSERT_NE(Mod, nullptr);
+  const auto *Inst =
+      reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+          Mod);
+  Inst->finalizeInstantiation();
+  Name = WasmEdge_StringCreateByCString("func");
+  EXPECT_FALSE(WasmEdge_ResultOK(
+      WasmEdge_ModuleInstanceAddFunction(Mod, Name, nullptr)));
+  WasmEdge_StringDelete(Name);
+  EXPECT_FALSE(Inst->getHostAddError());
+  WasmEdge_ModuleInstanceDelete(Mod);
+}
+
+#if defined(__ELF__) &&                                                        \
+    (defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 24))
+TEST(APIUnitTest, VersionedAddRecordsMissingFunction) {
+  using AddFunctionT =
+      void (*)(WasmEdge_ModuleInstanceContext *, const WasmEdge_String,
+               WasmEdge_FunctionInstanceContext *);
+  auto AddFunction = reinterpret_cast<AddFunctionT>(dlvsym(
+      RTLD_DEFAULT, "WasmEdge_ModuleInstanceAddFunction", "WASMEDGE_0.16"));
+  ASSERT_NE(AddFunction, nullptr);
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("func");
+  for (const bool Finalized : {false, true}) {
+    WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+    ASSERT_NE(Mod, nullptr);
+    const auto *Inst =
+        reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+            Mod);
+    if (Finalized) {
+      Inst->finalizeInstantiation();
+    }
+    AddFunction(Mod, Name, nullptr);
+    EXPECT_EQ(Inst->getHostAddError().has_value(), !Finalized) << Finalized;
+    if (!Finalized && Inst->getHostAddError()) {
+      EXPECT_EQ(*Inst->getHostAddError(),
+                WasmEdge::ErrCode::Value::WrongInstanceAddress);
+    }
+    WasmEdge_ModuleInstanceDelete(Mod);
+  }
+  WasmEdge_StringDelete(Name);
+}
+#endif
 
 TEST(APIUnitTest, ModuleInstance) {
   WasmEdge_String HostName;

@@ -16,6 +16,8 @@
 #include "runtime/typetable.h"
 
 #include "common/config.h"
+#include "runtime/hostfunc.h"
+#include "runtime/instance/module.h"
 #include "system/allocator.h"
 
 #include <gtest/gtest.h>
@@ -140,6 +142,7 @@ template <> struct HeapTraits<Probe> {
 
 namespace {
 using namespace WasmEdge;
+using namespace std::literals;
 using Runtime::HeapHeader;
 using Runtime::HeapKind;
 using Runtime::RefHeap;
@@ -176,6 +179,20 @@ bool newReachesLibrary() {
   static_cast<void>(makeHeap(RefHeap::getDefaultMode()));
   return NewCount != Before;
 }
+
+class NopHost : public Runtime::HostFunction<NopHost> {
+public:
+  Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+};
+
+class UnknownTypeHost : public Runtime::HostFunction<UnknownTypeHost> {
+public:
+  UnknownTypeHost() {
+    DefType.getCompositeType().getFuncType().getParamTypes().push_back(
+        ValType(TypeCode::Ref, 99U));
+  }
+  Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+};
 
 static const void *boxedHost(const RefHeap &Heap, uint32_t Off) noexcept {
   const auto *Box = static_cast<const WasmEdge::Runtime::ExternBox *>(
@@ -1207,6 +1224,81 @@ TEST(RefHeapTest, BoxExtern) {
     auto Again = Heap->boxExtern(&Hosts[0]);
     ASSERT_TRUE(Again);
     EXPECT_EQ(boxedHost(*Heap, *Again), &Hosts[0]);
+  }
+}
+
+TEST(RefHeapTest, ModuleAllocationFailure) {
+  // Test the module instances whose allocations fail.
+  //
+  //   1.  The module keeps the error of a failed add.
+  //   2.  The module keeps the first add error.
+  //   3.  A failed add leaves the module usable.
+
+  if (!newReachesLibrary()) {
+    GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
+
+  // The module keeps the error of a failed add.
+  {
+    Runtime::Instance::ModuleInstance Mod("host"sv);
+    EXPECT_FALSE(Mod.getHostAddError());
+    auto Func = std::make_unique<NopHost>();
+    AllowedNews = 0;
+    auto Res = Mod.addHostFunc("nop"sv, std::move(Func));
+    AllowedNews = -1;
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::TypeTableFull);
+    ASSERT_TRUE(Mod.getHostAddError());
+    EXPECT_EQ(*Mod.getHostAddError(), ErrCode::Value::TypeTableFull);
+    EXPECT_EQ(Mod.findFuncExports("nop"sv), nullptr);
+  }
+
+  // The module keeps the first add error.
+  {
+    Runtime::Instance::ModuleInstance Mod("host"sv);
+    auto First = Mod.addHostFunc("bad"sv, std::make_unique<UnknownTypeHost>());
+    ASSERT_FALSE(First);
+    EXPECT_EQ(First.error(), ErrCode::Value::IncompatibleImportType);
+    auto Func = std::make_unique<NopHost>();
+    AllowedNews = 0;
+    auto Second = Mod.addHostFunc("nop"sv, std::move(Func));
+    AllowedNews = -1;
+    ASSERT_FALSE(Second);
+    EXPECT_EQ(Second.error(), ErrCode::Value::TypeTableFull);
+    ASSERT_TRUE(Mod.getHostAddError());
+    EXPECT_EQ(*Mod.getHostAddError(), ErrCode::Value::IncompatibleImportType);
+  }
+
+  // A failed add leaves the module usable.
+  {
+    bool Added = false;
+    for (int N = 0; N < 32 && !Added; ++N) {
+      Runtime::Instance::ModuleInstance Mod("host"sv);
+      ASSERT_TRUE(Mod.addHostFunc("first"sv, std::make_unique<NopHost>()));
+      auto Func = Runtime::Instance::FunctionInstance::create(
+          std::make_unique<NopHost>());
+      ASSERT_TRUE(Func);
+      Expect<void> Res;
+      bool Threw = false;
+      AllowedNews = N;
+      try {
+        Res = Mod.addHostFunc("second"sv, std::move(*Func));
+      } catch (const std::bad_alloc &) {
+        Threw = true;
+      }
+      AllowedNews = -1;
+      if (!Threw && Res) {
+        Added = true;
+        EXPECT_NE(Mod.findFuncExports("second"sv), nullptr);
+        continue;
+      }
+      EXPECT_NE(Func->get(), nullptr) << N;
+      EXPECT_EQ(Mod.findFuncExports("second"sv), nullptr) << N;
+      EXPECT_EQ(Mod.getFuncExportNum(), 1U) << N;
+      ASSERT_TRUE(Mod.addHostFunc("third"sv, std::make_unique<NopHost>())) << N;
+      EXPECT_EQ(Mod.getFuncExportNum(), 2U) << N;
+    }
+    EXPECT_TRUE(Added);
   }
 }
 

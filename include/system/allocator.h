@@ -48,6 +48,11 @@ public:
   static bool set_chunk_readable_writable(uint8_t *Pointer,
                                           uint64_t Size) noexcept;
   static bool set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept;
+
+  /// Call `Fn(Data)` and return false if a memory allocation in it fails. Code
+  /// built without exceptions can handle a failed allocation through it.
+  WASMEDGE_EXPORT static bool tryAllocate(void (*Fn)(void *),
+                                          void *Data) noexcept;
 };
 
 } // namespace WasmEdge

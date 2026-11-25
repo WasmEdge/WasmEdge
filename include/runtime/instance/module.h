@@ -27,13 +27,16 @@
 #include "runtime/instance/table.h"
 #include "runtime/instance/tag.h"
 #include "runtime/typetable.h"
+#include "system/allocator.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -117,6 +120,22 @@ public:
     }
     std::unique_lock Lock(Mutex);
     InstantiateFinalized.store(true, std::memory_order_release);
+  }
+
+  /// The error of the first host function that could not be added, if any.
+  /// A host module with such an error lacks an export that it declares.
+  std::optional<ErrCode> getHostAddError() const noexcept {
+    std::shared_lock Lock(Mutex);
+    return HostAddError;
+  }
+  /// Record that a host function of this module could not be made, so that
+  /// the module counts as lacking an export. A finalized module records
+  /// nothing, because it cannot take an export.
+  void recordHostAddError(ErrCode Code) noexcept {
+    std::unique_lock Lock(Mutex);
+    if (!InstantiateFinalized.load(std::memory_order_acquire)) {
+      static_cast<void>(unsafeRecordHostAddError(Code));
+    }
   }
 
   /// Return true if this module instance has been finalized (immutable).
@@ -221,33 +240,21 @@ public:
   Expect<void> addHostFunc(std::string_view Name,
                            std::unique_ptr<HostFunctionBase> &&Func) {
     std::unique_lock Lock(Mutex);
-    if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
-      return Unexpect(ErrCode::Value::WrongVMWorkflow);
-    }
-    EXPECTED_TRY(unsafeImportDefinedType(Func->getDefinedType()));
-    auto Inst = FunctionInstance::create(
-        this, static_cast<uint32_t>(Types.size()) - 1, std::move(Func));
-    if (unlikely(!Inst)) {
-      Types.pop_back();
-      CanonTypeIds.pop_back();
-      return Unexpect(Inst);
-    }
-    unsafeAddHostInstance(Name, OwnedFuncInsts, FuncInsts, ExpFuncs,
-                          std::move(*Inst));
-    return {};
+    return unsafeAddHostFunc(
+        Name, Func->getDefinedType(), [&](uint32_t TypeIdx) {
+          return FunctionInstance::create(this, TypeIdx, std::move(Func));
+        });
   }
   Expect<void> addHostFunc(std::string_view Name,
                            UniqueHeapPtr<FunctionInstance> &&Func) {
     std::unique_lock Lock(Mutex);
-    if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
-      return Unexpect(ErrCode::Value::WrongVMWorkflow);
-    }
     assuming(Func->isHostFunction());
-    EXPECTED_TRY(unsafeImportDefinedType(Func->getHostFunc().getDefinedType()));
-    Func->linkDefinedType(this, static_cast<uint32_t>(Types.size()) - 1);
-    unsafeAddHostInstance(Name, OwnedFuncInsts, FuncInsts, ExpFuncs,
-                          std::move(Func));
-    return {};
+    return unsafeAddHostFunc(
+        Name, Func->getHostFunc().getDefinedType(),
+        [&](uint32_t TypeIdx) -> Expect<UniqueHeapPtr<FunctionInstance>> {
+          Func->linkDefinedType(this, TypeIdx);
+          return std::move(Func);
+        });
   }
 
   Expect<void> addHostTable(std::string_view Name,
@@ -256,7 +263,9 @@ public:
     if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
       return Unexpect(ErrCode::Value::WrongVMWorkflow);
     }
-    unsafeAddHostInstance(Name, OwnedTabInsts, TabInsts, ExpTables,
+    EXPECTED_TRY(auto Export, unsafeStageHostInstance(Name, OwnedTabInsts,
+                                                      TabInsts, ExpTables));
+    unsafeAddHostInstance(std::move(Export), OwnedTabInsts, TabInsts, ExpTables,
                           std::move(Tab));
     return {};
   }
@@ -266,7 +275,9 @@ public:
     if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
       return Unexpect(ErrCode::Value::WrongVMWorkflow);
     }
-    unsafeAddHostInstance(Name, OwnedMemInsts, MemInsts, ExpMems,
+    EXPECTED_TRY(auto Export, unsafeStageHostInstance(Name, OwnedMemInsts,
+                                                      MemInsts, ExpMems));
+    unsafeAddHostInstance(std::move(Export), OwnedMemInsts, MemInsts, ExpMems,
                           std::move(Mem));
     return {};
   }
@@ -276,8 +287,10 @@ public:
     if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
       return Unexpect(ErrCode::Value::WrongVMWorkflow);
     }
-    unsafeAddHostInstance(Name, OwnedGlobInsts, GlobInsts, ExpGlobals,
-                          std::move(Glob));
+    EXPECTED_TRY(auto Export, unsafeStageHostInstance(Name, OwnedGlobInsts,
+                                                      GlobInsts, ExpGlobals));
+    unsafeAddHostInstance(std::move(Export), OwnedGlobInsts, GlobInsts,
+                          ExpGlobals, std::move(Glob));
     return {};
   }
 
@@ -360,11 +373,30 @@ protected:
 
   /// Create and copy the defined type to this module instance.
   Expect<void> addDefinedType(const AST::SubType &SType) {
+    struct Request {
+      const AST::SubType &SType;
+      std::unique_ptr<AST::SubType> Owned;
+    } Req{SType, nullptr};
+    if (!Allocator::tryAllocate(
+            [](void *Data) {
+              auto &R = *static_cast<Request *>(Data);
+              R.Owned = std::make_unique<AST::SubType>(R.SType);
+            },
+            &Req)) {
+      return Unexpect(ErrCode::Value::TypeTableFull);
+    }
+    auto Owned = std::move(Req.Owned);
     std::unique_lock Lock(Mutex);
-    OwnedTypes.push_back(std::make_unique<AST::SubType>(SType));
-    Types.push_back(OwnedTypes.back().get());
     const auto Info = SType.getRecursiveInfo();
-    if (Info.Index + 1 < Info.RecTypeSize) {
+    const bool LastInGroup = Info.Index + 1 >= Info.RecTypeSize;
+    if (!reserveMore(OwnedTypes, 1) || !reserveMore(Types, 1) ||
+        (LastInGroup &&
+         !reserveMore(CanonTypeIds, Types.size() + 1 - CanonTypeIds.size()))) {
+      return Unexpect(ErrCode::Value::TypeTableFull);
+    }
+    OwnedTypes.push_back(std::move(Owned));
+    Types.push_back(OwnedTypes.back().get());
+    if (!LastInGroup) {
       return {};
     }
     const auto Start = static_cast<uint32_t>(Types.size()) - Info.RecTypeSize;
@@ -453,7 +485,14 @@ protected:
   Expect<void> importHostFunction(FunctionInstance *Func) {
     std::unique_lock Lock(Mutex);
     assuming(Func->isHostFunction());
-    EXPECTED_TRY(unsafeImportDefinedType(Func->getHostFunc().getDefinedType()));
+    if (!reserveMore(FuncInsts, 1)) {
+      return unsafeRecordHostAddError(ErrCode::Value::AllocationFailed);
+    }
+    if (auto Res =
+            unsafeImportDefinedType(Func->getHostFunc().getDefinedType());
+        unlikely(!Res)) {
+      return unsafeRecordHostAddError(Res.error());
+    }
     Func->linkDefinedType(this, static_cast<uint32_t>(Types.size()) - 1);
     unsafeImportInstance(FuncInsts, Func);
     return {};
@@ -640,10 +679,21 @@ protected:
     Vec.push_back(Ptr);
   }
 
+  /// Keep `Code` if it is the first host function error, and return it.
+  Unexpected<ErrCode> unsafeRecordHostAddError(ErrCode Code) noexcept {
+    if (!HostAddError) {
+      HostAddError = Code;
+    }
+    return Unexpect(Code);
+  }
+
   /// Unsafely import a defined type from a host function into this module.
   Expect<void> unsafeImportDefinedType(const AST::SubType &SType) {
     const auto Idx = static_cast<uint32_t>(Types.size());
     assuming(CanonTypeIds.size() == Idx);
+    if (!reserveMore(Types, 1) || !reserveMore(CanonTypeIds, 1)) {
+      return Unexpect(ErrCode::Value::TypeTableFull);
+    }
     const AST::SubType *Group[] = {&SType};
     EXPECTED_TRY(auto Id, CanonicalTypeTable::getGlobal().registerRecGroup(
                               Group, Idx, CanonTypeIds));
@@ -651,6 +701,11 @@ protected:
     const_cast<AST::SubType *>(Types.back())->setTypeIndex(Idx);
     CanonTypeIds.push_back(Id);
     return {};
+  }
+  /// Remove the type that unsafeImportDefinedType added last.
+  void unsafeDropLastType() noexcept {
+    Types.pop_back();
+    CanonTypeIds.pop_back();
   }
 
   /// Unsafely create and add the instance to this module. Only valid before
@@ -680,15 +735,109 @@ protected:
     return Data.View;
   }
 
-  /// Unsafely add and export the existing instance to this module.
+  /// Make room for `Count` more elements in `Vec`, so that the next `Count`
+  /// push_back calls do not throw. Returns false if the room cannot be
+  /// allocated.
+  template <typename T>
+  static bool reserveMore(std::vector<T> &Vec, size_t Count) noexcept {
+    if (Vec.capacity() - Vec.size() >= Count) {
+      return true;
+    }
+    struct Request {
+      std::vector<T> &Vec;
+      size_t Count;
+    } Req{Vec, Count};
+    return Allocator::tryAllocate(
+        [](void *Data) {
+          auto &R = *static_cast<Request *>(Data);
+          R.Vec.reserve(R.Vec.size() + std::max(R.Vec.size(), R.Count));
+        },
+        &Req);
+  }
+
+  /// The export of a host instance that unsafeStageHostInstance prepared:
+  /// the existing entry of the name, or a new entry to insert.
+  template <typename T> struct HostExport {
+    T **Existing = nullptr;
+    typename std::map<std::string, T *, std::less<>>::node_type Entry;
+  };
+
+  /// Allocate what adding a host instance needs, so that unsafeAddHostInstance
+  /// cannot throw. Returns the export for unsafeAddHostInstance, or
+  /// AllocationFailed.
   template <typename T, typename OwnerT>
-  std::enable_if_t<IsEntityV<T>, void> unsafeAddHostInstance(
+  static Expect<HostExport<T>> unsafeStageHostInstance(
       std::string_view Name, std::vector<OwnerT> &OwnedInstsVec,
       std::vector<T *> &InstsVec,
-      std::map<std::string, T *, std::less<>> &InstsMap, OwnerT &&Inst) {
+      std::map<std::string, T *, std::less<>> &InstsMap) noexcept {
+    if (!reserveMore(OwnedInstsVec, 1) || !reserveMore(InstsVec, 1)) {
+      return Unexpect(ErrCode::Value::AllocationFailed);
+    }
+    if (auto It = InstsMap.find(Name); It != InstsMap.end()) {
+      return HostExport<T>{&It->second, {}};
+    }
+    struct Staging {
+      std::string_view Name;
+      HostExport<T> Export;
+    } S{Name, {}};
+    if (!Allocator::tryAllocate(
+            [](void *Data) {
+              auto &St = *static_cast<Staging *>(Data);
+              std::map<std::string, T *, std::less<>> Staged;
+              Staged.emplace(std::string(St.Name), nullptr);
+              St.Export.Entry = Staged.extract(Staged.begin());
+            },
+            &S)) {
+      return Unexpect(ErrCode::Value::AllocationFailed);
+    }
+    return std::move(S.Export);
+  }
+
+  /// Unsafely add and export the existing instance to this module, with the
+  /// export from unsafeStageHostInstance.
+  template <typename T, typename OwnerT>
+  std::enable_if_t<IsEntityV<T>, void>
+  unsafeAddHostInstance(HostExport<T> &&Export,
+                        std::vector<OwnerT> &OwnedInstsVec,
+                        std::vector<T *> &InstsVec,
+                        std::map<std::string, T *, std::less<>> &InstsMap,
+                        OwnerT &&Inst) noexcept {
     OwnedInstsVec.push_back(std::move(Inst));
     InstsVec.push_back(OwnedInstsVec.back().get());
-    InstsMap.insert_or_assign(std::string(Name), InstsVec.back());
+    if (Export.Existing) {
+      *Export.Existing = InstsVec.back();
+    } else {
+      Export.Entry.mapped() = InstsVec.back();
+      InstsMap.insert(std::move(Export.Entry));
+    }
+  }
+
+  /// Unsafely add the host function that `Make` makes with the index of its
+  /// defined type `Type`, and export it as `Name`. If a step fails, the type
+  /// is removed again and the error is recorded.
+  template <typename MakeT>
+  Expect<void> unsafeAddHostFunc(std::string_view Name,
+                                 const AST::SubType &Type, MakeT &&Make) {
+    if (unlikely(InstantiateFinalized.load(std::memory_order_acquire))) {
+      return Unexpect(ErrCode::Value::WrongVMWorkflow);
+    }
+    if (auto Res = unsafeImportDefinedType(Type); unlikely(!Res)) {
+      return unsafeRecordHostAddError(Res.error());
+    }
+    auto Export =
+        unsafeStageHostInstance(Name, OwnedFuncInsts, FuncInsts, ExpFuncs);
+    if (unlikely(!Export)) {
+      unsafeDropLastType();
+      return unsafeRecordHostAddError(Export.error());
+    }
+    auto Inst = Make(static_cast<uint32_t>(Types.size()) - 1);
+    if (unlikely(!Inst)) {
+      unsafeDropLastType();
+      return unsafeRecordHostAddError(Inst.error());
+    }
+    unsafeAddHostInstance(std::move(*Export), OwnedFuncInsts, FuncInsts,
+                          ExpFuncs, std::move(*Inst));
+    return {};
   }
 
   /// Unsafely find and get the exported instance by name.
@@ -893,6 +1042,8 @@ protected:
   /// Whether this module instance has been finalized (immutable). Once set,
   /// the indexed instances will not be mutated anymore.
   mutable std::atomic<bool> InstantiateFinalized{false};
+  /// The first error of `addHostFunc`.
+  std::optional<ErrCode> HostAddError;
 
   /// Intrusive lifetime: owner flag plus importer count, packed into one
   /// atomic.

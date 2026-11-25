@@ -9,6 +9,8 @@
 #include "common/spdlog.h"
 #include "data.h"
 #include "llvm.h"
+#include "runtime_libcalls.h"
+#include "llvm/codegen.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -115,9 +117,8 @@ Expect<void> Compiler::checkConfigure() noexcept {
   return {};
 }
 
-Expect<void> Compiler::optimize(LLVM::Module &LLModule,
-                                LLVM::TargetMachine &TM) noexcept {
-  spdlog::info("optimize start"sv);
+Expect<void> Compiler::createTargetMachine(LLVM::Module &LLModule,
+                                           LLVM::TargetMachine &TM) noexcept {
   auto Triple = LLModule.getTarget();
   auto [TheTarget, ErrorMessage] = LLVM::Target::getFromTriple(Triple);
   if (ErrorMessage) {
@@ -125,32 +126,36 @@ Expect<void> Compiler::optimize(LLVM::Module &LLModule,
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
+  // On RISC-V we use generic-rv64 as the CPU with the extensions that the
+  // WasmEdge build itself requires; host features under QEMU can be
+  // inconsistent (e.g. zvl*b without v) which LLVM >= 20 rejects.
   std::string CPUName;
+  std::string CPUFeatures;
 #if defined(__riscv) && __riscv_xlen == 64
   CPUName = "generic-rv64"s;
+  CPUFeatures = riscvTargetFeatures(hostRISCVFeatureProfile());
 #else
   if (!Conf.getCompilerConfigure().isGenericBinary()) {
     CPUName = LLVM::getHostCPUName().string_view();
+    CPUFeatures = LLVM::getHostCPUFeatures().string_view();
   } else {
     CPUName = "generic"s;
   }
 #endif
 
-  // On RISC-V we use generic-rv64 as the CPU, so also use default
-  // features; host features under QEMU can be inconsistent (e.g.
-  // zvl*b without v) which LLVM >= 20 rejects.
   TM = LLVM::TargetMachine::create(
-      TheTarget, Triple, CPUName.c_str(),
-#if defined(__riscv) && __riscv_xlen == 64
-      "",
-#else
-      LLVM::getHostCPUFeatures().unwrap(),
-#endif
+      TheTarget, Triple, CPUName.c_str(), CPUFeatures.c_str(),
       toLLVMCodeGenLevel(Conf.getCompilerConfigure().getOptimizationLevel()),
       LLVMRelocPIC, LLVMCodeModelDefault);
 #if LLVM_VERSION_MAJOR < 16 || UINTPTR_MAX == UINT32_MAX
   TM.setModuleDataLayout(LLModule);
 #endif
+  return {};
+}
+
+Expect<void> Compiler::optimize(LLVM::Module &LLModule,
+                                LLVM::TargetMachine &TM) noexcept {
+  spdlog::info("optimize start"sv);
 
 #if LLVM_VERSION_MAJOR < 13
   auto FP = LLVM::PassManager::createForModule(LLModule);
@@ -231,7 +236,8 @@ static LLVM::Context initLLVMModule(LLVM::Data &D) noexcept {
   return LLContext;
 }
 
-Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
+Expect<Data> Compiler::compile(const AST::Module &Module,
+                               Consumer Destination) noexcept {
   // Check that the module is validated.
   if (unlikely(!Module.getIsValidated())) {
     spdlog::error(ErrCode::Value::NotValidated);
@@ -261,6 +267,22 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
 
+  auto &TM = D.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
+  D.extract().NativeLinker =
+      Destination == Consumer::CodeGen && CodeGen::usesNativeLinker(Conf);
+  if (Destination == Consumer::CodeGen) {
+    const auto Profile = hostARMRuntimeLibcallProfile();
+    EXPECTED_TRY(validateARMTargetFloatABI(Profile, LLModule.getTarget()));
+    EXPECTED_TRY(addARMRuntimeLibcalls(LLModule, Profile));
+    if (needsRoundingLibcalls(TM)) {
+      EXPECTED_TRY(addRoundingLibcalls(LLModule));
+    }
+    if (needsMinMaxLibcalls(TM)) {
+      EXPECTED_TRY(addMinMaxLibcalls(LLModule));
+    }
+  }
+
   spdlog::info("verify start"sv);
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed: {}"sv,
@@ -268,7 +290,6 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
-  auto &TM = D.extract().TM;
   EXPECTED_TRY(optimize(LLModule, TM));
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
@@ -775,6 +796,7 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   spdlog::info("[lazy-jit]: verify batch ({} funcs) done"sv, Sorted.size());
 
   auto &TM = LLData.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
   EXPECTED_TRY(optimize(LLModule, TM));
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,

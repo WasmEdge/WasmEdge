@@ -37,10 +37,13 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -127,7 +130,7 @@ std::shared_ptr<AST::Module> compileToJIT(const Configure &Conf,
   if (!Compiler.checkConfigure()) {
     return nullptr;
   }
-  auto Data = Compiler.compile(*Mod);
+  auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::JIT);
   if (!Data) {
     return nullptr;
   }
@@ -1139,7 +1142,9 @@ compileUnit(const WasmEdge::Configure &Conf,
   WasmEdge::LLVM::CodeGen CodeGen(CompileConf);
   auto Path = u8path(FileName);
   Path.replace_extension(u8path(Ext));
-  EXPECTED_TRY(auto Compiled, Compiler.compile(*Module));
+  EXPECTED_TRY(
+      auto Compiled,
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen));
   EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
   WasmEdge::Loader::Loader Ld(Conf, &WasmEdge::Executor::Executor::Intrinsics);
   EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
@@ -1191,7 +1196,8 @@ protected:
     ASSERT_NE(Mod, nullptr);
     LLVM::Compiler Compiler(Conf);
     ASSERT_TRUE(Compiler.checkConfigure());
-    auto Data = Compiler.compile(*Mod);
+    auto Data =
+        Compiler.compile(*Mod, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
 
     auto OutputPath = Path / "linker";
@@ -1611,7 +1617,8 @@ protected:
       return Unexpect(Module.error());
     }
     EXPECTED_TRY(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data =
+        Compiler.compile(**Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
     if (!Data) {
       return Unexpect(Data.error());
     }
@@ -1670,7 +1677,8 @@ TEST(AsyncRunWsmFile, NativeInterruptTest) {
               u8path("AOTcoreTest" WASMEDGE_LIB_EXTENSION);
   auto Module = *Loader.parseModule(AsyncWasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
   {
@@ -1712,7 +1720,8 @@ TEST(AsyncExecute, NativeInterruptTest) {
               u8path("AOTcoreTest" WASMEDGE_LIB_EXTENSION);
   auto Module = *Loader.parseModule(AsyncWasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
   ASSERT_TRUE(VM.loadWasm(Path));
@@ -1757,7 +1766,8 @@ TEST(AsyncRunWsmFile, CustomWasmInterruptTest) {
       std::filesystem::temp_directory_path() / u8path("AOTcoreTest.aot.wasm");
   auto Module = *Loader.parseModule(AsyncWasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
   {
@@ -1799,7 +1809,8 @@ TEST(AsyncExecute, CustomWasmInterruptTest) {
       std::filesystem::temp_directory_path() / u8path("AOTcoreTest.aot.wasm");
   auto Module = *Loader.parseModule(AsyncWasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
   ASSERT_TRUE(VM.loadWasm(Path));
@@ -1887,7 +1898,8 @@ TEST(SIMDNaN, F32x4MaxNaNHandling) {
 
   auto Module = *Loader.parseModule(SIMDNaNTestWasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(SIMDNaNTestWasm, std::move(*Data), Path));
 
@@ -1960,7 +1972,8 @@ TEST(AOTMemory64, BoundsCheck) {
 
   auto Module = *Loader.parseModule(Memory64Wasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data =
+      Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Memory64Wasm, std::move(*Data), Path));
 
@@ -2057,7 +2070,8 @@ TEST(NativeRunMode, LoadSharedLibraryRequiresAOTMode) {
     auto Module = Loader.parseModule(NativeRunModeWasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data =
+        Compiler.compile(**Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(NativeRunModeWasm, std::move(*Data), Path));
   }
@@ -2295,7 +2309,7 @@ TEST(AOTRefValue, TypedByValue) {
   auto Module = Loader.parseModule(RefValueWasm);
   ASSERT_TRUE(Module);
   ASSERT_TRUE(ValidatorEngine.validate(**Module));
-  auto Data = Compiler.compile(**Module);
+  auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(RefValueWasm, std::move(*Data), Path));
 
@@ -2576,7 +2590,7 @@ TEST(AOTAtomicStore, LeftoverOperandStack) {
     auto Module = LoaderEngine.parseModule(AtomicStoreWasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(
         CodeGen.codegen(AtomicStoreWasm, std::move(*Data), Artifact.get()));
@@ -2694,7 +2708,7 @@ TEST(AOTAtomicRMW, IdempotentOutOfBoundsTraps) {
     auto Module = LoaderEngine.parseModule(AtomicRMWWasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(
         CodeGen.codegen(AtomicRMWWasm, std::move(*Data), Artifact.get()));
@@ -2710,6 +2724,153 @@ TEST(AOTAtomicRMW, IdempotentOutOfBoundsTraps) {
     EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds) << Name;
   }
   VM.cleanup();
+}
+
+void expectCompiledExports(const VM::VM &VM) {
+  const auto *Active = VM.getActiveModule();
+  ASSERT_NE(Active, nullptr);
+  Active->getFuncExports([](const auto &Exports) {
+    for (const auto &[Name, Function] : Exports)
+      EXPECT_TRUE(Function->isCompiledFunction()) << Name;
+  });
+}
+
+template <typename T> uint64_t bitsOf(T Value) noexcept {
+  uint64_t Bits = 0;
+  std::memcpy(&Bits, &Value, sizeof(T));
+  return Bits;
+}
+
+// Compiles the module with each available linker to both output formats and
+// runs Check on an AOT instance of each artifact.
+void checkLibcallArtifacts(Span<const Byte> Wasm, bool GenericBinary,
+                           const std::function<void(VM::VM &)> &Check) {
+  std::vector<bool> Linkers{true};
+#ifdef WASMEDGE_USE_LLD
+  Linkers.push_back(false);
+#endif
+  for (const bool NativeLinker : Linkers) {
+    for (const auto Format : {CompilerConfigure::OutputFormat::Native,
+                              CompilerConfigure::OutputFormat::Wasm}) {
+      SCOPED_TRACE(std::string(NativeLinker ? "native linker" : "lld") +
+                   (Format == CompilerConfigure::OutputFormat::Native
+                        ? " native output"
+                        : " wasm output"));
+      const ScopedTempFile Artifact(
+          "AOTLibcallTest", Format == CompilerConfigure::OutputFormat::Native
+                                ? std::string_view(WASMEDGE_LIB_EXTENSION)
+                                : ".wasm"sv);
+      Configure Conf;
+      Conf.getCompilerConfigure().setNativeLinker(NativeLinker);
+      Conf.getCompilerConfigure().setOutputFormat(Format);
+      Conf.getCompilerConfigure().setGenericBinary(GenericBinary);
+      Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+      {
+        Loader::Loader LoaderEngine(Conf);
+        Validator::Validator ValidatorEngine(Conf);
+        LLVM::Compiler Compiler(Conf);
+        LLVM::CodeGen CodeGen(Conf);
+        auto Module = LoaderEngine.parseModule(Wasm);
+        ASSERT_TRUE(Module);
+        ASSERT_TRUE(ValidatorEngine.validate(**Module));
+        auto Data =
+            Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
+        ASSERT_TRUE(Data);
+        ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
+      }
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Artifact.get()));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+      ASSERT_NO_FATAL_FAILURE(expectCompiledExports(VM));
+      Check(VM);
+      VM.cleanup();
+    }
+  }
+}
+
+template <typename R, typename... Args>
+R callExport(VM::VM &VM, std::string_view Name, Args... Arguments) {
+  const std::array<ValVariant, sizeof...(Args)> Values{
+      ValVariant(Arguments)...};
+  const std::array<ValType, sizeof...(Args)> Types{
+      ValType(std::is_same_v<Args, float> ? TypeCode::F32 : TypeCode::F64)...};
+  auto Result = VM.execute(Name, Values, Types);
+  EXPECT_TRUE(Result) << Name;
+  if (!Result || Result->size() != 1U) {
+    ADD_FAILURE() << Name << " returned no single value";
+    return R{};
+  }
+  return (*Result)[0].first.template get<R>();
+}
+
+TEST(AOTLibcall, InlinedMinMax) {
+  // (module
+  //   (func $max32 (param f32 f32) (result f32)
+  //     (f32.max (local.get 0) (local.get 1)))
+  //   (func $min32 ...) (func $max64 ...) (func $min64 ...)
+  //   (func (export "max32") (param f32 f32) (result f32)
+  //     (call $max32 (local.get 0) (local.get 1)))
+  //   ... the same for "min32", "max64", and "min64")
+  const std::array<Byte, 140> MinMaxWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x02, 0x60,
+      0x02, 0x7d, 0x7d, 0x01, 0x7d, 0x60, 0x02, 0x7c, 0x7c, 0x01, 0x7c, 0x03,
+      0x09, 0x08, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x07, 0x21,
+      0x04, 0x05, 0x6d, 0x61, 0x78, 0x33, 0x32, 0x00, 0x04, 0x05, 0x6d, 0x69,
+      0x6e, 0x33, 0x32, 0x00, 0x05, 0x05, 0x6d, 0x61, 0x78, 0x36, 0x34, 0x00,
+      0x06, 0x05, 0x6d, 0x69, 0x6e, 0x36, 0x34, 0x00, 0x07, 0x0a, 0x45, 0x08,
+      0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x97, 0x0b, 0x07, 0x00, 0x20, 0x00,
+      0x20, 0x01, 0x96, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0xa5, 0x0b,
+      0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0xa4, 0x0b, 0x08, 0x00, 0x20, 0x00,
+      0x20, 0x01, 0x10, 0x00, 0x0b, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x10,
+      0x01, 0x0b, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x10, 0x02, 0x0b, 0x08,
+      0x00, 0x20, 0x00, 0x20, 0x01, 0x10, 0x03, 0x0b};
+  checkLibcallArtifacts(MinMaxWasm, false, [](VM::VM &VM) {
+    EXPECT_EQ(callExport<float>(VM, "max32"sv, 1.5F, 2.5F), 2.5F);
+    EXPECT_EQ(callExport<float>(VM, "min32"sv, 1.5F, 2.5F), 1.5F);
+    EXPECT_EQ(callExport<double>(VM, "max64"sv, -1.5, -2.5), -1.5);
+    EXPECT_EQ(callExport<double>(VM, "min64"sv, -1.5, -2.5), -2.5);
+    EXPECT_EQ(bitsOf(callExport<double>(VM, "max64"sv, -0.0, 0.0)),
+              bitsOf(0.0));
+    EXPECT_EQ(bitsOf(callExport<float>(VM, "min32"sv, 0.0F, -0.0F)),
+              bitsOf(-0.0F));
+    EXPECT_TRUE(std::isnan(callExport<double>(
+        VM, "min64"sv, std::numeric_limits<double>::quiet_NaN(), 1.0)));
+  });
+}
+
+TEST(AOTLibcall, GenericBinaryRounding) {
+  // (module
+  //   (func (export "ceil") (param f64) (result f64) (f64.ceil (local.get 0)))
+  //   ... "floor", "trunc", and "nearest" for f64
+  //   (func (export "nearest32") (param f32) (result f32)
+  //     (f32.nearest (local.get 0)))
+  //   (func (export "convert") (param f64) (result i64)
+  //     (i64.trunc_f64_s (local.get 0))))
+  const std::array<Byte, 132> RoundingWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x10, 0x03, 0x60,
+      0x01, 0x7c, 0x01, 0x7c, 0x60, 0x01, 0x7d, 0x01, 0x7d, 0x60, 0x01, 0x7c,
+      0x01, 0x7e, 0x03, 0x07, 0x06, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x07,
+      0x38, 0x06, 0x04, 0x63, 0x65, 0x69, 0x6c, 0x00, 0x00, 0x05, 0x66, 0x6c,
+      0x6f, 0x6f, 0x72, 0x00, 0x01, 0x05, 0x74, 0x72, 0x75, 0x6e, 0x63, 0x00,
+      0x02, 0x07, 0x6e, 0x65, 0x61, 0x72, 0x65, 0x73, 0x74, 0x00, 0x03, 0x09,
+      0x6e, 0x65, 0x61, 0x72, 0x65, 0x73, 0x74, 0x33, 0x32, 0x00, 0x04, 0x07,
+      0x63, 0x6f, 0x6e, 0x76, 0x65, 0x72, 0x74, 0x00, 0x05, 0x0a, 0x25, 0x06,
+      0x05, 0x00, 0x20, 0x00, 0x9b, 0x0b, 0x05, 0x00, 0x20, 0x00, 0x9c, 0x0b,
+      0x05, 0x00, 0x20, 0x00, 0x9d, 0x0b, 0x05, 0x00, 0x20, 0x00, 0x9e, 0x0b,
+      0x05, 0x00, 0x20, 0x00, 0x90, 0x0b, 0x05, 0x00, 0x20, 0x00, 0xb0, 0x0b};
+  checkLibcallArtifacts(RoundingWasm, true, [](VM::VM &VM) {
+    EXPECT_EQ(callExport<double>(VM, "ceil"sv, -1.5), -1.0);
+    EXPECT_EQ(bitsOf(callExport<double>(VM, "ceil"sv, -0.5)), bitsOf(-0.0));
+    EXPECT_EQ(callExport<double>(VM, "floor"sv, -1.5), -2.0);
+    EXPECT_EQ(callExport<double>(VM, "trunc"sv, -2.75), -2.0);
+    EXPECT_EQ(callExport<double>(VM, "nearest"sv, 2.5), 2.0);
+    EXPECT_EQ(callExport<double>(VM, "nearest"sv, 3.5), 4.0);
+    EXPECT_EQ(callExport<double>(VM, "nearest"sv, 4503599627370495.5),
+              4503599627370496.0);
+    EXPECT_EQ(callExport<float>(VM, "nearest32"sv, -2.5F), -2.0F);
+    EXPECT_EQ(callExport<int64_t>(VM, "convert"sv, -2.75), INT64_C(-2));
+  });
 }
 
 } // namespace

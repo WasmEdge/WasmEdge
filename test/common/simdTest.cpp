@@ -611,6 +611,20 @@ template <class F, class T> void checkRoundingRaisesNoException() {
 }
 #endif
 
+// Lane I must be at bytes [I * sizeof(T), (I + 1) * sizeof(T)). The distinct
+// bytes catch swaps and stay at most 0x1F, so float lanes are finite.
+template <class F, class T> void checkRawLanes() {
+  using V = V16<F, T>;
+  using Bytes = std::array<std::uint8_t, 16>;
+  Bytes Want{};
+  for (std::size_t I = 0; I < Want.size(); ++I) {
+    Want[I] = static_cast<std::uint8_t>(0x10U + I);
+  }
+  const auto Values = cxx20::bit_cast<std::array<T, V::size>>(Want);
+  const V X([&](auto I) { return Values[I]; });
+  EXPECT_EQ(cxx20::bit_cast<Bytes>(X), Want) << sizeof(T);
+}
+
 template <class F, class T> void checkMaskBits() {
   using V = V16<F, T>;
   constexpr unsigned long long All = (1ULL << V::size) - 1;
@@ -655,6 +669,12 @@ TYPED_TEST(SimdTest, Layout) {
   EXPECT_EQ(simd::alignment_v<F64>, 16U);
   EXPECT_TRUE(std::is_trivially_copyable_v<U8>);
   EXPECT_TRUE(std::is_trivially_default_constructible_v<F64>);
+  checkRawLanes<TypeParam, std::uint8_t>();
+  checkRawLanes<TypeParam, std::uint16_t>();
+  checkRawLanes<TypeParam, std::uint32_t>();
+  checkRawLanes<TypeParam, std::uint64_t>();
+  checkRawLanes<TypeParam, float>();
+  checkRawLanes<TypeParam, double>();
 }
 
 TYPED_TEST(SimdTest, BroadcastKeepsNegativeZero) {

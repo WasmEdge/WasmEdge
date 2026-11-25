@@ -149,14 +149,12 @@ protected:
       return;
     }
     auto *MemInst = ModInst->findMemoryExports("memory"sv);
+    using WaitState =
+        WasmEdge::Runtime::Instance::MemoryInstance::Waiter::WaitState;
     std::unique_lock<std::mutex> Locker(MemInst->getWaiterMapMutex());
     for (auto &[Address, Queue] : MemInst->getWaiterMap()) {
       for (auto &Waiter : Queue) {
-        {
-          std::unique_lock<std::mutex> WaiterLocker(Waiter.Mutex);
-          Waiter.Notified = true;
-        }
-        Waiter.Cond.notify_all();
+        Waiter.wake(WaitState::Notified);
       }
     }
   }
@@ -369,6 +367,23 @@ TEST_F(StopTest, CancelStopsOnlyItsRun) {
   auto Result = result(Waiter2);
   ASSERT_TRUE(Result);
   EXPECT_EQ(*Result, 0U);
+}
+
+// A cancelled waiter does not take a notify, also before its thread wakes,
+// so the notify wakes the next waiter of the address.
+TEST_F(StopTest, NotifySkipsCancelledWaiter) {
+  auto &Waiter1 = startWait(0);
+  ASSERT_TRUE(waitForWaiters({}, 1));
+  auto &Waiter2 = startWait(0);
+  ASSERT_TRUE(waitForWaiters({}, 2));
+  Waiter1.cancel();
+  auto Notified = notify(0, 1);
+  ASSERT_TRUE(Notified);
+  EXPECT_EQ(*Notified, 1U);
+  auto Result = result(Waiter2);
+  ASSERT_TRUE(Result);
+  EXPECT_EQ(*Result, 0U);
+  expectInterrupted(Waiter1);
 }
 
 TEST_F(StopTest, CancelOfFinishedRunKeepsOtherRuns) {

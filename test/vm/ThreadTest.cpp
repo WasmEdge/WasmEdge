@@ -554,6 +554,45 @@ TEST(ThreadTest, RehashWhileWaiting) {
   EXPECT_TRUE(WaiterMap.empty());
 }
 
+// A waiter stays in the queue until its thread returns, so a notify skips a
+// waiter that is already woken, timed out, or stopped.
+TEST(ThreadTest, NotifyCountsOnlyWokenWaiters) {
+  using WaitState =
+      WasmEdge::Runtime::Instance::MemoryInstance::Waiter::WaitState;
+  const auto Ended = {WaitState::TimedOut, WaitState::Interrupted,
+                      WaitState::Notified};
+  WasmEdge::Configure Conf;
+  Conf.addProposal(WasmEdge::Proposal::Threads);
+  WasmEdge::VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(AtomicWasm32));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  auto &MemInst = *VM.getActiveModule()->findMemoryExports("memory"sv);
+  {
+    std::unique_lock<std::mutex> Locker(MemInst.getWaiterMapMutex());
+    auto &Queue = MemInst.getWaiterMap()[UINT64_C(0)];
+    for (const auto State : Ended) {
+      Queue.emplace_back().State = State;
+    }
+    Queue.emplace_back();
+    Queue.emplace_back();
+  }
+  for (const uint32_t Woken : {1U, 1U, 0U}) {
+    auto Notified = VM.execute(
+        "notify"sv,
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), UINT32_C(1)},
+        {WasmEdge::ValType(WasmEdge::TypeCode::I32),
+         WasmEdge::ValType(WasmEdge::TypeCode::I32)});
+    ASSERT_TRUE(Notified);
+    EXPECT_EQ((*Notified)[0].first.get<uint32_t>(), Woken);
+  }
+  std::unique_lock<std::mutex> Locker(MemInst.getWaiterMapMutex());
+  auto Waiter = MemInst.getWaiterMap()[UINT64_C(0)].begin();
+  for (const auto State : Ended) {
+    EXPECT_EQ((Waiter++)->State, State);
+  }
+}
+
 // Concurrent asynchronous executions give the right answers with and without
 // the statistics, in the interpreter and from an AOT-compiled library.
 TEST(ThreadTest, AsyncExecute) {

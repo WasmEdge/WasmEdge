@@ -7,6 +7,7 @@
 #include "driver/compiler.h"
 #include "driver/tool.h"
 #include "driver/unitool.h"
+#include "experimental/scope.hpp"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
 #include "system/winapi.h"
@@ -2426,6 +2427,10 @@ WasmEdge_ModuleInstanceCreateWASIWithFds(
     const int32_t StdErrFd) noexcept {
   try {
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
+    if (const auto Err = WasiMod->getHostAddError()) {
+      spdlog::error(*Err);
+      return nullptr;
+    }
     WasmEdge_ModuleInstanceInitWASIWithFds(
         toModCxt(WasiMod.get()), Args, ArgLen, Envs, EnvLen, Preopens,
         PreopenLen, StdInFd, StdOutFd, StdErrFd);
@@ -2445,6 +2450,10 @@ WasmEdge_ModuleInstanceCreateWASI(const char *const *Args,
                                   const uint32_t PreopenLen) noexcept {
   try {
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
+    if (const auto Err = WasiMod->getHostAddError()) {
+      spdlog::error(*Err);
+      return nullptr;
+    }
     WasmEdge_ModuleInstanceInitWASI(toModCxt(WasiMod.get()), Args, ArgLen, Envs,
                                     EnvLen, Preopens, PreopenLen);
     return toModCxt(WasiMod.release());
@@ -2758,19 +2767,21 @@ WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_ModuleInstanceListGlobal(
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_ModuleInstanceAddFunction(
     WasmEdge_ModuleInstanceContext *Cxt, const WasmEdge_String Name,
     WasmEdge_FunctionInstanceContext *FuncCxt) noexcept {
+  if (Cxt && !FuncCxt) {
+    fromModCxt(Cxt)->recordHostAddError(ErrCode::Value::WrongInstanceAddress);
+  }
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
         auto Inst = WasmEdge::Runtime::RefHeap::getGlobal()->adopt(
             fromFuncCxt(FuncCxt));
         if (!Inst) {
+          fromModCxt(Cxt)->recordHostAddError(
+              ErrCode::Value::WrongInstanceAddress);
           return Unexpect(ErrCode::Value::WrongInstanceAddress);
         }
-        auto Res =
-            fromModCxt(Cxt)->addHostFunc(genStrView(Name), std::move(Inst));
-        if (!Res) {
-          static_cast<void>(Inst.release());
-        }
-        return Res;
+        cxx20::scope_exit KeepCallerOwner(
+            [&Inst]() noexcept { static_cast<void>(Inst.release()); });
+        return fromModCxt(Cxt)->addHostFunc(genStrView(Name), std::move(Inst));
       },
       EmptyThen, Cxt, FuncCxt);
 }

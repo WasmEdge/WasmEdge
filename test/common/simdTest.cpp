@@ -290,6 +290,11 @@ Lanes<F, T> loadLanes(const T *Values, std::size_t Count, std::size_t K) {
   return In;
 }
 
+template <class F, class T, std::size_t M>
+Lanes<F, T> loadLanes(const std::array<T, M> &Values) {
+  return loadLanes<F, T>(Values.data(), M, 0);
+}
+
 // Bit casts between lanes and a vector.
 template <class F, class T> V16<F, T> toVector(const Lanes<F, T> &In) {
   return cxx20::bit_cast<V16<F, T>>(In);
@@ -322,17 +327,77 @@ void forEachBatch(WasmEdge::Span<const T> Values, C Check) {
   }
 }
 
+// Applies Op to each batch through Run, which can change the environment
+// around the call, then compares the lanes with the scalar reference.
+template <class F, class T, class R>
+void checkBatches(const LaneOp<F, T> &Op, WasmEdge::Span<const T> Values,
+                  R Run) {
+  forEachBatch<F, T>(Values,
+                     [&Op, &Run](const Lanes<F, T> &In, const V16<F, T> &X) {
+                       V16<F, T> Y{};
+                       Run(Op, X, Y);
+                       if (::testing::Test::HasFatalFailure()) {
+                         return;
+                       }
+                       expectLanes(Op, In, toLanes<F, T>(Y));
+                     });
+}
+
+#if defined(_M_X64) || defined(__SSE2__)
+constexpr unsigned int MxcsrDenormalsAreZero = 0x0040U;
+constexpr unsigned int MxcsrFlushToZero = 0x8000U;
+// Round to nearest, all exceptions masked, no flag set, DAZ and FTZ off.
+constexpr unsigned int MxcsrDefault = 0x1F80U;
+// The writable MXCSR bits of a CPU that stores a zero mask with FXSAVE.
+constexpr std::uint32_t MxcsrDefaultMask = 0xFFBFU;
+#endif
+
+// Sets the default floating-point environment, with DAZ and FTZ off on x86,
+// and restores the original one on scope exit.
+class FloatEnvGuard {
+public:
+  FloatEnvGuard() noexcept {
+    Saved = std::fegetenv(&Env) == 0;
+    Ready = Saved && std::fesetenv(FE_DFL_ENV) == 0;
+#if defined(_M_X64) || defined(__SSE2__)
+    _mm_setcsr(MxcsrDefault);
+#endif
+  }
+  ~FloatEnvGuard() noexcept {
+    if (Saved && std::fesetenv(&Env) != 0) {
+      ADD_FAILURE() << "cannot restore the floating-point environment";
+    }
+#if defined(_M_X64) || defined(__SSE2__)
+    _mm_setcsr(Csr);
+#endif
+  }
+  FloatEnvGuard(const FloatEnvGuard &) = delete;
+  FloatEnvGuard &operator=(const FloatEnvGuard &) = delete;
+
+  // Whether the original environment is saved and the default one set.
+  bool ready() const noexcept { return Ready; }
+
+private:
+  std::fenv_t Env;
+#if defined(_M_X64) || defined(__SSE2__)
+  unsigned int Csr = _mm_getcsr();
+#endif
+  bool Saved = false;
+  bool Ready = false;
+};
+
+// The scalar reference must not see denormals-are-zero.
 template <class F, class T> void checkRounding() {
+  using V = V16<F, T>;
+  const FloatEnvGuard Guard;
+  ASSERT_TRUE(Guard.ready());
   const auto Values = roundingValues<T>();
-  const auto Check = [&Values](const LaneOp<F, T> &Op) {
-    forEachBatch<F, T>(Values,
-                       [&Op](const Lanes<F, T> &In, const V16<F, T> &X) {
-                         expectLanes(Op, In, toLanes<F, T>(Op.Vector(X)));
-                       });
+  const auto Apply = [](const LaneOp<F, T> &Op, const V &X, V &Y) {
+    Y = Op.Vector(X);
   };
-  Check(sqrtOp<F, T>());
+  checkBatches<F, T>(sqrtOp<F, T>(), Values, Apply);
   for (const auto &Op : roundOps<F, T>()) {
-    Check(Op);
+    checkBatches<F, T>(Op, Values, Apply);
   }
 }
 
@@ -358,9 +423,23 @@ template <class F> constexpr bool usesIntegerRounding() {
   return IntegerRounding<F>::value;
 }
 
-constexpr unsigned int MxcsrDenormalsAreZero = 0x0040U;
-// The writable MXCSR bits of a CPU that stores a zero mask with FXSAVE.
-constexpr std::uint32_t MxcsrDefaultMask = 0xFFBFU;
+// Defined when the build uses the strict floating-point option.
+#if defined(WASMEDGE_SIMD_TEST_STRICT_FP)
+constexpr bool StrictFloatingPoint = true;
+#else
+constexpr bool StrictFloatingPoint = false;
+#endif
+
+// Why the environment tests skip for F, or nullptr if they run.
+template <class F> constexpr const char *environmentSkipReason() {
+  if (!usesIntegerRounding<F>()) {
+    return "only the x86 rounding without SSE4.1 is checked";
+  }
+  if (!StrictFloatingPoint) {
+    return "the test is built without a strict floating-point option";
+  }
+  return nullptr;
+}
 
 // Early SSE2 CPUs fault on a write to the DAZ bit. FXSAVE stores the
 // writable MXCSR bits at byte 28.
@@ -376,44 +455,116 @@ bool hasDenormalsAreZero() noexcept {
   return ((Mask != 0 ? Mask : MxcsrDefaultMask) & MxcsrDenormalsAreZero) != 0;
 }
 
+template <class F, class T>
+void applyVector(VectorFn<F, T> Fn, const V16<F, T> &X, V16<F, T> &Y) {
+  Y = Fn(X);
+}
+
+// The strict option and an opaque call keep the calculation between the
+// environment changes, which C++ does not promise, so tests check a control.
+template <class F, class T>
+void applyOpaque(VectorFn<F, T> Fn, const V16<F, T> &X, V16<F, T> &Y) {
+  void (*volatile Apply)(VectorFn<F, T>, const V16<F, T> &, V16<F, T> &) =
+      &applyVector<F, T>;
+  Apply(Fn, X, Y);
+}
+
+template <class F, class T>
+Lanes<F, T> applyOpaque(VectorFn<F, T> Fn, const Lanes<F, T> &In) {
+  const auto X = toVector<F, T>(In);
+  V16<F, T> Y{};
+  applyOpaque<F, T>(Fn, X, Y);
+  return toLanes<F, T>(Y);
+}
+
+// A step of epsilon / 4 moves 1 or -1 only in a directed rounding mode.
+template <class F, class T> VectorFn<F, T> addQuarterEpsilon() {
+  using V = V16<F, T>;
+  return [](const V &X) -> V {
+    return X + V(std::numeric_limits<T>::epsilon() / 4);
+  };
+}
+template <class F, class T> VectorFn<F, T> subtractQuarterEpsilon() {
+  using V = V16<F, T>;
+  return [](const V &X) -> V {
+    return X - V(std::numeric_limits<T>::epsilon() / 4);
+  };
+}
+
+// The control results for 1 and -1. FE_UPWARD adds the step, and the other
+// modes subtract it.
+template <class T> std::array<T, 2> modeControlResults(int Mode) {
+  switch (Mode) {
+  case FE_UPWARD:
+    return {std::nextafter(T(1), T(2)), std::nextafter(T(-1), T(0))};
+  case FE_DOWNWARD:
+    return {std::nextafter(T(1), T(0)), std::nextafter(T(-1), T(-2))};
+  default:
+    return {std::nextafter(T(1), T(0)), T(-1)};
+  }
+}
+
 template <class F, class T> void checkRoundingIgnoresRoundingMode() {
   using V = V16<F, T>;
-  const auto In = roundingValues<T>();
+  const FloatEnvGuard Guard;
+  ASSERT_TRUE(Guard.ready());
+  const auto Values = roundingValues<T>();
+  const auto In = loadLanes<F, T>(std::array<T, 2>{T(1), T(-1)});
   for (const int Mode : {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO}) {
-    for (std::size_t K = 0; K < In.size(); K += V::size) {
-      const V X([&](auto I) { return In[(K + I) % In.size()]; });
-      ASSERT_EQ(std::fesetround(Mode), 0);
-      const V Ceil = simd::ceil(X);
-      const V Floor = simd::floor(X);
-      const V Trunc = simd::trunc(X);
-      const V RoundEven = cxx26::simd_ext::roundeven(X);
-      ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
-      for (simd_size_type I = 0; I < V::size; ++I) {
-        const T Y = X[I];
-        EXPECT_TRUE(sameFloat(Ceil[I], std::ceil(Y))) << Mode << ' ' << Y;
-        EXPECT_TRUE(sameFloat(Floor[I], std::floor(Y))) << Mode << ' ' << Y;
-        EXPECT_TRUE(sameFloat(Trunc[I], std::trunc(Y))) << Mode << ' ' << Y;
-        EXPECT_TRUE(sameFloat(RoundEven[I], cxx26::roundeven(Y)))
-            << Mode << ' ' << Y;
-      }
+    SCOPED_TRACE(Mode);
+    ASSERT_EQ(std::fesetround(Mode), 0);
+    const auto Control = Mode == FE_UPWARD ? addQuarterEpsilon<F, T>()
+                                           : subtractQuarterEpsilon<F, T>();
+    const auto Moved = applyOpaque<F, T>(Control, In);
+    ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
+    const auto Want = modeControlResults<T>(Mode);
+    ASSERT_EQ(Moved[0], Want[0])
+        << "the control does not show the rounding mode";
+    ASSERT_EQ(Moved[1], Want[1])
+        << "the control does not show the rounding mode";
+    for (const auto &Op : roundOps<F, T>()) {
+      checkBatches<F, T>(Op, Values,
+                         [Mode](const LaneOp<F, T> &O, const V &X, V &Y) {
+                           ASSERT_EQ(std::fesetround(Mode), 0);
+                           applyOpaque<F, T>(O.Vector, X, Y);
+                           ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
+                         });
     }
   }
 }
 
+// Sets or clears DAZ and FTZ, as fast-math startup code sets them.
+[[maybe_unused]] void setDenormalsAreZeroAndFlushToZero(bool On) noexcept {
+  const unsigned int Bits = MxcsrDenormalsAreZero | MxcsrFlushToZero;
+  _mm_setcsr(On ? (_mm_getcsr() | Bits) : (_mm_getcsr() & ~Bits));
+}
+
+// The control denorm_min * max is normal, so only DAZ makes it zero.
 template <class F, class T> void checkRoundingIgnoresDenormalsAreZero() {
   using V = V16<F, T>;
+  const FloatEnvGuard Guard;
+  ASSERT_TRUE(Guard.ready());
   const T Tiny = std::numeric_limits<T>::denorm_min();
-  const V X([&](auto I) { return I % 2 == 0 ? Tiny : -Tiny; });
-  const unsigned int Saved = _mm_getcsr();
-  _mm_setcsr(Saved | 0x8040U);
-  const V Ceil = simd::ceil(X);
-  const V Floor = simd::floor(X);
-  const V Trunc = simd::trunc(X);
-  _mm_setcsr(Saved);
-  for (simd_size_type I = 0; I < V::size; ++I) {
-    EXPECT_TRUE(sameFloat(Ceil[I], std::ceil(X[I]))) << I;
-    EXPECT_TRUE(sameFloat(Floor[I], std::floor(X[I]))) << I;
-    EXPECT_TRUE(sameFloat(Trunc[I], std::trunc(X[I]))) << I;
+  const std::array<T, 2> Denormals{Tiny, -Tiny};
+  const auto In = loadLanes<F, T>(Denormals);
+  const VectorFn<F, T> Control = [](const V &X) -> V {
+    return X * V(std::numeric_limits<T>::max());
+  };
+  const auto Kept = applyOpaque<F, T>(Control, In);
+  ASSERT_NE(Kept[0], T(0)) << "the input is not a denormal";
+  ASSERT_NE(Kept[1], T(0)) << "the input is not a denormal";
+  setDenormalsAreZeroAndFlushToZero(true);
+  const auto Zeroed = applyOpaque<F, T>(Control, In);
+  setDenormalsAreZeroAndFlushToZero(false);
+  ASSERT_EQ(Zeroed[0], T(0)) << "denormals-are-zero had no effect";
+  ASSERT_EQ(Zeroed[1], T(0)) << "denormals-are-zero had no effect";
+  for (const auto &Op : roundOps<F, T>()) {
+    checkBatches<F, T>(Op, Denormals,
+                       [](const LaneOp<F, T> &O, const V &X, V &Y) {
+                         setDenormalsAreZeroAndFlushToZero(true);
+                         applyOpaque<F, T>(O.Vector, X, Y);
+                         setDenormalsAreZeroAndFlushToZero(false);
+                       });
   }
 }
 #endif
@@ -635,8 +786,10 @@ TYPED_TEST(SimdTest, RoundingMatchesScalar) {
 
 #if defined(_M_X64) || defined(__SSE2__)
 TYPED_TEST(SimdTest, RoundingIgnoresRoundingMode) {
-  if constexpr (!usesIntegerRounding<TypeParam>()) {
-    GTEST_SKIP() << "only the x86 rounding without SSE4.1 is checked";
+  if constexpr (constexpr const char *Reason =
+                    environmentSkipReason<TypeParam>();
+                Reason != nullptr) {
+    GTEST_SKIP() << Reason;
   } else {
     checkRoundingIgnoresRoundingMode<TypeParam, float>();
     checkRoundingIgnoresRoundingMode<TypeParam, double>();
@@ -644,8 +797,10 @@ TYPED_TEST(SimdTest, RoundingIgnoresRoundingMode) {
 }
 
 TYPED_TEST(SimdTest, RoundingIgnoresDenormalsAreZero) {
-  if constexpr (!usesIntegerRounding<TypeParam>()) {
-    GTEST_SKIP() << "only the x86 rounding without SSE4.1 is checked";
+  if constexpr (constexpr const char *Reason =
+                    environmentSkipReason<TypeParam>();
+                Reason != nullptr) {
+    GTEST_SKIP() << Reason;
   } else {
     if (!hasDenormalsAreZero()) {
       GTEST_SKIP() << "the CPU has no denormals-are-zero bit";

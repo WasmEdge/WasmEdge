@@ -22,6 +22,8 @@ file(COPY
 
 wasmedge_add_executable(wasmedgeLLVMTests
   LazyJITTest.cpp
+  LinkerGraphTest.cpp
+  LinkerRelocationTest.cpp
   LLVMInterruptTest.cpp
   LLVMRegressionTest.cpp
   MixCallTest.cpp
@@ -35,3 +37,54 @@ target_link_libraries(wasmedgeLLVMTests
   ${GTEST_BOTH_LIBRARIES}
   wasmedgeVM
 )
+
+if(NOT WASMEDGE_LINK_LLVM_STATIC)
+  find_package(LLVM REQUIRED HINTS "${LLVM_DIR}")
+
+  if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
+    set(WASMEDGE_LLVM_TEST_TARGET_LIBS LLVM)
+  else()
+    set(WASMEDGE_LLVM_TEST_TARGET_COMPONENTS)
+    foreach(LLVM_TARGET IN LISTS LLVM_TARGETS_TO_BUILD)
+      if(LLVM${LLVM_TARGET}CodeGen IN_LIST LLVM_AVAILABLE_LIBS)
+        list(APPEND WASMEDGE_LLVM_TEST_TARGET_COMPONENTS
+          ${LLVM_TARGET}CodeGen)
+      elseif(LLVM${LLVM_TARGET} IN_LIST LLVM_AVAILABLE_LIBS)
+        list(APPEND WASMEDGE_LLVM_TEST_TARGET_COMPONENTS ${LLVM_TARGET})
+      endif()
+      foreach(LLVM_TARGET_COMPONENT IN ITEMS AsmParser Desc Info Utils)
+        if(LLVM${LLVM_TARGET}${LLVM_TARGET_COMPONENT} IN_LIST LLVM_AVAILABLE_LIBS)
+          list(APPEND WASMEDGE_LLVM_TEST_TARGET_COMPONENTS
+            ${LLVM_TARGET}${LLVM_TARGET_COMPONENT})
+        endif()
+      endforeach()
+    endforeach()
+    llvm_map_components_to_libnames(WASMEDGE_LLVM_TEST_TARGET_LIBS
+      ${WASMEDGE_LLVM_TEST_TARGET_COMPONENTS})
+  endif()
+  target_link_libraries(wasmedgeLLVMTests PRIVATE
+    ${WASMEDGE_LLVM_TEST_TARGET_LIBS}
+  )
+  if(NOT LLVM_ENABLE_RTTI)
+    if(MSVC)
+      target_compile_options(wasmedgeLLVMTests PRIVATE /GR-)
+    else()
+      target_compile_options(wasmedgeLLVMTests PRIVATE -fno-rtti)
+    endif()
+  endif()
+endif()
+
+target_include_directories(wasmedgeLLVMTests
+  PRIVATE
+  ${PROJECT_SOURCE_DIR}/lib/llvm
+)
+
+target_include_directories(wasmedgeLLVMTests
+  SYSTEM
+  PRIVATE
+  $<TARGET_PROPERTY:wasmedgeLLVM,INCLUDE_DIRECTORIES>
+)
+
+if(MSVC)
+  target_compile_options(wasmedgeLLVMTests PRIVATE /wd4244 /wd4267)
+endif()

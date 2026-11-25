@@ -136,7 +136,7 @@ std::shared_ptr<AST::Module> compileToJIT(const Configure &Conf,
   if (!Compiler.checkConfigure()) {
     return nullptr;
   }
-  auto Data = Compiler.compile(*Mod);
+  auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::JIT);
   if (!Data) {
     return nullptr;
   }
@@ -245,7 +245,7 @@ TEST(LLVMRegressionTest, SharedLibraryRequiresAOTMode) {
     auto Module = Loader.parseModule(Wasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
   }
@@ -309,7 +309,7 @@ TEST(LLVMRegressionTest, MeteringRunsWithStatisticsOff) {
     auto Module = LoaderEngine.parseModule(Wasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
   }
@@ -335,8 +335,6 @@ TEST(LLVMRegressionTest, MeteringRunsWithStatisticsOff) {
 // Only the Linux link keeps an undefined symbol; lld rejects it on the others.
 #if WASMEDGE_OS_LINUX
 TEST(LLVMRegressionTest, WasmOutputIgnoresExternalSymbols) {
-  GTEST_SKIP() << "universal Wasm output cannot call an external function";
-
   // On x86_64, the max inlined into function 1 becomes a call to the external
   // fmaxf, which must not replace the address of function 0 (issue #5521).
   // (module
@@ -364,7 +362,7 @@ TEST(LLVMRegressionTest, WasmOutputIgnoresExternalSymbols) {
     auto Module = LoaderEngine.parseModule(Wasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
   }
@@ -2152,7 +2150,7 @@ TEST(LLVMRegressionTest, ReferenceInstruction) {
   auto Module = Loader.parseModule(Wasm);
   ASSERT_TRUE(Module);
   ASSERT_TRUE(ValidatorEngine.validate(**Module));
-  auto Data = Compiler.compile(**Module);
+  auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -2250,7 +2248,7 @@ TEST(LLVMRegressionTest, MemoryInstruction) {
 
   auto Module = *Loader.parseModule(Wasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -2338,7 +2336,7 @@ TEST(LLVMRegressionTest, SIMDInstruction) {
 
   auto Module = *Loader.parseModule(Wasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -2502,7 +2500,7 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
       auto Module = LoaderEngine.parseModule(Wasm);
       ASSERT_TRUE(Module);
       ASSERT_TRUE(ValidatorEngine.validate(**Module));
-      auto Data = Compiler.compile(**Module);
+      auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
       ASSERT_TRUE(Data);
       ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
     }
@@ -2619,7 +2617,7 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
       auto Module = LoaderEngine.parseModule(Wasm);
       ASSERT_TRUE(Module);
       ASSERT_TRUE(ValidatorEngine.validate(**Module));
-      auto Data = Compiler.compile(**Module);
+      auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
       ASSERT_TRUE(Data);
       ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
     }

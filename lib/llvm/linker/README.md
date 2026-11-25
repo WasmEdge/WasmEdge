@@ -21,7 +21,7 @@ from the host operating system.
 | Host | Architectures | Shared library | Universal Wasm |
 | --- | --- | --- | --- |
 | Linux | x86-64, AArch64, RISC-V 64, s390x | ELF | Yes |
-| Linux | ARMv7 (EABI version 5 with VFP) | ELF | Yes |
+| Linux | ARMv7 (EABI version 5 with VFP; hard-float also needs NEON) | ELF | Yes |
 | macOS | x86-64, arm64 | Mach-O, signed with `/usr/bin/codesign` (see below) | Yes |
 | Windows | x86-64, ARM64 | PE DLL | Yes |
 
@@ -45,6 +45,22 @@ reads from a universal Wasm file. The universal Wasm file keeps the ARM
 exception index table as plain data, and the loader does not register it with
 the unwinder. A shared library has a `PT_ARM_EXIDX` program header, so the
 system unwinder finds that table.
+
+On RISC-V 64, AOT code uses only the extensions that the WasmEdge build
+itself requires. A build for RV64GC, the baseline of the common Linux
+distributions, gives AOT code with the M, A, F, D, and C extensions.
+
+On s390x, AOT code for a generic binary uses the vector facility if the
+WasmEdge build itself uses it, because the runtime then passes references in
+vector registers.
+
+On ARMv7, AOT code for a generic binary uses the ARMv7-A instructions. The
+float ABI of the WasmEdge build sets the other extensions:
+
+- With the hard-float ABI, the code also uses NEON and needs a CPU that has
+  it, because the runtime passes references in NEON registers.
+- With the softfp ABI, the code also uses VFPv3 with 16 registers.
+- Without VFP, the code uses no floating-point registers.
 
 ## Output files
 
@@ -70,6 +86,42 @@ the system does not load unsigned code, so a signing failure fails the link
 and keeps the old output. On x86-64, signing is best effort: if
 `/usr/bin/codesign` fails, the linker logs the failure and publishes the
 unsigned library.
+
+## ARM float requirements
+
+On ARMv7 Linux, the native linker accepts the hard-float and the softfp ABI.
+Both need VFP, and the hard-float ABI also needs NEON. The native linker does
+not support a WasmEdge build for the pure soft-float ABI. AOT compilation then fails with this error:
+`ARM pure-soft float ABI is unsupported by the native linker.`
+
+The hard-float and softfp ABIs pass floating-point values in different
+registers, so a universal Wasm file records the ABI in its architecture tag.
+Tag 6 is hard-float, and tag 7 is softfp. Earlier WasmEdge releases wrote
+tag 4 for every ARMv7 build, so that tag does not tell the ABI. If the tag is
+4 or does not match the host ABI, the loader ignores the AOT code and runs the
+module in the interpreter.
+
+The float ABI of the LLVM default target triple must match the WasmEdge
+build: a `gnueabihf` triple for a hard-float build, and a `gnueabi` triple
+otherwise. If they differ, AOT compilation fails for both linkers with an
+error that names the triple.
+
+Neither linker links a runtime library such as libgcc, and a universal Wasm
+file cannot import functions. Thus, for an ARMv7 object, the compiler adds its
+own helpers for integer division, float conversion, and rounding to the
+object. If the target calls libm for rounding, the compiler also adds rounding
+helpers for the same reason. These targets are x86-64 without SSE4.1, s390x
+without the floating-point extension facility, for example z10, and RISC-V 64.
+LLVM inlines a function with a Wasm min or max into its caller. Then x86-64,
+RISC-V 64, and s390x before z14 call `fmin` or `fmax`. These targets also get
+the `fmin`, `fmax`, `fminf`, and `fmaxf` helpers. With lld, a pure soft-float
+build gets no helpers. When its shared library loads, the library takes them
+from the process. Its universal Wasm output fails with this error:
+`universal Wasm output cannot carry dynamic relocations`
+
+LLVM can replace a run of stores with a call to `memset` or `bzero`. The
+compiler sets the `no-builtins` attribute on the functions of the module, so
+LLVM does not create these calls.
 
 ## Input restrictions
 

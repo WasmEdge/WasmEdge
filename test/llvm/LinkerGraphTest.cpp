@@ -987,12 +987,20 @@ TEST(LinkerGraphTest, RISCVSymbolDifference) {
 TEST(LinkerGraphTest, RelocationPatchSize) {
   // Test the number of bytes that a relocation patches.
   //
-  //   1.  Enforce the sizes of the x86-64 ELF types.
-  //   2.  Report an unsupported type before an invalid range.
-  //   3.  Reject a wrong size that would hide an overlap.
-  //   4.  Detect a size that was changed after the insertion.
-  //   5.  Return the size of each type in every object format.
-  //   6.  Reject a 4-byte AArch64 Mach-O pointer and keep the content.
+  //   1.  Enforce the sizes of the ARM ELF types.
+  //   2.  Enforce the sizes of the x86-64 ELF types.
+  //   3.  Report an unsupported type before an invalid range.
+  //   4.  Reject a wrong size that would hide an overlap.
+  //   5.  Detect a size that was changed after the insertion.
+  //   6.  Return the size of each type in every object format.
+  //   7.  Reject a 4-byte AArch64 Mach-O pointer and keep the content.
+
+  // Enforce the sizes of the ARM ELF types.
+  EXPECT_EQ(getRelocationPatchSize(ObjectFormat::ELF, Target::ARM,
+                                   llvm::ELF::R_ARM_THM_JUMP24, 0),
+            4U);
+  EXPECT_FALSE(getRelocationPatchSize(ObjectFormat::ELF, Target::ARM,
+                                      llvm::ELF::R_ARM_THM_JUMP19, 4));
 
   // Enforce the sizes of the x86-64 ELF types.
   {
@@ -1146,6 +1154,7 @@ TEST(LinkerGraphTest, RelocationPatchSize) {
          std::nullopt},
         {ObjectFormat::COFF, Target::RISCV64, llvm::ELF::R_RISCV_64, 8,
          std::nullopt},
+        {ObjectFormat::ELF, Target::ARM, llvm::ELF::R_ARM_THM_JUMP24, 0, 4},
         {ObjectFormat::ELF, Target::ARM, llvm::ELF::R_ARM_MOVW_ABS_NC, 4,
          std::nullopt},
         {ObjectFormat::ELF, Target::AArch64,

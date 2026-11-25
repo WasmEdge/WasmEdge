@@ -25,6 +25,8 @@
 #include "llvm/compiler.h"
 #endif
 
+#include <gtest/gtest.h>
+
 #include <memory>
 #include <variant>
 
@@ -283,6 +285,9 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   WasmEdge::Loader::Loader Ld(CompileConf,
                               &WasmEdge::Executor::Executor::Intrinsics);
   EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
+  const auto &Codes = ASTMod->getCodeSection().getContent();
+  EXPECT_TRUE(Codes.empty() || Codes.front().getSymbol() != false)
+      << FileName << " did not load as compiled code";
   return SpecTest::WasmUnit(std::move(ASTMod));
 }
 #endif

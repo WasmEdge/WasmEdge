@@ -894,6 +894,98 @@ inline std::vector<WasmEdge::Byte> makeX86ELFReaderFixture() {
   return std::vector<WasmEdge::Byte>(Bytes.begin(), Bytes.end());
 }
 
+class LinkerOutputTest : public testing::Test {
+protected:
+  void SetUp() override {
+    TempDirectory.emplace("WasmEdgeLinker-");
+    if (std::getenv("WASMEDGE_KEEP_LINKER_FIXTURE") != nullptr) {
+      TempDirectory->keep();
+    }
+    Directory = TempDirectory->getPath();
+  }
+
+  void TearDown() override { TempDirectory.reset(); }
+
+  std::vector<WasmEdge::Byte>
+  readFile(const std::filesystem::path &Path) const {
+    std::ifstream Input(Path, std::ios_base::binary | std::ios_base::ate);
+    const auto Size = Input ? Input.tellg() : std::streampos(-1);
+    if (Size < 0) {
+      ADD_FAILURE() << "cannot open " << Path;
+      return {};
+    }
+    std::vector<WasmEdge::Byte> Result(static_cast<size_t>(Size));
+    Input.seekg(0);
+    if (!Input.read(reinterpret_cast<char *>(Result.data()), Size)) {
+      ADD_FAILURE() << "cannot read " << Path;
+      return {};
+    }
+    return Result;
+  }
+
+  void expectNoTemporaryFiles() const {
+    for (const auto &Entry : std::filesystem::directory_iterator(Directory)) {
+      EXPECT_EQ(Entry.path().extension(), ".wasm");
+    }
+  }
+
+  std::vector<WasmEdge::Byte>
+  compileTinyObject(WasmEdge::Span<const WasmEdge::Byte> Wasm,
+                    const std::filesystem::path &Output, bool Native = false,
+                    bool KeepOutput = false) const {
+    WasmEdge::Configure Conf;
+    Conf.getCompilerConfigure().setOutputFormat(
+        Native ? WasmEdge::CompilerConfigure::OutputFormat::Native
+               : WasmEdge::CompilerConfigure::OutputFormat::Wasm);
+    Conf.getCompilerConfigure().setDumpIR(true);
+    WasmEdge::Loader::Loader Loader(Conf);
+    WasmEdge::Validator::Validator Validator(Conf);
+    WasmEdge::LLVM::Compiler Compiler(Conf);
+    WasmEdge::LLVM::CodeGen CodeGen(Conf);
+    auto Module = Loader.parseModule(Wasm);
+    EXPECT_TRUE(Module);
+    if (!Module) {
+      return {};
+    }
+    EXPECT_TRUE(Validator.validate(**Module));
+    auto Data = Compiler.compile(**Module);
+    EXPECT_TRUE(Data);
+    if (!Data) {
+      return {};
+    }
+    {
+      ScopedCurrentPath CurrentPath(Directory);
+      EXPECT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Output));
+    }
+    auto Object = readFile(Directory / "wasm.o");
+    std::filesystem::remove(Directory / "wasm.o");
+    std::filesystem::remove(Directory / "wasm.ll");
+    std::filesystem::remove(Directory / "wasm-opt.ll");
+    if (Native && !KeepOutput) {
+      std::filesystem::remove(Output);
+    }
+    return Object;
+  }
+
+  uint32_t execute(const std::filesystem::path &Path) const {
+    WasmEdge::Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+    WasmEdge::VM::VM VM(Conf);
+    EXPECT_TRUE(VM.loadWasm(Path));
+    EXPECT_TRUE(VM.validate());
+    EXPECT_TRUE(VM.instantiate());
+    auto Result = VM.execute("f");
+    EXPECT_TRUE(Result);
+    if (!Result || Result->size() != 1) {
+      return 0;
+    }
+    return (*Result)[0].first.get<uint32_t>();
+  }
+
+  std::optional<ScopedTempDirectory> TempDirectory;
+  std::filesystem::path Directory;
+};
+
 inline void expectGraphStateEquals(const LinkGraph &Actual,
                                    const LinkGraph &Expected) {
   EXPECT_EQ(Actual.getTarget(), Expected.getTarget());
@@ -981,6 +1073,12 @@ inline LinkGraph makeCompactUnwindGraph(
   return Graph;
 }
 
+// (module (func (export "f") (result i32) (i32.const 7)))
+inline constexpr std::array<WasmEdge::Byte, 34> TinyWasm{
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7F, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66,
+    0x00, 0x00, 0x0A, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0B};
+
 inline std::optional<std::vector<uint32_t>>
 getMachOUnwindFunctionStarts(const std::vector<WasmEdge::Byte> &Content) {
   if (Content.size() < 28) {
@@ -1014,6 +1112,60 @@ getMachOUnwindFunctionStarts(const std::vector<WasmEdge::Byte> &Content) {
     }
   }
   return Result;
+}
+
+struct AOTMetadata {
+  using SectionTuple =
+      std::tuple<uint8_t, uint64_t, uint64_t, std::vector<WasmEdge::Byte>>;
+
+  uint32_t Version;
+  uint8_t OS;
+  uint8_t Arch;
+  uint64_t VersionAddress;
+  uint64_t IntrinsicsAddress;
+  std::vector<uintptr_t> Types;
+  std::vector<uintptr_t> Codes;
+  std::vector<SectionTuple> Sections;
+};
+
+inline AOTMetadata parseAOTMetadata(const std::filesystem::path &Path) {
+  WasmEdge::Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+  WasmEdge::Loader::Loader Loader(Conf);
+  auto Module = Loader.parseModule(Path);
+  EXPECT_TRUE(Module);
+  if (!Module) {
+    return {};
+  }
+  const auto &AOT = (*Module)->getAOTSection();
+  return {AOT.getVersion(),           AOT.getOSType(),
+          AOT.getArchType(),          AOT.getVersionAddress(),
+          AOT.getIntrinsicsAddress(), AOT.getTypesAddress(),
+          AOT.getCodesAddress(),      AOT.getSections()};
+}
+
+inline void expectHostAOTHeader([[maybe_unused]] uint8_t OS,
+                                [[maybe_unused]] uint8_t Arch) {
+#if WASMEDGE_OS_LINUX
+  EXPECT_EQ(OS, 1U);
+#elif WASMEDGE_OS_MACOS
+  EXPECT_EQ(OS, 2U);
+#elif WASMEDGE_OS_WINDOWS
+  EXPECT_EQ(OS, 3U);
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+  EXPECT_EQ(Arch, 1U);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  EXPECT_EQ(Arch, 2U);
+#elif defined(__riscv) && __riscv_xlen == 64
+  EXPECT_EQ(Arch, 3U);
+#elif defined(__arm__) && defined(__ARM_PCS_VFP)
+  EXPECT_EQ(Arch, 6U);
+#elif defined(__arm__) || defined(_M_ARM)
+  EXPECT_EQ(Arch, 4U);
+#elif defined(__s390x__)
+  EXPECT_EQ(Arch, 5U);
+#endif
 }
 
 } // namespace Test

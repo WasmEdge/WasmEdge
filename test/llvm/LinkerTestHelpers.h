@@ -974,6 +974,41 @@ inline LinkGraph makeCompactUnwindGraph(
   return Graph;
 }
 
+inline std::optional<std::vector<uint32_t>>
+getMachOUnwindFunctionStarts(const std::vector<WasmEdge::Byte> &Content) {
+  if (Content.size() < 28) {
+    return std::nullopt;
+  }
+  const size_t Index = read32le(Content, 20);
+  const uint32_t IndexCount = read32le(Content, 24);
+  if (IndexCount == 0 || Index > Content.size() ||
+      IndexCount > (Content.size() - Index) / 12) {
+    return std::nullopt;
+  }
+  std::vector<uint32_t> Result;
+  for (uint32_t I = 0; I + 1 < IndexCount; ++I) {
+    const uint32_t Base = read32le(Content, Index + I * 12);
+    const size_t Page = read32le(Content, Index + I * 12 + 4);
+    if (Page > Content.size() || Content.size() - Page < 8) {
+      return std::nullopt;
+    }
+    const uint32_t Kind = read32le(Content, Page);
+    const auto Entries = static_cast<uint16_t>(read32le(Content, Page + 4));
+    const auto Count = static_cast<uint16_t>(read32le(Content, Page + 4) >> 16);
+    const size_t Width = Kind == 2 ? 8 : Kind == 3 ? 4 : 0;
+    if (Width == 0 || Entries > Content.size() - Page ||
+        Count > (Content.size() - Page - Entries) / Width) {
+      return std::nullopt;
+    }
+    for (uint16_t J = 0; J < Count; ++J) {
+      const uint32_t Entry = read32le(Content, Page + Entries + J * Width);
+      Result.push_back(Kind == 2 ? Entry
+                                 : Base + (Entry & UINT32_C(0x00FFFFFF)));
+    }
+  }
+  return Result;
+}
+
 } // namespace Test
 } // namespace LLVM
 } // namespace WasmEdge

@@ -7,6 +7,7 @@
 #include "linker/layout.h"
 #include "linker/link_graph.h"
 #include "linker/object_reader.h"
+#include "linker/pe_writer.h"
 #include "linker/relocation.h"
 #include "linker/thunks.h"
 
@@ -2020,25 +2021,171 @@ TEST(LinkerGraphTest, ValidatesMutatedMachOUnwindInfoSection) {
   EXPECT_EQ(Result.error().Message, "incoherent Mach-O unwind info section");
 }
 
-TEST(LinkerGraphTest, BranchThunk) {
-  LinkGraph Graph(Target::AArch64, Endianness::Little, ObjectFormat::ELF);
-  ASSERT_TRUE(Graph.beginInput("near.o"));
-  std::vector<WasmEdge::Byte> Code(8);
-  write32le(Code, 0, 0x94000000);
-  write32le(Code, 4, 0xD65F03C0);
-  auto Text =
-      Graph.addSection(Section{".text", SectionKind::Text, 4, 8, 0, 0, Code});
+TEST(LinkerGraphTest, SectionIndexSkipsEmptySections) {
+  LinkGraph Graph(Target::X86_64, Endianness::Little);
+  ASSERT_TRUE(Graph.beginInput("input.o"));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".text", SectionKind::Text, 1, 0x10, 0x1000, 0, {}}));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".empty.a", SectionKind::Data, 1, 0, 0x1010, 0, {}}));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".empty.b", SectionKind::Data, 1, 0, 0x1010, 0, {}}));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".data", SectionKind::Data, 1, 0x10, 0x1010, 0, {}}));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".empty.c", SectionKind::Data, 1, 0, 0x1010, 0, {}}));
+  ASSERT_TRUE(Graph.addSection(
+      Section{".empty.d", SectionKind::Data, 1, 0, 0x1020, 0, {}}));
+  const Internal::SectionIndex Index(Graph);
+  const auto Owner = [&](uint64_t Address) -> std::optional<SectionId> {
+    if (auto Value = Index.findOwner(Address)) {
+      return Value->Id;
+    }
+    return std::nullopt;
+  };
+  EXPECT_EQ(Owner(0xFFF), std::nullopt);
+  EXPECT_EQ(Owner(0x1000), 0U);
+  EXPECT_EQ(Owner(0x100F), 0U);
+  EXPECT_EQ(Owner(0x1010), 3U);
+  EXPECT_EQ(Owner(0x101F), 3U);
+  EXPECT_EQ(Owner(0x1020), std::nullopt);
+  const auto Last = Index.findOwner(0x101F);
+  ASSERT_TRUE(Last);
+  EXPECT_EQ(Last->Offset, 0xFU);
+  const Internal::SectionIndex TextIndex(
+      Graph, [](const Section &S) { return S.Kind == SectionKind::Text; });
+  const auto Text = TextIndex.findOwner(0x100F);
   ASSERT_TRUE(Text);
-  auto Function = Graph.addSymbol(Symbol{"f", *Text, 4, 4, true});
-  ASSERT_TRUE(Function);
-  ASSERT_TRUE(Graph.addRelocation(
-      Relocation{*Text, 0, llvm::ELF::R_AARCH64_CALL26, *Function, 0, false,
-                 ObjectFormat::ELF, WordPatch}));
-  ASSERT_TRUE(layout(Graph));
-  auto Inserted = insertBranchThunks(Graph);
-  ASSERT_TRUE(Inserted);
-  EXPECT_FALSE(*Inserted);
-  EXPECT_EQ(Graph.getSections().size(), 1U);
+  EXPECT_EQ(Text->Id, 0U);
+  EXPECT_EQ(TextIndex.findOwner(0x1010), std::nullopt);
+}
+
+struct BranchThunkCase {
+  ObjectFormat Format;
+  uint32_t Branch;
+  bool ImplicitAddend;
+  std::array<const char *, 3> Names;
+};
+
+uint64_t getAArch64PageAddress(uint64_t Place, uint32_t Instruction) {
+  const uint64_t Immediate =
+      ((Instruction >> 29) & 0x3U) | (((Instruction >> 5) & 0x7FFFFU) << 2);
+  return (Place & ~UINT64_C(0xFFF)) +
+         static_cast<uint64_t>(llvm::SignExtend64<21>(Immediate) << 12);
+}
+
+TEST(LinkerGraphTest, BranchThunk) {
+  // Test AArch64 branch thunks.
+  //
+  //   1.  Redirect branches that are out of range through thunks.
+  //   2.  Leave reachable branches alone.
+
+  // Redirect branches that are out of range through thunks.
+  {
+    constexpr uint64_t Gap = UINT64_C(160) << 20;
+    for (const auto &Test : {
+             BranchThunkCase{ObjectFormat::ELF,
+                             llvm::ELF::R_AARCH64_CALL26,
+                             false,
+                             {".text.a", ".text.b", ".text.c"}},
+             BranchThunkCase{ObjectFormat::MachO,
+                             llvm::MachO::ARM64_RELOC_BRANCH26,
+                             false,
+                             {"__a", "__b", "__c"}},
+             BranchThunkCase{ObjectFormat::COFF,
+                             llvm::COFF::IMAGE_REL_ARM64_BRANCH26,
+                             true,
+                             {".text$a", ".text$b", ".text$c"}},
+         }) {
+      LinkGraph Graph(Target::AArch64, Endianness::Little, Test.Format);
+      ASSERT_TRUE(Graph.beginInput("thunk.o"));
+      std::vector<WasmEdge::Byte> CallerCode(12);
+      write32le(CallerCode, 0, 0x94000000);
+      write32le(CallerCode, 4, Test.ImplicitAddend ? 0x94000001 : 0x14000000);
+      write32le(CallerCode, 8, 0xD65F03C0);
+      auto Caller = Graph.addSection(
+          Section{Test.Names[0], SectionKind::Text, 4, 12, 0, 0, CallerCode});
+      auto Filler = Graph.addSection(
+          Section{Test.Names[1], SectionKind::Text, 4, Gap, 0, 0, {}});
+      auto Callee = Graph.addSection(
+          Section{Test.Names[2], SectionKind::Text, 4, 8, 0, 0,
+                  std::vector<WasmEdge::Byte>{0x1F, 0x20, 0x03, 0xD5, 0xC0,
+                                              0x03, 0x5F, 0xD6}});
+      ASSERT_TRUE(Caller && Filler && Callee);
+      auto Function = Graph.addSymbol(Symbol{"callee", *Callee, 0, 8, true});
+      ASSERT_TRUE(Function);
+      const int64_t SecondAddend = Test.ImplicitAddend ? 0 : 4;
+      ASSERT_TRUE(Graph.addRelocation(
+          Relocation{*Caller, 0, Test.Branch, *Function, 0, Test.ImplicitAddend,
+                     Test.Format, WordPatch}));
+      ASSERT_TRUE(Graph.addRelocation(
+          Relocation{*Caller, 4, Test.Branch, *Function, SecondAddend,
+                     Test.ImplicitAddend, Test.Format, WordPatch}));
+      const uint64_t ImageBase =
+          Test.Format == ObjectFormat::COFF ? PEImageBase : 0;
+      ASSERT_TRUE(layout(Graph, ImageBase));
+
+      auto Inserted = insertBranchThunks(Graph);
+      ASSERT_TRUE(Inserted);
+      EXPECT_TRUE(*Inserted);
+      ASSERT_TRUE(layout(Graph, ImageBase));
+      auto Again = insertBranchThunks(Graph);
+      ASSERT_TRUE(Again);
+      EXPECT_FALSE(*Again);
+      ASSERT_EQ(Graph.getSections().size(), 4U);
+      const auto &Island = Graph.getSections()[3];
+      ASSERT_TRUE(Island.Anchor);
+      EXPECT_EQ(Island.Anchor->Section, *Caller);
+      EXPECT_FALSE(Island.Anchor->After);
+      EXPECT_EQ(Island.Content.size(), 24U);
+      EXPECT_EQ(Island.Address + Island.VirtualSize,
+                Graph.getSections()[*Caller].Address);
+      ASSERT_TRUE(applyRelocations(Graph));
+
+      const auto &Code = Graph.getSections()[*Caller];
+      const auto &Thunks = Graph.getSections()[3];
+      const uint64_t Target = Graph.getSections()[*Callee].Address;
+      for (const uint64_t Offset : {UINT64_C(0), UINT64_C(4)}) {
+        const uint32_t Branch = read32le(Code.Content, Offset);
+        const uint64_t Place = Code.Address + Offset;
+        const uint64_t Thunk =
+            Place + static_cast<uint64_t>(
+                        llvm::SignExtend64<26>(Branch & 0x03FFFFFFU) << 2);
+        ASSERT_GE(Thunk, Thunks.Address);
+        ASSERT_LT(Thunk, Thunks.Address + Thunks.VirtualSize);
+        const uint64_t ThunkOffset = Thunk - Thunks.Address;
+        const uint32_t Adrp = read32le(Thunks.Content, ThunkOffset);
+        const uint32_t Add = read32le(Thunks.Content, ThunkOffset + 4);
+        const uint64_t Expected = Target + Offset;
+        EXPECT_EQ(getAArch64PageAddress(Thunk, Adrp),
+                  Expected & ~UINT64_C(0xFFF));
+        EXPECT_EQ((Add >> 10) & 0xFFFU, Expected & 0xFFFU);
+        EXPECT_EQ(read32le(Thunks.Content, ThunkOffset + 8), 0xD61F0200U);
+      }
+    }
+  }
+
+  // Leave reachable branches alone.
+  {
+    LinkGraph Graph(Target::AArch64, Endianness::Little, ObjectFormat::ELF);
+    ASSERT_TRUE(Graph.beginInput("near.o"));
+    std::vector<WasmEdge::Byte> Code(8);
+    write32le(Code, 0, 0x94000000);
+    write32le(Code, 4, 0xD65F03C0);
+    auto Text =
+        Graph.addSection(Section{".text", SectionKind::Text, 4, 8, 0, 0, Code});
+    ASSERT_TRUE(Text);
+    auto Function = Graph.addSymbol(Symbol{"f", *Text, 4, 4, true});
+    ASSERT_TRUE(Function);
+    ASSERT_TRUE(Graph.addRelocation(
+        Relocation{*Text, 0, llvm::ELF::R_AARCH64_CALL26, *Function, 0, false,
+                   ObjectFormat::ELF, WordPatch}));
+    ASSERT_TRUE(layout(Graph));
+    auto Inserted = insertBranchThunks(Graph);
+    ASSERT_TRUE(Inserted);
+    EXPECT_FALSE(*Inserted);
+    EXPECT_EQ(Graph.getSections().size(), 1U);
+  }
 }
 
 std::vector<SectionId> getTextPieces(const LinkGraph &Graph,

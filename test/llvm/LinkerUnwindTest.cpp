@@ -3,10 +3,12 @@
 
 #include "LinkerCommonTestHelpers.h"
 #include "LinkerTestHelpers.h"
+#include "linker/byte_io.h"
 #include "linker/compact_unwind.h"
 #include "linker/eh_frame.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/macho_writer.h"
 #include "linker/object_reader.h"
 #include "linker/relocation.h"
 
@@ -1202,6 +1204,49 @@ TEST(LinkerUnwindTest, ValidateCompactUnwind) {
   }
 }
 
+LinkGraph makeX86DwarfFallbackGraph(bool CompactRecord) {
+  auto Existing = makeCompactUnwindGraph(Target::X86_64, 0x02010000);
+  EXPECT_TRUE(convertCompactUnwindToEHFrame(Existing));
+  const auto EH =
+      std::find_if(Existing.getSections().begin(), Existing.getSections().end(),
+                   [](const auto &Section) {
+                     return Section.Purpose == SectionPurpose::EHFrame;
+                   });
+  EXPECT_NE(EH, Existing.getSections().end());
+
+  LinkGraph Graph(Target::X86_64, Endianness::Little, ObjectFormat::MachO);
+  EXPECT_TRUE(Graph.beginInput("x86-dwarf.o"));
+  auto Text = Graph.addSection(Section{"__text", SectionKind::Text, 1, 16, 0, 0,
+                                       std::vector<WasmEdge::Byte>(16, 0xC3)});
+  auto Frame = Graph.addSection(*EH);
+  EXPECT_TRUE(Text && Frame);
+  const auto Fields = findMachOEHFrameFields(EH->Content, Target::X86_64);
+  EXPECT_TRUE(Fields && !Fields->empty());
+  const uint64_t Field = Fields && !Fields->empty() ? *Fields->begin() : 8;
+  auto Function = Graph.addSymbol(Symbol{"_f0", *Text, 0, 16, true, {}, true});
+  auto FDE = Graph.addSymbol(Symbol{"fde", *Frame, Field - 8, 0, false});
+  EXPECT_TRUE(Function && FDE);
+  EXPECT_TRUE(Graph.addRelocation(
+      Relocation{*Frame, Field, llvm::MachO::X86_64_RELOC_UNSIGNED, *Function,
+                 0, false, ObjectFormat::MachO, 8}));
+  if (CompactRecord) {
+    EXPECT_TRUE(Graph.addCompactUnwind(
+        CompactUnwindRecord{*Function, 16, 0x04000000, {}, {}, *FDE}));
+  }
+  return Graph;
+}
+
+// Run the Mach-O stages of the native linker from reservation to
+// population, so EH frame normalization sits between the two.
+void expectMachOUnwindStages(LinkGraph &Graph) {
+  ASSERT_TRUE(reserveMachOUnwindInfo(Graph));
+  ASSERT_TRUE(MachOWriter::layout(Graph));
+  ASSERT_TRUE(normalizeMachOEHFrame(Graph));
+  EXPECT_TRUE(Graph.getRelocations().empty());
+  ASSERT_TRUE(applyRelocations(Graph));
+  ASSERT_TRUE(populateMachOUnwindInfo(Graph));
+}
+
 TEST(LinkerUnwindTest, LargeEHFrame) {
   // Test FDE offsets that do not fit in the 24-bit hint of an encoding.
   //
@@ -1262,8 +1307,53 @@ TEST(LinkerUnwindTest, LargeEHFrame) {
 TEST(LinkerUnwindTest, X86DwarfFallback) {
   // Test x86-64 DWARF fallback records.
   //
-  //   1.  Accept an FDE that is connected by a relocation.
-  //   2.  Reject a record without an exact FDE.
+  //   1.  Keep the FDE of a record through the Mach-O output.
+  //   2.  Index relocated FDEs that have no record.
+  //   3.  Accept an FDE that is connected by a relocation.
+  //   4.  Reject a record without an exact FDE.
+
+  // Keep the FDE of a record through the Mach-O output.
+  {
+    auto Graph = makeX86DwarfFallbackGraph(true);
+    expectMachOUnwindStages(Graph);
+  }
+
+  // Index relocated FDEs that have no record.
+  {
+    auto Graph = makeX86DwarfFallbackGraph(false);
+    ASSERT_TRUE(Graph.addCompactUnwind(CompactUnwindRecord{
+        Graph.addSymbol(Symbol{"_f1", 0, 15, 1, true, {}, true}).value(),
+        1,
+        0x02010000,
+        {},
+        {},
+        {}}));
+    expectMachOUnwindStages(Graph);
+    const auto Find = [&](SectionPurpose Purpose) {
+      return std::find_if(Graph.getSections().begin(),
+                          Graph.getSections().end(),
+                          [Purpose](const auto &Section) {
+                            return Section.Purpose == Purpose;
+                          });
+    };
+    const auto EH = Find(SectionPurpose::EHFrame);
+    const auto Info = Find(SectionPurpose::UnwindInfo);
+    ASSERT_NE(EH, Graph.getSections().end());
+    ASSERT_NE(Info, Graph.getSections().end());
+    const auto Fields = findMachOEHFrameFields(EH->Content, Target::X86_64);
+    ASSERT_TRUE(Fields && Fields->size() == 1U);
+    const uint32_t Encoding =
+        Internal::CompactUnwindX86DwarfMode |
+        static_cast<uint32_t>(*Fields->begin() -
+                              Internal::EHFrameRecordHeaderSize);
+    bool Found = false;
+    for (size_t Offset = 0; Offset + 4 <= Info->Content.size(); Offset += 4) {
+      Found = Found || Internal::readUnsigned(Info->Content, Offset, 4,
+                                              Endianness::Little)
+                               .value_or(0) == Encoding;
+    }
+    EXPECT_TRUE(Found);
+  }
 
   // Accept an FDE that is connected by a relocation.
   {
@@ -1301,6 +1391,304 @@ TEST(LinkerUnwindTest, X86DwarfFallback) {
     EXPECT_FALSE(convertCompactUnwindToEHFrame(Graph));
     EXPECT_EQ(Graph.getSections().size(), Sections.size());
     EXPECT_EQ(Graph.getSections().front().Content, Sections.front().Content);
+  }
+}
+
+TEST(LinkerUnwindTest, X86DwarfCompactRecord) {
+  // Test x86-64 compact records with a DWARF mode.
+  //
+  //   1.  Connect a record to an FDE without a relocation.
+  //   2.  Connect a record through the addend of the FDE.
+  //   3.  Connect a record through each target form of the FDE.
+  //   4.  Reject an FDE that is shorter than the record.
+  //   5.  Reserve unwind data for an implicit FDE addend.
+  //   6.  Link DWARF and compact unwind data together.
+
+  REQUIRE_LLVM_TARGET("x86_64-apple-macosx");
+
+  // Connect a record to an FDE without a relocation.
+  {
+    for (const bool Terminated : {true, false}) {
+      SCOPED_TRACE(Terminated);
+      const auto Fixture =
+          makeX86MachOEHFrameFixture(true, false, false, true, Terminated);
+      const auto Input = makeMachOEHFrameObject(Fixture.Bytes);
+      ASSERT_TRUE(Input.Relocations.empty());
+      const auto Terminator = Internal::findEHFrameTerminatorOffset(
+          WasmEdge::Span<const WasmEdge::Byte>(Fixture.Bytes)
+              .subspan(Input.Content, Input.Size));
+      EXPECT_EQ(Terminator.has_value(), Terminated);
+      auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+      ASSERT_TRUE(Graph) << Graph.error().Message;
+      ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+      EXPECT_EQ(Graph->getSymbols()[Graph->getCompactUnwind()[0].Function].Name,
+                "_f1");
+      ASSERT_EQ(Graph->getEHFrameReferences().size(), 1U);
+      EXPECT_EQ(
+          Graph->getSymbols()[Graph->getEHFrameReferences()[0].Symbol].Name,
+          "_f1");
+    }
+  }
+
+  // Connect a record through the addend of the FDE.
+  {
+    const auto Fixture =
+        makeX86MachOEHFrameFixture(false, false, false, true, true, true);
+    ASSERT_EQ(makeMachOEHFrameObject(Fixture.Bytes).Relocations.size(), 1U);
+    auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+    ASSERT_TRUE(Graph) << Graph.error().Message;
+    ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+    const auto &Record = Graph->getCompactUnwind()[0];
+    EXPECT_EQ(Graph->getSymbols()[Record.Function].Name, "_f1");
+    ASSERT_TRUE(Record.FDE);
+    ASSERT_EQ(Graph->getRelocations().size(), 1U);
+    const auto &FDE = Graph->getRelocations().front();
+    EXPECT_EQ(Graph->getSymbols()[FDE.Symbol].Name, "_f0");
+    EXPECT_EQ(Graph->getSymbols()[*Record.FDE].Section, FDE.Section);
+    EXPECT_EQ(Graph->getSymbols()[*Record.FDE].Offset +
+                  Internal::EHFrameRecordHeaderSize,
+              FDE.Offset);
+
+    ASSERT_TRUE(reserveMachOUnwindInfo(*Graph));
+    ASSERT_TRUE(MachOWriter::layout(*Graph));
+    ASSERT_TRUE(normalizeMachOEHFrame(*Graph));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    EXPECT_TRUE(populateMachOUnwindInfo(*Graph));
+  }
+
+  // Connect a record through each target form of the FDE.
+  {
+    struct Case {
+      std::string_view Text;
+      std::string_view FDETarget;
+      std::string_view Function;
+      bool External;
+    };
+    const std::array<Case, 2> Cases{{
+        {".globl _f0\n_f0:\nret\n.globl _f1\n_f1:\nret\n"
+         ".globl _f2\n_f2:\nret\n",
+         "_f2-1", "_f1", true},
+        {"Lf0:\nret\n.globl _f1\n_f1:\nret\n", "Lf0", "Lf0", false},
+    }};
+    for (const auto &Test : Cases) {
+      SCOPED_TRACE(Test.FDETarget);
+      std::string Assembly(".text\n");
+      Assembly += Test.Text;
+      Assembly += R"(
+.section __TEXT,__eh_frame,coalesced,no_toc+strip_static_syms+live_support
+.p2align 3
+Lcie:
+.long Lcie_end-Lcie-4
+.long 0
+.byte 1
+.asciz "zR"
+.byte 1
+.byte 0x78
+.byte 16
+.byte 1
+.byte 0x10
+.p2align 3
+Lcie_end:
+Lfde:
+.long Lfde_end-Lfde-4
+.long Lfde+4-Lcie
+.quad )";
+      Assembly += Test.FDETarget;
+      Assembly += R"(
+.quad 1
+.byte 0
+.p2align 3
+Lfde_end:
+.long 0
+.section __LD,__compact_unwind,regular,debug
+.p2align 3
+.quad )";
+      Assembly += Test.Function;
+      Assembly += R"(
+.long 1
+.long 0x04000000
+.quad 0
+.quad 0
+)";
+      const auto Bytes = makeAssemblyObject(llvm::Triple("x86_64-apple-macosx"),
+                                            std::move(Assembly), {}, false);
+      const auto EH = makeMachOEHFrameObject(Bytes);
+      ASSERT_EQ(EH.Relocations.size(), 1U);
+      const uint32_t Info = read32le(Bytes, EH.Relocations[0] + 4);
+      EXPECT_EQ((Info >> 27) & 1U, Test.External ? 1U : 0U);
+      auto Graph = ObjectReader::read(Bytes, Target::X86_64);
+      ASSERT_TRUE(Graph) << Graph.error().Message;
+      ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+      const auto &Record = Graph->getCompactUnwind()[0];
+      ASSERT_TRUE(Record.FDE);
+      const auto &Function = Graph->getSymbols()[Record.Function];
+      EXPECT_EQ(Function.Offset, Test.External ? 1U : 0U);
+    }
+  }
+
+  // Reject an FDE that is shorter than the record.
+  {
+    for (const uint32_t Length : {UINT32_C(1), UINT32_C(2)}) {
+      SCOPED_TRACE(Length);
+      const auto Fixture =
+          makeX86MachOEHFrameFixture(false, false, false, true);
+      auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+      ASSERT_TRUE(Graph) << Graph.error().Message;
+      ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+      auto &Record =
+          const_cast<CompactUnwindRecord &>(Graph->getCompactUnwind().front());
+      Record.Encoding = UINT32_C(0x01000000);
+      Record.Length = Length;
+      Record.FDE.reset();
+      EXPECT_EQ(static_cast<bool>(convertCompactUnwindToEHFrame(*Graph)),
+                Length == 1);
+
+      auto Dwarf = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+      ASSERT_TRUE(Dwarf) << Dwarf.error().Message;
+      ASSERT_EQ(Dwarf->getCompactUnwind().size(), 1U);
+      auto &DwarfRecord =
+          const_cast<CompactUnwindRecord &>(Dwarf->getCompactUnwind().front());
+      ASSERT_TRUE(DwarfRecord.FDE);
+      DwarfRecord.Length = Length;
+      auto Native = *Dwarf;
+      EXPECT_EQ(static_cast<bool>(convertCompactUnwindToEHFrame(*Dwarf)),
+                Length == 1);
+      EXPECT_EQ(static_cast<bool>(reserveMachOUnwindInfo(Native)), Length == 1);
+    }
+  }
+
+  // Reserve unwind data for an implicit FDE addend.
+  {
+    const auto Fixture = makeX86MachOEHFrameFixture(false, false, false, true);
+    auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+    ASSERT_TRUE(Graph) << Graph.error().Message;
+    const auto Find = [&](std::string_view Name) {
+      return static_cast<SymbolId>(std::find_if(Graph->getSymbols().begin(),
+                                                Graph->getSymbols().end(),
+                                                [&](const auto &Symbol) {
+                                                  return Symbol.Name == Name;
+                                                }) -
+                                   Graph->getSymbols().begin());
+    };
+    const SymbolId F0 = Find("_f0");
+    const SymbolId F1 = Find("_f1");
+    ASSERT_LT(F1, Graph->getSymbols().size());
+    ASSERT_EQ(Graph->getSymbols()[F0].Section, Graph->getSymbols()[F1].Section);
+    ASSERT_EQ(Graph->getRelocations().size(), 1U);
+    auto &FDE = const_cast<Relocation &>(Graph->getRelocations().front());
+    ASSERT_TRUE(FDE.AddendIsImplicit);
+    ASSERT_EQ(FDE.Symbol, F1);
+    FDE.Symbol = F0;
+    auto &EH = const_cast<Section &>(Graph->getSections()[FDE.Section]);
+    ASSERT_TRUE(Internal::writeUnsigned(
+        EH.Content, FDE.Offset, 8, Endianness::Little,
+        Graph->getSymbols()[F1].Offset - Graph->getSymbols()[F0].Offset));
+    ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+    ASSERT_EQ(Graph->getCompactUnwind()[0].Function, F1);
+
+    ASSERT_TRUE(reserveMachOUnwindInfo(*Graph));
+    ASSERT_TRUE(MachOWriter::layout(*Graph));
+    ASSERT_TRUE(normalizeMachOEHFrame(*Graph));
+    ASSERT_TRUE(applyRelocations(*Graph));
+    ASSERT_TRUE(populateMachOUnwindInfo(*Graph));
+    const auto Unwind = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const auto &S) { return S.Purpose == SectionPurpose::UnwindInfo; });
+    ASSERT_NE(Unwind, Graph->getSections().end());
+    const auto CompactStarts = getMachOUnwindFunctionStarts(Unwind->Content);
+    ASSERT_TRUE(CompactStarts);
+    const auto &Function = Graph->getSymbols()[F1];
+    EXPECT_NE(std::find(CompactStarts->begin(), CompactStarts->end(),
+                        Graph->getSections()[Function.Section].Address +
+                            Function.Offset),
+              CompactStarts->end());
+  }
+
+  // Link DWARF and compact unwind data together.
+  {
+    const auto Fixture = makeX86MachOEHFrameFixture(true, false, true);
+    const auto Input = makeMachOEHFrameObject(Fixture.Bytes);
+    ASSERT_NE(Input.Content, 0U);
+    ASSERT_TRUE(Input.Relocations.empty());
+    auto Graph = ObjectReader::read(Fixture.Bytes, Target::X86_64);
+    ASSERT_TRUE(Graph);
+    ASSERT_EQ(Graph->getEHFrameReferences().size(), 1U);
+    EXPECT_EQ(Graph->getSymbols()[Graph->getEHFrameReferences()[0].Symbol].Name,
+              "_f0");
+    ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+    EXPECT_EQ(Graph->getSymbols()[Graph->getCompactUnwind()[0].Function].Name,
+              "_t0");
+
+    ASSERT_TRUE(Graph->pruneUnreferencedMachOEHFrame());
+    ASSERT_EQ(Graph->getEHFrameReferences().size(), 1U);
+    EXPECT_EQ(Graph->getSymbols()[Graph->getEHFrameReferences()[0].Symbol].Name,
+              "_f0");
+    ASSERT_EQ(Graph->getCompactUnwind().size(), 1U);
+    EXPECT_EQ(Graph->getSymbols()[Graph->getCompactUnwind()[0].Function].Name,
+              "_t0");
+    EXPECT_TRUE(std::any_of(Graph->getSections().begin(),
+                            Graph->getSections().end(),
+                            [](const auto &Section) {
+                              return Section.Purpose == SectionPurpose::EHFrame;
+                            }));
+    ASSERT_TRUE(reserveMachOUnwindInfo(*Graph));
+    ASSERT_TRUE(MachOWriter::layout(*Graph));
+    ASSERT_TRUE(normalizeMachOEHFrame(*Graph));
+    ASSERT_TRUE(validateMachOEHFrameCoverage(*Graph));
+    const auto Starts = getMachOEHFrameStarts(*Graph, 0);
+    ASSERT_TRUE(Starts);
+    ASSERT_EQ(Starts->size(), 1U);
+    const auto F0 =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Symbol) { return Symbol.Name == "_f0"; });
+    const auto T0 =
+        std::find_if(Graph->getSymbols().begin(), Graph->getSymbols().end(),
+                     [](const auto &Symbol) { return Symbol.Name == "_t0"; });
+    ASSERT_NE(F0, Graph->getSymbols().end());
+    ASSERT_NE(T0, Graph->getSymbols().end());
+    const uint64_t F0Address =
+        Graph->getSections()[F0->Section].Address + F0->Offset;
+    const uint64_t T0Address =
+        Graph->getSections()[T0->Section].Address + T0->Offset;
+    EXPECT_NE(std::find(Starts->begin(), Starts->end(), F0Address),
+              Starts->end());
+    EXPECT_EQ(
+        Graph->getSections()
+                [Graph->getSymbols()[Graph->getCompactUnwind()[0].Function]
+                     .Section]
+                    .Address +
+            Graph->getSymbols()[Graph->getCompactUnwind()[0].Function].Offset,
+        T0Address);
+    ASSERT_TRUE(applyRelocations(*Graph));
+    ASSERT_TRUE(populateMachOUnwindInfo(*Graph));
+    const auto Unwind = std::find_if(
+        Graph->getSections().begin(), Graph->getSections().end(),
+        [](const auto &S) { return S.Purpose == SectionPurpose::UnwindInfo; });
+    ASSERT_NE(Unwind, Graph->getSections().end());
+    const auto CompactStarts = getMachOUnwindFunctionStarts(Unwind->Content);
+    ASSERT_TRUE(CompactStarts);
+    EXPECT_NE(
+        std::find(CompactStarts->begin(), CompactStarts->end(), T0Address),
+        CompactStarts->end());
+
+    std::vector<WasmEdge::Byte> Bytes;
+    Writer Output(Bytes);
+    ASSERT_TRUE(MachOWriter::write(*Graph, Output));
+    auto Object =
+        llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(
+            llvm::StringRef(reinterpret_cast<const char *>(Bytes.data()),
+                            Bytes.size()),
+            "mixed-x86_64.dylib"));
+    ASSERT_TRUE(static_cast<bool>(Object));
+    std::set<std::string> Sections;
+    for (const auto &Section : (*Object)->sections()) {
+      auto Name = getSectionName(Section);
+      ASSERT_TRUE(static_cast<bool>(Name));
+      Sections.emplace(Name->str());
+    }
+    EXPECT_TRUE(Sections.count("__eh_frame"));
+    EXPECT_TRUE(Sections.count("__unwind_info"));
+    EXPECT_FALSE(Sections.count("__compact_unwind"));
   }
 }
 

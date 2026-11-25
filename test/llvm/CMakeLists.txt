@@ -21,6 +21,7 @@ file(COPY
 )
 
 wasmedge_add_executable(wasmedgeLLVMTests
+  CodeGenTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp
   LinkerObjectReaderTest.cpp
@@ -34,6 +35,11 @@ wasmedge_add_executable(wasmedgeLLVMTests
 )
 
 add_test(wasmedgeLLVMTests wasmedgeLLVMTests)
+
+add_test(NAME wasmedgeLLVMStaticZstdTarget
+  COMMAND ${CMAKE_COMMAND}
+    -DWASMEDGE_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/StaticZstdTargetTest.cmake)
 
 target_link_libraries(wasmedgeLLVMTests
   PRIVATE

@@ -8,6 +8,7 @@
 #include "linker/elf_writer.h"
 #include "linker/layout.h"
 #include "linker/link_graph.h"
+#include "linker/native_linker.h"
 #include "linker/object_reader.h"
 #include "linker/relocation.h"
 #include "linker/universal_wasm_writer.h"

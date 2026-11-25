@@ -71,11 +71,10 @@ public:
     return Desc->Description;
   }
 
-  std::unique_ptr<Runtime::Instance::ModuleInstance> create() const noexcept {
-    assuming(Desc);
-    return std::unique_ptr<Runtime::Instance::ModuleInstance>(
-        Desc->Create(Desc));
-  }
+  /// Create the module. Returns null and logs the error if a host function of
+  /// the module could not be added.
+  WASMEDGE_EXPORT std::unique_ptr<Runtime::Instance::ModuleInstance>
+  create() const noexcept;
 
 private:
   const ModuleDescriptor *Desc = nullptr;

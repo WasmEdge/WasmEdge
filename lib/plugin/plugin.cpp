@@ -72,6 +72,21 @@ template <> struct Parser<WasmEdge_String> {
 
 namespace Plugin {
 
+std::unique_ptr<Runtime::Instance::ModuleInstance>
+PluginModule::create() const noexcept {
+  using namespace std::literals;
+  assuming(Desc);
+  std::unique_ptr<Runtime::Instance::ModuleInstance> Mod(Desc->Create(Desc));
+  if (Mod) {
+    if (const auto Err = Mod->getHostAddError()) {
+      spdlog::error(*Err);
+      spdlog::error("Plugin module {} lacks a host function."sv, Desc->Name);
+      return nullptr;
+    }
+  }
+  return Mod;
+}
+
 namespace {
 
 class CAPIPluginRegister {

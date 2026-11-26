@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "runtime/typetable.h"
+#include "runtime/matcher.h"
 #include "runtime/refheap.h"
 #include "vm/vm.h"
 
@@ -324,7 +325,8 @@ TEST(TypeTableTest, FunctionReference) {
   // Test the match of a function reference to a type.
   //
   //   1.  A ref.test matches functions of other modules.
-  //   2.  A standalone host function has its canonical id.
+  //   2.  A function matches only the type of the function.
+  //   3.  A standalone host function has its canonical id.
 
   // A ref.test matches functions of other modules.
   {
@@ -373,6 +375,21 @@ TEST(TypeTableTest, FunctionReference) {
         std::make_unique<I32Echo>());
     ASSERT_TRUE(Standalone);
     EXPECT_EQ(Test(Standalone->get()), 1U);
+  }
+
+  // A function matches only the type of the function.
+  {
+    Runtime::Instance::ModuleInstance Host("host"sv);
+    ASSERT_TRUE(Host.addHostFunc("echo"sv, std::make_unique<I32Echo>()));
+    ASSERT_TRUE(Host.addHostFunc("nop"sv, std::make_unique<I32Sink>()));
+    const auto *Nop = Host.findFuncExports("nop"sv);
+    ASSERT_NE(Nop, nullptr);
+    ASSERT_EQ(Nop->getTypeIndex(), 1U);
+    const auto Forged = RefVariant::makeFunc(ValType(TypeCode::Ref, 0U), Nop);
+    EXPECT_FALSE(
+        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 0U), Forged));
+    EXPECT_TRUE(
+        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 1U), Forged));
   }
 
   // A standalone host function has its canonical id.

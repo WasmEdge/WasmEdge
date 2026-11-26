@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -652,6 +653,7 @@ TEST(SectionTest, LoadAOTSection) {
   //   1.  Symbol address.
   //   2.  Failure after EH frame.
   //   3.  Rejected section content.
+  //   4.  Section beyond the host address space.
 
   {
     // The AOT symbol addresses are offsets into the code chunk about to be
@@ -786,6 +788,18 @@ TEST(SectionTest, LoadAOTSection) {
                              0x01U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U}));
       }
     }
+  }
+
+  {
+    // A section whose page-rounded end does not fit in size_t is rejected.
+    WasmEdge::AST::AOTSection Sec;
+    Sec.setIntrinsicsAddress(0);
+    Sec.getSections().emplace_back(
+        UINT8_C(2),
+        static_cast<uint64_t>(std::numeric_limits<size_t>::max()) - 0x0FFFU,
+        UINT64_C(0x2000), std::vector<WasmEdge::Byte>(0x2000, 0x00U));
+    WasmEdge::Loader::AOTSection Exec;
+    EXPECT_FALSE(Exec.load(Sec));
   }
 }
 

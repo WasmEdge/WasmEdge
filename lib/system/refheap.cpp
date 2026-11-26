@@ -77,6 +77,10 @@ HeapMode RefHeap::getDefaultMode() noexcept {
 #endif
 }
 
+bool RefHeap::tryConstruct(void (*Fn)(void *), void *Data) noexcept {
+  return Allocator::tryAllocate(Fn, Data);
+}
+
 bool RefHeap::isModeSupported(HeapMode M) noexcept {
   if (!hasBlockAlignedPages()) {
     return false;

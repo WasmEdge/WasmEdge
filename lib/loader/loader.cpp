@@ -22,6 +22,19 @@ using namespace std::literals;
 namespace WasmEdge {
 namespace Loader {
 
+// Log a heap mode mismatch of AOT binaries. See "include/loader/loader.h".
+void Loader::logHeapModeMismatch(uint32_t Binary, uint32_t Host) noexcept {
+  if ((Binary ^ Host) != AOT::kChunkModeVersion) {
+    return;
+  }
+  auto Name = [](uint32_t Version) {
+    return (Version & AOT::kChunkModeVersion) != 0 ? "chunk"sv : "flat"sv;
+  };
+  spdlog::error(
+      "    The binary decodes {} mode heap offsets, and this process uses {} mode."sv,
+      Name(Binary), Name(Host));
+}
+
 // Load data from file path. See "include/loader/loader.h".
 Expect<std::vector<Byte>>
 Loader::loadFile(const std::filesystem::path &FilePath) {
@@ -120,10 +133,11 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
     std::shared_ptr<SharedLibrary> Library = std::make_shared<SharedLibrary>();
     EXPECTED_TRY(Library->load(FilePath).map_error(ReportError));
     EXPECTED_TRY(auto Version, Library->getVersion().map_error(ReportError));
-    if (const uint32_t HostVersion = AOT::getBinaryVersion();
-        Version != HostVersion) {
+    EXPECTED_TRY(const uint32_t HostVersion,
+                 AOT::getBinaryVersion().map_error(ReportError));
+    if (Version != HostVersion) {
       spdlog::error(ErrInfo::InfoMismatch(HostVersion, Version));
-      AOT::logHeapModeMismatch(Version, HostVersion);
+      logHeapModeMismatch(Version, HostVersion);
       spdlog::error(ErrInfo::InfoFile(FilePath));
       return Unexpect(ErrCode::Value::MalformedVersion);
     }

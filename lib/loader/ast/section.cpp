@@ -205,10 +205,6 @@ Expect<void> Loader::loadSection(AST::TagSection &Sec) {
 
 namespace {
 
-inline uint32_t HostVersion() noexcept {
-  return WasmEdge::AOT::getBinaryVersion();
-}
-
 inline constexpr uint8_t HostOSType() noexcept {
 #if WASMEDGE_OS_LINUX
   return UINT8_C(1);
@@ -250,10 +246,16 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
     return E;
   }));
   Sec.setVersion(Version);
-  if (unlikely(Sec.getVersion() != HostVersion())) {
+  EXPECTED_TRY(const uint32_t HostVersion,
+               AOT::getBinaryVersion().map_error([](auto E) {
+                 spdlog::error(E);
+                 spdlog::error("    AOT binary needs a reference heap."sv);
+                 return E;
+               }));
+  if (unlikely(Sec.getVersion() != HostVersion)) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT binary version unmatched."sv);
-    AOT::logHeapModeMismatch(Sec.getVersion(), HostVersion());
+    logHeapModeMismatch(Sec.getVersion(), HostVersion);
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 

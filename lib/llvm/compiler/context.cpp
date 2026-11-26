@@ -16,7 +16,8 @@ using namespace std::literals;
 namespace WasmEdge::LLVM {
 
 Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
-                                         bool IsGenericBinary) noexcept
+                                         bool IsGenericBinary,
+                                         Runtime::HeapMode Mode) noexcept
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),
@@ -88,7 +89,8 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       IntrinsicsTablePtrTy(IntrinsicsTableTy.getPointerTo()),
       IntrinsicsTable(LLModule.get().addGlobal(IntrinsicsTablePtrTy, true,
                                                LLVMExternalLinkage,
-                                               LLVM::Value(), "intrinsics")) {
+                                               LLVM::Value(), "intrinsics")),
+      HeapMode(Mode) {
   Trap.Ty = LLVM::Type::getFunctionType(VoidTy, {Int32Ty});
   Trap.Fn = LLModule.get().addFunction(Trap.Ty, LLVMPrivateLinkage, "trap");
   Trap.Fn.setDSOLocal(true);

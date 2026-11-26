@@ -29,6 +29,7 @@
 #include <optional>
 #include <set>
 #include <shared_mutex>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -307,18 +308,46 @@ private:
     uint32_t Off;
   };
 
+  /// Run `Fn` on `Data`, which constructs an object that may throw. Returns
+  /// false if the construction runs out of memory.
+  WASMEDGE_EXPORT static bool tryConstruct(void (*Fn)(void *),
+                                           void *Data) noexcept;
+
   template <typename T, typename... ArgsT>
   Expect<Constructed<T>> construct(ArgsT &&...Args) noexcept {
     constexpr HeapKind Kind = HeapTraits<T>::Kind;
     static_assert(alignof(T) <= alignof(HeapHeader));
-    static_assert(noexcept(T(std::declval<ArgsT>()...)));
     if constexpr (isObjectKind(Kind)) {
       static_assert(sizeof(HeapHeader) + sizeof(T) <= getSlotSize(Kind));
     }
     EXPECTED_TRY(const uint32_t Off,
                  allocateSlot(Kind, sizeof(HeapHeader) + sizeof(T), false));
     uint8_t *Slot = isObjectKind(Kind) ? getObjectAddr(Off) : getDataAddr(Off);
-    T *Ptr = new (Slot + sizeof(HeapHeader)) T(std::forward<ArgsT>(Args)...);
+    T *Ptr = nullptr;
+    if constexpr (std::is_nothrow_constructible_v<T, ArgsT...>) {
+      Ptr = new (Slot + sizeof(HeapHeader)) T(std::forward<ArgsT>(Args)...);
+    } else {
+      struct Request {
+        uint8_t *At;
+        std::tuple<ArgsT &&...> Args;
+        T *Ptr;
+      } Req{Slot + sizeof(HeapHeader),
+            std::forward_as_tuple(std::forward<ArgsT>(Args)...), nullptr};
+      if (!tryConstruct(
+              [](void *Data) {
+                auto &R = *static_cast<Request *>(Data);
+                R.Ptr = std::apply(
+                    [&R](auto &&...A) {
+                      return new (R.At) T(std::forward<decltype(A)>(A)...);
+                    },
+                    std::move(R.Args));
+              },
+              &Req)) {
+        free(Off);
+        return Unexpect(ErrCode::Value::AllocationFailed);
+      }
+      Ptr = Req.Ptr;
+    }
     if constexpr (HeapStoresOffset<T>::value) {
       Ptr->HeapOffset = Off;
     }

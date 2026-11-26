@@ -312,7 +312,13 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
       spdlog::error("    AOT type address read error:{}"sv, E);
       return E;
     }));
-    Sec.getTypesAddress()[I] = TypesAddress;
+    if (static_cast<uint64_t>(static_cast<uintptr_t>(TypesAddress)) !=
+        TypesAddress) {
+      spdlog::error(ErrCode::Value::IntegerTooLarge);
+      spdlog::error("    AOT type address exceeds the address space"sv);
+      return Unexpect(ErrCode::Value::IntegerTooLarge);
+    }
+    Sec.getTypesAddress()[I] = static_cast<uintptr_t>(TypesAddress);
   }
 
   EXPECTED_TRY(auto CodesSize, VecMgr.readU64().map_error([](auto E) {
@@ -333,7 +339,13 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
       spdlog::error("    AOT code address read error:{}"sv, E);
       return E;
     }));
-    Sec.getCodesAddress()[I] = CodesAddress;
+    if (static_cast<uint64_t>(static_cast<uintptr_t>(CodesAddress)) !=
+        CodesAddress) {
+      spdlog::error(ErrCode::Value::IntegerTooLarge);
+      spdlog::error("    AOT code address exceeds the address space"sv);
+      return Unexpect(ErrCode::Value::IntegerTooLarge);
+    }
+    Sec.getCodesAddress()[I] = static_cast<uintptr_t>(CodesAddress);
   }
 
   EXPECTED_TRY(auto SectionsSize, VecMgr.readU32().map_error([](auto E) {

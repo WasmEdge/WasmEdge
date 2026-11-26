@@ -12,6 +12,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "runtime/matcher.h"
 #include "runtime/refheap.h"
 #include "runtime/typetable.h"
 #include "vm/vm.h"

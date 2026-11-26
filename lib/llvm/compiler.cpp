@@ -9,6 +9,7 @@
 #include "common/spdlog.h"
 #include "data.h"
 #include "llvm.h"
+#include "runtime/refheap.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -100,6 +101,15 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
     assumingUnreachable();
   }
 }
+/// Address mode of the global heap. Compiled code decodes offsets of that
+/// heap, so compilation cannot start without one.
+WasmEdge::Expect<WasmEdge::Runtime::HeapMode> getHeapMode() noexcept {
+  return WasmEdge::Runtime::RefHeap::getGlobalMode().map_error([](auto E) {
+    spdlog::error(E);
+    return E;
+  });
+}
+
 } // namespace
 
 namespace WasmEdge {
@@ -256,6 +266,7 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
     spdlog::error(ErrCode::Value::NotValidated);
     return Unexpect(ErrCode::Value::NotValidated);
   }
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
 
   std::unique_lock Lock(Mutex);
   spdlog::info("compile start"sv);
@@ -266,9 +277,10 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
   auto &LLModule = D.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
+  D.extract().Version = Context->addVersionGlobal();
 
   // Compile all sections and the function declarations.
   compileSections(Module, false);
@@ -714,6 +726,8 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
     return Unexpect(ErrCode::Value::NotValidated);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   spdlog::info("[lazy-jit]: compile infrastructure start"sv);
 
@@ -723,9 +737,10 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   auto &LLModule = D.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
+  D.extract().Version = Context->addVersionGlobal();
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);
@@ -757,6 +772,8 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   std::vector<uint32_t> Sorted(LocalFuncIndices.begin(),
                                LocalFuncIndices.end());
@@ -776,7 +793,8 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   auto &LLModule = LLData.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
 
   // Emit the type wrappers as external declarations resolved against the

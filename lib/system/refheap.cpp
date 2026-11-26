@@ -142,22 +142,43 @@ std::atomic<RefHeap *> GlobalHeap = nullptr;
 std::mutex GlobalHeapMutex;
 } // namespace
 
-RefHeap *RefHeap::getGlobal() noexcept {
+Expect<RefHeap *> RefHeap::tryGetGlobal() noexcept {
   if (auto *Heap = GlobalHeap.load(std::memory_order_acquire)) {
     return Heap;
   }
   std::unique_lock Lock(GlobalHeapMutex);
-  auto *Heap = GlobalHeap.load(std::memory_order_relaxed);
-  if (Heap == nullptr) {
-    auto Res = create(Limits{});
-    Heap = Res ? Res->release() : nullptr;
-    GlobalHeap.store(Heap, std::memory_order_release);
+  if (auto *Heap = GlobalHeap.load(std::memory_order_relaxed)) {
+    return Heap;
   }
+  auto Res = create(Limits{});
+  if (!Res && getDefaultMode() == HeapMode::Flat &&
+      isModeSupported(HeapMode::Chunk)) {
+    Limits L;
+    L.Mode = HeapMode::Chunk;
+    Res = create(L);
+  }
+  if (!Res) {
+    return Unexpect(Res);
+  }
+  auto *Heap = Res->release();
+  GlobalHeap.store(Heap, std::memory_order_release);
   return Heap;
 }
 
+RefHeap *RefHeap::getGlobal() noexcept {
+  if (auto Heap = tryGetGlobal()) {
+    return *Heap;
+  }
+  return nullptr;
+}
+
+Expect<HeapMode> RefHeap::getGlobalMode() noexcept {
+  EXPECTED_TRY(const auto *Heap, tryGetGlobal());
+  return Heap->getMode();
+}
+
 bool RefHeap::attachGlobal(RefHeap *Heap) noexcept {
-  if (Heap == nullptr || Heap->getMode() != getDefaultMode()) {
+  if (Heap == nullptr || !isModeSupported(Heap->getMode())) {
     return false;
   }
   std::unique_lock Lock(GlobalHeapMutex);

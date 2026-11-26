@@ -1804,7 +1804,7 @@ const std::array<WasmEdge::Byte, 45> VersionWasm{
 // AOT version words that this runtime must reject: the word of the other heap
 // address mode, and the word of the previous AOT binary version.
 std::array<uint32_t, 2> getRejectedVersions() noexcept {
-  const uint32_t Version = AOT::getBinaryVersion();
+  const uint32_t Version = *AOT::getBinaryVersion();
   return {Version ^ AOT::kChunkModeVersion, Version - 1};
 }
 

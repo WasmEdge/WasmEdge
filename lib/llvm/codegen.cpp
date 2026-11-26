@@ -3,7 +3,6 @@
 
 #include "llvm/codegen.h"
 
-#include "aot/version.h"
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "common/hash.h"
@@ -308,7 +307,7 @@ Expect<void> outputNativeLibrary(const std::filesystem::path &OutputPath,
 
 Expect<void> outputWasmLibrary(LLVM::Context LLContext,
                                const std::filesystem::path &OutputPath,
-                               Span<const Byte> Data,
+                               Span<const Byte> Data, uint32_t Version,
                                const LLVM::MemoryBuffer &OSVec) noexcept {
   std::filesystem::path SharedObjectName;
   {
@@ -351,7 +350,7 @@ Expect<void> outputWasmLibrary(LLVM::Context LLContext,
   {
     std::ostringstream OS;
     WriteName(OS, "wasmedge"sv);
-    WriteU32(OS, AOT::getBinaryVersion());
+    WriteU32(OS, Version);
 
 #if WASMEDGE_OS_LINUX
     WriteByte(OS, UINT8_C(1));
@@ -637,7 +636,8 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
 
     if (Conf.getCompilerConfigure().getOutputFormat() ==
         CompilerConfigure::OutputFormat::Wasm) {
-      EXPECTED_TRY(outputWasmLibrary(LLContext, OutputPath, WasmData, OSVec));
+      EXPECTED_TRY(outputWasmLibrary(LLContext, OutputPath, WasmData,
+                                     D.extract().Version, OSVec));
     } else {
       EXPECTED_TRY(outputNativeLibrary(OutputPath, OSVec));
     }

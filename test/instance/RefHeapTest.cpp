@@ -4,6 +4,7 @@
 #include "runtime/refheap.h"
 #include "runtime/typetable.h"
 
+#include "aot/version.h"
 #include "common/config.h"
 #include "runtime/hostfunc.h"
 #include "runtime/instance/module.h"
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -21,6 +23,13 @@
 #include <set>
 #include <thread>
 #include <vector>
+
+#if WASMEDGE_OS_LINUX
+#include <sys/resource.h>
+#endif
+#if !WASMEDGE_OS_WINDOWS
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -753,13 +762,102 @@ TEST(RefHeap, Global) {
   auto *Heap = RefHeap::getGlobal();
   ASSERT_NE(Heap, nullptr);
   EXPECT_EQ(RefHeap::getGlobal(), Heap);
-  EXPECT_EQ(Heap->getMode(), RefHeap::getDefaultMode());
+  EXPECT_EQ(RefHeap::getGlobalMode(), Heap->getMode());
+}
+
+TEST(RefHeap, GlobalFallsBackToChunk) {
+#if WASMEDGE_OS_LINUX
+  if (!RefHeap::isModeSupported(HeapMode::Flat) ||
+      !RefHeap::isModeSupported(HeapMode::Chunk)) {
+    GTEST_SKIP() << "this host does not support both address modes";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  auto Child = []() {
+    std::FILE *Statm = std::fopen("/proc/self/statm", "r");
+    unsigned long Pages = 0;
+    if (Statm == nullptr || std::fscanf(Statm, "%lu", &Pages) != 1) {
+      std::exit(2);
+    }
+    std::fclose(Statm);
+    const rlim_t Size = static_cast<rlim_t>(Pages) *
+                            static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) +
+                        (static_cast<rlim_t>(4) << 30);
+    const rlimit Limit{Size, Size};
+    if (setrlimit(RLIMIT_AS, &Limit) != 0) {
+      std::exit(3);
+    }
+    auto *Heap = RefHeap::getGlobal();
+    if (Heap == nullptr || Heap->getMode() != HeapMode::Chunk ||
+        RefHeap::getGlobalMode() != HeapMode::Chunk) {
+      std::exit(4);
+    }
+    Runtime::Instance::ModuleInstance Mod("host"sv);
+    if (!Mod.addHostFunc("nop"sv, std::make_unique<NopHost>())) {
+      std::exit(5);
+    }
+    std::exit(0);
+  };
+  EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
+}
+
+TEST(RefHeap, NoGlobalModeWithoutHeap) {
+#if WASMEDGE_OS_LINUX
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  auto Child = []() {
+    std::FILE *Statm = std::fopen("/proc/self/statm", "r");
+    unsigned long Pages = 0;
+    if (Statm == nullptr || std::fscanf(Statm, "%lu", &Pages) != 1) {
+      std::exit(2);
+    }
+    std::fclose(Statm);
+    const rlim_t Size = static_cast<rlim_t>(Pages) *
+                            static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) +
+                        (static_cast<rlim_t>(64) << 10);
+    const rlimit Limit{Size, Size};
+    if (setrlimit(RLIMIT_AS, &Limit) != 0) {
+      std::exit(3);
+    }
+    if (RefHeap::getGlobal() != nullptr) {
+      std::exit(4);
+    }
+    const auto Mode = RefHeap::getGlobalMode();
+    const auto Version = AOT::getBinaryVersion();
+    if (Mode || Mode.error() != ErrCode::Value::RefHeapFull || Version ||
+        Version.error() != ErrCode::Value::RefHeapFull) {
+      std::exit(5);
+    }
+    std::exit(0);
+  };
+  EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
 }
 
 TEST(RefHeap, Modes) {
-  EXPECT_TRUE(RefHeap::isModeSupported(HeapMode::Chunk));
+#if WASMEDGE_OS_WINDOWS
+  const bool BlockAlignedPages = true;
+#else
+  const long PageSize = ::sysconf(_SC_PAGESIZE);
+  const bool BlockAlignedPages =
+      PageSize > 0 &&
+      RefHeap::kBlockSize % static_cast<unsigned long>(PageSize) == 0;
+#endif
+  EXPECT_EQ(RefHeap::isModeSupported(HeapMode::Chunk), BlockAlignedPages);
   EXPECT_EQ(RefHeap::isModeSupported(HeapMode::Flat),
-            WASMEDGE_ALLOCATOR_IS_STABLE && sizeof(void *) == 8);
+            BlockAlignedPages && WASMEDGE_ALLOCATOR_IS_STABLE &&
+                sizeof(void *) == 8);
+  if (!RefHeap::isModeSupported(HeapMode::Chunk)) {
+    const auto Heap = RefHeap::create(RefHeap::Limits{});
+    ASSERT_FALSE(Heap);
+    EXPECT_EQ(Heap.error(), ErrCode::Value::RefHeapUnsupported);
+    const auto Mode = RefHeap::getGlobalMode();
+    ASSERT_FALSE(Mode);
+    EXPECT_EQ(Mode.error(), ErrCode::Value::RefHeapUnsupported);
+  }
   if (!RefHeap::isModeSupported(HeapMode::Flat)) {
     EXPECT_EQ(RefHeap::getDefaultMode(), HeapMode::Chunk);
     RefHeap::Limits L;

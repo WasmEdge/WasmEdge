@@ -114,8 +114,10 @@ struct Compiler::CompileContext {
   std::vector<uint32_t> Tags;
   LLVM::Value IntrinsicsTable;
   LLVM::FunctionCallee Trap;
-  CompileContext(LLVM::Context C, LLVM::Module &M,
-                 bool IsGenericBinary) noexcept;
+  /// Address mode of the global heap that the code decodes offsets of.
+  Runtime::HeapMode HeapMode;
+  CompileContext(LLVM::Context C, LLVM::Module &M, bool IsGenericBinary,
+                 Runtime::HeapMode Mode) noexcept;
   LLVM::Value getMemory(LLVM::Builder &Builder, LLVM::Value ModCtx,
                         uint32_t Index) noexcept {
     auto Array = Builder.createExtractValue(ModCtx, 0);
@@ -254,10 +256,13 @@ struct Compiler::CompileContext {
     CallTrap.addCallSiteAttribute(NoReturn);
     Builder.createUnreachable();
   }
-  void addVersionGlobal() noexcept {
-    LLModule.get().addGlobal(
-        Int32Ty, true, LLVMExternalLinkage,
-        LLVM::Value::getConstInt(Int32Ty, AOT::getBinaryVersion()), "version");
+  /// Add the `version` global and return its AOT binary version.
+  uint32_t addVersionGlobal() noexcept {
+    const uint32_t Version = AOT::getBinaryVersion(HeapMode);
+    LLModule.get().addGlobal(Int32Ty, true, LLVMExternalLinkage,
+                             LLVM::Value::getConstInt(Int32Ty, Version),
+                             "version");
+    return Version;
   }
   void finalizeIntrinsicsTable() noexcept {
     if (auto Table = LLModule.get().getNamedGlobal("intrinsics")) {

@@ -289,6 +289,10 @@ public:
                               std::shared_ptr<Executable> Library);
 
 private:
+  /// Log why an AOT binary of version `Binary` does not load in a process
+  /// whose binaries have version `Host`, if the two differ only in the heap
+  /// mode.
+  static void logHeapModeMismatch(uint32_t Binary, uint32_t Host) noexcept;
   /// Find if Code is WAT text that this loader reads.
   bool isWatInput(Span<const uint8_t> Code) const;
   /// Convert WAT text into a module.

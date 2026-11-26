@@ -1564,7 +1564,7 @@ FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
 
   auto Raw = Builder.createAnd(Off, LLContext.getInt32(~RefHeap::kTagObject));
   LLVM::Value SlotPtr;
-  if (RefHeap::getDefaultMode() == Runtime::HeapMode::Flat) {
+  if (Context.HeapMode == Runtime::HeapMode::Flat) {
     SlotPtr = Builder.createInBoundsGEP1(
         Context.Int8Ty,
         LoadDesc(offsetof(RefHeapDescriptor, ObjectBase), Context.Int8PtrTy),

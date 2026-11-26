@@ -13,11 +13,9 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
-#include "common/spdlog.h"
 #include "runtime/refheap.h"
 
 #include <cstdint>
-#include <string_view>
 
 namespace WasmEdge {
 namespace AOT {
@@ -34,24 +32,11 @@ inline uint32_t getBinaryVersion(Runtime::HeapMode Mode) noexcept {
                                           : kBinaryVersion;
 }
 
-/// Log why a binary of version `Binary` does not load in a process whose
-/// binaries have version `Host`, if the two differ only in the heap mode.
-inline void logHeapModeMismatch(uint32_t Binary, uint32_t Host) noexcept {
-  using namespace std::literals;
-  if ((Binary ^ Host) != kChunkModeVersion) {
-    return;
-  }
-  auto Name = [](uint32_t Version) {
-    return (Version & kChunkModeVersion) != 0 ? "chunk"sv : "flat"sv;
-  };
-  spdlog::error(
-      "    The binary decodes {} mode heap offsets, and this process uses {} mode."sv,
-      Name(Binary), Name(Host));
-}
-
-/// Version word of a binary for the heap mode of this runtime.
-inline uint32_t getBinaryVersion() noexcept {
-  return getBinaryVersion(Runtime::RefHeap::getDefaultMode());
+/// Version word of a binary for the mode of the global heap, or RefHeapFull
+/// if the global heap cannot be created.
+inline Expect<uint32_t> getBinaryVersion() noexcept {
+  EXPECTED_TRY(const auto Mode, Runtime::RefHeap::getGlobalMode());
+  return getBinaryVersion(Mode);
 }
 
 } // namespace AOT

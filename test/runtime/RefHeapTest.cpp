@@ -665,8 +665,9 @@ TEST(RefHeapTest, NoAllocationNeeded) {
 TEST(RefHeapTest, AllocationFailure) {
   // Test the heap operations whose allocations fail.
   //
-  //   1.  A failed allocation or free keeps the blocks.
-  //   2.  A free without memory waits for the next free.
+  //   1.  The heap creation reports RefHeapFull.
+  //   2.  A failed allocation or free keeps the blocks.
+  //   3.  A free without memory waits for the next free.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -675,6 +676,31 @@ TEST(RefHeapTest, AllocationFailure) {
 
   if (!newReachesLibrary()) {
     GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
+
+  // The heap creation reports RefHeapFull.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    RefHeap::Limits L{4 * 65536, UINT64_C(1) << 30};
+    L.Mode = Mode;
+
+    const uint64_t Before = NewCount;
+    ASSERT_TRUE(RefHeap::create(L)) << "heap creation failed";
+    const uint64_t Needed = NewCount - Before;
+    ASSERT_GT(Needed, 0U);
+    ASSERT_LT(Needed, 4096U);
+
+    for (uint64_t N = 0; N <= Needed; ++N) {
+      AllowedNews = static_cast<int>(N);
+      auto Res = RefHeap::create(L);
+      AllowedNews = -1;
+      if (N < Needed) {
+        ASSERT_FALSE(Res) << N << " of " << Needed << " allocations";
+        EXPECT_EQ(Res.error(), ErrCode::Value::RefHeapFull) << N;
+      } else {
+        EXPECT_TRUE(Res) << Needed << " allocations";
+      }
+    }
   }
 
   // A failed allocation or free keeps the blocks.

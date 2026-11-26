@@ -680,10 +680,8 @@ Executor::proxyCatchPop(Runtime::StackManager &,
     const auto *Inst = PendingExn.Inst;
     if (Inst == nullptr) {
       assuming(ModInst);
-      auto Res =
-          const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
-              ->newException(TagInst,
-                             std::vector<ValVariant>(PendingExn.getPayload()));
+      auto Res = const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
+                     ->newException(TagInst, PendingExn.getPayload());
       if (unlikely(!Res)) {
         PendingExn = {};
         return Unexpect(Res);

@@ -612,4 +612,75 @@ TEST(APIWasmCRegressionTest, TagExportAndImport) {
   wasm_engine_delete(engine);
 }
 
+// Test fixture for TypedTableUpdate: tables of a concrete function type, one
+// nullable and one not, and a function of that type and one of another.
+//
+// (module
+//   (type $t (func (result i32)))
+//   (type $u (func (param i32)))
+//   (func $f (export "f") (type $t) (i32.const 7))
+//   (func $g (export "g") (type $u))
+//   (table (export "nullable") 2 (ref null $t))
+//   (table (export "nonnull") 1 (ref $t) (ref.func $f))
+//   (elem declare func $f)
+// )
+const std::array<uint8_t, 90> TypedTableWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
+    0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01,
+    0x04, 0x0e, 0x02, 0x63, 0x00, 0x00, 0x02, 0x40, 0x00, 0x64, 0x00, 0x00,
+    0x01, 0xd2, 0x00, 0x0b, 0x07, 0x1e, 0x04, 0x01, 0x66, 0x00, 0x00, 0x01,
+    0x67, 0x00, 0x01, 0x08, 0x6e, 0x75, 0x6c, 0x6c, 0x61, 0x62, 0x6c, 0x65,
+    0x01, 0x00, 0x07, 0x6e, 0x6f, 0x6e, 0x6e, 0x75, 0x6c, 0x6c, 0x01, 0x01,
+    0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00, 0x0a, 0x09, 0x02, 0x04, 0x00,
+    0x41, 0x07, 0x0b, 0x02, 0x00, 0x0b};
+
+// Regression test: an exported table of a concrete function type accepts a
+// function of that type, and rejects a function of another type and a null
+// in a table that is not nullable.
+TEST(APIWasmCRegressionTest, TypedTableUpdate) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, TypedTableWasm.size());
+  std::copy(TypedTableWasm.begin(), TypedTableWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+
+  wasm_extern_vec_t imports_vec = {0, nullptr};
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports_vec, &trap);
+  ASSERT_NE(nullptr, instance);
+
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(4U, exports.size);
+  wasm_ref_t *f = wasm_func_as_ref(wasm_extern_as_func(exports.data[0]));
+  wasm_ref_t *g = wasm_func_as_ref(wasm_extern_as_func(exports.data[1]));
+  wasm_table_t *nullable = wasm_extern_as_table(exports.data[2]);
+  wasm_table_t *nonnull = wasm_extern_as_table(exports.data[3]);
+  ASSERT_NE(nullptr, nullable);
+  ASSERT_NE(nullptr, nonnull);
+
+  EXPECT_TRUE(wasm_table_set(nullable, 0, f));
+  EXPECT_FALSE(wasm_table_set(nullable, 1, g));
+  EXPECT_TRUE(wasm_table_set(nullable, 1, nullptr));
+  EXPECT_TRUE(wasm_table_grow(nullable, 1, f));
+  EXPECT_FALSE(wasm_table_grow(nullable, 1, g));
+  EXPECT_EQ(3U, wasm_table_size(nullable));
+
+  EXPECT_TRUE(wasm_table_set(nonnull, 0, f));
+  EXPECT_FALSE(wasm_table_set(nonnull, 0, nullptr));
+  EXPECT_FALSE(wasm_table_grow(nonnull, 1, nullptr));
+  EXPECT_EQ(1U, wasm_table_size(nonnull));
+
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(instance);
+  wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 } // namespace

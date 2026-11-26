@@ -56,10 +56,7 @@ public:
   template <typename... ArgsT>
   static Expect<UniqueHeapPtr<FunctionInstance>>
   create(ArgsT &&...Args) noexcept {
-    auto *Heap = RefHeap::getGlobal();
-    if (Heap == nullptr) {
-      return Unexpect(ErrCode::Value::RefHeapFull);
-    }
+    EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
     return Heap->makeUnique<FunctionInstance>(std::forward<ArgsT>(Args)...);
   }
 
@@ -74,28 +71,27 @@ private:
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
                    const AST::FunctionType &Type,
                    Span<const std::pair<uint32_t, ValType>> Locs,
-                   AST::InstrView Expr) noexcept
+                   AST::InstrView Expr)
       : CompositeBase(Mod, TIdx), FuncType(Type),
         Data(std::in_place_type_t<WasmFunction>(), Locs, Expr) {
     assuming(ModInst);
   }
   /// Constructor for compiled function.
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
-                   const AST::FunctionType &Type,
-                   Symbol<CompiledFunction> S) noexcept
+                   const AST::FunctionType &Type, Symbol<CompiledFunction> S)
       : CompositeBase(Mod, TIdx), CompiledCode(S.get()), FuncType(Type),
         Data(std::in_place_type_t<Symbol<CompiledFunction>>(), std::move(S)) {
     assuming(ModInst);
   }
   /// Constructors for host function.
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
-                   std::unique_ptr<HostFunctionBase> &&Func) noexcept
+                   std::unique_ptr<HostFunctionBase> &&Func)
       : CompositeBase(Mod, TIdx), FuncType(Func->getFuncType()),
         Data(std::in_place_type_t<std::unique_ptr<HostFunctionBase>>(),
              std::move(Func)) {
     assuming(ModInst);
   }
-  FunctionInstance(std::unique_ptr<HostFunctionBase> &&Func) noexcept
+  FunctionInstance(std::unique_ptr<HostFunctionBase> &&Func)
       : CompositeBase(), FuncType(Func->getFuncType()),
         Data(std::in_place_type_t<std::unique_ptr<HostFunctionBase>>(),
              std::move(Func)) {
@@ -196,7 +192,7 @@ private:
     const uint32_t LocalNum;
     AST::InstrVec Instrs;
     WasmFunction(Span<const std::pair<uint32_t, ValType>> Locs,
-                 AST::InstrView Expr) noexcept
+                 AST::InstrView Expr)
         : Locals(Locs.begin(), Locs.end()),
           LocalNum(
               std::accumulate(Locals.begin(), Locals.end(), UINT32_C(0),

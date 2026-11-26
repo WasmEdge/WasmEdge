@@ -203,6 +203,12 @@ public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
 };
 
+class DataModule : public Runtime::Instance::ModuleInstance {
+public:
+  using ModuleInstance::ModuleInstance;
+  using ModuleInstance::newStruct;
+};
+
 static const void *boxedHost(const RefHeap &Heap, uint32_t Off) noexcept {
   const auto *Box = static_cast<const WasmEdge::Runtime::ExternBox *>(
       Heap.decodeObject(HeapKind::ExternBox, Off));
@@ -1263,6 +1269,7 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
   //   1.  The module keeps the error of a failed add.
   //   2.  The module keeps the first add error.
   //   3.  A failed add leaves the module usable.
+  //   4.  A struct that the module cannot own reports RefHeapFull.
 
   if (!newReachesLibrary()) {
     GTEST_SKIP() << "the replaced operator new does not reach the library";
@@ -1329,6 +1336,20 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
       EXPECT_EQ(Mod.getFuncExportNum(), 2U) << N;
     }
     EXPECT_TRUE(Added);
+  }
+
+  // A struct that the module cannot own reports RefHeapFull.
+  {
+    DataModule Mod("data"sv);
+    ASSERT_TRUE(Mod.addHostFunc("nop"sv, std::make_unique<NopHost>()));
+    ASSERT_TRUE(Mod.newStruct(0, 16));
+    ASSERT_TRUE(Mod.newStruct(0, 16));
+    AllowedNews = 0;
+    auto Failed = Mod.newStruct(0, 16);
+    AllowedNews = -1;
+    ASSERT_FALSE(Failed);
+    EXPECT_EQ(Failed.error(), ErrCode::Value::RefHeapFull);
+    ASSERT_TRUE(Mod.newStruct(0, 16));
   }
 }
 

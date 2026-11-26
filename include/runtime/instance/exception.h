@@ -43,10 +43,7 @@ public:
   /// Create an exception instance in a slot of the global reference heap.
   static Expect<UniqueHeapPtr<ExceptionInstance>>
   create(TagInstance *Tag, std::vector<ValVariant> &&Payload) noexcept {
-    auto *Heap = RefHeap::getGlobal();
-    if (Heap == nullptr) {
-      return Unexpect(ErrCode::Value::RefHeapFull);
-    }
+    EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
     return Heap->makeUnique<ExceptionInstance>(Tag, std::move(Payload));
   }
 

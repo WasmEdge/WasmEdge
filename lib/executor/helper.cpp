@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <new>
 #include <shared_mutex>
 #include <unordered_set>
 #include <utility>
@@ -459,11 +460,10 @@ Expect<void> Executor::throwException(
         // reuse the one passed in by throw_ref to preserve exnref identity.
         const Runtime::Instance::ExceptionInstance *Inst = ExnInst;
         if (Inst == nullptr) {
-          auto Payload = StackMgr.getTopSpan(AssocValSize);
-          std::vector<ValVariant> Vec(Payload.begin(), Payload.end());
           auto *ModInst = const_cast<Runtime::Instance::ModuleInstance *>(
               StackMgr.getModule());
-          EXPECTED_TRY(Inst, ModInst->newException(&TagInst, std::move(Vec)));
+          EXPECTED_TRY(Inst, ModInst->newException(
+                                 &TagInst, StackMgr.getTopSpan(AssocValSize)));
         }
         if (C.IsAll) {
           StackMgr.eraseValueStack(AssocValSize, 0);
@@ -693,4 +693,41 @@ Executor::getDataView(const RefVariant &Ref,
 }
 
 } // namespace Executor
+
+namespace Runtime::Instance {
+
+Expect<RefHeap::DataView> ModuleInstance::newData(HeapKind Kind,
+                                                  uint32_t TypeIdx,
+                                                  uint32_t Length,
+                                                  uint64_t FieldBytes) {
+  EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
+  EXPECTED_TRY(auto Data, Heap->makeData(Kind, getCanonicalTypeId(TypeIdx),
+                                         Length, FieldBytes));
+  std::unique_lock Lock(Mutex);
+  try {
+    OwnedDataSlots.push_back(std::move(Data.Slot));
+  } catch (const std::bad_alloc &) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  return Data.View;
+}
+
+Expect<ExceptionInstance *>
+ModuleInstance::newException(TagInstance *Tag, Span<const ValVariant> Payload) {
+  std::vector<ValVariant> Values;
+  try {
+    Values.assign(Payload.begin(), Payload.end());
+  } catch (const std::bad_alloc &) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  std::unique_lock Lock(Mutex);
+  if (!reserveMore(OwnedExceptionInsts, 1)) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  EXPECTED_TRY(auto Inst, ExceptionInstance::create(Tag, std::move(Values)));
+  OwnedExceptionInsts.push_back(std::move(Inst));
+  return OwnedExceptionInsts.back().get();
+}
+
+} // namespace Runtime::Instance
 } // namespace WasmEdge

@@ -108,12 +108,9 @@ public:
            Offset + Length <= Limit;
   }
 
-  /// Grow table with initialization value.
-  bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
-    using namespace std::literals;
-    if (Count == 0) {
-      return true;
-    }
+  /// Whether the limits of the table and the configured size limit allow it to
+  /// grow by `Count` elements.
+  bool canGrow(const uint64_t Count) const noexcept {
     uint64_t MaxSizeCaped = getMaxAddress(TabType.getLimit().getAddrType());
     const uint64_t Min = TabType.getLimit().getMin();
     assuming(MaxSizeCaped >= Min);
@@ -121,14 +118,22 @@ public:
       const uint64_t Max = TabType.getLimit().getMax();
       MaxSizeCaped = std::min(Max, MaxSizeCaped);
     }
-    if (Count > MaxSizeCaped - Min) {
-      return false;
-    }
     assuming(SizeLimit >= Min);
-    if (Count > SizeLimit - Min) {
-      spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
-                    "size in configuration."sv,
-                    SizeLimit);
+    return Count <= MaxSizeCaped - Min && Count <= SizeLimit - Min;
+  }
+
+  /// Grow table with initialization value.
+  bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
+    using namespace std::literals;
+    if (Count == 0) {
+      return true;
+    }
+    if (!canGrow(Count)) {
+      if (Count > SizeLimit - TabType.getLimit().getMin()) {
+        spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
+                      "size in configuration."sv,
+                      SizeLimit);
+      }
       return false;
     }
     return growRefs(Count, Val);

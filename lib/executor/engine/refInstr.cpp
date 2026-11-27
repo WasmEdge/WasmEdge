@@ -305,19 +305,18 @@ Executor::runStructSetOp(Runtime::StackManager &StackMgr, const ValVariant &Val,
 
 Expect<void>
 Executor::runArrayNewOp(Runtime::StackManager &StackMgr, const uint32_t TypeIdx,
-                        const uint32_t InitCnt, uint32_t Length,
+                        const ArrayInit Init, uint32_t Length,
                         const AST::Instruction &Instr) const noexcept {
-  assuming(InitCnt == 0 || InitCnt == 1 || InitCnt == Length);
   auto Report = [&](auto E) { return logError(E, Instr); };
-  if (InitCnt == 1) {
-    EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length,
+  if (Init == ArrayInit::Repeat) {
+    EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length, Init,
                                     {StackMgr.getTop()})
                                .map_error(Report));
     StackMgr.getTop().emplace<RefVariant>(Ref);
     return {};
   }
-  const uint32_t N = InitCnt > 1 ? Length : 0;
-  EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length,
+  const uint32_t N = Init == ArrayInit::Fixed ? Length : 0;
+  EXPECTED_TRY(auto Ref, arrayNew(StackMgr.getModule(), TypeIdx, Length, Init,
                                   StackMgr.getTopSpan(N))
                              .map_error(Report));
   StackMgr.eraseValueStack(N, 0);
@@ -620,6 +619,7 @@ Expect<uint8_t *> getNewElems(const Runtime::RefHeap::DataView &View,
 Expect<RefVariant>
 Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
                    const uint32_t TypeIdx, const uint32_t Length,
+                   const ArrayInit Init,
                    Span<const ValVariant> Args) const noexcept {
   /// TODO: The array and struct instances are currently owned by the module
   /// instance because they refer to the defined types of the module instances.
@@ -629,17 +629,28 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
   auto *Owner = const_cast<Runtime::Instance::ModuleInstance *>(ModInst);
   EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, ElemSize));
   EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, ElemSize));
-  if (Args.size() > 1) {
+  auto Fill = [&](const ValVariant &Val) noexcept {
+    for (uint32_t I = 0; I < Length; I++) {
+      writeField(Elems + I * ElemSize, VType, Val);
+    }
+  };
+  switch (Init) {
+  case ArrayInit::Default:
+    assuming(Args.empty());
+    if (VType.isRefType()) {
+      Fill(RefVariant(toBottomType(ModInst, VType)));
+    }
+    break;
+  case ArrayInit::Repeat:
+    assuming(Args.size() == 1);
+    Fill(Args[0]);
+    break;
+  case ArrayInit::Fixed:
+    assuming(Args.size() == Length);
     for (uint32_t I = 0; I < Length; I++) {
       writeField(Elems + I * ElemSize, VType, Args[I]);
     }
-  } else if (Args.size() == 1 || VType.isRefType()) {
-    const ValVariant Init =
-        Args.size() == 1 ? Args[0]
-                         : ValVariant(RefVariant(toBottomType(ModInst, VType)));
-    for (uint32_t I = 0; I < Length; I++) {
-      writeField(Elems + I * ElemSize, VType, Init);
-    }
+    break;
   }
   return RefVariant::makeArray(ValType(TypeCode::Ref, TypeIdx),
                                View.getOffset());

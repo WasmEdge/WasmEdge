@@ -350,9 +350,14 @@ private:
                          const RefVariant Ref, const ValVariant Val,
                          const uint32_t TypeIdx,
                          const uint32_t Off) const noexcept;
+  /// Initialization of the elements of a new array. `Default` takes no
+  /// operand, `Repeat` takes one operand for all the elements, and `Fixed`
+  /// takes one operand for each element.
+  enum class ArrayInit : uint8_t { Default, Repeat, Fixed };
   Expect<RefVariant> arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
                               const uint32_t TypeIdx, const uint32_t Length,
-                              Span<const ValVariant> Args = {}) const noexcept;
+                              const ArrayInit Init,
+                              Span<const ValVariant> Args) const noexcept;
   Expect<uint32_t> arrayLen(const RefVariant &Ref) const noexcept;
   Expect<RefVariant>
   arrayNewData(const Runtime::Instance::ModuleInstance *ModInst,
@@ -556,7 +561,7 @@ private:
                               const uint32_t Off,
                               const AST::Instruction &Instr) const noexcept;
   Expect<void> runArrayNewOp(Runtime::StackManager &StackMgr,
-                             const uint32_t TypeIdx, const uint32_t InitCnt,
+                             const uint32_t TypeIdx, const ArrayInit Init,
                              uint32_t Length,
                              const AST::Instruction &Instr) const noexcept;
   Expect<void> runArrayNewDataOp(Runtime::StackManager &StackMgr,

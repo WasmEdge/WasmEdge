@@ -160,10 +160,8 @@ Expect<void> Executor::runCallRefOp(Runtime::StackManager &StackMgr,
 
   const auto *ModInst = StackMgr.getModule();
   const uint32_t TypeIdx = Instr.getTargetIndex();
-  if ((FuncInst->getModule() != ModInst ||
-       FuncInst->getTypeIndex() != TypeIdx) &&
-      !Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, TypeIdx),
-                                  Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
     auto &ExpFuncType =
         ModInst->unsafeGetType(TypeIdx)->getCompositeType().getFuncType();
     auto &GotFuncType = FuncInst->getFuncType();
@@ -220,8 +218,8 @@ Expect<void> Executor::runCallIndirectOp(Runtime::StackManager &StackMgr,
   }
 
   // Check function type.
-  if (!Runtime::Matcher::matchRef(
-          ModInst, ValType(TypeCode::Ref, Instr.getTargetIndex()), Ref)) {
+  if (!Runtime::Matcher::matchFunc(
+          ModInst, ValType(TypeCode::Ref, Instr.getTargetIndex()), *FuncInst)) {
     auto &ExpFuncType = ExpDefType.getCompositeType().getFuncType();
     auto &GotFuncType = FuncInst->getFuncType();
     spdlog::error(ErrCode::Value::IndirectCallTypeMismatch);

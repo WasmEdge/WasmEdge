@@ -1166,6 +1166,21 @@ retrieve_funcinst(const wasm::Ref *ref) {
   return nullptr;
 }
 
+// Whether a wasm::Ref can be stored as the reference type `vt` of the module
+// `mod`. A function reference type takes a function of a matching type.
+bool is_ref_matched(const wasm::Ref *ref, const WasmEdge::ValType &vt,
+                    const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
+  if (!vt.isFuncRefType()) {
+    return WasmEdge::Runtime::Matcher::matchRef(
+        mod, vt, WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref)));
+  }
+  if (auto *inst = retrieve_funcinst(ref)) {
+    return WasmEdge::Runtime::Matcher::matchRef(mod, vt,
+                                                WasmEdge::RefVariant(inst));
+  }
+  return !ref && vt.isNullableRefType();
+}
+
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
 // and a function whose type does not match becomes a null funcref.
@@ -2982,9 +2997,16 @@ void wasm::Global::set(const wasm::Val &val) {
   if (!vt || !is_valkind_matched(vt->kind(), val.kind())) {
     return;
   }
+  auto value =
+      conv_cppval_to_wasmedge(val, gt.getValType(), global->inst->getModule());
+  if (gt.getValType().isRefType() &&
+      !WasmEdge::Runtime::Matcher::matchRef(
+          global->inst->getModule(), gt.getValType(),
+          value.get<WasmEdge::RefVariant>())) {
+    return;
+  }
   global->keepval = val.copy();
-  global->inst->getValue() = conv_cppval_to_wasmedge(
-      val, global->inst->getGlobalType().getValType(), nullptr);
+  global->inst->getValue() = value;
 }
 
 // <<<<<<<< wasm::Global functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -3042,6 +3064,10 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
 
 bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
+  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
+                      inst->getModule())) {
+    return false;
+  }
   if (inst->getTableType().getRefType().isExternRefType()) {
     // For the externref of the element type, set the ref.
     if (inst->setRefAddr(static_cast<uint32_t>(index),
@@ -3049,14 +3075,9 @@ bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
       return true;
     }
   } else if (inst->getTableType().getRefType().isFuncRefType()) {
-    // Funcref slot: ref was produced via wasm_func_as_ref, so we can recover
-    // the wasm_func_t through the wasm::Func subobject.
     if (ref) {
-      auto *cfunc =
-          static_cast<const wasm_func_t *>(static_cast<const wasm::Func *>(
-              static_cast<const wasm::Extern *>(ref)));
-      if (cfunc->inst &&
-          inst->setRefAddr(index, WasmEdge::RefVariant(cfunc->inst))) {
+      auto *finst = retrieve_funcinst(ref);
+      if (finst && inst->setRefAddr(index, WasmEdge::RefVariant(finst))) {
         return true;
       }
     } else {
@@ -3075,9 +3096,13 @@ wasm::Table::size_t wasm::Table::size() const {
 }
 
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
+  auto *inst = static_cast<wasm_table_t *>(this)->inst;
+  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
+                      inst->getModule())) {
+    return false;
+  }
   size_t orig = size();
-  if (static_cast<wasm_table_t *>(this)->inst->growTable(
-          static_cast<uint32_t>(delta))) {
+  if (inst->growTable(static_cast<uint32_t>(delta))) {
     for (size_t i = orig; i < orig + delta; ++i) {
       set(i, ref);
     }

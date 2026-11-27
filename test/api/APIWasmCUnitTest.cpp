@@ -1206,6 +1206,37 @@ TEST(APIWasmCTest, Table) {
 
   WASM_DECLARE_REF_TEST(table, table, table_fin)
 
+  // A funcref table takes only a function reference or null.
+  wasm_tabletype_t *ftable_type =
+      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
+  wasm_table_t *ftable = wasm_table_new(store, ftable_type, nullptr);
+  ASSERT_NE(nullptr, ftable);
+  wasm_functype_t *ftype = wasm_functype_new_0_0();
+  wasm_func_t *func = wasm_func_new(store, ftype, trivialCallback);
+  ASSERT_NE(nullptr, func);
+  wasm_memorytype_t *mtype = wasm_memorytype_new(&limits);
+  wasm_memory_t *memory = wasm_memory_new(store, mtype);
+  ASSERT_NE(nullptr, memory);
+  EXPECT_FALSE(wasm_table_set(ftable, 0, foreign_ref));
+  EXPECT_FALSE(wasm_table_set(ftable, 0, wasm_memory_as_ref(memory)));
+  EXPECT_FALSE(wasm_table_set(ftable, 0, wasm_table_as_ref(table)));
+  EXPECT_EQ(nullptr, wasm_table_get(ftable, 0));
+  EXPECT_FALSE(wasm_table_grow(ftable, 1, wasm_memory_as_ref(memory)));
+  EXPECT_EQ(1U, wasm_table_size(ftable));
+  EXPECT_TRUE(wasm_table_set(ftable, 0, wasm_func_as_ref(func)));
+  wasm_ref_t *got_func = wasm_table_get(ftable, 0);
+  ASSERT_NE(nullptr, got_func);
+  EXPECT_NE(nullptr, wasm_ref_as_func(got_func));
+  wasm_ref_delete(got_func);
+  EXPECT_TRUE(wasm_table_grow(ftable, 1, wasm_func_as_ref(func)));
+  EXPECT_EQ(2U, wasm_table_size(ftable));
+  wasm_memory_delete(memory);
+  wasm_memorytype_delete(mtype);
+  wasm_func_delete(func);
+  wasm_functype_delete(ftype);
+  wasm_table_delete(ftable);
+  wasm_tabletype_delete(ftable_type);
+
   wasm_tabletype_delete(ttype);
   wasm_foreign_delete(foreign);
 
@@ -1600,7 +1631,11 @@ TEST(APIWasmCTest, FuncRef) {
   //   (type $i (func (result i32)))
   //   (type $f (func (param funcref) (result funcref)))
   //   (import "env" "cb" (func $cb (type $f)))
+  //   (table $tt 1 (ref null $i))
+  //   (table $nt 1 (ref $i) (ref.func $seven))
   //   (global $g (mut funcref) (ref.null func))
+  //   (global $tg (mut (ref null $i)) (ref.null $i))
+  //   (global $ng (mut (ref $i)) (ref.func $seven))
   //   (func $seven (type $i) (i32.const 7))
   //   (func $get (result funcref) (ref.func $seven))
   //   (func $null (result funcref) (ref.null func))
@@ -1619,20 +1654,28 @@ TEST(APIWasmCTest, FuncRef) {
   //   (export "pass" (func $pass))
   //   (export "typed" (func $typed))
   //   (export "struct" (func $struct))
-  //   (export "typed_id" (func $typed_id)))
+  //   (export "typed_id" (func $typed_id))
+  //   (export "tt" (table $tt))
+  //   (export "nt" (table $nt))
+  //   (export "tg" (global $tg))
+  //   (export "ng" (global $ng)))
   const uint8_t wasm[] = {
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x21, 0x07, 0x5f,
       0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x70, 0x01, 0x70, 0x60, 0x00,
       0x01, 0x70, 0x60, 0x00, 0x01, 0x63, 0x01, 0x60, 0x00, 0x01, 0x63, 0x00,
       0x60, 0x01, 0x63, 0x01, 0x01, 0x63, 0x01, 0x02, 0x0a, 0x01, 0x03, 0x65,
       0x6e, 0x76, 0x02, 0x63, 0x62, 0x00, 0x02, 0x03, 0x09, 0x08, 0x01, 0x03,
-      0x03, 0x02, 0x02, 0x04, 0x05, 0x06, 0x06, 0x06, 0x01, 0x70, 0x01, 0xd0,
-      0x70, 0x0b, 0x07, 0x42, 0x09, 0x05, 0x73, 0x65, 0x76, 0x65, 0x6e, 0x00,
-      0x01, 0x01, 0x67, 0x03, 0x00, 0x03, 0x67, 0x65, 0x74, 0x00, 0x02, 0x04,
-      0x6e, 0x75, 0x6c, 0x6c, 0x00, 0x03, 0x02, 0x69, 0x64, 0x00, 0x04, 0x04,
-      0x70, 0x61, 0x73, 0x73, 0x00, 0x05, 0x05, 0x74, 0x79, 0x70, 0x65, 0x64,
-      0x00, 0x06, 0x06, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x07, 0x08,
-      0x74, 0x79, 0x70, 0x65, 0x64, 0x5f, 0x69, 0x64, 0x00, 0x08, 0x09, 0x05,
+      0x03, 0x02, 0x02, 0x04, 0x05, 0x06, 0x04, 0x0e, 0x02, 0x63, 0x01, 0x00,
+      0x01, 0x40, 0x00, 0x64, 0x01, 0x00, 0x01, 0xd2, 0x01, 0x0b, 0x06, 0x12,
+      0x03, 0x70, 0x01, 0xd0, 0x70, 0x0b, 0x63, 0x01, 0x01, 0xd0, 0x01, 0x0b,
+      0x64, 0x01, 0x01, 0xd2, 0x01, 0x0b, 0x07, 0x56, 0x0d, 0x05, 0x73, 0x65,
+      0x76, 0x65, 0x6e, 0x00, 0x01, 0x01, 0x67, 0x03, 0x00, 0x03, 0x67, 0x65,
+      0x74, 0x00, 0x02, 0x04, 0x6e, 0x75, 0x6c, 0x6c, 0x00, 0x03, 0x02, 0x69,
+      0x64, 0x00, 0x04, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x05, 0x05, 0x74,
+      0x79, 0x70, 0x65, 0x64, 0x00, 0x06, 0x06, 0x73, 0x74, 0x72, 0x75, 0x63,
+      0x74, 0x00, 0x07, 0x08, 0x74, 0x79, 0x70, 0x65, 0x64, 0x5f, 0x69, 0x64,
+      0x00, 0x08, 0x02, 0x74, 0x74, 0x01, 0x00, 0x02, 0x6e, 0x74, 0x01, 0x01,
+      0x02, 0x74, 0x67, 0x03, 0x01, 0x02, 0x6e, 0x67, 0x03, 0x02, 0x09, 0x05,
       0x01, 0x03, 0x00, 0x01, 0x01, 0x0a, 0x2c, 0x08, 0x04, 0x00, 0x41, 0x07,
       0x0b, 0x04, 0x00, 0xd2, 0x01, 0x0b, 0x04, 0x00, 0xd0, 0x70, 0x0b, 0x04,
       0x00, 0x20, 0x00, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b, 0x04,
@@ -1667,7 +1710,7 @@ TEST(APIWasmCTest, FuncRef) {
   ASSERT_NE(nullptr, instance);
   wasm_extern_vec_t exports;
   wasm_instance_exports(instance, &exports);
-  ASSERT_EQ(9U, exports.size);
+  ASSERT_EQ(13U, exports.size);
   wasm_func_t *func_seven = wasm_extern_as_func(exports.data[0]);
   wasm_global_t *global = wasm_extern_as_global(exports.data[1]);
   wasm_func_t *func_get = wasm_extern_as_func(exports.data[2]);
@@ -1677,6 +1720,10 @@ TEST(APIWasmCTest, FuncRef) {
   wasm_func_t *func_typed = wasm_extern_as_func(exports.data[6]);
   wasm_func_t *func_struct = wasm_extern_as_func(exports.data[7]);
   wasm_func_t *func_typed_id = wasm_extern_as_func(exports.data[8]);
+  wasm_table_t *table_typed = wasm_extern_as_table(exports.data[9]);
+  wasm_table_t *table_nonnull = wasm_extern_as_table(exports.data[10]);
+  wasm_global_t *global_typed = wasm_extern_as_global(exports.data[11]);
+  wasm_global_t *global_nonnull = wasm_extern_as_global(exports.data[12]);
 
   wasm_val_t arg = initVal();
   wasm_val_t res = i32Val(0);
@@ -1784,6 +1831,53 @@ TEST(APIWasmCTest, FuncRef) {
   arg.of.ref = wasm_func_as_ref(func_seven);
   wasm_global_set(global, &arg);
   wasm_global_get(global, &got);
+  EXPECT_EQ(7, callFuncRef(got));
+  wasm_val_delete(&got);
+
+  // A typed table takes a function of a matching type or null.
+  EXPECT_TRUE(wasm_table_set(table_typed, 0, wasm_func_as_ref(nine)));
+  EXPECT_FALSE(wasm_table_set(table_typed, 0, wasm_func_as_ref(func_get)));
+  EXPECT_FALSE(wasm_table_grow(table_typed, 1, wasm_func_as_ref(func_get)));
+  EXPECT_EQ(1U, wasm_table_size(table_typed));
+  got.kind = WASM_FUNCREF;
+  got.of.ref = wasm_table_get(table_typed, 0);
+  EXPECT_EQ(9, callFuncRef(got));
+  wasm_val_delete(&got);
+  EXPECT_TRUE(wasm_table_set(table_typed, 0, nullptr));
+  EXPECT_EQ(nullptr, wasm_table_get(table_typed, 0));
+
+  // A non-nullable table takes no null.
+  EXPECT_FALSE(wasm_table_set(table_nonnull, 0, nullptr));
+  EXPECT_FALSE(wasm_table_grow(table_nonnull, 1, nullptr));
+  EXPECT_EQ(1U, wasm_table_size(table_nonnull));
+  got.kind = WASM_FUNCREF;
+  got.of.ref = wasm_table_get(table_nonnull, 0);
+  EXPECT_EQ(7, callFuncRef(got));
+  wasm_val_delete(&got);
+  EXPECT_TRUE(wasm_table_grow(table_nonnull, 1, wasm_func_as_ref(nine)));
+  EXPECT_EQ(2U, wasm_table_size(table_nonnull));
+
+  // A non-nullable global takes no null, nor a function turned into null.
+  arg.of.ref = nullptr;
+  wasm_global_set(global_nonnull, &arg);
+  wasm_global_get(global_nonnull, &got);
+  EXPECT_EQ(7, callFuncRef(got));
+  wasm_val_delete(&got);
+  arg.of.ref = wasm_func_as_ref(func_get);
+  wasm_global_set(global_nonnull, &arg);
+  wasm_global_get(global_nonnull, &got);
+  EXPECT_EQ(7, callFuncRef(got));
+  wasm_val_delete(&got);
+
+  // A typed global takes a function of a matching type.
+  arg.of.ref = wasm_func_as_ref(nine);
+  wasm_global_set(global_typed, &arg);
+  wasm_global_get(global_typed, &got);
+  EXPECT_EQ(9, callFuncRef(got));
+  wasm_val_delete(&got);
+  arg.of.ref = wasm_func_as_ref(func_seven);
+  wasm_global_set(global_typed, &arg);
+  wasm_global_get(global_typed, &got);
   EXPECT_EQ(7, callFuncRef(got));
   wasm_val_delete(&got);
 

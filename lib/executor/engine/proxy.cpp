@@ -290,14 +290,11 @@ Expect<RefVariant> Executor::proxyArrayNew(
     const uint32_t TypeIdx, const uint32_t Length, const ValVariant *Args,
     const uint32_t ArgSize) noexcept {
   assuming(ArgSize == 0 || ArgSize == 1 || ArgSize == Length);
-  if (ArgSize == 0) {
-    return arrayNew(ModInst, TypeIdx, Length);
-  } else if (ArgSize == 1) {
-    return arrayNew(ModInst, TypeIdx, Length, {Args[0]});
-  } else {
-    return arrayNew(ModInst, TypeIdx, Length,
-                    Span<const ValVariant>(Args, ArgSize));
-  }
+  const ArrayInit Init = ArgSize == 0        ? ArrayInit::Default
+                         : ArgSize == Length ? ArrayInit::Fixed
+                                             : ArrayInit::Repeat;
+  return arrayNew(ModInst, TypeIdx, Length, Init,
+                  Span<const ValVariant>(Args, ArgSize));
 }
 
 Expect<RefVariant> Executor::proxyArrayNewData(

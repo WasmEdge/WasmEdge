@@ -47,62 +47,64 @@ public:
     }
     // A non-null reference matches by the own type of the referenced instance.
     auto VT = Ref.getType().getNonNullableRef();
-    // An expected type out of any module is abstract and needs no type list.
-    Span<const AST::SubType *const> ExpTypeList;
-    if (ModInst) {
-      ExpTypeList = ModInst->getTypeList();
-    }
-    Span<const AST::SubType *const> GotTypeList = ExpTypeList;
-    const AST::SubType *HostType = nullptr;
-    std::optional<uint32_t> GotId;
-    if (const auto *Header =
-            VT.isAbsHeapType() ? nullptr : getDataHeader(Ref)) {
-      if (Header->TypeId >= CanonicalTypeTable::getGlobal().size()) {
-        return false;
+    if (!VT.isAbsHeapType() || VT.getHeapTypeCode() == TypeCode::FuncRef) {
+      if (const auto *Header =
+              VT.isAbsHeapType() ? nullptr : getDataHeader(Ref)) {
+        if (Header->TypeId >= CanonicalTypeTable::getGlobal().size()) {
+          return false;
+        }
+        return matchTypeId(ModInst, Exp, Header->TypeId);
       }
-      GotId = Header->TypeId;
-    } else if (!VT.isAbsHeapType() ||
-               VT.getHeapTypeCode() == TypeCode::FuncRef) {
       const auto *FuncInst = retrieveFuncRef(Ref);
-      if (FuncInst == nullptr) {
-        return false;
-      }
-      if (FuncInst->getModule()) {
-        GotId =
-            FuncInst->getModule()->getCanonicalTypeId(FuncInst->getTypeIndex());
-      } else if (const auto Id = FuncInst->getHostCanonicalTypeId();
-                 Id.has_value()) {
-        GotId = Id;
-      } else {
-        // A host function type that cannot be registered is a type list of
-        // its own.
-        HostType = &FuncInst->getHostFunc().getDefinedType();
-        GotTypeList = Span<const AST::SubType *const>(&HostType, 1);
-        VT = ValType(TypeCode::Ref, 0U);
-      }
-    } else if (VT.getHeapTypeCode() == TypeCode::ExternRef) {
+      return FuncInst != nullptr && matchFunc(ModInst, Exp, *FuncInst);
+    }
+    // An expected type out of any module is abstract and needs no type list.
+    Span<const AST::SubType *const> TypeList;
+    if (ModInst) {
+      TypeList = ModInst->getTypeList();
+    }
+    if (VT.getHeapTypeCode() == TypeCode::ExternRef) {
       // A reference to a host object is an any reference.
       VT = ValType(TypeCode::Ref, TypeCode::AnyRef);
-    }
-    if (GotId.has_value()) {
-      const auto &Table = CanonicalTypeTable::getGlobal();
-      if (!Exp.isAbsHeapType()) {
-        return ModInst != nullptr &&
-               Exp.getTypeIndex() < ModInst->getTypeList().size() &&
-               Table.isSubType(ModInst->getCanonicalTypeId(Exp.getTypeIndex()),
-                               *GotId);
-      }
-      // A defined type matches the abstract heap types above its expansion.
-      VT = ValType(TypeCode::Ref,
-                   Table.getType(*GotId).getCompositeType().expand());
     }
     // An extern reference is the outside view of a reference of the any
     // hierarchy.
     if (Exp.isExternRefType() &&
-        AST::TypeMatcher::getTopHeapType(GotTypeList, VT) == TypeCode::AnyRef) {
+        AST::TypeMatcher::getTopHeapType(TypeList, VT) == TypeCode::AnyRef) {
       VT = ValType(TypeCode::Ref, TypeCode::ExternRef);
     }
-    return AST::TypeMatcher::matchType(ExpTypeList, Exp, GotTypeList, VT);
+    return AST::TypeMatcher::matchType(TypeList, Exp, TypeList, VT);
+  }
+
+  /// Match a function instance to a value type of a module instance, if any.
+  /// A function of the expected type index in the same module needs no
+  /// further matching.
+  static bool matchFunc(const Instance::ModuleInstance *ModInst,
+                        const ValType &Exp,
+                        const Instance::FunctionInstance &Func) noexcept {
+    if (!Exp.isAbsHeapType() && ModInst != nullptr &&
+        Func.getModule() == ModInst &&
+        Func.getTypeIndex() == Exp.getTypeIndex()) {
+      return true;
+    }
+    if (Func.getModule()) {
+      return matchTypeId(
+          ModInst, Exp,
+          Func.getModule()->getCanonicalTypeId(Func.getTypeIndex()));
+    }
+    if (const auto Id = Func.getHostCanonicalTypeId(); Id.has_value()) {
+      return matchTypeId(ModInst, Exp, *Id);
+    }
+    // A host function type that cannot be registered is a type list of its
+    // own.
+    Span<const AST::SubType *const> ExpTypeList;
+    if (ModInst) {
+      ExpTypeList = ModInst->getTypeList();
+    }
+    const AST::SubType *HostType = &Func.getHostFunc().getDefinedType();
+    return AST::TypeMatcher::matchType(
+        ExpTypeList, Exp, Span<const AST::SubType *const>(&HostType, 1),
+        ValType(TypeCode::Ref, 0U));
   }
 
   /// Get the header of the struct or array that a reference points to, or
@@ -122,6 +124,28 @@ public:
       return nullptr;
     }
     return Header;
+  }
+
+  /// Match a canonical type id to a value type of a module instance, if any.
+  static bool matchTypeId(const Instance::ModuleInstance *ModInst,
+                          const ValType &Exp, uint32_t GotId) noexcept {
+    const auto &Table = CanonicalTypeTable::getGlobal();
+    if (!Exp.isAbsHeapType()) {
+      return ModInst != nullptr &&
+             Exp.getTypeIndex() < ModInst->getTypeList().size() &&
+             Table.isSubType(ModInst->getCanonicalTypeId(Exp.getTypeIndex()),
+                             GotId);
+    }
+    // A defined type matches the abstract heap types above its expansion.
+    const Span<const AST::SubType *const> NoTypes;
+    ValType VT(TypeCode::Ref, Table.getType(GotId).getCompositeType().expand());
+    // An extern reference is the outside view of a reference of the any
+    // hierarchy.
+    if (Exp.isExternRefType() &&
+        AST::TypeMatcher::getTopHeapType(NoTypes, VT) == TypeCode::AnyRef) {
+      VT = ValType(TypeCode::Ref, TypeCode::ExternRef);
+    }
+    return AST::TypeMatcher::matchType(NoTypes, Exp, NoTypes, VT);
   }
 
   /// Match a reference passed with a type to a value type of a module

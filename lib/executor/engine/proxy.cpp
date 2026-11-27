@@ -189,12 +189,12 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
     return Unexpect(ErrCode::Value::UninitializedElement);
   }
 
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
-  if (!Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
-                                  *Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
+
+  EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   const auto &FuncType = FuncInst->getFuncType();
   const uint32_t ParamsSize =
@@ -222,10 +222,8 @@ Executor::proxyCallRef(Runtime::StackManager &StackMgr,
   if (unlikely(!FuncInst)) {
     return Unexpect(ErrCode::Value::AccessNullFunc);
   }
-  if ((FuncInst->getModule() != ModInst ||
-       FuncInst->getTypeIndex() != TypeIdx) &&
-      !Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, TypeIdx),
-                                  Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
@@ -575,11 +573,8 @@ Expect<void *> Executor::proxyTableGetFuncSymbol(
   if (unlikely(FuncInst == nullptr)) {
     return Unexpect(ErrCode::Value::UninitializedElement);
   }
-  // Check the function type; the same module and type index need no matching.
-  if ((FuncInst->getModule() != ModInst ||
-       FuncInst->getTypeIndex() != FuncTypeIdx) &&
-      !Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
-                                  *Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
@@ -605,10 +600,8 @@ Expect<void *> Executor::proxyRefGetFuncSymbol(
   if (unlikely(FuncInst == nullptr)) {
     return Unexpect(ErrCode::Value::AccessNullFunc);
   }
-  if ((FuncInst->getModule() != ModInst ||
-       FuncInst->getTypeIndex() != TypeIdx) &&
-      !Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, TypeIdx),
-                                  Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
   if (likely(FuncInst->isCompiledFunction())) {

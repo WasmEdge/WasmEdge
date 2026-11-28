@@ -43,7 +43,7 @@ jobs:
       output_dir: build/plugins/${{ matrix.dir }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
@@ -69,13 +69,6 @@ jobs:
         run: |
           brew install ninja opencv@5 rust ffmpeg@7
           brew unlink ffmpeg
-      - name: Install dependencies for wasi_nn-piper
-        if: matrix.plugin == 'wasi_nn-piper'
-        shell: bash
-        run: |
-          chmod +x utils/build_libpiper.sh
-          ./utils/build_libpiper.sh
-          echo "PIPER_INSTALL_PATH=$PWD/piper-source/libpiper/install" >> $GITHUB_ENV
       - name: Build ${{ matrix.plugin }}
         shell: bash
         env:

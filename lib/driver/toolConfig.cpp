@@ -145,11 +145,12 @@ Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
 
   if (Opt.PropComponent.value()) {
     Conf.addProposal(Proposal::Component);
-    spdlog::warn("component model is enabled, this is experimental."sv);
   }
   if (Opt.PropAll.value()) {
-    spdlog::warn("component model is enabled, this is experimental."sv);
     Conf.addProposal(Proposal::Component);
+  }
+  if (Conf.hasProposal(Proposal::Component)) {
+    spdlog::warn("component model is enabled, this is experimental."sv);
   }
   if (Opt.EnableWAT.value()) {
     Conf.setEnableWAT(true);

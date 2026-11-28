@@ -28,12 +28,12 @@ if [[ ! -n ${PYTORCH_INSTALL_TO} ]]; then
   PYTORCH_INSTALL_TO=${PYTORCH_DEFAULT_DIR}
 fi
 
-if [ ! -d ${PYTORCH_INSTALL_TO} ]; then
+if [ ! -d "${PYTORCH_INSTALL_TO}" ]; then
   curl -sSf -L -O --remote-name-all https://download.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip
   echo "${PYTORCH_SHA} libtorch-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip" | sha256sum -c
-  PYTORCH_UNPACK_DIR=$(mktemp -d -p $(dirname ${PYTORCH_INSTALL_TO}))
-  unzip -q "libtorch-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip" -d ${PYTORCH_UNPACK_DIR}
-  mv ${PYTORCH_UNPACK_DIR}/libtorch ${PYTORCH_INSTALL_TO}
-  rmdir ${PYTORCH_UNPACK_DIR}
+  PYTORCH_UNPACK_DIR=$(mktemp -d -p "$(dirname "${PYTORCH_INSTALL_TO}")")
+  unzip -q "libtorch-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip" -d "${PYTORCH_UNPACK_DIR}"
+  mv "${PYTORCH_UNPACK_DIR}/libtorch" "${PYTORCH_INSTALL_TO}"
+  rmdir "${PYTORCH_UNPACK_DIR}"
   rm -f "libtorch-shared-with-deps-${PYTORCH_VERSION}%2Bcpu.zip"
 fi

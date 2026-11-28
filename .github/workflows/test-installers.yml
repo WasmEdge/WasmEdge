@@ -666,6 +666,8 @@ jobs:
           echo "Test 5: Deprecated version handling"
           ${python_cmd} utils/install.py -v ${DEPRECATED_TEST_VERSION} -D 2>&1 | grep -q "Version not supported. Min Version: 0.13.0" && \
             echo "[PASS] Version validation works" || (echo "[FAIL] Version validation failed" && exit 1)
+          ${python_cmd} utils/install.py -v 0.14 -D 2>&1 | grep -q "Version 0.14 does not exist" && \
+            echo "[PASS] Partial version rejected" || (echo "[FAIL] Partial version accepted" && exit 1)
 
           # Test shell config
           printf "\n=== Test 6: Shell config (default) ===\n"
@@ -778,6 +780,8 @@ jobs:
         printf "\n=== Test 5: Deprecated version handling ===\n"
         python3 utils/install.py -v ${DEPRECATED_TEST_VERSION} -D 2>&1 | grep -q "Version not supported. Min Version: 0.13.0" && \
           echo "[PASS] Version validation works" || (echo "[FAIL] Version validation failed" && exit 1)
+        python3 utils/install.py -v 0.14 -D 2>&1 | grep -q "Version 0.14 does not exist" && \
+          echo "[PASS] Partial version rejected" || (echo "[FAIL] Partial version accepted" && exit 1)
 
         # Test shell config
         printf "\n=== Test 6: Shell config (default) ===\n"

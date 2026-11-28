@@ -1175,9 +1175,7 @@ def get_remote_version_availability(repo, version):
             "'{ if ($1 ~ /-/) print; else print $0\"_\" ;}'",
         )
     )
-    if version in output:
-        return True
-    return False
+    return version in output.split()
 
 
 class Compat:

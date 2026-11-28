@@ -1274,6 +1274,17 @@ TEST(RunSubcommand, ArgumentRanges) {
             EXIT_SUCCESS);
   EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1.5x", "1"}), EXIT_SUCCESS);
   EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1e39", "1"}), EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "-1e39", "1"}),
+            EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1", "1e309"}),
+            EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "", "1"}), EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1e-40", "4.9e-324"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1.4e-45", "-1e-310"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1e-50", "1e-400"}),
+            EXIT_SUCCESS);
 }
 
 TEST(RunSubcommand, LinkedModules) {

@@ -20,8 +20,9 @@ namespace WasmEdge {
 
 class Allocator {
 public:
-#if WASMEDGE_OS_WINDOWS || defined(HAVE_MMAP) && defined(__x86_64__) ||        \
-    defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
+#if WASMEDGE_OS_WINDOWS ||                                                     \
+    defined(HAVE_MMAP) && (defined(__x86_64__) || defined(__aarch64__) ||      \
+                           (defined(__riscv) && __riscv_xlen == 64))
 #define WASMEDGE_ALLOCATOR_IS_STABLE 1
 #else
 #define WASMEDGE_ALLOCATOR_IS_STABLE 0

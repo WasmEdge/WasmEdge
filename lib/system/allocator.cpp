@@ -9,9 +9,9 @@
 
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
-#elif defined(HAVE_MMAP) && defined(__x86_64__) || defined(__aarch64__) ||     \
-    defined(__arm__) || (defined(__riscv) && __riscv_xlen == 64) ||            \
-    defined(__s390x__)
+#elif defined(HAVE_MMAP) &&                                                    \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__arm__) ||        \
+     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__))
 #include <sys/mman.h>
 #else
 #include <cctype>
@@ -24,9 +24,10 @@ namespace WasmEdge {
 namespace {
 static inline constexpr const uint64_t kPageSize = UINT64_C(65536);
 
-#if WASMEDGE_OS_WINDOWS || defined(HAVE_MMAP) && defined(__x86_64__) ||        \
-    defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) ||        \
-    defined(__s390x__)
+#if WASMEDGE_OS_WINDOWS ||                                                     \
+    defined(HAVE_MMAP) &&                                                      \
+        (defined(__x86_64__) || defined(__aarch64__) ||                        \
+         (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__))
 // Only define these two constants on the supported platform to avoid
 // -Wunused-const-variable error when applying -Werror.
 static inline constexpr const uint64_t k4G = UINT64_C(0x100000000);
@@ -50,8 +51,9 @@ WASMEDGE_EXPORT uint8_t *Allocator::allocate(uint64_t PageCount) noexcept {
     return nullptr;
   }
   return Pointer;
-#elif defined(HAVE_MMAP) && defined(__x86_64__) || defined(__aarch64__) ||     \
-    (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#elif defined(HAVE_MMAP) &&                                                    \
+    (defined(__x86_64__) || defined(__aarch64__) ||                            \
+     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__))
   auto Reserved = reinterpret_cast<uint8_t *>(
       mmap(nullptr, k12G, PROT_NONE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
@@ -88,9 +90,9 @@ WASMEDGE_EXPORT uint8_t *Allocator::resize(uint8_t *Pointer,
     return nullptr;
   }
   return Pointer;
-#elif defined(HAVE_MMAP) && (defined(__x86_64__) || defined(__aarch64__) ||    \
-                             (defined(__riscv) && __riscv_xlen == 64)) ||      \
-    defined(__s390x__)
+#elif defined(HAVE_MMAP) && ((defined(__x86_64__) || defined(__aarch64__) ||   \
+                              (defined(__riscv) && __riscv_xlen == 64)) ||     \
+                             defined(__s390x__))
   if (mmap(Pointer + OldPageCount * kPageSize,
            (NewPageCount - OldPageCount) * kPageSize, PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {

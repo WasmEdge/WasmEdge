@@ -1224,12 +1224,14 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
     if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex &&
-        !WasmEdge::Runtime::Matcher::matchRef(
-            mod, vt, WasmEdge::RefVariant::makeFunc(inst))) {
+        !WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst)) {
       inst = nullptr;
     }
     if (inst) {
-      return WasmEdge::RefVariant::makeFunc(inst);
+      return WasmEdge::RefVariant::makeFunc(
+          WasmEdge::ValType(WasmEdge::TypeCode::RefNull,
+                            WasmEdge::TypeCode::FuncRef),
+          inst->getHeapOffset());
     }
     return WasmEdge::RefVariant(WasmEdge::ValType(WasmEdge::TypeCode::FuncRef));
   }

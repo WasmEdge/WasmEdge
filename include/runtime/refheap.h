@@ -95,8 +95,16 @@ static_assert(offsetof(RefHeapDescriptor, ObjectBase) == 0);
 static_assert(offsetof(RefHeapDescriptor, ObjectTable) == sizeof(void *));
 static_assert(offsetof(RefHeapDescriptor, FuncTop) == 2 * sizeof(void *));
 
-/// Map a C++ type to the kind of its heap slot.
+/// Map a C++ type to the kind of its heap slot. A type whose traits set
+/// `StoresOffset` gets its heap offset in its `HeapOffset` member when the
+/// heap constructs it.
 template <typename T> struct HeapTraits;
+
+template <typename T, typename = void>
+struct HeapStoresOffset : std::false_type {};
+template <typename T>
+struct HeapStoresOffset<T, std::void_t<decltype(HeapTraits<T>::StoresOffset)>>
+    : std::bool_constant<HeapTraits<T>::StoresOffset> {};
 
 template <typename T> class UniqueHeapPtr;
 template <typename T> class SharedHeapPtr;
@@ -300,6 +308,9 @@ private:
                  allocateSlot(Kind, sizeof(HeapHeader) + sizeof(T), false));
     uint8_t *Slot = isObjectKind(Kind) ? getObjectAddr(Off) : getDataAddr(Off);
     T *Ptr = new (Slot + sizeof(HeapHeader)) T(std::forward<ArgsT>(Args)...);
+    if constexpr (HeapStoresOffset<T>::value) {
+      Ptr->HeapOffset = Off;
+    }
     if constexpr (isObjectKind(Kind)) {
       setLive(Off, true);
     }

@@ -260,7 +260,7 @@ Expect<void> Executor::runRefFuncOp(Runtime::StackManager &StackMgr,
                                     uint32_t Idx) const noexcept {
   const auto *FuncInst = getFuncInstByIdx(StackMgr.getModule(), Idx);
   StackMgr.push(RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
-                                     FuncInst));
+                                     FuncInst->getHeapOffset()));
   return {};
 }
 

@@ -32,6 +32,24 @@ uint64_t roundUpPageBoundary(const uint64_t Value,
 
 namespace WasmEdge::Loader {
 
+std::vector<std::pair<uint64_t, uint64_t>>
+mergePageRanges(std::vector<std::pair<uint64_t, uint64_t>> Ranges) noexcept {
+  std::sort(Ranges.begin(), Ranges.end());
+  size_t Count = 0;
+  for (size_t I = 0; I < Ranges.size(); ++I) {
+    const auto [Offset, Size] = Ranges[I];
+    if (Count != 0 &&
+        Offset - Ranges[Count - 1].first <= Ranges[Count - 1].second) {
+      auto &Last = Ranges[Count - 1];
+      Last.second = std::max(Last.second, Offset - Last.first + Size);
+      continue;
+    }
+    Ranges[Count++] = Ranges[I];
+  }
+  Ranges.resize(Count);
+  return Ranges;
+}
+
 std::optional<std::vector<size_t>>
 findEHFrameFDEs(Span<const uint8_t> Section) noexcept {
   constexpr size_t FieldSize = 4;
@@ -118,7 +136,7 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
     return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
 
-  std::vector<std::pair<uint8_t *, uint64_t>> ExecutableRanges;
+  std::vector<std::pair<uint64_t, uint64_t>> ExecutableRanges;
   for (const auto &Section : AOTSec.getSections()) {
     const auto Offset = std::get<1>(Section);
     const auto Size = std::get<2>(Section);
@@ -133,7 +151,7 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
     case AOT::SectionKind::Text: {
       const auto O = roundDownPageBoundary(Offset, PageSize);
       const auto S = roundUpPageBoundary(Size + (Offset - O), PageSize);
-      ExecutableRanges.emplace_back(Binary + O, S);
+      ExecutableRanges.emplace_back(O, S);
       break;
     }
     case AOT::SectionKind::Data:
@@ -182,8 +200,9 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
     }
   }
 
-  for (const auto &[Pointer, Size] : ExecutableRanges) {
-    if (!Allocator::set_chunk_executable(Pointer, Size)) {
+  for (const auto &[Offset, Size] :
+       mergePageRanges(std::move(ExecutableRanges))) {
+    if (!Allocator::set_chunk_executable(Binary + Offset, Size)) {
       spdlog::error(ErrCode::Value::MemoryOutOfBounds);
       spdlog::error("    set_chunk_executable failed:{}"sv,
                     std::strerror(errno));

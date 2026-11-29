@@ -1698,7 +1698,8 @@ void Poller::wait() noexcept {
         UnknownNBytes = true;
       }
       int WriteBufUsed = 0;
-      if (auto Res = ::ioctl(KEvent.ident, TIOCOUTQ, &WriteBufUsed);
+      if (auto Res = ::getsockopt(KEvent.ident, SOL_SOCKET, SO_NWRITE,
+                                  &WriteBufUsed, &IntSize);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }

@@ -1011,6 +1011,7 @@ TEST(WasiTest, PollOneoffSocketV1) {
   WasmEdge::Host::WasiPollOneoff<WasmEdge::Host::WASI::TriggerType::Level>
       WasiPollOneoff(Env);
   WasmEdge::Host::WasiSockConnectV1 WasiSockConnect(Env);
+  WasmEdge::Host::WasiSockGetOpt WasiSockGetOpt(Env);
   WasmEdge::Host::WasiSockOpenV1 WasiSockOpen(Env);
   WasmEdge::Host::WasiSockRecvV1 WasiSockRecv(Env);
   WasmEdge::Host::WasiSockSendV1 WasiSockSend(Env);
@@ -1202,6 +1203,7 @@ TEST(WasiTest, PollOneoffSocketV1) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_WRITE).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      return Events[0].fd_readwrite.nbytes;
     };
     // poll read and 100 milliseconds, expect timeout
     PollReadTimeout();
@@ -1245,6 +1247,27 @@ TEST(WasiTest, PollOneoffSocketV1) {
             Fd, static_cast<uint32_t>(__WASI_FDFLAGS_NONBLOCK)},
         Errno));
     EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+
+#if !WASMEDGE_OS_WINDOWS
+    // poll write with nothing queued, expect nbytes to be the send buffer size
+    {
+      const auto NBytes = PollWrite();
+      const uint32_t SndBufPtr = 0;
+      const uint32_t SndBufSizePtr = 4;
+      MemInst.storeValue(static_cast<uint32_t>(sizeof(int32_t)), SndBufSizePtr);
+      EXPECT_TRUE(WasiSockGetOpt.run(
+          CallFrame,
+          std::initializer_list<WasmEdge::ValVariant>{
+              Fd, static_cast<uint32_t>(__WASI_SOCK_OPT_LEVEL_SOL_SOCKET),
+              static_cast<uint32_t>(__WASI_SOCK_OPT_SO_SNDBUF), SndBufPtr,
+              SndBufSizePtr},
+          Errno));
+      EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+      int32_t SndBuf;
+      EXPECT_TRUE(MemInst.loadValue(SndBuf, SndBufPtr));
+      EXPECT_EQ(NBytes, WasmEdge::EndianValue<__wasi_filesize_t>(SndBuf).le());
+    }
+#endif
 
     // write data until buffer full
     writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);

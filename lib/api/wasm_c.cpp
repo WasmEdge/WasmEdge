@@ -2653,40 +2653,36 @@ wasm::ownvec<wasm::ImportType> wasm::Module::imports() const {
 }
 
 wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
-  // Accumulate the imported instances.
-  const auto &importvec = static_cast<const wasm_module_t *>(this)
-                              ->ast->getImportSection()
-                              .getContent();
-  size_t impfunc = 0;
-  size_t imptable = 0;
-  size_t impmemory = 0;
-  size_t impglobal = 0;
-  size_t imptag = 0;
-  for (size_t i = 0; i < importvec.size(); ++i) {
-    switch (importvec[i].getExternalType()) {
+  const auto *ast = static_cast<const wasm_module_t *>(this)->ast.get();
+  const auto &importvec = ast->getImportSection().getContent();
+  std::vector<const WasmEdge::AST::ImportDesc *> impfuncs;
+  std::vector<const WasmEdge::AST::ImportDesc *> imptables;
+  std::vector<const WasmEdge::AST::ImportDesc *> impmemories;
+  std::vector<const WasmEdge::AST::ImportDesc *> impglobals;
+  std::vector<const WasmEdge::AST::ImportDesc *> imptags;
+  for (const auto &imp : importvec) {
+    switch (imp.getExternalType()) {
     case WasmEdge::ExternalType::Function:
-      ++impfunc;
+      impfuncs.push_back(&imp);
       break;
     case WasmEdge::ExternalType::Table:
-      ++imptable;
+      imptables.push_back(&imp);
       break;
     case WasmEdge::ExternalType::Memory:
-      ++impmemory;
+      impmemories.push_back(&imp);
       break;
     case WasmEdge::ExternalType::Global:
-      ++impglobal;
+      impglobals.push_back(&imp);
       break;
     case WasmEdge::ExternalType::Tag:
-      ++imptag;
+      imptags.push_back(&imp);
       break;
     default:
       assumingUnreachable();
     }
   }
 
-  const auto &exportvec = static_cast<const wasm_module_t *>(this)
-                              ->ast->getExportSection()
-                              .getContent();
+  const auto &exportvec = ast->getExportSection().getContent();
   // The size of std::vector is not necessary to be checked.
   auto v = wasm::ownvec<wasm::ExportType>::make_uninitialized(exportvec.size());
   for (size_t i = 0; i < v.size(); ++i) {
@@ -2695,13 +2691,12 @@ wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
     auto extidx = exportvec[i].getExternalIndex();
     wasm::own<wasm::ExternType> type;
     switch (exportvec[i].getExternalType()) {
-      // The real index = external_index - import_num.
     case WasmEdge::ExternalType::Function: {
-      auto typeidx = static_cast<const wasm_module_t *>(this)
-                         ->ast->getFunctionSection()
-                         .getContent()[extidx - impfunc];
-      const auto &functype = static_cast<const wasm_module_t *>(this)
-                                 ->ast->getTypeSection()
+      auto typeidx = extidx < impfuncs.size()
+                         ? impfuncs[extidx]->getExternalFuncTypeIdx()
+                         : ast->getFunctionSection()
+                               .getContent()[extidx - impfuncs.size()];
+      const auto &functype = ast->getTypeSection()
                                  .getContent()[typeidx]
                                  .getCompositeType()
                                  .getFuncType();
@@ -2709,33 +2704,41 @@ wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
       break;
     }
     case WasmEdge::ExternalType::Table: {
-      const auto &tabletype = static_cast<const wasm_module_t *>(this)
-                                  ->ast->getTableSection()
-                                  .getContent()[extidx - imptable]
-                                  .getTableType();
+      const auto &tabletype = extidx < imptables.size()
+                                  ? imptables[extidx]->getExternalTableType()
+                                  : ast->getTableSection()
+                                        .getContent()[extidx - imptables.size()]
+                                        .getTableType();
       type = make_tabletype_from_wasmedge(tabletype);
       break;
     }
     case WasmEdge::ExternalType::Memory: {
-      const auto &memorytype = static_cast<const wasm_module_t *>(this)
-                                   ->ast->getMemorySection()
-                                   .getContent()[extidx - impmemory];
+      const auto &memorytype =
+          extidx < impmemories.size()
+              ? impmemories[extidx]->getExternalMemoryType()
+              : ast->getMemorySection()
+                    .getContent()[extidx - impmemories.size()];
       type = make_memorytype_from_wasmedge(memorytype);
       break;
     }
     case WasmEdge::ExternalType::Global: {
-      const auto &globaltype = static_cast<const wasm_module_t *>(this)
-                                   ->ast->getGlobalSection()
-                                   .getContent()[extidx - impglobal]
-                                   .getGlobalType();
+      const auto &globaltype =
+          extidx < impglobals.size()
+              ? impglobals[extidx]->getExternalGlobalType()
+              : ast->getGlobalSection()
+                    .getContent()[extidx - impglobals.size()]
+                    .getGlobalType();
       type = make_globaltype_from_wasmedge(globaltype);
       break;
     }
     case WasmEdge::ExternalType::Tag: {
-      const auto &tag = static_cast<const wasm_module_t *>(this)
-                            ->ast->getTagSection()
-                            .getContent()[extidx - imptag];
-      type = make_tagtype_from_wasmedge(tag.getDefType());
+      const auto &tagdef =
+          extidx < imptags.size()
+              ? imptags[extidx]->getExternalTagType().getDefType()
+              : ast->getTagSection()
+                    .getContent()[extidx - imptags.size()]
+                    .getDefType();
+      type = make_tagtype_from_wasmedge(tagdef);
       break;
     }
     default:

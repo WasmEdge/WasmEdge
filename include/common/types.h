@@ -430,6 +430,13 @@ struct RefVariant {
            const Runtime::Instance::FunctionInstance *P) noexcept {
     return make(VT, P);
   }
+  // Make a function reference of the given type to the function slot at the
+  // heap offset `Off`.
+  static RefVariant makeFunc(const ValType &VT, uint32_t Off) noexcept {
+    RefVariant Ref(VT);
+    Ref.setWord(Off);
+    return Ref;
+  }
   // Make a struct reference of the given type to the data slot at the heap
   // offset `Off`.
   static RefVariant makeStruct(const ValType &VT, uint32_t Off) noexcept {

@@ -35,6 +35,7 @@ class FunctionInstance;
 
 template <> struct HeapTraits<Instance::FunctionInstance> {
   static constexpr HeapKind Kind = HeapKind::Function;
+  static constexpr bool StoresOffset = true;
 };
 
 namespace Instance {
@@ -61,6 +62,10 @@ public:
     }
     return Heap->makeUnique<FunctionInstance>(std::forward<ArgsT>(Args)...);
   }
+
+  /// Heap offset of this instance. Every function instance lives in a heap
+  /// slot, which stores its offset in the instance without a heap lookup.
+  uint32_t getHeapOffset() const noexcept { return HeapOffset; }
 
 private:
   friend class Runtime::RefHeap;
@@ -215,6 +220,7 @@ private:
                std::unique_ptr<HostFunctionBase>>
       Data;
   std::optional<uint32_t> HostTypeId;
+  uint32_t HeapOffset = 0;
   /// @}
 };
 

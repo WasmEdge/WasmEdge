@@ -253,7 +253,7 @@ Executor::proxyRefFunc(Runtime::StackManager &,
   auto *FuncInst = getFuncInstByIdx(ModInst, FuncIdx);
   assuming(FuncInst);
   return RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
-                              FuncInst);
+                              FuncInst->getHeapOffset());
 }
 
 Expect<RefVariant>

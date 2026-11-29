@@ -1302,6 +1302,24 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
   }
 }
 
+TEST(RefHeapTest, FunctionKnowsItsOffset) {
+  // Test the heap offset of a function instance.
+  //
+  //   1.  A function instance knows its heap offset.
+
+  Runtime::Instance::ModuleInstance Mod("host"sv);
+  ASSERT_TRUE(Mod.addHostFunc("nop"sv, std::make_unique<NopHost>()));
+  const auto *Func = Mod.findFuncExports("nop"sv);
+  ASSERT_NE(Func, nullptr);
+  const ValType VT(TypeCode::Ref, TypeCode::FuncRef);
+  const auto ByAddress = RefVariant::makeFunc(VT, Func);
+  ASSERT_FALSE(ByAddress.isNull());
+  EXPECT_EQ(Func->getHeapOffset(), ByAddress.getOffset());
+  const auto ByOffset = RefVariant::makeFunc(VT, Func->getHeapOffset());
+  EXPECT_TRUE(ByOffset.isSameRef(ByAddress));
+  EXPECT_EQ(ByOffset.getFuncInst(), Func);
+}
+
 TEST(RefHeapTest, Modes) {
   // Test the address modes that this host supports.
   //

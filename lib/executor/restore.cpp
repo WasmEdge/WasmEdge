@@ -200,8 +200,9 @@ Expect<RefVariant> readRef(Reader &R, const ValType &Type,
     if (FuncIdx >= Functions.size() || Functions[FuncIdx] == nullptr) {
       return Unexpect(Malformed);
     }
-    const auto Ref = RefVariant::makeFunc(
-        ValType(TypeCode::Ref, TypeCode::FuncRef), Functions[FuncIdx]);
+    const auto Ref =
+        RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
+                             Functions[FuncIdx]->getHeapOffset());
     if (!Runtime::Matcher::matchRef(&Owner, Type, Ref)) {
       return Unexpect(Mismatch);
     }

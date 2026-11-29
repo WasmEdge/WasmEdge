@@ -31,7 +31,11 @@ wasmedge_add_executable(wasmedgeLLVMTests
   LLVMInterruptTest.cpp
   LLVMRegressionTest.cpp
   MixCallTest.cpp
+  NativeWriterELFTest.cpp
+  NativeWriterMachOTest.cpp
+  NativeWriterPETest.cpp
   NativeWriterTest.cpp
+  NativeWriterUniversalWasmTest.cpp
 )
 
 add_test(wasmedgeLLVMTests wasmedgeLLVMTests)

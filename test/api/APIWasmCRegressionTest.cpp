@@ -757,4 +757,322 @@ TEST(APIWasmCRegressionTest, TypedTableUpdate) {
   wasm_engine_delete(engine);
 }
 
+// Whether the funcref global `global` holds null.
+bool isGlobalNull(wasm_global_t *global) {
+  wasm_val_t val;
+  wasm_global_get(global, &val);
+  const bool null = val.of.ref == nullptr;
+  wasm_val_delete(&val);
+  return null;
+}
+
+wasm_trap_t *dropCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
+  return nullptr;
+}
+
+// Regression test: a new host function does not take the place of a released
+// one in a table. The element reads as null.
+TEST(APIWasmCRegressionTest, ReleasedFuncLeavesTable) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_limits_t limits = {1, 1};
+  wasm_tabletype_t *ttype =
+      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
+  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
+  wasm_tabletype_delete(ttype);
+  ASSERT_NE(nullptr, table);
+
+  wasm_functype_t *ftype = wasm_functype_new_0_0();
+  wasm_func_t *first = wasm_func_new(store, ftype, dropCallback);
+  ASSERT_NE(nullptr, first);
+  ASSERT_TRUE(wasm_table_set(table, 0, wasm_func_as_ref(first)));
+  wasm_func_delete(first);
+  wasm_func_t *second = wasm_func_new(store, ftype, dropCallback);
+  ASSERT_NE(nullptr, second);
+  wasm_functype_delete(ftype);
+
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
+
+  wasm_func_delete(second);
+  wasm_table_delete(table);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+// Regression test: a view of a released host function does not reach a new
+// function in the same slot. A call traps and the view is not stored.
+TEST(APIWasmCRegressionTest, ReleasedFuncLeavesView) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_functype_t *ftype = wasm_functype_new_0_1(wasm_valtype_new(WASM_I32));
+  wasm_globaltype_t *gtype =
+      wasm_globaltype_new(wasm_valtype_new(WASM_FUNCREF), WASM_VAR);
+  wasm_val_t null = initVal();
+  null.kind = WASM_FUNCREF;
+
+  for (const bool Reuse : {true, false}) {
+    wasm_func_t *first = wasm_func_new(store, ftype, mixedHostI32Callback);
+    ASSERT_NE(nullptr, first);
+    wasm_val_t init = initVal();
+    init.kind = WASM_FUNCREF;
+    init.of.ref = wasm_func_as_ref(first);
+    wasm_global_t *global = wasm_global_new(store, gtype, &init);
+    ASSERT_NE(nullptr, global);
+    wasm_val_t view = initVal();
+    wasm_global_get(global, &view);
+    ASSERT_NE(nullptr, view.of.ref);
+    const wasm_func_t *func = wasm_ref_as_func(view.of.ref);
+    EXPECT_EQ(1U, wasm_func_result_arity(func));
+
+    wasm_global_set(global, &null);
+    wasm_func_delete(first);
+    wasm_func_t *second =
+        Reuse ? wasm_func_new(store, ftype, mixedHostI32Callback) : nullptr;
+
+    EXPECT_EQ(0U, wasm_func_result_arity(func));
+    wasm_val_t result = i32Val(0);
+    wasm_val_vec_t args = {0, nullptr};
+    wasm_val_vec_t results = {1, &result};
+    wasm_trap_t *trap = wasm_func_call(func, &args, &results);
+    EXPECT_NE(nullptr, trap);
+    EXPECT_EQ(0, result.of.i32);
+    if (trap) {
+      wasm_trap_delete(trap);
+    }
+    wasm_global_set(global, &view);
+    EXPECT_TRUE(isGlobalNull(global));
+
+    wasm_val_delete(&view);
+    if (second) {
+      wasm_func_delete(second);
+    }
+    wasm_global_delete(global);
+  }
+
+  wasm_globaltype_delete(gtype);
+  wasm_functype_delete(ftype);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+// (module (func (export "f") (result i32) (i32.const N))), N below 64.
+std::array<uint8_t, 34> constWasm(uint8_t N) {
+  return {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+          0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+          0x06, 0x01, 0x04, 0x00, 0x41, N,    0x0b};
+}
+
+wasm_instance_t *instantiateConst(wasm_store_t *store, uint8_t N) {
+  const auto bytes = constWasm(N);
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, bytes.size());
+  std::copy(bytes.begin(), bytes.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  if (module == nullptr) {
+    return nullptr;
+  }
+  wasm_extern_vec_t imports = {0, nullptr};
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports, nullptr);
+  wasm_module_delete(module);
+  return instance;
+}
+
+// Regression test: a function of a later instance does not take the place of
+// a function of a released instance in a table. The element reads as null.
+TEST(APIWasmCRegressionTest, ReleasedInstanceLeavesTable) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_limits_t limits = {1, 1};
+  wasm_tabletype_t *ttype =
+      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
+  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
+  wasm_tabletype_delete(ttype);
+  ASSERT_NE(nullptr, table);
+
+  wasm_instance_t *first = instantiateConst(store, 42);
+  ASSERT_NE(nullptr, first);
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(first, &exports);
+  ASSERT_EQ(1U, exports.size);
+  ASSERT_TRUE(wasm_table_set(
+      table, 0, wasm_func_as_ref(wasm_extern_as_func(exports.data[0]))));
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(first);
+  wasm_instance_t *second = instantiateConst(store, 7);
+  ASSERT_NE(nullptr, second);
+
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
+
+  wasm_instance_delete(second);
+  wasm_table_delete(table);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+// (module
+//   (import "" "cb" (func $cb (param funcref)))
+//   (func $f (result i32) (i32.const 42))
+//   (elem declare func $f)
+//   (func $start (call $cb (ref.func $f)))
+//   (start $start))
+const std::array<uint8_t, 61> StartCallbackWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03,
+    0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x70, 0x00, 0x60, 0x00, 0x00,
+    0x02, 0x07, 0x01, 0x00, 0x02, 0x63, 0x62, 0x00, 0x01, 0x03, 0x03,
+    0x02, 0x00, 0x02, 0x08, 0x01, 0x02, 0x09, 0x05, 0x01, 0x03, 0x00,
+    0x01, 0x01, 0x0a, 0x0d, 0x02, 0x04, 0x00, 0x41, 0x2a, 0x0b, 0x06,
+    0x00, 0xd2, 0x01, 0x10, 0x00, 0x0b};
+
+wasm_trap_t *copyCallback(void *env, const wasm_val_vec_t *args,
+                          wasm_val_vec_t *) {
+  *static_cast<wasm_ref_t **>(env) = wasm_ref_copy(args->data[0].of.ref);
+  return nullptr;
+}
+
+// Regression test: a function reference that the start function gives to the
+// host keeps its instance, although the instance did not exist yet.
+TEST(APIWasmCRegressionTest, StartCallbackKeepsInstance) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_ref_t *kept = nullptr;
+  wasm_functype_t *ftype =
+      wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
+  wasm_func_t *callback =
+      wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
+  wasm_functype_delete(ftype);
+  ASSERT_NE(nullptr, callback);
+
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, StartCallbackWasm.size());
+  std::copy(StartCallbackWasm.begin(), StartCallbackWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+  wasm_extern_t *externs[] = {wasm_func_as_extern(callback)};
+  wasm_extern_vec_t imports = WASM_ARRAY_VEC(externs);
+  wasm_instance_t *first = wasm_instance_new(store, module, &imports, nullptr);
+  wasm_module_delete(module);
+  ASSERT_NE(nullptr, first);
+  wasm_instance_delete(first);
+  wasm_instance_t *second = instantiateConst(store, 7);
+  ASSERT_NE(nullptr, second);
+
+  ASSERT_NE(nullptr, kept);
+  wasm_func_t *func = wasm_ref_as_func(kept);
+  ASSERT_NE(nullptr, func);
+  wasm_val_t result = i32Val(0);
+  wasm_val_vec_t args = {0, nullptr};
+  wasm_val_vec_t results = {1, &result};
+  EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
+  EXPECT_EQ(42, result.of.i32);
+
+  wasm_ref_delete(kept);
+  wasm_instance_delete(second);
+  wasm_func_delete(callback);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+void countFinalizer(void *info) { *static_cast<int *>(info) += 1; }
+
+// (module (func (export "f") (param externref)))
+const std::array<uint8_t, 32> DropExternWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x01, 0x6f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01,
+    0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+
+// Regression test: a reference that the caller passes to a function and then
+// deletes is finalized at once, not when the store is deleted.
+TEST(APIWasmCRegressionTest, PassedRefIsFinalized) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, DropExternWasm.size());
+  std::copy(DropExternWasm.begin(), DropExternWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+  wasm_extern_vec_t imports = {0, nullptr};
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports, nullptr);
+  wasm_module_delete(module);
+  ASSERT_NE(nullptr, instance);
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(1U, exports.size);
+
+  int finalized = 0;
+  for (int i = 0; i < 100; ++i) {
+    wasm_foreign_t *foreign = wasm_foreign_new(store);
+    ASSERT_NE(nullptr, foreign);
+    wasm_foreign_set_host_info_with_finalizer(foreign, &finalized,
+                                              countFinalizer);
+    wasm_val_t arg;
+    arg.kind = WASM_EXTERNREF;
+    arg.of.ref = wasm_foreign_as_ref(foreign);
+    wasm_val_vec_t args = {1, &arg};
+    wasm_val_vec_t results = {0, nullptr};
+    EXPECT_EQ(nullptr, wasm_func_call(wasm_extern_as_func(exports.data[0]),
+                                      &args, &results));
+    wasm_foreign_delete(foreign);
+    EXPECT_EQ(i + 1, finalized);
+  }
+
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(instance);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+  EXPECT_EQ(100, finalized);
+}
+
+// Regression test: a global keeps the reference that the caller set, and two
+// globals that hold each other are deleted with the store.
+TEST(APIWasmCRegressionTest, GlobalKeepsReleasedRef) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_globaltype_t *gtype =
+      wasm_globaltype_new(wasm_valtype_new(WASM_EXTERNREF), WASM_VAR);
+  wasm_val_t null;
+  null.kind = WASM_EXTERNREF;
+  null.of.ref = nullptr;
+  wasm_global_t *first = wasm_global_new(store, gtype, &null);
+  wasm_global_t *second = wasm_global_new(store, gtype, &null);
+  wasm_globaltype_delete(gtype);
+  ASSERT_NE(nullptr, first);
+  ASSERT_NE(nullptr, second);
+
+  int finalized = 0;
+  wasm_foreign_t *foreign = wasm_foreign_new(store);
+  ASSERT_NE(nullptr, foreign);
+  wasm_foreign_set_host_info_with_finalizer(foreign, &finalized,
+                                            countFinalizer);
+  wasm_val_t val;
+  val.kind = WASM_EXTERNREF;
+  val.of.ref = wasm_foreign_as_ref(foreign);
+  wasm_global_set(first, &val);
+  wasm_foreign_delete(foreign);
+  EXPECT_EQ(0, finalized);
+  wasm_val_t got;
+  wasm_global_get(first, &got);
+  ASSERT_NE(nullptr, got.of.ref);
+  EXPECT_EQ(&finalized, wasm_ref_get_host_info(got.of.ref));
+  wasm_val_delete(&got);
+
+  val.of.ref = wasm_global_as_ref(second);
+  wasm_global_set(first, &val);
+  EXPECT_EQ(1, finalized);
+  val.of.ref = wasm_global_as_ref(first);
+  wasm_global_set(second, &val);
+  wasm_global_delete(first);
+  wasm_global_delete(second);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 } // namespace

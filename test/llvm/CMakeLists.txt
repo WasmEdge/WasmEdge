@@ -8,7 +8,11 @@ wasmedge_add_executable(wasmedgeLLVMCoreTests
   LinkerTest.cpp
   LinkerUnwindTest.cpp
   LLVMcoreTest.cpp
+  NativeWriterELFTest.cpp
+  NativeWriterMachOTest.cpp
+  NativeWriterPETest.cpp
   NativeWriterTest.cpp
+  NativeWriterUniversalWasmTest.cpp
 )
 
 add_test(wasmedgeLLVMCoreTests wasmedgeLLVMCoreTests)

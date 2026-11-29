@@ -489,18 +489,20 @@ public:
   explicit wasm_import_module_t(std::string_view name) noexcept
       : WasmEdge::Runtime::Instance::ModuleInstance(name) {}
 
-  void aliasFunc(std::string_view name,
-                 WasmEdge::Runtime::Instance::FunctionInstance *fi) {
+  WasmEdge::Expect<void>
+  aliasFunc(std::string_view name,
+            WasmEdge::Runtime::Instance::FunctionInstance *fi) {
     // Native/compiled funcs: linker reads the type from fi->getModule().
     // Host funcs have no owner module, so register a copy under this shim.
     if (fi->getModule()) {
       importFunction(fi);
       exportFunction(name, FuncCount++);
-    } else {
-      const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
-      addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig));
-      FuncCount++;
+      return {};
     }
+    const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
+    EXPECTED_TRY(addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig)));
+    FuncCount++;
+    return {};
   }
   void aliasGlobal(std::string_view name,
                    WasmEdge::Runtime::Instance::GlobalInstance *gi) {
@@ -3321,7 +3323,12 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
       if (!cfunc || !cfunc->inst) {
         return nullptr;
       }
-      modinst->aliasFunc(name, cfunc->inst);
+      if (auto res = modinst->aliasFunc(name, cfunc->inst); !res) {
+        if (trap_out) {
+          *trap_out = buildTrap(store, res.error());
+        }
+        return nullptr;
+      }
       break;
     }
     case wasm::ExternKind::GLOBAL: {

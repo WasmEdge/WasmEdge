@@ -19,6 +19,7 @@
 #include <cstring>
 #include <gtest/gtest.h>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -773,5 +774,20 @@ TEST(SectionTest, FindsBoundedEHFrameRecords) {
   EXPECT_FALSE(
       findEHFrameFDEs(Join({{0xFFU, 0xFFU, 0xFFU, 0xFFU}, Bytes(12, 0x00U)})));
   EXPECT_FALSE(findEHFrameFDEs(Join({CIE, Terminator, {0x00U, 0x01U}})));
+}
+
+TEST(SectionTest, MergesOverlappingAndAdjacentPageRanges) {
+  using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+  using WasmEdge::Loader::mergePageRanges;
+  EXPECT_EQ(mergePageRanges({}), Ranges{});
+  EXPECT_EQ(mergePageRanges({{0x3000, 0x1000},
+                             {0x0000, 0x1000},
+                             {0x0000, 0x2000},
+                             {0x2000, 0x1000},
+                             {0x6000, 0x1000},
+                             {0x5000, 0x3000}}),
+            (Ranges{{0x0000, 0x4000}, {0x5000, 0x3000}}));
+  EXPECT_EQ(mergePageRanges({{0x1000, 0x1000}, {0x3000, 0x1000}}),
+            (Ranges{{0x1000, 0x1000}, {0x3000, 0x1000}}));
 }
 } // namespace

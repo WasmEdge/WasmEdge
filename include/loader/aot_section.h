@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -33,6 +34,11 @@ namespace Loader {
 /// fit in the section.
 std::optional<std::vector<size_t>>
 findEHFrameFDEs(Span<const uint8_t> Section) noexcept;
+
+/// Sort page ranges, each an offset and a size, and merge the ranges that
+/// overlap or touch. Each page then changes protection once.
+std::vector<std::pair<uint64_t, uint64_t>>
+mergePageRanges(std::vector<std::pair<uint64_t, uint64_t>> Ranges) noexcept;
 
 /// Holder class for a library handle.
 class AOTSection : public Executable {

@@ -1889,12 +1889,28 @@ WASMEDGE_CAPI_EXPORT OWN wasm_trap_t *wasm_func_call(const wasm_func_t *func,
             .release());
   }
 
-  std::vector<WasmEdge::ValVariant> params(ptypes.size());
-  if (args && args->data) {
-    for (size_t i = 0; i < ptypes.size() && i < args->size; ++i) {
-      params[i] = conv_cval_to_wasmedge(args->data[i], ptypes[i],
-                                        func->inst->getModule());
+  const size_t args_size = (args && args->data) ? args->size : 0;
+  if (args_size != ptypes.size()) {
+    return static_cast<wasm_trap_t *>(
+        buildTrap(func->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                  lookupFuncIdx(func->inst))
+            .release());
+  }
+  for (size_t i = 0; i < ptypes.size(); ++i) {
+    if (static_cast<wasm_valkind_t>(
+            make_valtype_from_wasmedge(ptypes[i])->kind()) !=
+        args->data[i].kind) {
+      return static_cast<wasm_trap_t *>(
+          buildTrap(func->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                    lookupFuncIdx(func->inst))
+              .release());
     }
+  }
+
+  std::vector<WasmEdge::ValVariant> params(ptypes.size());
+  for (size_t i = 0; i < ptypes.size(); ++i) {
+    params[i] = conv_cval_to_wasmedge(args->data[i], ptypes[i],
+                                      func->inst->getModule());
   }
 
   auto res = func->store->engine->exec.invoke(func->inst, params, ptypes);

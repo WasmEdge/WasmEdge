@@ -17,6 +17,9 @@
 #ifdef WASMEDGE_BUILD_FUZZING
 #include "driver/fuzzPO.h"
 #include "driver/fuzzTool.h"
+#ifdef WASMEDGE_BUILD_WAT
+#include "driver/fuzzWAT.h"
+#endif
 #endif
 
 #ifdef WASMEDGE_BUILD_WASI_NN_RPC
@@ -488,6 +491,26 @@ private:
   void *Binding;
   void *Data;
 };
+
+#ifdef WASMEDGE_USE_LLVM
+// Compile the module bytes Data into the file OutputPath. The file entry point
+// and the buffer entry point share these stages: the parse, the validation,
+// the binary that the output embeds, the compilation, and the code
+// generation. Each entry point checks the compiler configuration first, so
+// that the file entry point does not read the file for a configuration that
+// the compiler does not support. Data must stay alive until the function
+// returns. The function is not noexcept, so that an exception of a stage
+// reaches the wrap() of the caller, which gives an error.
+WasmEdge::Expect<void> compileBytes(WasmEdge_CompilerContext &Cxt,
+                                    Span<const WasmEdge::Byte> Data,
+                                    const std::filesystem::path &OutputPath) {
+  EXPECTED_TRY(auto Input, Cxt.Load.parseCompileInput(Data));
+  EXPECTED_TRY(Cxt.Valid.validate(*Input.Module));
+  EXPECTED_TRY(auto Binary, Cxt.Load.compileBinary(Input));
+  EXPECTED_TRY(auto Compiled, Cxt.Compiler.compile(*Input.Module));
+  return Cxt.CodeGen.codegen(Binary, std::move(Compiled), OutputPath);
+}
+#endif
 
 } // namespace
 
@@ -992,6 +1015,22 @@ WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureHasHostRegistration(
 }
 
 WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
+                               const bool IsEnable) noexcept {
+  if (Cxt) {
+    Cxt->Conf.setEnableWAT(IsEnable);
+  }
+}
+
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_ConfigureIsEnableWAT(const WasmEdge_ConfigureContext *Cxt) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.isEnableWAT();
+  }
+  return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetMaxMemoryPage(WasmEdge_ConfigureContext *Cxt,
                                    const uint64_t Page) noexcept {
   if (Cxt) {
@@ -1003,6 +1042,22 @@ WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxMemoryPage(
     const WasmEdge_ConfigureContext *Cxt) noexcept {
   if (Cxt) {
     return Cxt->Conf.getRuntimeConfigure().getMaxMemoryPage();
+  }
+  return 0;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetMaxTableSize(WasmEdge_ConfigureContext *Cxt,
+                                  const uint64_t Size) noexcept {
+  if (Cxt) {
+    Cxt->Conf.getRuntimeConfigure().setMaxTableSize(Size);
+  }
+}
+
+WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxTableSize(
+    const WasmEdge_ConfigureContext *Cxt) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.getRuntimeConfigure().getMaxTableSize();
   }
   return 0;
 }
@@ -1970,25 +2025,9 @@ WasmEdge_CompilerCompile(WasmEdge_CompilerContext *Cxt [[maybe_unused]],
 #ifdef WASMEDGE_USE_LLVM
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        std::filesystem::path InputPath = genPath(InPath);
-        std::filesystem::path OutputPath = genPath(OutPath);
-        std::vector<WasmEdge::Byte> Data;
-        std::unique_ptr<WasmEdge::AST::Module> Module;
-        return Cxt->Compiler.checkConfigure()
-            .and_then([&]() noexcept { return Cxt->Load.loadFile(InputPath); })
-            .and_then([&](auto Result) noexcept {
-              Data = std::move(Result);
-              return Cxt->Load.parseModule(Data);
-            })
-            .and_then([&](auto Result) noexcept {
-              Module = std::move(Result);
-              return Cxt->Valid.validate(*Module.get());
-            })
-            .and_then(
-                [&]() noexcept { return Cxt->Compiler.compile(*Module.get()); })
-            .and_then([&](auto Result) noexcept {
-              return Cxt->CodeGen.codegen(Data, std::move(Result), OutputPath);
-            });
+        EXPECTED_TRY(Cxt->Compiler.checkConfigure());
+        EXPECTED_TRY(auto Data, Cxt->Load.loadFile(genPath(InPath)));
+        return compileBytes(*Cxt, Data, genPath(OutPath));
       },
       EmptyThen, Cxt);
 #else
@@ -2011,18 +2050,9 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_CompilerCompileFromBytes(
 #ifdef WASMEDGE_USE_LLVM
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        std::filesystem::path OutputPath = genPath(OutPath);
-        auto Data = genSpan(Bytes.Buf, Bytes.Length);
-        std::unique_ptr<WasmEdge::AST::Module> Module;
-        return Cxt->Load.parseModule(Data)
-            .and_then([&](auto Result) noexcept {
-              Module = std::move(Result);
-              return Cxt->Valid.validate(*Module);
-            })
-            .and_then([&]() noexcept { return Cxt->Compiler.compile(*Module); })
-            .and_then([&](auto Result) noexcept {
-              return Cxt->CodeGen.codegen(Data, std::move(Result), OutputPath);
-            });
+        EXPECTED_TRY(Cxt->Compiler.checkConfigure());
+        return compileBytes(*Cxt, genSpan(Bytes.Buf, Bytes.Length),
+                            genPath(OutPath));
       },
       EmptyThen, Cxt);
 #else
@@ -2804,6 +2834,21 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_FunctionInstanceDelete(
 WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
 WasmEdge_TableInstanceCreate(
     const WasmEdge_TableTypeContext *TabType) noexcept {
+  return WasmEdge_TableInstanceCreateWithSizeLimit(
+      TabType, WasmEdge::getMaxAddress(WasmEdge::AddressType::I64));
+}
+
+WASMEDGE_CAPI_EXPORT extern WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
+                                     const WasmEdge_Value Value) noexcept {
+  return WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
+      TabType, Value, WasmEdge::getMaxAddress(WasmEdge::AddressType::I64));
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithSizeLimit(
+    const WasmEdge_TableTypeContext *TabType,
+    const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
       const AST::TableType &TType = *fromTabTypeCxt(TabType);
@@ -2812,8 +2857,10 @@ WasmEdge_TableInstanceCreate(
         return nullptr;
       }
       auto TabInst =
-          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(TType);
-      if (TabInst->getSize() != TType.getLimit().getMin()) {
+          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
+              TType, SizeLimit);
+      if (TabInst->getSize() !=
+          std::min(TType.getLimit().getMin(), SizeLimit)) {
         spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
         return nullptr;
       }
@@ -2825,9 +2872,10 @@ WasmEdge_TableInstanceCreate(
   return nullptr;
 }
 
-WASMEDGE_CAPI_EXPORT extern WasmEdge_TableInstanceContext *
-WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
-                                     const WasmEdge_Value Value) noexcept {
+WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
+    const WasmEdge_TableTypeContext *TabType, const WasmEdge_Value Value,
+    const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
       // A reference matches by its value. The new table is out of any module.
@@ -2849,9 +2897,10 @@ WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
         return nullptr;
       }
       auto TabInst =
-          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(TType,
-                                                                       Val);
-      if (TabInst->getSize() != TType.getLimit().getMin()) {
+          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
+              TType, Val, SizeLimit);
+      if (TabInst->getSize() !=
+          std::min(TType.getLimit().getMin(), SizeLimit)) {
         spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
         return nullptr;
       }
@@ -2948,10 +2997,24 @@ WasmEdge_TableInstanceDelete(WasmEdge_TableInstanceContext *Cxt) noexcept {
 WASMEDGE_CAPI_EXPORT WasmEdge_MemoryInstanceContext *
 WasmEdge_MemoryInstanceCreate(
     const WasmEdge_MemoryTypeContext *MemType) noexcept {
+  return WasmEdge_MemoryInstanceCreateWithPageLimit(
+      MemType, WasmEdge::Runtime::Instance::MemoryInstance::kPageLimit64);
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_MemoryInstanceContext *
+WasmEdge_MemoryInstanceCreateWithPageLimit(
+    const WasmEdge_MemoryTypeContext *MemType,
+    const uint64_t PageLimit) noexcept {
   try {
     if (MemType) {
-      return toMemCxt(new WasmEdge::Runtime::Instance::MemoryInstance(
-          *fromMemTypeCxt(MemType)));
+      auto MemInst =
+          std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+              *fromMemTypeCxt(MemType), PageLimit);
+      if (MemInst->getDataPtr() == nullptr) {
+        spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
+        return nullptr;
+      }
+      return toMemCxt(MemInst.release());
     }
   } catch (...) {
     handleCAPIError();
@@ -3892,6 +3955,18 @@ WasmEdge_Driver_FuzzPO(const uint8_t *Data, size_t Size) noexcept {
     return EXIT_FAILURE;
   }
 }
+
+#ifdef WASMEDGE_BUILD_WAT
+WASMEDGE_CAPI_EXPORT extern "C" int
+WasmEdge_Driver_FuzzWAT(const uint8_t *Data, size_t Size) noexcept {
+  try {
+    return WasmEdge::Driver::FuzzWAT(Data, Size);
+  } catch (...) {
+    handleCAPIError();
+    return EXIT_FAILURE;
+  }
+}
+#endif
 #endif
 
 // <<<<<<<< WasmEdge Driver functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

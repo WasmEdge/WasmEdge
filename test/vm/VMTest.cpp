@@ -283,6 +283,183 @@ TEST(VMTest, RegisterModule) {
   }
 }
 
+TEST(VMTest, FailedInstantiation) {
+  // Test the lifetime of the modules whose instantiation fails.
+  //
+  //   1.  A module that wrote its function into a table stays alive.
+  //   2.  A module whose start function wrote to a table stays alive.
+  //   3.  A started module that imports only a number is freed.
+  //   4.  A module that wrote only a null reference is freed.
+
+  // (module
+  //   (type $t (func (result i32)))
+  //   (table (export "t") 4 funcref)
+  //   (func (export "call") (param i32) (result i32)
+  //     (call_indirect (type $t) (local.get 0))))
+  std::array<WasmEdge::Byte, 55> TableCallerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02,
+      0x01, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x04, 0x07, 0x0c, 0x02,
+      0x01, 0x74, 0x01, 0x00, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x00,
+      0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0b};
+
+  // (module
+  //   (import "a" "t" (table 1 funcref))
+  //   (memory 0)
+  //   (func $f (result i32) i32.const 42)
+  //   (elem (i32.const 0) $f)
+  //   (data (i32.const 0) "x"))
+  std::array<WasmEdge::Byte, 61> ElemWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x02, 0x09, 0x01, 0x01, 0x61, 0x01, 0x74,
+      0x01, 0x70, 0x00, 0x01, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01,
+      0x00, 0x00, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00,
+      0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b, 0x0b, 0x07, 0x01,
+      0x00, 0x41, 0x00, 0x0b, 0x01, 0x78};
+
+  // Call a slot of the table of the registered module "a".
+  auto ExpectSlot = [](VM::VM &TestVM, uint32_t Slot, uint32_t Expected) {
+    SCOPED_TRACE(Slot);
+    const std::array<ValVariant, 1> Params{Slot};
+    const std::array<ValType, 1> ParamTypes{ValType(TypeCode::I32)};
+    auto Res = TestVM.execute("a", "call", Params, ParamTypes);
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
+  };
+
+  // A heap module "p" that sets Freed when it is deleted.
+  auto NewProvider = [](bool &Freed) {
+    return new Runtime::Instance::ModuleInstance(
+        "p", &Freed, [](void *Data) { *static_cast<bool *>(Data) = true; });
+  };
+
+  // A module that wrote its function into a table stays alive.
+  {
+    // The same module, with slot 1 and result 43, and slot 2 and result 44.
+    auto ElemWasm1 = ElemWasm;
+    ElemWasm1[40] = 0x01;
+    ElemWasm1[50] = 0x2b;
+    auto ElemWasm2 = ElemWasm;
+    ElemWasm2[40] = 0x02;
+    ElemWasm2[50] = 0x2c;
+    Configure Conf;
+    Conf.addProposal(Proposal::BulkMemoryOperations);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("a", TableCallerWasm));
+    ASSERT_TRUE(TestVM.loadWasm(ElemWasm));
+    ASSERT_TRUE(TestVM.validate());
+    auto Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
+    // Neither a named nor an unnamed later failure frees a failed module.
+    Res = TestVM.registerModule("c", ElemWasm1);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
+    ASSERT_NO_FATAL_FAILURE(ExpectSlot(TestVM, 1, 43U));
+    ASSERT_TRUE(TestVM.loadWasm(ElemWasm2));
+    ASSERT_TRUE(TestVM.validate());
+    Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
+    ExpectSlot(TestVM, 0, 42U);
+    ExpectSlot(TestVM, 1, 43U);
+    ExpectSlot(TestVM, 2, 44U);
+  }
+
+  // A module whose start function wrote to a table stays alive.
+  {
+    // (module
+    //   (import "a" "t" (table 1 funcref))
+    //   (func $f (result i32) i32.const 45)
+    //   (func $start
+    //     (table.set (i32.const 3) (ref.func $f))
+    //     unreachable)
+    //   (elem declare func $f)
+    //   (start $start))
+    std::array<WasmEdge::Byte, 62> StartWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+        0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x09, 0x01, 0x01,
+        0x61, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00,
+        0x01, 0x08, 0x01, 0x01, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00,
+        0x0a, 0x10, 0x02, 0x04, 0x00, 0x41, 0x2d, 0x0b, 0x09, 0x00, 0x41,
+        0x03, 0xd2, 0x00, 0x26, 0x00, 0x00, 0x0b};
+    Configure Conf;
+    Conf.addProposal(Proposal::BulkMemoryOperations);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("a", TableCallerWasm));
+    ASSERT_TRUE(TestVM.loadWasm(StartWasm));
+    ASSERT_TRUE(TestVM.validate());
+    auto Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::Unreachable);
+    Res = TestVM.registerModule("c", ElemWasm);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
+    ExpectSlot(TestVM, 3, 45U);
+  }
+
+  // A started module that imports only a number is freed.
+  {
+    // (module
+    //   (import "p" "g" (global i32))
+    //   (func $start unreachable)
+    //   (start $start))
+    std::array<WasmEdge::Byte, 38> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x02, 0x08, 0x01, 0x01, 0x70, 0x01,
+        0x67, 0x03, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x08, 0x01,
+        0x00, 0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b};
+    bool Freed = false;
+    auto *Provider = NewProvider(Freed);
+    ASSERT_TRUE(Provider->addHostGlobal(
+        "g", std::make_unique<Runtime::Instance::GlobalInstance>(
+                 AST::GlobalType(TypeCode::I32, ValMut::Const))));
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule(*Provider));
+    ASSERT_TRUE(TestVM.loadWasm(Wasm));
+    ASSERT_TRUE(TestVM.validate());
+    auto Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::Unreachable);
+    // The failed module holds no pin, so terminate() deletes the provider.
+    Provider->terminate();
+    EXPECT_TRUE(Freed);
+  }
+
+  // A module that wrote only a null reference is freed.
+  {
+    // (module
+    //   (import "p" "t" (table 1 funcref))
+    //   (memory 0)
+    //   (elem (i32.const 0) funcref (ref.null func))
+    //   (data (i32.const 0) "x"))
+    std::array<WasmEdge::Byte, 44> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x09, 0x01,
+        0x01, 0x70, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01,
+        0x00, 0x00, 0x09, 0x09, 0x01, 0x04, 0x41, 0x00, 0x0b, 0x01, 0xd0,
+        0x70, 0x0b, 0x0b, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x78};
+    bool Freed = false;
+    auto *Provider = NewProvider(Freed);
+    ASSERT_TRUE(Provider->addHostTable(
+        "t", std::make_unique<Runtime::Instance::TableInstance>(
+                 AST::TableType(TypeCode::FuncRef, 1))));
+    Configure Conf;
+    Conf.addProposal(Proposal::BulkMemoryOperations);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule(*Provider));
+    ASSERT_TRUE(TestVM.loadWasm(Wasm));
+    ASSERT_TRUE(TestVM.validate());
+    auto Res = TestVM.instantiate();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
+    // The failed module holds no pin, so terminate() deletes the provider.
+    Provider->terminate();
+    EXPECT_TRUE(Freed);
+  }
+}
+
 TEST(VMTest, WasiImport) {
   // Test the WASI import module.
   //

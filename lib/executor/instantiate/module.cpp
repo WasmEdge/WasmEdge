@@ -5,7 +5,9 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "experimental/scope.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 #include <utility>
@@ -14,10 +16,10 @@ namespace WasmEdge {
 namespace Executor {
 
 // Instantiate core module sections. See "include/executor/executor.h".
-Expect<void>
-Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
-                            Runtime::Instance::ModuleInstance &ModInst,
-                            const AST::Module &Mod) {
+Expect<void> Executor::instantiateModule(
+    const CoreModuleFinder &ModuleFinder,
+    Runtime::Instance::ModuleInstance &ModInst, const AST::Module &Mod,
+    Runtime::StoreManager::FailedModuleSlot *FailedSlot) {
   // Create the stack manager.
   Runtime::StackManager StackMgr;
 
@@ -89,7 +91,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   ModInst.buildContext();
 
   // Initialize table instances
-  EXPECTED_TRY(initTable(StackMgr, ElemSec)
+  EXPECTED_TRY(initTable(StackMgr, ElemSec, FailedSlot)
                    .map_error(ReportError(ASTNodeAttr::Sec_Element)));
 
   // Initialize memory instances
@@ -101,6 +103,24 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   if (StartSec.getContent()) {
     // Get the module instance from ID.
     ModInst.setStartIdx(*StartSec.getContent());
+
+    // The start function can publish references to this module through its
+    // imports. Imported memories and numeric globals hold no references.
+    if (FailedSlot &&
+        std::any_of(
+            ImportSec.getContent().begin(), ImportSec.getContent().end(),
+            [](const AST::ImportDesc &ImpDesc) {
+              switch (ImpDesc.getExternalType()) {
+              case ExternalType::Memory:
+                return false;
+              case ExternalType::Global:
+                return ImpDesc.getExternalGlobalType().getValType().isRefType();
+              default:
+                return true;
+              }
+            })) {
+      FailedSlot->prepare();
+    }
 
     // Get function instance.
     const auto *FuncInst = ModInst.getStartFunc();
@@ -165,24 +185,31 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
         });
   };
 
-  // The instances of a failed instantiation remain referenceable.
-  EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod)
-                   .map_error([&StoreMgr, &ModInst](auto E) {
-                     StoreMgr.recycleModule(std::move(ModInst));
-                     return E;
-                   }));
+  // A failed module stays alive in the store when it published references to
+  // itself, and is freed otherwise. Its store entry is prepared before each
+  // publication, so that keeping it does not allocate.
+  Runtime::StoreManager::FailedModuleSlot FailedSlot;
+  cxx20::scope_exit ReleaseFailedModule(
+      [&StoreMgr, &ModInst, &FailedSlot]() noexcept {
+        if (FailedSlot.isPrepared()) {
+          StoreMgr.retainFailedModule(FailedSlot, std::move(ModInst));
+        } else {
+          ModInst.release()->terminate();
+        }
+      });
+
+  EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod, &FailedSlot));
 
   // For a named module, register it in the store.
   if (Name.has_value()) {
-    EXPECTED_TRY(StoreMgr.registerModule(ModInst.get())
-                     .map_error([&StoreMgr, &ModInst](auto E) {
-                       spdlog::error(E);
-                       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
-                       StoreMgr.recycleModule(std::move(ModInst));
-                       return E;
-                     }));
+    EXPECTED_TRY(StoreMgr.registerModule(ModInst.get()).map_error([](auto E) {
+      spdlog::error(E);
+      spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+      return E;
+    }));
   }
 
+  ReleaseFailedModule.release();
   return ModInst;
 }
 

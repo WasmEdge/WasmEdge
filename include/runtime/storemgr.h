@@ -15,8 +15,10 @@
 
 #include "runtime/instance/module.h"
 
+#include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -128,26 +130,53 @@ private:
   /// \name Mutex for thread-safe.
   mutable std::shared_mutex Mutex;
 
-  /// Collect the instantiation failed module.
-  void recycleModule(std::unique_ptr<Instance::ModuleInstance> &&Mod) {
-    if (FailedMod) {
-      auto *OldMod = FailedMod.release();
-      if (OldMod) {
-        OldMod->terminate();
+  /// Release a module through terminate(), which defers the deletion until
+  /// its importers release their pins.
+  struct TerminateModule {
+    void operator()(Instance::ModuleInstance *Mod) const noexcept {
+      Mod->terminate();
+    }
+  };
+  using FailedModuleList =
+      std::list<std::unique_ptr<Instance::ModuleInstance, TerminateModule>>;
+
+  /// The store entry for a module that can publish references to itself
+  /// during instantiation. It stays empty until the first publication.
+  class FailedModuleSlot {
+  public:
+    /// Allocate the entry before a reference to the module can escape.
+    void prepare() {
+      if (!Mods) {
+        Mods.emplace(1);
       }
     }
-    FailedMod = std::move(Mod);
+    bool isPrepared() const noexcept { return Mods.has_value(); }
+
+  private:
+    friend class StoreManager;
+    std::optional<FailedModuleList> Mods;
+  };
+
+  /// Keep a module whose instantiation failed after it published references
+  /// to itself. Moving the prepared list node does not allocate.
+  void retainFailedModule(FailedModuleSlot &Slot,
+                          std::unique_ptr<Instance::ModuleInstance> &&Mod) {
+    Slot.Mods->front().reset(Mod.release());
+    std::unique_lock Lock(Mutex);
+    FailedMods.splice(FailedMods.end(), *Slot.Mods);
   }
 
   /// \name Module name mapping.
   std::map<std::string, const Instance::ModuleInstance *, std::less<>> NamedMod;
 
-  /// \name Last instantiation failed module.
+  /// \name Instantiation failed modules.
   /// According to the current spec, instances should remain referenceable even
-  /// if instantiation failed. Therefore, store the failed module instance here
-  /// to keep the instances alive.
-  /// FIXME: Is this necessary to be a vector?
-  std::unique_ptr<Instance::ModuleInstance> FailedMod;
+  /// if instantiation failed. Therefore, store the failed module instances that
+  /// can be referenced here, to keep them alive for the lifetime of this store.
+  /// A table or a global owned outside this store, or a host function, can
+  /// still hold references to them. The embedder must not use those
+  /// references after this store is destroyed.
+  FailedModuleList FailedMods;
 };
 
 } // namespace Runtime

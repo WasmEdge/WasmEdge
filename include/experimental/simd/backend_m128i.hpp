@@ -23,6 +23,9 @@
 #include <limits>
 #if defined(__SSE4_1__) || defined(__AVX__)
 #include <smmintrin.h>
+#define CXX26_SIMD_M128I_SSE4_1 1
+#else
+#define CXX26_SIMD_M128I_SSE4_1 0
 #endif
 
 namespace cxx26 {
@@ -242,11 +245,10 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 
-  // std::round_to_nearest rounds ties to even, the IEEE default.
-#if defined(__SSE4_1__) || defined(__AVX__)
-  // Whether round uses integer instructions on the bit pattern.
-  static constexpr bool integer_rounding = false;
+  // Whether round uses the SSE2 code below instead of the SSE4.1 instruction.
+  static constexpr bool uses_sse2_rounding_fallback = !CXX26_SIMD_M128I_SSE4_1;
 
+#if CXX26_SIMD_M128I_SSE4_1
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
     constexpr int Mode =
@@ -262,9 +264,8 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 #else
-  // Without SSE4.1, round the bit pattern with integer instructions, so the
-  // result ignores MXCSR and raises no floating-point exception.
-  static constexpr bool integer_rounding = true;
+  // Without SSE4.1, round the bit pattern. The result ignores MXCSR, and the
+  // code raises no floating-point exception.
   using int_type = integer_from_t<sizeof(T)>;
   static constexpr int mantissa_bits = std::numeric_limits<T>::digits - 1;
   static constexpr int_type exponent_bias =
@@ -394,6 +395,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
   static storage_type trunc(const storage_type &A) noexcept {
     return round<std::round_toward_zero>(A);
   }
+  // round<std::round_to_nearest> rounds ties to even.
   static storage_type roundeven(const storage_type &A) noexcept {
     return round<std::round_to_nearest>(A);
   }
@@ -489,5 +491,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
 } // namespace detail
 } // namespace simd
 } // namespace cxx26
+
+#undef CXX26_SIMD_M128I_SSE4_1
 
 #endif

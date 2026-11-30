@@ -194,6 +194,26 @@ public:
     }
   }
 
+  /// Kind of the object partition that `Off` falls in, or nothing if `Off`
+  /// has no tag of an object slot or falls below the first partition. The
+  /// slot can still be missing or released.
+  static constexpr std::optional<HeapKind>
+  getObjectKind(uint32_t Off) noexcept {
+    if (!isObjectOffset(Off)) {
+      return std::nullopt;
+    }
+    switch (Off >> 30) {
+    case 1:
+      return HeapKind::Function;
+    case 2:
+      return HeapKind::Exception;
+    case 3:
+      return HeapKind::ExternBox;
+    default:
+      return std::nullopt;
+    }
+  }
+
   static constexpr bool isObjectKind(HeapKind Kind) noexcept {
     return getSlotSize(Kind) != 0;
   }

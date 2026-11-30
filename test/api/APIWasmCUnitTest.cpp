@@ -1703,7 +1703,7 @@ TEST(APIWasmCTest, FuncRef) {
   EXPECT_EQ(WASM_FUNCREF, res.kind);
   EXPECT_EQ(nullptr, res.of.ref);
 
-  // A funcref argument round-trips, and another reference kind traps.
+  // A funcref argument round-trips, whichever reference kind carries it.
   arg.kind = WASM_FUNCREF;
   arg.of.ref = wasm_func_as_ref(func_seven);
   res = i32Val(0);
@@ -1711,9 +1711,10 @@ TEST(APIWasmCTest, FuncRef) {
   EXPECT_EQ(7, callFuncRef(res));
   wasm_val_delete(&res);
   arg.kind = WASM_EXTERNREF;
-  wasm_trap_t *trap = wasm_func_call(func_id, &args, &results);
-  EXPECT_NE(nullptr, trap);
-  wasm_trap_delete(trap);
+  res = i32Val(0);
+  EXPECT_EQ(nullptr, wasm_func_call(func_id, &args, &results));
+  EXPECT_EQ(7, callFuncRef(res));
+  wasm_val_delete(&res);
 
   // A reference that is not a function becomes a null funcref.
   arg.kind = WASM_FUNCREF;
@@ -1791,6 +1792,118 @@ TEST(APIWasmCTest, FuncRef) {
   wasm_func_delete(nine);
   wasm_func_delete(cb);
   wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+wasm_trap_t *returnEnvCallback(void *env, const wasm_val_vec_t *,
+                               wasm_val_vec_t *results) {
+  wasm_val_copy(&results->data[0], static_cast<const wasm_val_t *>(env));
+  return nullptr;
+}
+
+wasm_trap_t *returnArgCallback(const wasm_val_vec_t *args,
+                               wasm_val_vec_t *results) {
+  wasm_val_copy(&results->data[0], &args->data[0]);
+  return nullptr;
+}
+
+TEST(APIWasmCTest, RefTypeTakesEitherRefKind) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_functype_t *nine_type =
+      wasm_functype_new_0_1(wasm_valtype_new(WASM_I32));
+  wasm_func_t *nine = wasm_func_new(store, nine_type, nineCallback);
+  wasm_functype_delete(nine_type);
+  ASSERT_NE(nullptr, nine);
+
+  wasm_val_t val = i32Val(0);
+  wasm_val_t res = i32Val(0);
+  wasm_val_vec_t no_args = WASM_EMPTY_VEC;
+  wasm_val_vec_t args = {1, &val};
+  wasm_val_vec_t results = {1, &res};
+
+  // WASM_REF_VAL and WASM_INIT_VAL carry the WASM_EXTERNREF kind.
+  const wasm_valkind_t kinds[] = {WASM_FUNCREF, WASM_EXTERNREF};
+  wasm_ref_t *const refs[] = {wasm_func_as_ref(nine), nullptr};
+  for (wasm_valkind_t type : kinds) {
+    wasm_functype_t *id_type =
+        wasm_functype_new_1_1(wasm_valtype_new(type), wasm_valtype_new(type));
+    wasm_func_t *func_id = wasm_func_new(store, id_type, returnArgCallback);
+    wasm_functype_delete(id_type);
+    ASSERT_NE(nullptr, func_id);
+    wasm_functype_t *get_type = wasm_functype_new_0_1(wasm_valtype_new(type));
+    wasm_func_t *func_get = wasm_func_new_with_env(
+        store, get_type, returnEnvCallback, &val, nullptr);
+    wasm_functype_delete(get_type);
+    ASSERT_NE(nullptr, func_get);
+    wasm_globaltype_t *gtype =
+        wasm_globaltype_new(wasm_valtype_new(type), WASM_VAR);
+    val.kind = type;
+    val.of.ref = nullptr;
+    wasm_global_t *set_global = wasm_global_new(store, gtype, &val);
+    ASSERT_NE(nullptr, set_global);
+
+    auto check = [&](wasm_ref_t *ref) {
+      EXPECT_EQ(type, res.kind);
+      if (!ref) {
+        EXPECT_EQ(nullptr, res.of.ref);
+      } else if (type == WASM_FUNCREF) {
+        EXPECT_EQ(9, callFuncRef(res));
+      } else {
+        EXPECT_TRUE(wasm_ref_same(ref, res.of.ref));
+      }
+      wasm_val_delete(&res);
+      res = i32Val(0);
+    };
+
+    for (wasm_valkind_t kind : kinds) {
+      for (wasm_ref_t *ref : refs) {
+        val.kind = kind;
+        val.of.ref = ref;
+        EXPECT_EQ(nullptr, wasm_func_call(func_id, &args, &results));
+        check(ref);
+        EXPECT_EQ(nullptr, wasm_func_call(func_get, &no_args, &results));
+        check(ref);
+        wasm_global_t *new_global = wasm_global_new(store, gtype, &val);
+        ASSERT_NE(nullptr, new_global);
+        wasm_global_get(new_global, &res);
+        check(ref);
+        wasm_global_delete(new_global);
+        // Start from the other value, so an ignored set is seen.
+        wasm_val_t other = val;
+        other.kind = type;
+        other.of.ref = ref ? nullptr : wasm_func_as_ref(nine);
+        wasm_global_set(set_global, &other);
+        wasm_global_set(set_global, &val);
+        wasm_global_get(set_global, &res);
+        check(ref);
+      }
+    }
+
+    // A number is not a reference.
+    val.kind = type;
+    val.of.ref = wasm_func_as_ref(nine);
+    wasm_global_set(set_global, &val);
+    val = i64Val(1);
+    wasm_trap_t *trap = wasm_func_call(func_id, &args, &results);
+    EXPECT_NE(nullptr, trap);
+    wasm_trap_delete(trap);
+    trap = wasm_func_call(func_get, &no_args, &results);
+    EXPECT_NE(nullptr, trap);
+    wasm_trap_delete(trap);
+    EXPECT_EQ(nullptr, wasm_global_new(store, gtype, &val));
+    wasm_global_set(set_global, &val);
+    wasm_global_get(set_global, &res);
+    check(wasm_func_as_ref(nine));
+
+    wasm_global_delete(set_global);
+    wasm_globaltype_delete(gtype);
+    wasm_func_delete(func_get);
+    wasm_func_delete(func_id);
+  }
+
+  wasm_func_delete(nine);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }

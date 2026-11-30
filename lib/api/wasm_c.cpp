@@ -78,6 +78,16 @@ make_valtype_from_wasmedge(const WasmEdge::ValType &vt) {
   return make_reftype_from_wasmedge(vt);
 }
 
+// Whether a value of the kind can be used for the type. A reference type takes
+// either reference kind, because WASM_REF_VAL, WASM_INIT_VAL, and the wasm::Val
+// constructors only build the EXTERNREF kind.
+bool is_valkind_matched(wasm::ValKind type, wasm::ValKind val) {
+  if (wasm::is_ref(type)) {
+    return val == wasm::ValKind::EXTERNREF || val == wasm::ValKind::FUNCREF;
+  }
+  return val == type;
+}
+
 // WasmEdge::ValMut to wasm::Mutability conversion.
 wasm::Mutability conv_valmut_from_wasmedge(WasmEdge::ValMut mut) {
   return mut == WasmEdge::ValMut::Var ? wasm::Mutability::VAR
@@ -335,9 +345,9 @@ public:
       bool kinds_match = true;
       if (!trap) {
         for (size_t i = 0; i < Rets.size(); ++i) {
-          if (static_cast<wasm_valkind_t>(
-                  make_valtype_from_wasmedge(rtypes[i])->kind()) !=
-              returns.data[i].kind) {
+          if (!is_valkind_matched(
+                  make_valtype_from_wasmedge(rtypes[i])->kind(),
+                  static_cast<wasm::ValKind>(returns.data[i].kind))) {
             kinds_match = false;
             break;
           }
@@ -377,8 +387,8 @@ public:
         return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
       }
       for (size_t i = 0; i < Rets.size(); ++i) {
-        if (make_valtype_from_wasmedge(rtypes[i])->kind() !=
-            returns[i].kind()) {
+        if (!is_valkind_matched(make_valtype_from_wasmedge(rtypes[i])->kind(),
+                                returns[i].kind())) {
           return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
         }
         Rets[i] = conv_cppval_to_wasmedge(returns[i], rtypes[i], nullptr);
@@ -1897,9 +1907,8 @@ WASMEDGE_CAPI_EXPORT OWN wasm_trap_t *wasm_func_call(const wasm_func_t *func,
             .release());
   }
   for (size_t i = 0; i < ptypes.size(); ++i) {
-    if (static_cast<wasm_valkind_t>(
-            make_valtype_from_wasmedge(ptypes[i])->kind()) !=
-        args->data[i].kind) {
+    if (!is_valkind_matched(make_valtype_from_wasmedge(ptypes[i])->kind(),
+                            static_cast<wasm::ValKind>(args->data[i].kind))) {
       return static_cast<wasm_trap_t *>(
           buildTrap(func->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
                     lookupFuncIdx(func->inst))
@@ -2895,7 +2904,8 @@ wasm::own<wasm::Trap> wasm::Func::call(const wasm::vec<wasm::Val> &args,
                      lookupFuncIdx(self->inst));
   }
   for (size_t i = 0; i < ptypes.size(); ++i) {
-    if (make_valtype_from_wasmedge(ptypes[i])->kind() != args[i].kind()) {
+    if (!is_valkind_matched(make_valtype_from_wasmedge(ptypes[i])->kind(),
+                            args[i].kind())) {
       return buildTrap(self->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
                        lookupFuncIdx(self->inst));
     }
@@ -2932,7 +2942,8 @@ void wasm::Global::destroy() {
 wasm::own<wasm::Global> wasm::Global::make(wasm::Store *store,
                                            const wasm::GlobalType *type,
                                            const wasm::Val &val) {
-  if (store && type && type->content()->kind() == val.kind()) {
+  if (store && type &&
+      is_valkind_matched(type->content()->kind(), val.kind())) {
     return wasm::make_own(new (std::nothrow) wasm_global_t(store, *type, val));
   }
   return nullptr;
@@ -2962,7 +2973,7 @@ void wasm::Global::set(const wasm::Val &val) {
     return;
   }
   auto vt = make_valtype_from_wasmedge(gt.getValType());
-  if (!vt || vt->kind() != val.kind()) {
+  if (!vt || !is_valkind_matched(vt->kind(), val.kind())) {
     return;
   }
   global->keepval = val.copy();

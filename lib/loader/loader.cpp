@@ -4,6 +4,7 @@
 #include "loader/loader.h"
 
 #include "aot/version.h"
+#include "runtime/refheap.h"
 #ifdef WASMEDGE_BUILD_WAT
 #include "wat/parser.h"
 #endif
@@ -22,17 +23,28 @@ using namespace std::literals;
 namespace WasmEdge {
 namespace Loader {
 
-// Log a heap mode mismatch of AOT binaries. See "include/loader/loader.h".
-void Loader::logHeapModeMismatch(uint32_t Binary, uint32_t Host) noexcept {
-  if ((Binary ^ Host) != AOT::kChunkModeVersion) {
-    return;
+// Check the heap mode of an AOT binary. See "include/loader/loader.h".
+Expect<bool> Loader::checkHeapMode(uint32_t Version) noexcept {
+  if (!AOT::needsHeapMode(Version)) {
+    return true;
   }
-  auto Name = [](uint32_t Version) {
-    return (Version & AOT::kChunkModeVersion) != 0 ? "chunk"sv : "flat"sv;
+  EXPECTED_TRY(const auto Mode,
+               Runtime::RefHeap::getGlobalMode().map_error([](auto E) {
+                 spdlog::error(E);
+                 spdlog::error("    AOT binary needs a reference heap."sv);
+                 return E;
+               }));
+  if (Version == AOT::getBinaryVersion(Mode)) {
+    return true;
+  }
+  auto Name = [](uint32_t V) {
+    return (V & AOT::kChunkModeVersion) != 0 ? "chunk"sv : "flat"sv;
   };
+  spdlog::error("AOT binary heap mode unmatched."sv);
   spdlog::error(
       "    The binary decodes {} mode heap offsets, and this process uses {} mode."sv,
-      Name(Binary), Name(Host));
+      Name(Version), Name(AOT::getBinaryVersion(Mode)));
+  return false;
 }
 
 // Load data from file path. See "include/loader/loader.h".
@@ -133,11 +145,14 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
     std::shared_ptr<SharedLibrary> Library = std::make_shared<SharedLibrary>();
     EXPECTED_TRY(Library->load(FilePath).map_error(ReportError));
     EXPECTED_TRY(auto Version, Library->getVersion().map_error(ReportError));
-    EXPECTED_TRY(const uint32_t HostVersion,
-                 AOT::getBinaryVersion().map_error(ReportError));
-    if (Version != HostVersion) {
-      spdlog::error(ErrInfo::InfoMismatch(HostVersion, Version));
-      logHeapModeMismatch(Version, HostVersion);
+    if (!AOT::isBinaryVersion(Version)) {
+      spdlog::error(ErrInfo::InfoMismatch(AOT::kBinaryVersion, Version));
+      spdlog::error(ErrInfo::InfoFile(FilePath));
+      return Unexpect(ErrCode::Value::MalformedVersion);
+    }
+    EXPECTED_TRY(const bool ModeMatches,
+                 checkHeapMode(Version).map_error(ReportError));
+    if (!ModeMatches) {
       spdlog::error(ErrInfo::InfoFile(FilePath));
       return Unexpect(ErrCode::Value::MalformedVersion);
     }

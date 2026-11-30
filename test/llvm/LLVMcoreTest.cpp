@@ -1801,11 +1801,32 @@ const std::array<WasmEdge::Byte, 45> VersionWasm{
     0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x41,
     0x2a, 0xfb, 0x00, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b};
 
+//   (func (export "f") (result i32) (i32.add (i32.const 40) (i32.const 2)))
+const std::array<WasmEdge::Byte, 37> ScalarVersionWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
+    0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07,
+    0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07,
+    0x00, 0x41, 0x28, 0x41, 0x02, 0x6a, 0x0b};
+
+//   (type $t (func (result i32)))
+//   (table 1 funcref)
+//   (elem (i32.const 0) $g)
+//   (func $g (type $t) (i32.const 42))
+//   (func (export "f") (result i32) (call_indirect (type $t) (i32.const 0)))
+const std::array<WasmEdge::Byte, 58> CallIndirectVersionWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70,
+    0x00, 0x01, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x01, 0x09, 0x07, 0x01,
+    0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0e, 0x02, 0x04, 0x00, 0x41,
+    0x2a, 0x0b, 0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+
 // AOT version words that this runtime must reject: the word of the other heap
 // address mode, and the word of the previous AOT binary version.
 std::array<uint32_t, 2> getRejectedVersions() noexcept {
-  const uint32_t Version = *AOT::getBinaryVersion();
-  return {Version ^ AOT::kChunkModeVersion, Version - 1};
+  const auto Mode = *Runtime::RefHeap::getGlobalMode();
+  const auto Other = Mode == Runtime::HeapMode::Flat ? Runtime::HeapMode::Chunk
+                                                     : Runtime::HeapMode::Flat;
+  return {AOT::getBinaryVersion(Other), AOT::kBinaryVersion - 1};
 }
 
 // Owns a file under the system temporary directory, with a name that other
@@ -1847,9 +1868,11 @@ void writeFile(const std::filesystem::path &Path,
              static_cast<std::streamsize>(Data.size()));
 }
 
-// Copy of the universal wasm `In` whose AOT section holds `Version`.
+// Copy of the universal wasm `In` whose AOT section holds `Version`. Sets
+// `Old` to the version that the section held.
 std::vector<WasmEdge::Byte> setUniversalVersion(Span<const WasmEdge::Byte> In,
-                                                uint32_t Version) {
+                                                uint32_t Version,
+                                                uint32_t *Old = nullptr) {
   auto ReadU32 = [&In](size_t &Pos) {
     uint32_t Value = 0;
     uint32_t Shift = 0;
@@ -1886,7 +1909,10 @@ std::vector<WasmEdge::Byte> setUniversalVersion(Span<const WasmEdge::Byte> In,
       size_t VersionPos = NamePos + NameSize;
       if (Name == "wasmedge"sv) {
         Payload.assign(In.begin() + Pos, In.begin() + VersionPos);
-        ReadU32(VersionPos);
+        const uint32_t Found = ReadU32(VersionPos);
+        if (Old) {
+          *Old = Found;
+        }
         WriteU32(Payload, Version);
         Payload.insert(Payload.end(), In.begin() + VersionPos,
                        In.begin() + End);
@@ -1900,7 +1926,10 @@ std::vector<WasmEdge::Byte> setUniversalVersion(Span<const WasmEdge::Byte> In,
   return Out;
 }
 
-TEST(AOTVersion, UniversalWasmDropsOtherVersion) {
+// Check that the universal wasm of `Wasm` has the AOT version `Expected`,
+// runs its export "f", which gives 42, as compiled code, and runs it in the
+// interpreter after its AOT version changes to a rejected one.
+void checkUniversalVersion(Span<const WasmEdge::Byte> Wasm, uint32_t Expected) {
   Configure Conf;
   Conf.addProposal(Proposal::GC);
   Conf.getCompilerConfigure().setOutputFormat(
@@ -1910,15 +1939,18 @@ TEST(AOTVersion, UniversalWasmDropsOtherVersion) {
   Validator::Validator Validator(Conf);
   LLVM::Compiler Compiler(Conf);
   LLVM::CodeGen CodeGen(Conf);
-  auto Mod = Loader.parseModule(VersionWasm);
+  auto Mod = Loader.parseModule(Wasm);
   ASSERT_TRUE(Mod);
   ASSERT_TRUE(Validator.validate(**Mod));
   auto Data = Compiler.compile(**Mod);
   ASSERT_TRUE(Data);
   const ScopedTempFile Artifact("AOTVersionTest", ".wasm");
   const auto &Path = Artifact.get();
-  ASSERT_TRUE(CodeGen.codegen(VersionWasm, std::move(*Data), Path));
+  ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
   const auto Universal = readFile(Path);
+  uint32_t Found = 0;
+  setUniversalVersion(Universal, 0, &Found);
+  EXPECT_EQ(Found, Expected) << std::hex << Found;
 
   auto RunsCompiled = [&](Span<const WasmEdge::Byte> Code) {
     writeFile(Path, Code);
@@ -1953,6 +1985,20 @@ TEST(AOTVersion, UniversalWasmDropsOtherVersion) {
     EXPECT_FALSE(RunsCompiled(setUniversalVersion(Universal, Version)))
         << std::hex << Version;
   }
+}
+
+TEST(AOTVersion, UniversalWasmDropsOtherVersion) {
+  checkUniversalVersion(VersionWasm, AOT::kBinaryVersion);
+}
+
+TEST(AOTVersion, UniversalScalarWasmDropsOtherVersion) {
+  checkUniversalVersion(ScalarVersionWasm, AOT::kBinaryVersion);
+}
+
+TEST(AOTVersion, UniversalCallIndirectWasmNamesHeapMode) {
+  checkUniversalVersion(
+      CallIndirectVersionWasm,
+      AOT::getBinaryVersion(*Runtime::RefHeap::getGlobalMode()));
 }
 
 #if WASMEDGE_OS_LINUX && defined(__LP64__)

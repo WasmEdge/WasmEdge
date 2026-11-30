@@ -4,7 +4,6 @@
 #include "runtime/refheap.h"
 #include "runtime/typetable.h"
 
-#include "aot/version.h"
 #include "common/config.h"
 #include "runtime/hostfunc.h"
 #include "runtime/instance/module.h"
@@ -867,9 +866,7 @@ TEST(RefHeap, NoHeapGivesErrors) {
       std::exit(4);
     }
     const auto Mode = RefHeap::getGlobalMode();
-    const auto Version = AOT::getBinaryVersion();
-    if (Mode || Mode.error() != ErrCode::Value::RefHeapFull || Version ||
-        Version.error() != ErrCode::Value::RefHeapFull) {
+    if (Mode || Mode.error() != ErrCode::Value::RefHeapFull) {
       std::exit(5);
     }
     int Host = 0;

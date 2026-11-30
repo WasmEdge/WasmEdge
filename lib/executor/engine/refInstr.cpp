@@ -513,8 +513,15 @@ Executor::runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
   } else {
     if (IsCast) {
       spdlog::error(ErrCode::Value::CastFailed);
-      spdlog::error(ErrInfo::InfoMismatch(Instr.getValType(),
-                                          Val.get<RefVariant>().getType()));
+      const auto &Ref = Val.get<RefVariant>();
+      const ValType Got =
+          Ref.isNull()
+              ? ValType(TypeCode::RefNull,
+                        toBottomType(ModInst, Instr.getValType()))
+              : ValType(TypeCode::Ref,
+                        Runtime::Matcher::getHeapTypeCode(Ref).value_or(
+                            TypeCode::NullRef));
+      spdlog::error(ErrInfo::InfoMismatch(Instr.getValType(), Got));
       spdlog::error(
           ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
       return Unexpect(ErrCode::Value::CastFailed);

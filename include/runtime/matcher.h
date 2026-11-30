@@ -46,26 +46,25 @@ public:
       return AST::TypeMatcher::matchBottomRef(Exp, true);
     }
     // A non-null reference matches by the own type of the referenced instance.
-    auto VT = Ref.getType().getNonNullableRef();
-    if (!VT.isAbsHeapType() || VT.getHeapTypeCode() == TypeCode::FuncRef) {
-      if (const auto *Header =
-              VT.isAbsHeapType() ? nullptr : getDataHeader(Ref)) {
-        if (Header->TypeId >= CanonicalTypeTable::getGlobal().size()) {
-          return false;
-        }
-        return matchTypeId(ModInst, Exp, Header->TypeId);
+    if (const auto *Header = getDataHeader(Ref)) {
+      if (Header->TypeId >= CanonicalTypeTable::getGlobal().size()) {
+        return false;
       }
-      const auto *FuncInst = retrieveFuncRef(Ref);
+      return matchTypeId(ModInst, Exp, Header->TypeId);
+    }
+    const auto Code = getHeapTypeCode(Ref);
+    if (!Code.has_value()) {
+      return false;
+    }
+    if (*Code == TypeCode::FuncRef) {
+      const auto *FuncInst = Ref.getFuncInst();
       return FuncInst != nullptr && matchFunc(ModInst, Exp, *FuncInst);
     }
+    ValType VT(TypeCode::Ref, *Code);
     // An expected type out of any module is abstract and needs no type list.
     Span<const AST::SubType *const> TypeList;
     if (ModInst) {
       TypeList = ModInst->getTypeList();
-    }
-    if (VT.getHeapTypeCode() == TypeCode::ExternRef) {
-      // A reference to a host object is an any reference.
-      VT = ValType(TypeCode::Ref, TypeCode::AnyRef);
     }
     // An extern reference is the outside view of a reference of the any
     // hierarchy.
@@ -87,12 +86,7 @@ public:
         Func.getTypeIndex() == Exp.getTypeIndex()) {
       return true;
     }
-    if (Func.getModule()) {
-      return matchTypeId(
-          ModInst, Exp,
-          Func.getModule()->getCanonicalTypeId(Func.getTypeIndex()));
-    }
-    if (const auto Id = Func.getHostCanonicalTypeId(); Id.has_value()) {
+    if (const auto Id = getFuncTypeId(Func); Id.has_value()) {
       return matchTypeId(ModInst, Exp, *Id);
     }
     // A host function type that cannot be registered is a type list of its
@@ -105,6 +99,41 @@ public:
     return AST::TypeMatcher::matchType(
         ExpTypeList, Exp, Span<const AST::SubType *const>(&HostType, 1),
         ValType(TypeCode::Ref, 0U));
+  }
+
+  /// Get the canonical type id of a function: the id of its type in its
+  /// module, or the id of a host function out of any module, if any.
+  static std::optional<uint32_t>
+  getFuncTypeId(const Instance::FunctionInstance &Func) noexcept {
+    if (Func.getModule()) {
+      return Func.getModule()->getCanonicalTypeId(Func.getTypeIndex());
+    }
+    return Func.getHostCanonicalTypeId();
+  }
+
+  /// Get the abstract heap type of a non-null reference, or nothing if it is
+  /// not one. An object reference has the type of the partition that its
+  /// offset falls in, and a struct or array reference needs a live slot. A
+  /// reference to a host object is an any reference.
+  static std::optional<TypeCode>
+  getHeapTypeCode(const RefVariant &Ref) noexcept {
+    if (Ref.getI31().has_value()) {
+      return TypeCode::I31Ref;
+    }
+    if (const auto *Header = getDataHeader(Ref)) {
+      return Header->Kind == HeapKind::Struct ? TypeCode::StructRef
+                                              : TypeCode::ArrayRef;
+    }
+    switch (RefHeap::getObjectKind(Ref.getOffset()).value_or(HeapKind::Free)) {
+    case HeapKind::Function:
+      return TypeCode::FuncRef;
+    case HeapKind::Exception:
+      return TypeCode::ExnRef;
+    case HeapKind::ExternBox:
+      return TypeCode::AnyRef;
+    default:
+      return std::nullopt;
+    }
   }
 
   /// Get the header of the struct or array that a reference points to, or

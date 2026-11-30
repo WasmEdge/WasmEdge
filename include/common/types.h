@@ -398,10 +398,8 @@ struct RefVariant {
   // Constructors.
   RefVariant() noexcept { setNull(TypeCode::ExternRef); }
   RefVariant(const ValType &VT) noexcept { setNull(VT); }
-  RefVariant(const ValType &VT, const RefVariant &Val) noexcept {
-    setType(VT);
-    setWord(Val.getOffset());
-  }
+  RefVariant(const ValType &VT, const RefVariant &Val) noexcept
+      : RefVariant(make(VT, Val.getOffset())) {}
 
   // Getter and setter for type.
   const ValType getType() const noexcept {
@@ -422,9 +420,11 @@ struct RefVariant {
   // Make a function reference of the abstract function type.
   static RefVariant
   makeFunc(const Runtime::Instance::FunctionInstance *P) noexcept {
-    return make(ValType(TypeCode::RefNull, TypeCode::FuncRef), P);
+    return makeFunc(ValType(TypeCode::RefNull, TypeCode::FuncRef), P);
   }
-  // Make a function reference of the given type.
+  // Make a function reference of the given type. The heap checks that `P` is
+  // a live function, so a pointer that the API gives gives a null reference
+  // if it is not one.
   static RefVariant
   makeFunc(const ValType &VT,
            const Runtime::Instance::FunctionInstance *P) noexcept {
@@ -433,23 +433,17 @@ struct RefVariant {
   // Make a function reference of the given type to the function slot at the
   // heap offset `Off`.
   static RefVariant makeFunc(const ValType &VT, uint32_t Off) noexcept {
-    RefVariant Ref(VT);
-    Ref.setWord(Off);
-    return Ref;
+    return make(VT, Off);
   }
   // Make a struct reference of the given type to the data slot at the heap
   // offset `Off`.
   static RefVariant makeStruct(const ValType &VT, uint32_t Off) noexcept {
-    RefVariant Ref(VT);
-    Ref.setWord(Off);
-    return Ref;
+    return make(VT, Off);
   }
   // Make an array reference of the given type to the data slot at the heap
   // offset `Off`.
   static RefVariant makeArray(const ValType &VT, uint32_t Off) noexcept {
-    RefVariant Ref(VT);
-    Ref.setWord(Off);
-    return Ref;
+    return make(VT, Off);
   }
   // Make an exception reference.
   static RefVariant
@@ -511,8 +505,13 @@ private:
   // Helper function to make a reference of the given type.
   template <typename T>
   static RefVariant make(const ValType &VT, const T *P) noexcept {
+    return make(VT, P != nullptr ? encode(P) : 0U);
+  }
+  // Helper function to make a reference of the type `VT` to the heap offset
+  // or tagged i31 value `Word`.
+  static RefVariant make(const ValType &VT, uint32_t Word) noexcept {
     RefVariant Ref(VT);
-    Ref.setWord(P != nullptr ? encode(P) : 0U);
+    Ref.setWord(Word);
     return Ref;
   }
 

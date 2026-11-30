@@ -833,7 +833,34 @@ TEST(APIWasmCTest, Module) {
 }
 
 TEST(APIWasmCTest, ModuleExportsReexportedImports) {
-  const uint8_t bin[] = {
+  // (module
+  //   (type $f_imp (func (param i32) (result i64)))
+  //   (type $f_def (func (result f32)))
+  //   (type $t_imp (func (param i32)))
+  //   (type $t_def (func (param i64)))
+  //   (import "m" "f0" (func (type $f_imp)))
+  //   (import "m" "mem0" (memory 1 3))
+  //   (import "m" "f1" (func (type $f_def)))
+  //   (import "m" "tab0" (table 2 5 funcref))
+  //   (import "m" "glob0" (global (mut i32)))
+  //   (import "m" "tag0" (tag (type $t_imp)))
+  //   (func (type $f_def) (f32.const 1.5))
+  //   (table 1 externref)
+  //   (memory 2)
+  //   (global i64 (i64.const 7))
+  //   (tag (type $t_def))
+  //   (export "imp_f0" (func 0))
+  //   (export "imp_f1" (func 1))
+  //   (export "def_f2" (func 2))
+  //   (export "imp_tab0" (table 0))
+  //   (export "def_tab1" (table 1))
+  //   (export "imp_mem0" (memory 0))
+  //   (export "def_mem1" (memory 1))
+  //   (export "imp_glob0" (global 0))
+  //   (export "def_glob1" (global 1))
+  //   (export "imp_tag0" (tag 0))
+  //   (export "def_tag1" (tag 1)))
+  const uint8_t wasm[] = {
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60,
       0x01, 0x7f, 0x01, 0x7e, 0x60, 0x00, 0x01, 0x7d, 0x60, 0x01, 0x7f, 0x00,
       0x60, 0x01, 0x7e, 0x00, 0x02, 0x3b, 0x06, 0x01, 0x6d, 0x02, 0x66, 0x30,
@@ -858,11 +885,11 @@ TEST(APIWasmCTest, ModuleExportsReexportedImports) {
 
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
-  wasm_byte_vec_t byte_vec;
-  wasm_byte_vec_new(&byte_vec, sizeof(bin),
-                    reinterpret_cast<const wasm_byte_t *>(bin));
-  wasm_module_t *module = wasm_module_new(store, &byte_vec);
-  wasm_byte_vec_delete(&byte_vec);
+  wasm_byte_vec_t bin;
+  wasm_byte_vec_new(&bin, sizeof(wasm),
+                    reinterpret_cast<const wasm_byte_t *>(wasm));
+  wasm_module_t *module = wasm_module_new(store, &bin);
+  wasm_byte_vec_delete(&bin);
   ASSERT_NE(nullptr, module);
 
   wasm_exporttype_vec_t exports;

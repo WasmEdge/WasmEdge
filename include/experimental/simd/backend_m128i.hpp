@@ -285,23 +285,25 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
                                          << mantissa_bits;
       constexpr std::uint32_t MaxField =
           std::uint32_t(exponent_bias + mantissa_bits) << mantissa_bits;
-      const auto Splat = [](std::uint32_t Value) {
-        return _mm_set1_epi32(cxx20::bit_cast<int>(Value));
+      const auto SplatBits = [](std::uint32_t Value) {
+        return signed_backend::broadcast(cxx20::bit_cast<int_type>(Value));
       };
-      const __m128i InRange = _mm_min_epi16(
-          _mm_max_epi16(_mm_and_si128(Abs, Splat(FieldMask)), Splat(MinField)),
-          Splat(MaxField));
-      const __m128i Pow = _mm_sub_epi32(Splat(MinField + MaxField), InRange);
+      const __m128i InRange =
+          _mm_min_epi16(_mm_max_epi16(_mm_and_si128(Abs, SplatBits(FieldMask)),
+                                      SplatBits(MinField)),
+                        SplatBits(MaxField));
+      const __m128i Pow =
+          _mm_sub_epi32(SplatBits(MinField + MaxField), InRange);
       return _mm_cvttps_epi32(_mm_castsi128_ps(Pow));
     } else {
       const __m128i Exponent = unsigned_backend::shr(Abs, mantissa_bits);
       const __m128i Shift = _mm_sub_epi64(
-          _mm_set1_epi64x(exponent_bias + mantissa_bits), Exponent);
-      const __m128i One = _mm_set1_epi64x(1);
+          signed_backend::broadcast(exponent_bias + mantissa_bits), Exponent);
+      // _mm_sll_epi64 takes one count for both lanes.
+      const __m128i One = signed_backend::broadcast(1);
       const __m128i Low = _mm_sll_epi64(One, Shift);
       const __m128i High = _mm_sll_epi64(One, _mm_unpackhi_epi64(Shift, Shift));
-      return _mm_castpd_si128(
-          _mm_move_sd(_mm_castsi128_pd(High), _mm_castsi128_pd(Low)));
+      return _mm_unpacklo_epi64(Low, High);
     }
   }
 
@@ -309,9 +311,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
   static storage_type round(const storage_type &A) noexcept {
     using ib = signed_backend;
     using ub = unsigned_backend;
-    const auto Splat = [](auto Value) {
-      return ib::broadcast(static_cast<int_type>(Value));
-    };
+    const auto Splat = [](int_type Value) { return ib::broadcast(Value); };
     const storage_type Zero = _mm_setzero_si128();
     const storage_type SignMask = Splat(std::numeric_limits<int_type>::min());
     const storage_type OneBits = Splat(exponent_bias << mantissa_bits);

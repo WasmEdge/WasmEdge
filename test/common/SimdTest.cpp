@@ -538,6 +538,9 @@ template <class F, class T> void checkRoundingIgnoresRoundingMode() {
                            applyOpaque<F, T>(O.Vector, X, Y);
                            ASSERT_EQ(std::fesetround(FE_TONEAREST), 0);
                          });
+      if (::testing::Test::HasFatalFailure()) {
+        return;
+      }
     }
   }
 }
@@ -856,7 +859,8 @@ TYPED_TEST(SimdTest, RoundingIgnoresRoundingMode) {
                 Reason != nullptr) {
     GTEST_SKIP() << Reason;
   } else {
-    checkRoundingIgnoresRoundingMode<TypeParam, float>();
+    ASSERT_NO_FATAL_FAILURE(
+        (checkRoundingIgnoresRoundingMode<TypeParam, float>()));
     checkRoundingIgnoresRoundingMode<TypeParam, double>();
   }
 }
@@ -870,7 +874,8 @@ TYPED_TEST(SimdTest, RoundingIgnoresDenormalsAreZero) {
     if (!hasDenormalsAreZero()) {
       GTEST_SKIP() << "the CPU has no denormals-are-zero bit";
     }
-    checkRoundingIgnoresDenormalsAreZero<TypeParam, float>();
+    ASSERT_NO_FATAL_FAILURE(
+        (checkRoundingIgnoresDenormalsAreZero<TypeParam, float>()));
     checkRoundingIgnoresDenormalsAreZero<TypeParam, double>();
   }
 }
@@ -881,7 +886,8 @@ TYPED_TEST(SimdTest, RoundingRaisesNoException) {
                 Reason != nullptr) {
     GTEST_SKIP() << Reason;
   } else {
-    checkRoundingRaisesNoException<TypeParam, float>();
+    ASSERT_NO_FATAL_FAILURE(
+        (checkRoundingRaisesNoException<TypeParam, float>()));
     checkRoundingRaisesNoException<TypeParam, double>();
   }
 }

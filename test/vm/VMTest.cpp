@@ -51,6 +51,13 @@ static const std::array<WasmEdge::Byte, 34> ConstFuncWasm{
     0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66,
     0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
 
+// Same as ConstFuncWasm, but the function returns 9.
+static const std::array<WasmEdge::Byte, 34> OtherConstFuncWasm = [] {
+  auto Wasm = ConstFuncWasm;
+  Wasm[32] = 0x09;
+  return Wasm;
+}();
+
 // Empty component: preamble only.
 static const std::array<WasmEdge::Byte, 8> EmptyComponentWasm{
     0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00};
@@ -303,9 +310,6 @@ TEST(VMStageTest, LoadASTModuleAfterComponentReplacesComponent) {
 }
 
 TEST(VMStageTest, RunWasmFileKeepsNewInstanceAfterCallFails) {
-  // Same as ConstFuncWasm, but the function returns 9.
-  auto OtherConstFuncWasm = ConstFuncWasm;
-  OtherConstFuncWasm[32] = 0x09;
   Configure Conf;
   VM::VM FreshVM(Conf);
   ASSERT_TRUE(FreshVM.runWasmFile(OtherConstFuncWasm, "f"));
@@ -511,6 +515,15 @@ TEST(VMRegistrationTest, UnregisterUnknownNameSucceeds) {
   EXPECT_TRUE(TestVM.unregisterModule("no-such-module"));
 }
 
+// Wasm module that imports the function "a" "f" and calls it:
+//   (import "a" "f" (func $f (result i32)))
+//   (func (export "g") (result i32) call $f)
+static const std::array<WasmEdge::Byte, 43> CallImportedFuncWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x00, 0x01, 0x7f, 0x02, 0x07, 0x01, 0x01, 0x61, 0x01, 0x66,
+    0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x67,
+    0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+
 // Wasm module that exports a funcref table and calls the given slot:
 //   (type $t (func (result i32)))
 //   (table (export "t") 4 funcref)
@@ -568,6 +581,14 @@ static const std::array<WasmEdge::Byte, 62> FailInStartWasm{
     0x0a, 0x10, 0x02, 0x04, 0x00, 0x41, 0x2d, 0x0b, 0x09, 0x00, 0x41,
     0x03, 0xd2, 0x00, 0x26, 0x00, 0x00, 0x0b};
 
+/// Helper: register the active module as "a", and register a module "b" that
+/// imports "a" "f".
+void registerImporterOfActive(VM::VM &TestVM) {
+  ASSERT_NE(TestVM.getActiveModule(), nullptr);
+  ASSERT_TRUE(TestVM.registerModule("a", *TestVM.getActiveModule()));
+  ASSERT_TRUE(TestVM.registerModule("b", CallImportedFuncWasm));
+}
+
 /// Helper: call a slot of the table of the registered module "a".
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 callTableSlot(VM::VM &TestVM, uint32_t Slot) {
@@ -581,6 +602,46 @@ void expectDataSegmentFailure(const Expect<void> &Res) {
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds);
 }
+
+TEST(VMLifetimeTest, ReinstantiateKeepsImportedActiveModuleAlive) {
+  Configure Conf;
+  VM::VM TestVM(Conf);
+  ASSERT_NO_FATAL_FAILURE(instantiateFixture(TestVM));
+  ASSERT_NO_FATAL_FAILURE(registerImporterOfActive(TestVM));
+  const auto *OldModInst = TestVM.getActiveModule();
+  ASSERT_TRUE(TestVM.instantiate());
+  EXPECT_NE(TestVM.getActiveModule(), OldModInst);
+  expectI32Result(TestVM.execute("b", "g"), 7U);
+}
+
+TEST(VMLifetimeTest, RunWasmFileKeepsImportedActiveModuleAlive) {
+  Configure Conf;
+  VM::VM TestVM(Conf);
+  ASSERT_NO_FATAL_FAILURE(instantiateFixture(TestVM));
+  ASSERT_NO_FATAL_FAILURE(registerImporterOfActive(TestVM));
+  expectI32Result(TestVM.runWasmFile(OtherConstFuncWasm, "f"), 9U);
+  expectConstResult(TestVM, 9U);
+  expectI32Result(TestVM.execute("b", "g"), 7U);
+}
+
+#ifdef WASMEDGE_USE_LLVM
+TEST(VMLifetimeTest, LazyJITReinstantiateKeepsImportedActiveModuleAlive) {
+  Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
+  VM::VM TestVM(Conf);
+  ASSERT_NO_FATAL_FAILURE(instantiateFixture(TestVM));
+  expectConstResult(TestVM, 7U);
+  ASSERT_NO_FATAL_FAILURE(registerImporterOfActive(TestVM));
+  const auto *OldModInst = TestVM.getActiveModule();
+  ASSERT_TRUE(OldModInst->findFuncExports("f")->isCompiledFunction());
+  ASSERT_TRUE(TestVM.instantiate());
+  EXPECT_NE(TestVM.getActiveModule(), OldModInst);
+  expectConstResult(TestVM, 7U);
+  EXPECT_TRUE(
+      TestVM.getActiveModule()->findFuncExports("f")->isCompiledFunction());
+  expectI32Result(TestVM.execute("b", "g"), 7U);
+}
+#endif
 
 TEST(VMLifetimeTest, FailedModuleStaysReferenceableAfterLaterFailure) {
   Configure Conf;

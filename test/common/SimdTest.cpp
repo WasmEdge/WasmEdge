@@ -958,7 +958,8 @@ static_assert(
     "a mutation of the returned copy must not compile");
 #if defined(__GNUC__) || defined(__clang__) || defined(_M_X64)
 static_assert(!std::is_class_v<WasmEdge::RawV128>,
-              "AOT and JIT code return RawV128 in a vector register");
+              "RawV128 must be a vector type, not a class type that a proxy "
+              "returns under the aggregate rules");
 #endif
 
 } // namespace

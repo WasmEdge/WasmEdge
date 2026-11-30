@@ -9,7 +9,6 @@ on:
     branches:
       - master
     paths:
-      - ".github/scripts/wasi-testsuite-adapter.py"
       - ".github/workflows/wasi-testsuite.yml"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
@@ -18,7 +17,6 @@ on:
     branches:
       - master
     paths:
-      - ".github/scripts/wasi-testsuite-adapter.py"
       - ".github/workflows/wasi-testsuite.yml"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
@@ -38,7 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
 
@@ -125,4 +123,4 @@ jobs:
 
       - name: Test Wasi testsuite
         working-directory: wasi-testsuite
-        run: python3 test-runner/wasi_test_runner.py -t ./tests/assemblyscript/testsuite/ ./tests/c/testsuite/ ./tests/rust/testsuite/ -r ../WasmEdge/.github/scripts/wasi-testsuite-adapter.py
+        run: python3 test-runner/wasi_test_runner.py -t ./tests/assemblyscript/testsuite/wasm32-wasip1 ./tests/c/testsuite/wasm32-wasip1 ./tests/rust/testsuite/wasm32-wasip1 -r adapters/wasmedge.py

@@ -1122,6 +1122,9 @@ TEST(WasiTest, PollOneoffSocketV1) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[0].fd_readwrite.flags, 0);
     };
     auto PollWriteTimeout = [&]() {
@@ -1683,6 +1686,9 @@ TEST(WasiTest, PollOneoffSocketV1RWPoll) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[1].type,
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_WRITE).le());
       EXPECT_EQ(Events[1].userdata,
@@ -2049,6 +2055,9 @@ TEST(WasiTest, PollOneoffSocketV2) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[0].fd_readwrite.flags, WasmEdge::EndianValue(0).le());
     };
     auto PollWriteTimeout = [&]() {
@@ -2612,6 +2621,9 @@ TEST(WasiTest, PollOneoffSocketV2RWPoll) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[1].type,
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_WRITE).le());
       EXPECT_EQ(Events[1].userdata,
@@ -2978,6 +2990,9 @@ TEST(WasiTest, EpollOneoffSocketV1) {
                 WasmEdge::EndianValue(0x1010101010101010).le());
       EXPECT_EQ(Events[0].type,
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[0].fd_readwrite.flags, WasmEdge::EndianValue(0).le());
     };
     auto PollWriteTimeout = [&]() {
@@ -3540,6 +3555,9 @@ TEST(WasiTest, EpollOneoffSocketV1RWPoll) {
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
       EXPECT_EQ(Events[0].userdata,
                 WasmEdge::EndianValue(0x1010101010101010).le());
+      EXPECT_EQ(
+          Events[0].fd_readwrite.nbytes,
+          WasmEdge::EndianValue<__wasi_filesize_t>("server"sv.size()).le());
       EXPECT_EQ(Events[1].type,
                 WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_WRITE).le());
       EXPECT_EQ(Events[1].userdata,
@@ -3588,6 +3606,73 @@ TEST(WasiTest, EpollOneoffSocketV1RWPoll) {
   Action.store(ServerAction::Stop);
   ActionRequested.notify_one();
   Server.join();
+}
+
+TEST(WasiTest, PollOneoffPipeReadNBytes) {
+  int PipeFds[2] = {-1, -1};
+  ASSERT_EQ(pipe(PipeFds), 0);
+
+  const std::string Payload(128, 'a');
+  ASSERT_EQ(write(PipeFds[1], Payload.data(), Payload.size()),
+            static_cast<ssize_t>(Payload.size()));
+
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                    WasmEdge::AST::MemoryType(1)));
+  auto *MemInstPtr = Mod.findMemoryExports("memory");
+  ASSERT_TRUE(MemInstPtr != nullptr);
+  auto &MemInst = *MemInstPtr;
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+  auto InitResult = Env.initWithFds({}, "test"s, {}, {}, PipeFds[0], 1, 2);
+  ASSERT_TRUE(InitResult.has_value());
+
+  WasmEdge::Host::WasiPollOneoff<WasmEdge::Host::WASI::TriggerType::Level>
+      WasiPollOneoff(Env);
+
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  const uint32_t Count = 2;
+  const uint32_t NEventsPtr = 0;
+  const uint32_t InPtr = NEventsPtr + sizeof(__wasi_size_t) * 2;
+  const uint32_t OutPtr = InPtr + sizeof(__wasi_subscription_t) * Count;
+  auto Subscriptions = MemInst.getPointer<__wasi_subscription_t *>(InPtr);
+  Subscriptions[0].userdata = WasmEdge::EndianValue(0x1010101010101010).le();
+  Subscriptions[0].u.tag = WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le();
+  Subscriptions[0].u.u.fd_read.file_descriptor =
+      WasmEdge::EndianValue(UINT32_C(0)).le();
+  Subscriptions[1].userdata = WasmEdge::EndianValue(0x2020202020202020).le();
+  Subscriptions[1].u.tag = WasmEdge::EndianValue(__WASI_EVENTTYPE_CLOCK).le();
+  Subscriptions[1].u.u.clock.id =
+      WasmEdge::EndianValue(__WASI_CLOCKID_MONOTONIC).le();
+  Subscriptions[1].u.u.clock.timeout =
+      WasmEdge::EndianValue(
+          std::chrono::nanoseconds(std::chrono::milliseconds(100)).count())
+          .le();
+  Subscriptions[1].u.u.clock.precision = WasmEdge::EndianValue(1).le();
+  Subscriptions[1].u.u.clock.flags =
+      WasmEdge::EndianValue(static_cast<__wasi_subclockflags_t>(0)).le();
+
+  EXPECT_TRUE(WasiPollOneoff.run(CallFrame,
+                                 std::initializer_list<WasmEdge::ValVariant>{
+                                     InPtr, OutPtr, Count, NEventsPtr},
+                                 Errno));
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+  __wasi_size_t NEvents;
+  EXPECT_TRUE(MemInst.loadValue(NEvents, NEventsPtr));
+  EXPECT_EQ(NEvents, 1);
+  auto Events = MemInst.getPointer<__wasi_event_t *>(OutPtr);
+  EXPECT_EQ(Events[0].type,
+            WasmEdge::EndianValue(__WASI_EVENTTYPE_FD_READ).le());
+  EXPECT_EQ(Events[0].userdata, WasmEdge::EndianValue(0x1010101010101010).le());
+  EXPECT_EQ(Events[0].fd_readwrite.nbytes,
+            WasmEdge::EndianValue<__wasi_filesize_t>(Payload.size()).le());
+  EXPECT_EQ(Events[0].fd_readwrite.flags, WasmEdge::EndianValue(0).le());
+
+  Env.fini();
+  close(PipeFds[0]);
+  close(PipeFds[1]);
 }
 #endif
 
@@ -4312,6 +4397,62 @@ TEST(WasiTest, PreopenDoubleColonSeparator) {
 #endif
 }
 
+TEST(WasiTest, PreopenKeepsDotPrefixedGuestName) {
+  namespace fs = std::filesystem;
+
+  const auto Root = fs::path(
+      "wasmedge-wasi-dot-name-" +
+      std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct RootCleanup {
+    fs::path Path;
+    ~RootCleanup() {
+      std::error_code Error;
+      fs::remove_all(Path, Error);
+    }
+  } Cleanup{Root};
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directories(Root, Error));
+  ASSERT_FALSE(Error);
+  {
+    std::ofstream Data(Root / "data.txt", std::ios::binary);
+    ASSERT_TRUE(Data);
+    Data << "data";
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  const auto NoFlags = static_cast<__wasi_oflags_t>(0);
+  const auto NoFdFlags = static_cast<__wasi_fdflags_t>(0);
+  auto GuestName = [&Env]() {
+    __wasi_prestat_t PreStat{};
+    EXPECT_TRUE(Env.fdPrestatGet(3, PreStat));
+    std::vector<uint8_t> Name(
+        WasmEdge::EndianValue(PreStat.u.dir.pr_name_len).le());
+    EXPECT_TRUE(Env.fdPrestatDirName(3, Name));
+    return std::string(Name.begin(), Name.end());
+  };
+
+  // A component which begins with a dot is part of the guest name.
+  {
+    Env.init({"/root/.cache:" + Root.string()}, "test"s, {}, {});
+    EXPECT_EQ(GuestName(), "root/.cache"sv);
+    EXPECT_TRUE(Env.open("/root/.cache/data.txt", NoFlags,
+                         __WASI_RIGHTS_FD_READ, NoFdFlags));
+    auto NoPreopen =
+        Env.open("/root/data.txt", NoFlags, __WASI_RIGHTS_FD_READ, NoFdFlags);
+    ASSERT_FALSE(NoPreopen);
+    EXPECT_EQ(NoPreopen.error(), __WASI_ERRNO_NOTCAPABLE);
+    Env.fini();
+  }
+
+  // A "." component is still dropped.
+  {
+    Env.init({"/root/./cache:" + Root.string()}, "test"s, {}, {});
+    EXPECT_EQ(GuestName(), "root/cache"sv);
+    Env.fini();
+  }
+}
+
 TEST(WasiTest, PreopenRejectsUnknownMode) {
   namespace fs = std::filesystem;
 
@@ -4951,6 +5092,41 @@ std::string readFile(const std::filesystem::path &Path) {
   return std::string(std::istreambuf_iterator<char>(File), {});
 }
 } // namespace
+
+// fd_write on an append fd leaves the offset at the end of the file, and
+// fd_pwrite does not move it.
+TEST(WasiTest, FdWriteAppendMovesOffsetToEnd) {
+  SymlinkTestRoot Root("wasmedge-wasi-append-offset");
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto FdResult = Env.pathOpen(
+      RootFd, "append.txt"sv, static_cast<__wasi_lookupflags_t>(0),
+      __WASI_OFLAGS_CREAT | __WASI_OFLAGS_TRUNC,
+      __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK | __WASI_RIGHTS_FD_TELL,
+      static_cast<__wasi_rights_t>(0), __WASI_FDFLAGS_APPEND);
+  ASSERT_TRUE(FdResult);
+  const __wasi_fd_t Fd = *FdResult;
+
+  const std::array<uint8_t, 2> Data = {'a', 'b'};
+  std::array<WasmEdge::Span<const uint8_t>, 1> IOVs = {Data};
+  __wasi_size_t NWritten = 0;
+  __wasi_filesize_t Offset = 0;
+
+  ASSERT_TRUE(Env.fdWrite(Fd, IOVs, NWritten));
+  ASSERT_TRUE(Env.fdSeek(Fd, 0, __WASI_WHENCE_SET, Offset));
+  ASSERT_TRUE(Env.fdWrite(Fd, IOVs, NWritten));
+  ASSERT_TRUE(Env.fdTell(Fd, Offset));
+  EXPECT_EQ(Offset, UINT64_C(4));
+
+  ASSERT_TRUE(Env.fdPwrite(Fd, IOVs, 0, NWritten));
+  ASSERT_TRUE(Env.fdTell(Fd, Offset));
+  EXPECT_EQ(Offset, UINT64_C(4));
+
+  EXPECT_TRUE(Env.fdClose(Fd));
+  Env.fini();
+}
 
 // path_remove_directory acts on a symlink itself and never removes its target.
 TEST(WasiTest, PathRemoveDirectoryDoesNotFollowSymlink) {

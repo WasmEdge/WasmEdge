@@ -297,9 +297,11 @@ private:
                            Runtime::Instance::ModuleInstance &ModInst,
                            const AST::ElementSection &ElemSec);
 
-  /// Initialize table with Element Instances.
+  /// Initialize table with Element Instances. If FailedSlot is not null,
+  /// prepare it before a nonempty segment is written into an imported table.
   Expect<void> initTable(Runtime::StackManager &StackMgr,
-                         const AST::ElementSection &ElemSec);
+                         const AST::ElementSection &ElemSec,
+                         Runtime::StoreManager::FailedModuleSlot *FailedSlot);
 
   /// Instantiation of Data Instances.
   Expect<void> instantiate(Runtime::StackManager &StackMgr,

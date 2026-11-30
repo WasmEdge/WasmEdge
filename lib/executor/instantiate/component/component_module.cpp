@@ -100,8 +100,9 @@ Executor::instantiate(Runtime::Instance::ComponentImportManager &ImportMgr,
   EXPECTED_TRY(instantiate(StackMgr, *ModInst, DataSec)
                    .map_error(ReportError(ASTNodeAttr::Sec_Data)));
 
-  // Initialize table instances
-  EXPECTED_TRY(initTable(StackMgr, ElemSec)
+  // Initialize table instances. A failed core module of a component is not
+  // kept in a store.
+  EXPECTED_TRY(initTable(StackMgr, ElemSec, nullptr)
                    .map_error(ReportError(ASTNodeAttr::Sec_Element)));
 
   // Initialize memory instances

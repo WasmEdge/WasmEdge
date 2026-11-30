@@ -5,7 +5,9 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "experimental/scope.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 
@@ -50,17 +52,28 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
     ModInst->addDefinedType(SubType);
   }
 
-  auto ReportModuleError = [&StoreMgr, &ModInst](auto E) {
+  // A failed module stays alive in the store when it published references to
+  // itself, and is freed otherwise. Its store entry is prepared before each
+  // publication, so that keeping it does not allocate.
+  Runtime::StoreManager::FailedModuleSlot FailedSlot;
+  cxx20::scope_exit ReleaseFailedModule(
+      [&StoreMgr, &ModInst, &FailedSlot]() noexcept {
+        if (FailedSlot.isPrepared()) {
+          StoreMgr.retainFailedModule(FailedSlot, std::move(ModInst));
+        } else {
+          ModInst.release()->terminate();
+        }
+      });
+
+  auto ReportModuleError = [](auto E) {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
-    StoreMgr.recycleModule(std::move(ModInst));
     return E;
   };
 
-  auto ReportError = [&StoreMgr, &ModInst](ASTNodeAttr Attr) {
-    return [Attr, &StoreMgr, &ModInst](auto E) {
+  auto ReportError = [](ASTNodeAttr Attr) {
+    return [Attr](auto E) {
       spdlog::error(ErrInfo::InfoAST(Attr));
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
-      StoreMgr.recycleModule(std::move(ModInst));
       return E;
     };
   };
@@ -134,7 +147,7 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
   ModInst->buildContext();
 
   // Initialize table instances
-  EXPECTED_TRY(initTable(StackMgr, ElemSec)
+  EXPECTED_TRY(initTable(StackMgr, ElemSec, &FailedSlot)
                    .map_error(ReportError(ASTNodeAttr::Sec_Element)));
 
   // Initialize memory instances
@@ -146,6 +159,16 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
   if (StartSec.getContent()) {
     // Get the module instance from ID.
     ModInst->setStartIdx(*StartSec.getContent());
+
+    // The start function can publish references to this module through its
+    // imports. Imported memories hold no references.
+    if (std::any_of(ImportSec.getContent().begin(),
+                    ImportSec.getContent().end(),
+                    [](const AST::ImportDesc &ImpDesc) {
+                      return ImpDesc.getExternalType() != ExternalType::Memory;
+                    })) {
+      FailedSlot.prepare();
+    }
 
     // Get function instance.
     const auto *FuncInst = ModInst->getStartFunc();
@@ -169,6 +192,7 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
     }));
   }
 
+  ReleaseFailedModule.release();
   return ModInst;
 }
 

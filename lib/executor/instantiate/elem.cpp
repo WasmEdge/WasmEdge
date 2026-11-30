@@ -68,8 +68,10 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
 }
 
 // Initialize table with Element section. See "include/executor/executor.h".
-Expect<void> Executor::initTable(Runtime::StackManager &StackMgr,
-                                 const AST::ElementSection &ElemSec) {
+Expect<void>
+Executor::initTable(Runtime::StackManager &StackMgr,
+                    const AST::ElementSection &ElemSec,
+                    Runtime::StoreManager::FailedModuleSlot *FailedSlot) {
   // Initialize tables.
   uint32_t Idx = 0;
   for (const auto &ElemSeg : ElemSec.getContent()) {
@@ -81,15 +83,21 @@ Expect<void> Executor::initTable(Runtime::StackManager &StackMgr,
       auto *TabInst = getTabInstByIdx(StackMgr.getModule(), ElemSeg.getIdx());
       assuming(TabInst);
       const uint64_t Off = ElemInst->getOffset();
+      const auto Refs = ElemInst->getRefs();
+
+      // A write into an imported table publishes references to this module.
+      if (FailedSlot && !FailedSlot->isPrepared() && !Refs.empty() &&
+          TabInst->getModule() != StackMgr.getModule() &&
+          TabInst->checkAccessBound(Off, Refs.size())) {
+        FailedSlot->prepare();
+      }
 
       // Replace table[Off : Off + n] with elem[0 : n].
       EXPECTED_TRY(
-          TabInst
-              ->setRefs(ElemInst->getRefs(), Off, 0, ElemInst->getRefs().size())
-              .map_error([](auto E) {
-                spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
-                return E;
-              }));
+          TabInst->setRefs(Refs, Off, 0, Refs.size()).map_error([](auto E) {
+            spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
+            return E;
+          }));
 
       // Drop the element instance.
       ElemInst->clear();

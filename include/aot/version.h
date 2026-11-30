@@ -13,30 +13,48 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
-#include "runtime/refheap.h"
+#include "runtime/heapmode.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace WasmEdge {
 namespace AOT {
 
 static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 5;
 
+/// Flag in the version word of a binary that decodes flat mode offsets.
+static inline constexpr const uint32_t kFlatModeVersion [[maybe_unused]] =
+    UINT32_C(1) << 30;
+
 /// Flag in the version word of a binary that decodes chunk mode offsets.
 static inline constexpr const uint32_t kChunkModeVersion [[maybe_unused]] =
     UINT32_C(1) << 31;
 
-/// Version word of a binary whose code decodes offsets of a heap in `Mode`.
-inline uint32_t getBinaryVersion(Runtime::HeapMode Mode) noexcept {
-  return Mode == Runtime::HeapMode::Chunk ? kBinaryVersion | kChunkModeVersion
-                                          : kBinaryVersion;
+/// Version word of a binary whose code decodes offsets of a heap in `Mode`,
+/// or of a binary that decodes no offset if `Mode` is empty.
+inline uint32_t
+getBinaryVersion(std::optional<Runtime::HeapMode> Mode) noexcept {
+  if (!Mode) {
+    return kBinaryVersion;
+  }
+  return kBinaryVersion |
+         (*Mode == Runtime::HeapMode::Chunk ? kChunkModeVersion
+                                            : kFlatModeVersion);
 }
 
-/// Version word of a binary for the mode of the global heap, or RefHeapFull
-/// if the global heap cannot be created.
-inline Expect<uint32_t> getBinaryVersion() noexcept {
-  EXPECTED_TRY(const auto Mode, Runtime::RefHeap::getGlobalMode());
-  return getBinaryVersion(Mode);
+/// Whether `Version` is the version word of a binary of this runtime, for
+/// either heap mode or for none.
+inline bool isBinaryVersion(uint32_t Version) noexcept {
+  return Version == kBinaryVersion ||
+         Version == (kBinaryVersion | kFlatModeVersion) ||
+         Version == (kBinaryVersion | kChunkModeVersion);
+}
+
+/// Whether a binary with the version word `Version` needs the heap mode of
+/// this process to match.
+inline bool needsHeapMode(uint32_t Version) noexcept {
+  return (Version & (kFlatModeVersion | kChunkModeVersion)) != 0;
 }
 
 } // namespace AOT

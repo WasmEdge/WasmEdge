@@ -15,9 +15,9 @@ using namespace std::literals;
 
 namespace WasmEdge::LLVM {
 
-Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
-                                         bool IsGenericBinary,
-                                         Runtime::HeapMode Mode) noexcept
+Compiler::CompileContext::CompileContext(
+    LLVM::Context C, LLVM::Module &M, bool IsGenericBinary,
+    std::optional<Runtime::HeapMode> Mode) noexcept
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),

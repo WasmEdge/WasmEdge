@@ -246,16 +246,9 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
     return E;
   }));
   Sec.setVersion(Version);
-  EXPECTED_TRY(const uint32_t HostVersion,
-               AOT::getBinaryVersion().map_error([](auto E) {
-                 spdlog::error(E);
-                 spdlog::error("    AOT binary needs a reference heap."sv);
-                 return E;
-               }));
-  if (unlikely(Sec.getVersion() != HostVersion)) {
+  if (unlikely(!AOT::isBinaryVersion(Sec.getVersion()))) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT binary version unmatched."sv);
-    logHeapModeMismatch(Sec.getVersion(), HostVersion);
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 
@@ -280,6 +273,10 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
   if (unlikely(Sec.getArchType() != HostArchType())) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT arch type unmatched."sv);
+    return Unexpect(ErrCode::Value::MalformedSection);
+  }
+  EXPECTED_TRY(const bool ModeMatches, checkHeapMode(Sec.getVersion()));
+  if (unlikely(!ModeMatches)) {
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 

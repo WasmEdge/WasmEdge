@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 #include <tuple>
 #include <utility>
@@ -114,10 +115,13 @@ struct Compiler::CompileContext {
   std::vector<uint32_t> Tags;
   LLVM::Value IntrinsicsTable;
   LLVM::FunctionCallee Trap;
-  /// Address mode of the global heap that the code decodes offsets of.
-  Runtime::HeapMode HeapMode;
+  /// Address mode of the global heap that the code decodes offsets of. It is
+  /// set only if the code may decode heap offsets.
+  std::optional<Runtime::HeapMode> HeapMode;
+  /// Whether the code decodes heap offsets, which ties it to `HeapMode`.
+  bool DecodesHeapOffsets = false;
   CompileContext(LLVM::Context C, LLVM::Module &M, bool IsGenericBinary,
-                 Runtime::HeapMode Mode) noexcept;
+                 std::optional<Runtime::HeapMode> Mode) noexcept;
   LLVM::Value getMemory(LLVM::Builder &Builder, LLVM::Value ModCtx,
                         uint32_t Index) noexcept {
     auto Array = Builder.createExtractValue(ModCtx, 0);
@@ -256,9 +260,12 @@ struct Compiler::CompileContext {
     CallTrap.addCallSiteAttribute(NoReturn);
     Builder.createUnreachable();
   }
-  /// Add the `version` global and return its AOT binary version.
+  /// Add the `version` global and return its AOT binary version. The version
+  /// names the heap mode only if the code decodes heap offsets, so a binary
+  /// that does not runs on a heap of either mode.
   uint32_t addVersionGlobal() noexcept {
-    const uint32_t Version = AOT::getBinaryVersion(HeapMode);
+    const uint32_t Version =
+        AOT::getBinaryVersion(DecodesHeapOffsets ? HeapMode : std::nullopt);
     LLModule.get().addGlobal(Int32Ty, true, LLVMExternalLinkage,
                              LLVM::Value::getConstInt(Int32Ty, Version),
                              "version");

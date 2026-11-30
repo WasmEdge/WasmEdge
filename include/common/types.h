@@ -61,15 +61,18 @@ using uint8x16_t = SIMDArray<uint8_t, 16>;
 using doublex2_t = SIMDArray<double, 16>;
 using floatx4_t = SIMDArray<float, 16>;
 
-/// Raw 128-bit storage passed in a vector register across the AOT boundary.
-/// It does not depend on the cxx26::simd backend, so CXX26_SIMD_FORCE_GENERIC
-/// keeps the AOT and JIT calling convention.
+/// Raw 128-bit storage across the AOT boundary. It does not depend on the
+/// cxx26::simd backend, so CXX26_SIMD_FORCE_GENERIC keeps the AOT and JIT
+/// calling convention.
 #if defined(__GNUC__) || defined(__clang__)
+// The vector types must match the LLVM <2 x i64> return of compiled code. The
+// supported target configurations do, and a new one needs the same check.
 using RawV128 [[gnu::vector_size(16)]] = uint64_t;
 #elif defined(_M_X64)
 using RawV128 = __m128i;
 #else
-// Returned as an aggregate, which can break the vector return of ref.func.
+// A proxy returns this aggregate under the aggregate rules of the C++ ABI,
+// which can differ from the LLVM vector return that kRefFunc callers expect.
 using RawV128 = std::array<uint64_t, 2>;
 #endif
 

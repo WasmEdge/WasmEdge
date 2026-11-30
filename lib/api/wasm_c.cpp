@@ -2,8 +2,11 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 
 #include "common/configure.h"
 #include "common/errcode.h"
@@ -232,6 +235,47 @@ struct wasm_allocmgr_t {
     }
   }
 
+  struct table_ref_run_t {
+    uint64_t end;
+    wasm::own<wasm::Ref> ref;
+  };
+
+  void registerFunc(const WasmEdge::Runtime::Instance::FunctionInstance *fi,
+                    void *func) {
+    if (fi) {
+      funcmap[fi] = func;
+    }
+  }
+
+  void unregisterFunc(const WasmEdge::Runtime::Instance::FunctionInstance *fi) {
+    if (fi) {
+      funcmap.erase(fi);
+    }
+  }
+
+  void *
+  lookupFunc(const WasmEdge::Runtime::Instance::FunctionInstance *fi) const {
+    auto it = funcmap.find(fi);
+    return it != funcmap.end() ? it->second : nullptr;
+  }
+
+  void setTableRefs(const WasmEdge::Runtime::Instance::TableInstance *ti,
+                    uint64_t begin, uint64_t end, const wasm::Ref *ref);
+
+  void releaseTableRefs(const WasmEdge::Runtime::Instance::TableInstance *ti) {
+    if (ti) {
+      tablerefs.erase(ti);
+    }
+  }
+
+  void updateHostInfo(void *target, void *info, void (*finalizer)(void *)) {
+    auto it = entries.find(target);
+    if (it != entries.end()) {
+      it->second.info = info;
+      it->second.finalizer = finalizer;
+    }
+  }
+
   ~wasm_allocmgr_t();
 
 private:
@@ -239,7 +283,15 @@ private:
   std::unordered_map<const WasmEdge::Runtime::Instance::FunctionInstance *,
                      void *>
       funcmap;
+  std::unordered_map<const WasmEdge::Runtime::Instance::TableInstance *,
+                     std::map<uint64_t, table_ref_run_t>>
+      tablerefs;
 };
+
+// Reference conversion forward declaration.
+std::optional<WasmEdge::RefVariant>
+make_table_refvariant(const WasmEdge::Runtime::Instance::TableInstance *,
+                      const wasm::Ref *);
 
 // Value conversion forward declaration.
 inline wasm_val_t conv_cval_from_wasmedge(wasm::Store *,
@@ -701,6 +753,7 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
     inst = new WasmEdge::Runtime::Instance::FunctionInstance(
         std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+    store->allocmgr.registerFunc(inst, this);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm_func_callback_with_env_t cb, void *env,
@@ -708,12 +761,14 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
     inst = new WasmEdge::Runtime::Instance::FunctionInstance(
         std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+    store->allocmgr.registerFunc(inst, this);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback cb) noexcept
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
     inst = new WasmEdge::Runtime::Instance::FunctionInstance(
         std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+    store->allocmgr.registerFunc(inst, this);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback_with_env cb, void *env,
@@ -721,6 +776,7 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
       : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
     inst = new WasmEdge::Runtime::Instance::FunctionInstance(
         std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+    store->allocmgr.registerFunc(inst, this);
   }
   // Non-owning view (for wasm_instance_exports and the funcref values).
   wasm_func_t(wasm::Store *s,
@@ -730,6 +786,7 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
   }
   ~wasm_func_t() {
     if (owned && inst) {
+      store->allocmgr.unregisterFunc(inst);
       delete inst;
     }
   }
@@ -780,20 +837,15 @@ struct wasm_table_t : public wasm::Table, public wasm_ref_base_t<wasm_table_t> {
             store->engine->exec.getConfigure()
                 .getRuntimeConfigure()
                 .getMaxTableSize())) {
-    if (inst->getTableType().getRefType().isFuncRefType()) {
-      if (r && static_cast<const wasm_ref_t *>(r)->category ==
-                   wasm_category_enum::FUNC) {
-        inst->fillRefs(
-            WasmEdge::RefVariant(static_cast<const wasm_func_t *>(r)->inst), 0,
-            inst->getSize());
-      } else {
-        inst->fillRefs(WasmEdge::RefVariant(
-                           WasmEdge::ValType(WasmEdge::TypeCode::FuncRef)),
-                       0, inst->getSize());
+    if (auto rv = make_table_refvariant(inst, r)) {
+      inst->fillRefs(*rv, 0, inst->getSize());
+      if (r && inst->getSize() > 0) {
+        store->allocmgr.setTableRefs(inst, 0, inst->getSize(), r);
       }
     } else {
-      inst->fillRefs(WasmEdge::RefVariant(const_cast<wasm::Ref *>(r)), 0,
-                     inst->getSize());
+      inst->fillRefs(
+          WasmEdge::RefVariant(WasmEdge::ValType(WasmEdge::TypeCode::FuncRef)),
+          0, inst->getSize());
     }
   }
   // Non-owning view (wasm_instance_exports).
@@ -802,6 +854,7 @@ struct wasm_table_t : public wasm::Table, public wasm_ref_base_t<wasm_table_t> {
       : wasm_ref_base_t<wasm_table_t>(s), owned(false), inst(ti) {}
   ~wasm_table_t() {
     if (owned && inst) {
+      store->allocmgr.releaseTableRefs(inst);
       delete inst;
     }
   }
@@ -852,6 +905,15 @@ struct wasm_instance_t : public wasm::Instance,
       : wasm_ref_base_t<wasm_instance_t>(s), exportorder(std::move(exps)),
         retainedImports(std::move(retained)), importmods(std::move(imps)),
         modinst(std::move(mi)) {}
+  ~wasm_instance_t() {
+    if (modinst) {
+      for (const auto *ti : modinst->getTableInstances()) {
+        if (modinst->owns(ti)) {
+          store->allocmgr.releaseTableRefs(ti);
+        }
+      }
+    }
+  }
   std::vector<export_entry_t> exportorder;
   // Keep host-provided imports alive for the instance's lifetime.
   std::vector<wasm::own<wasm::Extern>> retainedImports;
@@ -1117,12 +1179,19 @@ retrieve_funcinst(const WasmEdge::RefVariant &ref,
   return ref.getPtr<WasmEdge::Runtime::Instance::FunctionInstance>();
 }
 
-// Wrap a function instance into a non-owning wasm_func_t reference.
+// Wrap a function instance into a wasm_func_t reference, reusing the owning
+// host wasm_func_t when present so function identity and lifetime persist.
 wasm::own<wasm::Ref>
 make_funcref(wasm::Store *store,
              WasmEdge::Runtime::Instance::FunctionInstance *inst) {
   if (!store || !inst) {
     return nullptr;
+  }
+  if (auto *existing =
+          static_cast<wasm_store_t *>(store)->allocmgr.lookupFunc(inst)) {
+    return wasm::own<wasm::Ref>(
+        static_cast<wasm::Ref *>(static_cast<wasm::Func *>(
+            static_cast<wasm_func_t *>(existing)->copy_ref().release())));
   }
   return wasm::own<wasm::Ref>(static_cast<wasm::Ref *>(
       static_cast<wasm::Func *>(new (std::nothrow) wasm_func_t(store, inst))));
@@ -1140,6 +1209,26 @@ retrieve_funcinst(const wasm::Ref *ref) {
         ->inst;
   }
   return nullptr;
+}
+
+// Make the WasmEdge::RefVariant for a table slot from a wasm::Ref. Returns
+// std::nullopt if a non-null reference is incompatible with a funcref table.
+std::optional<WasmEdge::RefVariant>
+make_table_refvariant(const WasmEdge::Runtime::Instance::TableInstance *inst,
+                      const wasm::Ref *ref) {
+  if (inst->getTableType().getRefType().isExternRefType()) {
+    return WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref));
+  }
+  if (inst->getTableType().getRefType().isFuncRefType()) {
+    if (!ref) {
+      return WasmEdge::RefVariant(
+          WasmEdge::ValType(WasmEdge::TypeCode::FuncRef));
+    }
+    if (auto *finst = retrieve_funcinst(ref)) {
+      return WasmEdge::RefVariant(finst);
+    }
+  }
+  return std::nullopt;
 }
 
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
@@ -1337,16 +1426,98 @@ bool is_valtype_vec_valid(const wasm_valtype_vec_t *v) {
                      [](const wasm_valtype_t *t) { return t != nullptr; });
 }
 
+void wasm_allocmgr_t::setTableRefs(
+    const WasmEdge::Runtime::Instance::TableInstance *ti, uint64_t begin,
+    uint64_t end, const wasm::Ref *ref) {
+  if (!ti || begin >= end) {
+    return;
+  }
+  auto map_it = tablerefs.find(ti);
+  if (!ref && map_it == tablerefs.end()) {
+    return;
+  }
+  auto &runs = (map_it != tablerefs.end()) ? map_it->second : tablerefs[ti];
+  auto ref_inner = [](const wasm::Ref *r) -> const void * {
+    return static_cast<const wasm_ref_t *>(r)->inner;
+  };
+  const void *inner = ref ? ref_inner(ref) : nullptr;
+  auto it = runs.lower_bound(begin);
+  if (it != runs.begin()) {
+    auto prev = it;
+    --prev;
+    if (prev->second.end > begin) {
+      it = prev;
+    }
+  }
+  if (ref && it != runs.end() && it->first <= begin && it->second.end >= end &&
+      ref_inner(it->second.ref.get()) == inner) {
+    return;
+  }
+  while (it != runs.end() && it->first < end) {
+    uint64_t run_start = it->first;
+    uint64_t run_end = it->second.end;
+    if (run_start < begin) {
+      if (run_end > end) {
+        wasm::own<wasm::Ref> tail_ref = it->second.ref->copy();
+        it->second.end = begin;
+        runs.emplace(end, table_ref_run_t{run_end, std::move(tail_ref)});
+        break;
+      }
+      it->second.end = begin;
+      ++it;
+    } else if (run_end > end) {
+      wasm::own<wasm::Ref> tail_ref = std::move(it->second.ref);
+      it = runs.erase(it);
+      runs.emplace(end, table_ref_run_t{run_end, std::move(tail_ref)});
+      break;
+    } else {
+      it = runs.erase(it);
+    }
+  }
+  if (ref) {
+    auto next = runs.lower_bound(begin);
+    if (next != runs.begin()) {
+      auto prev = next;
+      --prev;
+      if (prev->second.end == begin &&
+          ref_inner(prev->second.ref.get()) == inner) {
+        prev->second.end = end;
+        if (next != runs.end() && next->first == end &&
+            ref_inner(next->second.ref.get()) == inner) {
+          prev->second.end = next->second.end;
+          runs.erase(next);
+        }
+        return;
+      }
+    }
+    if (next != runs.end() && next->first == end &&
+        ref_inner(next->second.ref.get()) == inner) {
+      wasm::own<wasm::Ref> merged = std::move(next->second.ref);
+      uint64_t merged_end = next->second.end;
+      runs.erase(next);
+      runs.emplace(begin, table_ref_run_t{merged_end, std::move(merged)});
+      return;
+    }
+    runs.emplace(begin, table_ref_run_t{end, ref->copy()});
+  } else if (runs.empty()) {
+    tablerefs.erase(ti);
+  }
+}
+
 // allocmgr destructor backward implementation.
-// Uses cached info/finalizer from ref_entry_t to avoid type-unsafe casts.
+// Move entries out before destroying so unlinks triggered by retained objects
+// or cycles cannot double-free or mutate the map while iterating.
 wasm_allocmgr_t::~wasm_allocmgr_t() {
-  for (auto &&[ptr, entry] : entries) {
+  auto local = std::move(entries);
+  entries.clear();
+  for (auto &&[ptr, entry] : local) {
     if (entry.finalizer) {
       entry.finalizer(entry.info);
     }
     entry.destroyer(ptr);
   }
-  entries.clear();
+  tablerefs.clear();
+  funcmap.clear();
 }
 
 } // namespace
@@ -2473,8 +2644,10 @@ void *wasm::Ref::get_host_info() const {
 }
 
 void wasm::Ref::set_host_info(void *info, void (*finalizer)(void *)) {
-  static_cast<wasm_ref_t *>(this)->info = info;
-  static_cast<wasm_ref_t *>(this)->finalizer = finalizer;
+  auto *self = static_cast<wasm_ref_t *>(this);
+  self->info = info;
+  self->finalizer = finalizer;
+  self->store->allocmgr.updateHostInfo(self->inner, info, finalizer);
 }
 
 // <<<<<<<< wasm::Ref functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -2984,29 +3157,13 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
 }
 
 bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
-  auto *inst = static_cast<wasm_table_t *>(this)->inst;
-  if (inst->getTableType().getRefType().isExternRefType()) {
-    // For the externref of the element type, set the ref.
-    if (inst->setRefAddr(static_cast<uint32_t>(index),
-                         WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref)))) {
+  auto *self = static_cast<wasm_table_t *>(this);
+  auto *inst = self->inst;
+  if (auto rv = make_table_refvariant(inst, ref)) {
+    if (inst->setRefAddr(static_cast<uint32_t>(index), *rv)) {
+      self->store->allocmgr.setTableRefs(inst, index,
+                                         static_cast<uint64_t>(index) + 1, ref);
       return true;
-    }
-  } else if (inst->getTableType().getRefType().isFuncRefType()) {
-    // Funcref slot: ref was produced via wasm_func_as_ref, so we can recover
-    // the wasm_func_t through the wasm::Func subobject.
-    if (ref) {
-      auto *cfunc =
-          static_cast<const wasm_func_t *>(static_cast<const wasm::Func *>(
-              static_cast<const wasm::Extern *>(ref)));
-      if (cfunc->inst &&
-          inst->setRefAddr(index, WasmEdge::RefVariant(cfunc->inst))) {
-        return true;
-      }
-    } else {
-      if (inst->setRefAddr(index, WasmEdge::RefVariant(WasmEdge::ValType(
-                                      WasmEdge::TypeCode::FuncRef)))) {
-        return true;
-      }
     }
   }
   return false;
@@ -3018,16 +3175,20 @@ wasm::Table::size_t wasm::Table::size() const {
 }
 
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
-  size_t orig = size();
-  if (static_cast<wasm_table_t *>(this)->inst->growTable(
-          static_cast<uint32_t>(delta))) {
-    for (size_t i = orig; i < orig + delta; ++i) {
-      set(i, ref);
-    }
-    return true;
-  } else {
+  auto *self = static_cast<wasm_table_t *>(this);
+  auto *inst = self->inst;
+  auto rv = make_table_refvariant(inst, ref);
+  if (!rv) {
     return false;
   }
+  uint64_t orig = inst->getSize();
+  if (inst->growTable(static_cast<uint32_t>(delta), *rv)) {
+    if (ref) {
+      self->store->allocmgr.setTableRefs(inst, orig, orig + delta, ref);
+    }
+    return true;
+  }
+  return false;
 }
 
 // <<<<<<<< wasm::Table functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

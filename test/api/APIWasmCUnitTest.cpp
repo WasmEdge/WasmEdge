@@ -1060,6 +1060,240 @@ TEST(APIWasmCTest, Table) {
   EXPECT_TRUE(true);
 }
 
+namespace {
+
+void incFinalizerCount(void *Ptr) { ++(*static_cast<int *>(Ptr)); }
+
+wasm_trap_t *tableRefHostFunc(void *Env, const wasm_val_vec_t *,
+                              wasm_val_vec_t *Results) {
+  Results->data[0] = i32Val(*static_cast<int *>(Env));
+  return nullptr;
+}
+
+} // namespace
+
+TEST(APIWasmCTest, TableRefLifetime) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  // 1. externref via wasm_table_new, wasm_table_set, and wasm_table_grow.
+  {
+    int fin_init = 0;
+    int fin_set = 0;
+    int fin_grow = 0;
+
+    wasm_foreign_t *f_init = wasm_foreign_new(store);
+    wasm_foreign_set_host_info_with_finalizer(f_init, &fin_init,
+                                              incFinalizerCount);
+    wasm_foreign_t *f_set = wasm_foreign_new(store);
+    wasm_foreign_set_host_info_with_finalizer(f_set, &fin_set,
+                                              incFinalizerCount);
+    wasm_foreign_t *f_grow = wasm_foreign_new(store);
+    wasm_foreign_set_host_info_with_finalizer(f_grow, &fin_grow,
+                                              incFinalizerCount);
+
+    wasm_limits_t limits = {4, 8};
+    wasm_tabletype_t *tt =
+        wasm_tabletype_new(wasm_valtype_new(WASM_EXTERNREF), &limits);
+    wasm_table_t *table =
+        wasm_table_new(store, tt, wasm_foreign_as_ref(f_init));
+    wasm_tabletype_delete(tt);
+    ASSERT_NE(nullptr, table);
+
+    wasm_foreign_delete(f_init);
+    EXPECT_EQ(0, fin_init);
+
+    // Split the initial [0, 4) run at slot 1 and overwrite slot 2 with null.
+    EXPECT_TRUE(wasm_table_set(table, 1, wasm_foreign_as_ref(f_set)));
+    wasm_foreign_delete(f_set);
+    EXPECT_EQ(0, fin_set);
+    EXPECT_TRUE(wasm_table_set(table, 2, nullptr));
+    EXPECT_EQ(nullptr, wasm_table_get(table, 2));
+    EXPECT_EQ(0, fin_init);
+
+    EXPECT_TRUE(wasm_table_grow(table, 2, wasm_foreign_as_ref(f_grow)));
+    wasm_foreign_delete(f_grow);
+    EXPECT_EQ(0, fin_grow);
+
+    for (wasm_table_size_t idx : {0U, 3U}) {
+      wasm_ref_t *got = wasm_table_get(table, idx);
+      ASSERT_NE(nullptr, got);
+      EXPECT_EQ(&fin_init, wasm_ref_get_host_info(got));
+      wasm_ref_delete(got);
+    }
+    {
+      wasm_ref_t *got = wasm_table_get(table, 1);
+      ASSERT_NE(nullptr, got);
+      EXPECT_EQ(&fin_set, wasm_ref_get_host_info(got));
+      wasm_ref_delete(got);
+    }
+    for (wasm_table_size_t idx : {4U, 5U}) {
+      wasm_ref_t *got = wasm_table_get(table, idx);
+      ASSERT_NE(nullptr, got);
+      EXPECT_EQ(&fin_grow, wasm_ref_get_host_info(got));
+      wasm_ref_delete(got);
+    }
+
+    // Overwriting slot 1 drops the last reference to f_set immediately.
+    EXPECT_TRUE(wasm_table_set(table, 1, nullptr));
+    EXPECT_EQ(1, fin_set);
+    EXPECT_EQ(0, fin_init);
+    EXPECT_EQ(0, fin_grow);
+
+    wasm_table_delete(table);
+    EXPECT_EQ(1, fin_init);
+    EXPECT_EQ(1, fin_grow);
+  }
+
+  // 2. funcref via wasm_table_new, wasm_table_set, wasm_table_grow, and
+  // cross-table transfer via wasm_table_get after wasm_func_delete.
+  {
+    struct func_env_t {
+      int val;
+      int *fin_count;
+    };
+    auto env_fin = [](void *p) {
+      auto *e = static_cast<func_env_t *>(p);
+      ++(*e->fin_count);
+      delete e;
+    };
+    auto call_slot = [](const wasm_table_t *tab, wasm_table_size_t idx) {
+      wasm_ref_t *got = wasm_table_get(tab, idx);
+      EXPECT_NE(nullptr, got);
+      wasm_func_t *fn = wasm_ref_as_func(got);
+      EXPECT_NE(nullptr, fn);
+      wasm_val_t res_buf[1] = {i32Val(0)};
+      wasm_val_vec_t args = WASM_EMPTY_VEC;
+      wasm_val_vec_t results = WASM_ARRAY_VEC(res_buf);
+      wasm_trap_t *trap = wasm_func_call(fn, &args, &results);
+      EXPECT_EQ(nullptr, trap);
+      if (trap) {
+        wasm_trap_delete(trap);
+      }
+      wasm_ref_delete(got);
+      return res_buf[0].of.i32;
+    };
+
+    int fin_init = 0;
+    int fin_set = 0;
+    int fin_grow = 0;
+
+    wasm_functype_t *ft = wasm_functype_new_0_1(wasm_valtype_new_i32());
+    wasm_func_t *fn_init = wasm_func_new_with_env(
+        store, ft, tableRefHostFunc, new func_env_t{11, &fin_init}, env_fin);
+    wasm_func_t *fn_set = wasm_func_new_with_env(
+        store, ft, tableRefHostFunc, new func_env_t{22, &fin_set}, env_fin);
+    wasm_func_t *fn_grow = wasm_func_new_with_env(
+        store, ft, tableRefHostFunc, new func_env_t{33, &fin_grow}, env_fin);
+    wasm_functype_delete(ft);
+
+    wasm_limits_t limits = {2, 6};
+    wasm_tabletype_t *tt =
+        wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
+    wasm_table_t *t1 = wasm_table_new(store, tt, wasm_func_as_ref(fn_init));
+    wasm_table_t *t2 = wasm_table_new(store, tt, nullptr);
+    wasm_tabletype_delete(tt);
+
+    wasm_func_delete(fn_init);
+    EXPECT_EQ(0, fin_init);
+
+    EXPECT_TRUE(wasm_table_set(t1, 1, wasm_func_as_ref(fn_set)));
+    wasm_func_delete(fn_set);
+    EXPECT_EQ(0, fin_set);
+
+    EXPECT_TRUE(wasm_table_grow(t1, 2, wasm_func_as_ref(fn_grow)));
+    wasm_func_delete(fn_grow);
+    EXPECT_EQ(0, fin_grow);
+
+    EXPECT_EQ(11, call_slot(t1, 0));
+    EXPECT_EQ(22, call_slot(t1, 1));
+    EXPECT_EQ(33, call_slot(t1, 2));
+    EXPECT_EQ(33, call_slot(t1, 3));
+
+    // Move retrieved funcref to another table, drop t1, and call from t2.
+    wasm_ref_t *retrieved = wasm_table_get(t1, 1);
+    ASSERT_NE(nullptr, retrieved);
+    EXPECT_TRUE(wasm_table_set(t2, 0, retrieved));
+    wasm_ref_delete(retrieved);
+
+    wasm_table_delete(t1);
+    EXPECT_EQ(1, fin_init);
+    EXPECT_EQ(1, fin_grow);
+    EXPECT_EQ(0, fin_set);
+
+    EXPECT_EQ(22, call_slot(t2, 0));
+    wasm_table_delete(t2);
+    EXPECT_EQ(1, fin_set);
+  }
+
+  // 3. Exported (non-owning) table from a module instance.
+  {
+    // (module (table (export "t") 1 externref))
+    const wasm_byte_t wasm_bytes[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01,
+        0x6f, 0x00, 0x01, 0x07, 0x05, 0x01, 0x01, 0x74, 0x01, 0x00,
+    };
+    wasm_byte_vec_t bin;
+    wasm_byte_vec_new(&bin, sizeof(wasm_bytes), wasm_bytes);
+    wasm_module_t *mod = wasm_module_new(store, &bin);
+    wasm_byte_vec_delete(&bin);
+    ASSERT_NE(nullptr, mod);
+
+    wasm_extern_vec_t imports = WASM_EMPTY_VEC;
+    wasm_instance_t *inst = wasm_instance_new(store, mod, &imports, nullptr);
+    wasm_module_delete(mod);
+    ASSERT_NE(nullptr, inst);
+
+    int fin_exp = 0;
+    wasm_foreign_t *f_exp = wasm_foreign_new(store);
+    wasm_foreign_set_host_info_with_finalizer(f_exp, &fin_exp,
+                                              incFinalizerCount);
+
+    wasm_extern_vec_t exps1;
+    wasm_instance_exports(inst, &exps1);
+    ASSERT_EQ(1U, exps1.size);
+    wasm_table_t *t_exp1 = wasm_extern_as_table(exps1.data[0]);
+    ASSERT_NE(nullptr, t_exp1);
+    EXPECT_TRUE(wasm_table_set(t_exp1, 0, wasm_foreign_as_ref(f_exp)));
+    wasm_foreign_delete(f_exp);
+    wasm_extern_vec_delete(&exps1);
+    EXPECT_EQ(0, fin_exp);
+
+    wasm_extern_vec_t exps2;
+    wasm_instance_exports(inst, &exps2);
+    ASSERT_EQ(1U, exps2.size);
+    wasm_table_t *t_exp2 = wasm_extern_as_table(exps2.data[0]);
+    wasm_ref_t *got = wasm_table_get(t_exp2, 0);
+    ASSERT_NE(nullptr, got);
+    EXPECT_EQ(&fin_exp, wasm_ref_get_host_info(got));
+    wasm_ref_delete(got);
+    wasm_extern_vec_delete(&exps2);
+    EXPECT_EQ(0, fin_exp);
+
+    wasm_instance_delete(inst);
+    EXPECT_EQ(1, fin_exp);
+  }
+
+  // 4. Self-referential table cycle cleaned up safely on store teardown.
+  int fin_cycle = 0;
+  {
+    wasm_limits_t limits = {1, 1};
+    wasm_tabletype_t *tt =
+        wasm_tabletype_new(wasm_valtype_new(WASM_EXTERNREF), &limits);
+    wasm_table_t *cycle_tab = wasm_table_new(store, tt, nullptr);
+    wasm_tabletype_delete(tt);
+    wasm_table_set_host_info_with_finalizer(cycle_tab, &fin_cycle,
+                                            incFinalizerCount);
+    EXPECT_TRUE(wasm_table_set(cycle_tab, 0, wasm_table_as_ref(cycle_tab)));
+    wasm_table_delete(cycle_tab);
+    EXPECT_EQ(0, fin_cycle);
+  }
+
+  wasm_store_delete(store);
+  EXPECT_EQ(1, fin_cycle);
+  wasm_engine_delete(engine);
+}
+
 TEST(APIWasmCTest, Memory) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);

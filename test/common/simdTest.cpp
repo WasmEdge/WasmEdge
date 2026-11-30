@@ -224,6 +224,12 @@ template <class T> std::vector<T> roundingValues() {
     V.insert(V.end(), {B - T(1), B - T(0.5), B, B + T(0.5), B + T(1),
                        std::nextafter(B, T(0))});
   }
+  // The thresholds and ties and their neighbors, in both lane orders.
+  for (const T B : {T(0.5), T(1), T(1.5), T(2.5), Magic}) {
+    const T Below = std::nextafter(B, T(0));
+    const T Above = std::nextafter(B, 2 * B);
+    V.insert(V.end(), {Below, Above, Above, Below, B, Below, Above, B});
+  }
   // An x87 copy quiets a signaling NaN, so write it from its bits, last.
   const auto Signaling = signalingNaNBits<T>();
   V.emplace_back();

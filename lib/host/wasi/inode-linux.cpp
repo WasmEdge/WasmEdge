@@ -1272,6 +1272,31 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
                                    Span<uint8_t> &Flag) const noexcept {
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
+  if (SockOptName == __WASI_SOCK_OPT_SO_ERROR ||
+      SockOptName == __WASI_SOCK_OPT_SO_TYPE) {
+    if (Flag.size() < sizeof(int32_t)) {
+      return WasiUnexpect(__WASI_ERRNO_NOMEM);
+    }
+    int SysVal = 0;
+    socklen_t Size = sizeof(SysVal);
+    if (auto Res =
+            ::getsockopt(Fd, SysSockOptLevel, SysSockOptName, &SysVal, &Size);
+        unlikely(Res < 0)) {
+      return WasiUnexpect(fromErrNo(errno));
+    }
+    if (unlikely(Size != sizeof(SysVal))) {
+      return WasiUnexpect(__WASI_ERRNO_INVAL);
+    }
+    const int32_t WasiVal =
+        EndianValue(SockOptName == __WASI_SOCK_OPT_SO_ERROR
+                        ? static_cast<int32_t>(fromErrNo(SysVal))
+                        : static_cast<int32_t>(fromSockType(SysVal)))
+            .le();
+    std::memcpy(Flag.data(), &WasiVal, sizeof(WasiVal));
+    Flag = Flag.first(sizeof(WasiVal));
+    return {};
+  }
+
   socklen_t Size = static_cast<socklen_t>(Flag.size());
   if (auto Res =
           ::getsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(), &Size);
@@ -1279,26 +1304,7 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
     return WasiUnexpect(fromErrNo(errno));
   }
 
-  switch (SockOptName) {
-  case __WASI_SOCK_OPT_SO_ERROR: {
-    assuming(Size == sizeof(int32_t));
-    Flag = Flag.first(static_cast<size_t>(Size));
-    auto *Error = reinterpret_cast<int32_t *>(Flag.data());
-    *Error = static_cast<int32_t>(fromErrNo(*Error));
-    break;
-  }
-  case __WASI_SOCK_OPT_SO_TYPE: {
-    assuming(Size == sizeof(int32_t));
-    Flag = Flag.first(static_cast<size_t>(Size));
-    assuming(Flag.size() == sizeof(int32_t));
-    auto &SockType = *reinterpret_cast<int32_t *>(Flag.data());
-    SockType = static_cast<int32_t>(fromSockType(SockType));
-    break;
-  }
-  default:
-    Flag = Flag.first(static_cast<size_t>(Size));
-  }
-
+  Flag = Flag.first(static_cast<size_t>(Size));
   return {};
 }
 

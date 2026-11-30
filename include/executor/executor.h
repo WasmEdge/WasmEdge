@@ -169,9 +169,12 @@ public:
   instantiateModule(Runtime::StoreManager &StoreMgr, const AST::Module &Mod);
 
   /// Instantiate the sections of a core module into a caller-owned instance.
-  Expect<void> instantiateModule(const CoreModuleFinder &ModuleFinder,
-                                 Runtime::Instance::ModuleInstance &ModInst,
-                                 const AST::Module &Mod);
+  /// If FailedSlot is not null, prepare it before the module can publish
+  /// references to itself.
+  Expect<void> instantiateModule(
+      const CoreModuleFinder &ModuleFinder,
+      Runtime::Instance::ModuleInstance &ModInst, const AST::Module &Mod,
+      Runtime::StoreManager::FailedModuleSlot *FailedSlot = nullptr);
 
   /// Instantiate and register a WASM module as a named module instance.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
@@ -281,9 +284,11 @@ private:
                            Runtime::Instance::ModuleInstance &ModInst,
                            const AST::ElementSection &ElemSec);
 
-  /// Initialize table with Element Instances.
+  /// Initialize table with Element Instances. If FailedSlot is not null,
+  /// prepare it before a nonempty segment is written into an imported table.
   Expect<void> initTable(Runtime::StackManager &StackMgr,
-                         const AST::ElementSection &ElemSec);
+                         const AST::ElementSection &ElemSec,
+                         Runtime::StoreManager::FailedModuleSlot *FailedSlot);
 
   /// Instantiation of Data Instances.
   Expect<void> instantiate(Runtime::StackManager &StackMgr,

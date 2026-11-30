@@ -888,6 +888,11 @@ E(InvalidAOTConfigure, 0x000D, "invalid AOT/JIT configure")
 E(AOTNotImpl, 0x000E, "Not implemented instructions in AOT/JIT")
 // Lazy JIT Compilation Error
 E(LazyCompilationError, 0x000F, "Lazy JIT compilation failure")
+// Coredump Restore Error
+E(CoredumpMalformed, 0x0010, "coredump malformed")
+E(CoredumpMismatch, 0x0011, "coredump mismatch")
+E(CoredumpUnsupported, 0x0012, "coredump state unsupported")
+E(CoredumpAllocationFailed, 0x0013, "coredump allocation failed")
 
 // Load phase
 // @{
@@ -957,6 +962,56 @@ E(MalformedLimitFlags, 0x011D, "malformed limits flags")
 E(MalformedCatchFlags, 0x011E, "malformed catch flags")
 // Malformed cast flag (GC proposal).
 E(MalformedCastFlags, 0x011F, "malformed cast flags")
+// @}
+
+// The load phase of the text format
+// @{
+// The lexical errors
+E(WatIllegalCharacter, 0x0150, "illegal character")
+E(WatUnexpectedToken, 0x0151, "unexpected token")
+E(WatUnknownOperator, 0x0152, "unknown operator")
+E(WatUnexpectedEnd, 0x0153, "unexpected end of input")
+E(WatUnclosedString, 0x0154, "unclosed string")
+E(WatUnclosedAnnotation, 0x0155, "unclosed annotation")
+E(WatEmptyAnnotationId, 0x0156, "empty annotation id")
+E(WatEmptyIdentifier, 0x0157, "empty identifier")
+// The literal errors and the constant errors
+E(WatMalformedNumber, 0x0158, "malformed number literal")
+E(WatConstantOutOfRange, 0x015A, "constant out of range")
+E(WatI32ConstOutOfRange, 0x015B, "i32 constant out of range")
+E(WatI32Constant, 0x015C, "i32 constant")
+E(WatI8ConstOutOfRange, 0x015D, "i8 constant out of range")
+E(WatAlignmentPow2, 0x015E, "alignment")
+// The SIMD lane errors
+E(WatWrongLaneIndexCount, 0x015F, "wrong number of lane indices")
+E(WatWrongLaneCount, 0x0160, "wrong number of lane literals")
+// The identifier errors
+E(WatDuplicateId, 0x0161, "duplicate identifier")
+E(WatDuplicateFunc, 0x0162, "duplicate func")
+E(WatDuplicateTable, 0x0163, "duplicate table")
+E(WatDuplicateMemory, 0x0164, "duplicate memory")
+E(WatDuplicateGlobal, 0x0165, "duplicate global")
+E(WatDuplicateLocal, 0x0166, "duplicate local")
+E(WatDuplicateField, 0x0167, "duplicate field")
+E(WatUnknownId, 0x0168, "unknown identifier")
+E(WatUnknownLabel, 0x0169, "unknown label")
+E(WatUnknownType, 0x016A, "unknown type")
+// The structure errors and the order errors
+E(WatImportAfterFunc, 0x016B, "import after function")
+E(WatImportAfterTable, 0x016C, "import after table")
+E(WatImportAfterMemory, 0x016D, "import after memory")
+E(WatImportAfterGlobal, 0x016E, "import after global")
+E(WatMultipleStart, 0x016F, "multiple start sections")
+E(WatResultBeforeParam, 0x0170, "result before parameter")
+E(WatMismatchingLabel, 0x0171, "mismatching label")
+E(WatInlineFuncType, 0x0172, "inline function type")
+E(WatImportAfterTag, 0x0173, "import after tag")
+E(WatMalformedCodepoint, 0x0174, "malformed UTF-8 codepoint")
+E(WatUnclosedComment, 0x0175, "unclosed comment")
+E(WatDuplicateElem, 0x0176, "duplicate elem segment")
+E(WatDuplicateData, 0x0177, "duplicate data segment")
+E(WatIllegalControlChar, 0x0178, "illegal control character")
+E(WatIllegalEscape, 0x0179, "illegal escape")
 // @}
 
 // Component model load phase
@@ -1093,6 +1148,10 @@ E(InvalidMemPages64, 0x0229, "memory size")
 E(InvalidTableSize64, 0x022A, "table size")
 // Offset out of range (Mem64 proposal)
 E(InvalidOffset, 0x022B, "offset out of range")
+// #Tables > implementation limit
+E(TooManyTables, 0x022C, "too many tables")
+// #Memories > implementation limit
+E(TooManyMemories, 0x022D, "too many memories")
 // @}
 
 // Component model validation phase
@@ -1470,6 +1529,8 @@ E(UncaughtException, 0x0419, "uncaught exception")
 E(PendingException, 0x041A, "pending exception")
 // Call stack exhausted (e.g. unbounded recursion)
 E(CallStackExhausted, 0x041B, "call stack exhausted")
+// Allocation of a table or an array failed
+E(AllocationFailed, 0x041C, "allocation failed")
 // @}
 
 // Component model execution phase

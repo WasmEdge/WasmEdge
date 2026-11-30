@@ -27,15 +27,18 @@
 
 #include "../spec/hostfunc.h"
 #include "../spec/spectest.h"
+#include "../spec/vmcallback.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1100,13 +1103,69 @@ TEST(AOTCrossModule, CrossModuleRecursionSharesStackLimit) {
   EXPECT_EQ(Deep.error(), ErrCode::Value::CallStackExhausted);
 }
 
+// Compile the module file FileName with the AOT compiler into the file with
+// the extension Ext, and load that file. Conf loads the module, and
+// CompileConf compiles it. The result is std::nullopt if the loader or the
+// validator rejects the module. An error of the compiler, of the code
+// generator, or of the load of the output is an error.
+Expect<std::optional<SpecTest::WasmUnit>>
+compileUnit(const WasmEdge::Configure &Conf,
+            const WasmEdge::Configure &CompileConf, const std::string &FileName,
+            std::string_view Ext) {
+  WasmEdge::Loader::Loader Loader(Conf);
+  WasmEdge::Validator::Validator ValidatorEngine(Conf);
+  auto Data = Loader.loadFile(u8path(FileName));
+  if (!Data) {
+    return std::nullopt;
+  }
+  auto Input = Loader.parseCompileInput(*Data);
+  if (!Input) {
+    return std::nullopt;
+  }
+  auto &Module = Input->Module;
+  if (!ValidatorEngine.validate(*Module)) {
+    return std::nullopt;
+  }
+  // The code generator embeds the binary format of the module.
+  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
+  WasmEdge::LLVM::Compiler Compiler(CompileConf);
+  WasmEdge::LLVM::CodeGen CodeGen(CompileConf);
+  auto Path = u8path(FileName);
+  Path.replace_extension(u8path(Ext));
+  EXPECTED_TRY(auto Compiled, Compiler.compile(*Module));
+  EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
+  WasmEdge::Loader::Loader Ld(Conf, &WasmEdge::Executor::Executor::Intrinsics);
+  EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
+  return SpecTest::WasmUnit(std::move(ASTMod));
+}
+
+// Parse a module for an AOT runner. A file goes through the AOT compiler of
+// the context. If the loader or the validator rejects the module, as for an
+// assert_malformed test or an assert_invalid test, parse the original file
+// again, so that the harness sees that error in the expected phase. An error
+// of the compiler is a test failure.
+template <typename ContextT>
+Expect<SpecTest::WasmUnit> parseCompiled(ContextT &TC, std::string_view Source,
+                                         Wast::ModuleType Type,
+                                         const WasmEdge::Configure &Conf) {
+  if (Type != Wast::ModuleType::BinaryFile &&
+      Type != Wast::ModuleType::TextFile) {
+    return SpecTestVM::parse(Source, Type, Conf);
+  }
+  EXPECTED_TRY(auto Unit, TC.compile(std::string(Source)));
+  if (Unit) {
+    return std::move(*Unit);
+  }
+  return SpecTestVM::parse(Source, Type, Conf);
+}
+
 TEST_P(NativeCoreTest, TestSuites) {
-  auto [Proposal, Conf, UnitName] = T.resolve(GetParam());
+  auto [Proposal, Config, UnitName] = T.resolve(GetParam());
   // Native AOT spec test: explicitly opt into RunMode::AOT so the runtime
   // load step uses the produced .so as AOT, instead of falling back to
   // interpreter under the new default mode.
-  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
-  const auto &ConfRef = Conf;
+  Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+  const auto &ConfRef = Config;
 
   // Define context structure
   struct TestContext {
@@ -1116,36 +1175,15 @@ TEST_P(NativeCoreTest, TestSuites) {
     TestContext(const WasmEdge::Configure &C) : VM(C), Conf(C) {
       VM.registerModule(SpecTestMod);
     }
-    Expect<std::string> compile(const std::string &FileName) {
+    Expect<std::optional<SpecTest::WasmUnit>>
+    compile(const std::string &FileName) {
       WasmEdge::Configure CopyConf = Conf;
-      WasmEdge::Loader::Loader Loader(Conf);
-      WasmEdge::Validator::Validator ValidatorEngine(Conf);
       CopyConf.getCompilerConfigure().setOutputFormat(
           CompilerConfigure::OutputFormat::Native);
       CopyConf.getCompilerConfigure().setOptimizationLevel(
           WasmEdge::CompilerConfigure::OptimizationLevel::O0);
       CopyConf.getCompilerConfigure().setDumpIR(true);
-      WasmEdge::LLVM::Compiler Compiler(CopyConf);
-      WasmEdge::LLVM::CodeGen CodeGen(CopyConf);
-      auto Path = u8path(FileName);
-      Path.replace_extension(u8path(WASMEDGE_LIB_EXTENSION));
-      const auto SOPath = u8string(Path);
-      std::vector<WasmEdge::Byte> Data;
-      std::unique_ptr<WasmEdge::AST::Module> Module;
-      return Loader.loadFile(FileName)
-          .and_then([&](auto Result) noexcept {
-            Data = std::move(Result);
-            return Loader.parseModule(Data);
-          })
-          .and_then([&](auto Result) noexcept {
-            Module = std::move(Result);
-            return ValidatorEngine.validate(*Module);
-          })
-          .and_then([&]() noexcept { return Compiler.compile(*Module); })
-          .and_then([&](auto Result) noexcept {
-            return CodeGen.codegen(Data, std::move(Result), SOPath);
-          })
-          .and_then([&]() noexcept { return Expect<std::string>{SOPath}; });
+      return compileUnit(Conf, CopyConf, FileName, WASMEDGE_LIB_EXTENSION);
     }
   };
 
@@ -1153,14 +1191,9 @@ TEST_P(NativeCoreTest, TestSuites) {
                         const std::vector<std::pair<std::string, std::string>>
                             &SharedModules) -> SpecTest::ContextHandle {
     auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr && !SharedModules.empty()) {
-      auto *P = static_cast<TestContext *>(Parent);
-      for (const auto &[ParentName, AliasName] : SharedModules) {
-        const auto *ModInst = P->VM.getStoreManager().findModule(ParentName);
-        if (ModInst != nullptr) {
-          Ctx->VM.registerModule(AliasName, *ModInst);
-        }
-      }
+    if (Parent != nullptr) {
+      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
+                               SharedModules);
     }
     return Ctx;
   };
@@ -1169,120 +1202,50 @@ TEST_P(NativeCoreTest, TestSuites) {
     delete static_cast<TestContext *>(Ctx);
   };
 
-  T.onModule = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName).and_then(
-        [&VM, &ModName](const std::string &SOFileName) -> Expect<void> {
-          if (!ModName.empty()) {
-            return VM.registerModule(ModName, SOFileName);
-          } else {
-            return VM.loadWasm(SOFileName)
-                .and_then([&VM]() { return VM.validate(); })
-                .and_then([&VM]() { return VM.instantiate(); });
-          }
-        });
+  T.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
+                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
+    return parseCompiled(*static_cast<TestContext *>(Ctx), Source, Type, Conf);
   };
-  T.onLoad = [](SpecTest::ContextHandle Ctx,
-                const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName);
-  };
+
   T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName)
-        .and_then([&VM](const std::string &SOFileName) -> Expect<void> {
-          return VM.loadWasm(SOFileName);
-        })
-        .and_then([&VM]() { return VM.validate(); });
+                    SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
   };
-  T.onModuleDefine =
-      [](SpecTest::ContextHandle Ctx,
-         const std::string &FileName) -> Expect<SpecTest::WasmUnit> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName).and_then(
-        [&VM](const std::string &SOFileName) -> Expect<SpecTest::WasmUnit> {
-          Loader::Loader &Loader = VM.getLoader();
-          Validator::Validator &Validator = VM.getValidator();
-          EXPECTED_TRY(auto ASTMod, Loader.parseModule(SOFileName));
-          EXPECTED_TRY(Validator.validate(*ASTMod.get()));
-          return ASTMod;
-        });
+
+  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::instantiate(
+        static_cast<TestContext *>(Ctx)->VM, ModName,
+        *std::get<std::unique_ptr<AST::Module>>(Unit));
   };
-  T.onInstanceFromDef = [](SpecTest::ContextHandle Ctx,
-                           const std::string &ModName,
-                           const AST::Module &ASTMod) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.registerModule(ModName, ASTMod);
-  };
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx,
-                       const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName)
-        .and_then([&VM](const std::string &SOFileName) -> Expect<void> {
-          return VM.loadWasm(SOFileName);
-        })
-        .and_then([&VM]() { return VM.validate(); })
-        .and_then([&VM]() { return VM.instantiate(); });
-  };
-  // Helper function to call functions.
+
   T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
                   const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes)
-      -> Expect<std::vector<std::pair<ValVariant, ValType>>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    if (!ModName.empty()) {
-      // Invoke function of named module. Named modules are registered in Store
-      // Manager.
-      return VM.execute(ModName, Field, Params, ParamTypes);
-    } else {
-      // Invoke function of anonymous module. Anonymous modules are instantiated
-      // in the VM.
-      return VM.execute(Field, Params, ParamTypes);
-    }
+                  const std::vector<ValType> &ParamTypes) {
+    return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
+                              Field, Params, ParamTypes);
   };
-  // Helper function to get values.
-  T.onGet =
-      [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-         const std::string &Field) -> Expect<std::pair<ValVariant, ValType>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    // Get module instance.
-    const WasmEdge::Runtime::Instance::ModuleInstance *ModInst = nullptr;
-    if (ModName.empty()) {
-      ModInst = VM.getActiveModule();
-    } else {
-      ModInst = VM.getStoreManager().findModule(ModName);
-    }
-    if (ModInst == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-
-    // Get global instance.
-    WasmEdge::Runtime::Instance::GlobalInstance *GlobInst =
-        ModInst->findGlobalExports(Field);
-    if (unlikely(GlobInst == nullptr)) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-    return std::make_pair(GlobInst->getValue(),
-                          GlobInst->getGlobalType().getValType());
+  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                    const std::string &Alias) {
+    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
+                                     ModName, Alias);
+  };
+  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+               const std::string &Field) {
+    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
   };
 
   T.run(Proposal, UnitName);
 }
 
 TEST_P(CustomWasmCoreTest, TestSuites) {
-  auto [Proposal, Conf, UnitName] = T.resolve(GetParam());
+  auto [Proposal, Config, UnitName] = T.resolve(GetParam());
   // Universal-WASM AOT spec test: produced files are .aot.wasm (universal
   // WASM with an AOT custom section). Opt into RunMode::AOT so the
   // runtime load step actually loads the AOT section.
-  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
-  const auto &ConfRef = Conf;
+  Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+  const auto &ConfRef = Config;
 
   // Define context structure
   struct TestContext {
@@ -1292,34 +1255,13 @@ TEST_P(CustomWasmCoreTest, TestSuites) {
     TestContext(const WasmEdge::Configure &C) : VM(C), Conf(C) {
       VM.registerModule(SpecTestMod);
     }
-    Expect<std::string> compile(const std::string &FileName) {
+    Expect<std::optional<SpecTest::WasmUnit>>
+    compile(const std::string &FileName) {
       WasmEdge::Configure CopyConf = Conf;
-      WasmEdge::Loader::Loader Loader(Conf);
-      WasmEdge::Validator::Validator ValidatorEngine(Conf);
       CopyConf.getCompilerConfigure().setOptimizationLevel(
           WasmEdge::CompilerConfigure::OptimizationLevel::O0);
       CopyConf.getCompilerConfigure().setDumpIR(true);
-      WasmEdge::LLVM::Compiler Compiler(CopyConf);
-      WasmEdge::LLVM::CodeGen CodeGen(CopyConf);
-      auto Path = u8path(FileName);
-      Path.replace_extension(u8path(".aot.wasm"));
-      const auto SOPath = u8string(Path);
-      std::vector<WasmEdge::Byte> Data;
-      std::unique_ptr<WasmEdge::AST::Module> Module;
-      return Loader.loadFile(FileName)
-          .and_then([&](auto Result) noexcept {
-            Data = std::move(Result);
-            return Loader.parseModule(Data);
-          })
-          .and_then([&](auto Result) noexcept {
-            Module = std::move(Result);
-            return ValidatorEngine.validate(*Module);
-          })
-          .and_then([&]() noexcept { return Compiler.compile(*Module); })
-          .and_then([&](auto Result) noexcept {
-            return CodeGen.codegen(Data, std::move(Result), SOPath);
-          })
-          .and_then([&]() noexcept { return Expect<std::string>{SOPath}; });
+      return compileUnit(Conf, CopyConf, FileName, ".aot.wasm");
     }
   };
 
@@ -1327,14 +1269,9 @@ TEST_P(CustomWasmCoreTest, TestSuites) {
                         const std::vector<std::pair<std::string, std::string>>
                             &SharedModules) -> SpecTest::ContextHandle {
     auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr && !SharedModules.empty()) {
-      auto *P = static_cast<TestContext *>(Parent);
-      for (const auto &[ParentName, AliasName] : SharedModules) {
-        const auto *ModInst = P->VM.getStoreManager().findModule(ParentName);
-        if (ModInst != nullptr) {
-          Ctx->VM.registerModule(AliasName, *ModInst);
-        }
-      }
+    if (Parent != nullptr) {
+      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
+                               SharedModules);
     }
     return Ctx;
   };
@@ -1343,120 +1280,50 @@ TEST_P(CustomWasmCoreTest, TestSuites) {
     delete static_cast<TestContext *>(Ctx);
   };
 
-  T.onModule = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName).and_then(
-        [&VM, &ModName](const std::string &SOFileName) -> Expect<void> {
-          if (!ModName.empty()) {
-            return VM.registerModule(ModName, SOFileName);
-          } else {
-            return VM.loadWasm(SOFileName)
-                .and_then([&VM]() { return VM.validate(); })
-                .and_then([&VM]() { return VM.instantiate(); });
-          }
-        });
+  T.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
+                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
+    return parseCompiled(*static_cast<TestContext *>(Ctx), Source, Type, Conf);
   };
-  T.onLoad = [](SpecTest::ContextHandle Ctx,
-                const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName);
-  };
+
   T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName)
-        .and_then([&VM](const std::string &SOFileName) -> Expect<void> {
-          return VM.loadWasm(SOFileName);
-        })
-        .and_then([&VM]() { return VM.validate(); });
+                    SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
   };
-  T.onModuleDefine =
-      [](SpecTest::ContextHandle Ctx,
-         const std::string &FileName) -> Expect<SpecTest::WasmUnit> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName).and_then(
-        [&VM](const std::string &SOFileName) -> Expect<SpecTest::WasmUnit> {
-          Loader::Loader &Loader = VM.getLoader();
-          Validator::Validator &Validator = VM.getValidator();
-          EXPECTED_TRY(auto ASTMod, Loader.parseModule(SOFileName));
-          EXPECTED_TRY(Validator.validate(*ASTMod.get()));
-          return ASTMod;
-        });
+
+  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::instantiate(
+        static_cast<TestContext *>(Ctx)->VM, ModName,
+        *std::get<std::unique_ptr<AST::Module>>(Unit));
   };
-  T.onInstanceFromDef = [](SpecTest::ContextHandle Ctx,
-                           const std::string &ModName,
-                           const AST::Module &ASTMod) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.registerModule(ModName, ASTMod);
-  };
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx,
-                       const std::string &FileName) -> Expect<void> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto &VM = TC->VM;
-    return TC->compile(FileName)
-        .and_then([&VM](const std::string &SOFileName) -> Expect<void> {
-          return VM.loadWasm(SOFileName);
-        })
-        .and_then([&VM]() { return VM.validate(); })
-        .and_then([&VM]() { return VM.instantiate(); });
-  };
-  // Helper function to call functions.
+
   T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
                   const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes)
-      -> Expect<std::vector<std::pair<ValVariant, ValType>>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    if (!ModName.empty()) {
-      // Invoke function of named module. Named modules are registered in Store
-      // Manager.
-      return VM.execute(ModName, Field, Params, ParamTypes);
-    } else {
-      // Invoke function of anonymous module. Anonymous modules are instantiated
-      // in the VM.
-      return VM.execute(Field, Params, ParamTypes);
-    }
+                  const std::vector<ValType> &ParamTypes) {
+    return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
+                              Field, Params, ParamTypes);
   };
-  // Helper function to get values.
-  T.onGet =
-      [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-         const std::string &Field) -> Expect<std::pair<ValVariant, ValType>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    // Get module instance.
-    const WasmEdge::Runtime::Instance::ModuleInstance *ModInst = nullptr;
-    if (ModName.empty()) {
-      ModInst = VM.getActiveModule();
-    } else {
-      ModInst = VM.getStoreManager().findModule(ModName);
-    }
-    if (ModInst == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-
-    // Get global instance.
-    WasmEdge::Runtime::Instance::GlobalInstance *GlobInst =
-        ModInst->findGlobalExports(Field);
-    if (unlikely(GlobInst == nullptr)) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-    return std::make_pair(GlobInst->getValue(),
-                          GlobInst->getGlobalType().getValType());
+  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                    const std::string &Alias) {
+    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
+                                     ModName, Alias);
+  };
+  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+               const std::string &Field) {
+    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
   };
 
   T.run(Proposal, UnitName);
 }
 
 TEST_P(JITCoreTest, TestSuites) {
-  auto [Proposal, Conf, UnitName] = T.resolve(GetParam());
-  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::JIT);
-  Conf.getCompilerConfigure().setOptimizationLevel(
+  auto [Proposal, Config, UnitName] = T.resolve(GetParam());
+  Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::JIT);
+  Config.getCompilerConfigure().setOptimizationLevel(
       WasmEdge::CompilerConfigure::OptimizationLevel::O0);
-  Conf.getCompilerConfigure().setDumpIR(true);
-  const auto &ConfRef = Conf;
+  Config.getCompilerConfigure().setDumpIR(true);
+  const auto &ConfRef = Config;
 
   // Define context structure
   struct TestContext {
@@ -1471,14 +1338,9 @@ TEST_P(JITCoreTest, TestSuites) {
                         const std::vector<std::pair<std::string, std::string>>
                             &SharedModules) -> SpecTest::ContextHandle {
     auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr && !SharedModules.empty()) {
-      auto *P = static_cast<TestContext *>(Parent);
-      for (const auto &[ParentName, AliasName] : SharedModules) {
-        const auto *ModInst = P->VM.getStoreManager().findModule(ParentName);
-        if (ModInst != nullptr) {
-          Ctx->VM.registerModule(AliasName, *ModInst);
-        }
-      }
+    if (Parent != nullptr) {
+      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
+                               SharedModules);
     }
     return Ctx;
   };
@@ -1487,99 +1349,46 @@ TEST_P(JITCoreTest, TestSuites) {
     delete static_cast<TestContext *>(Ctx);
   };
 
-  T.onModule = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    if (!ModName.empty()) {
-      return VM.registerModule(ModName, FileName);
-    } else {
-      return VM.loadWasm(FileName)
-          .and_then([&VM]() { return VM.validate(); })
-          .and_then([&VM]() { return VM.instantiate(); });
-    }
+  T.onParse = [](SpecTest::ContextHandle, std::string_view Source,
+                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
+    return SpecTestVM::parse(Source, Type, Conf);
   };
-  T.onLoad = [](SpecTest::ContextHandle Ctx,
-                const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName);
-  };
+
   T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName).and_then([&VM]() { return VM.validate(); });
+                    SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
   };
-  T.onModuleDefine =
-      [](SpecTest::ContextHandle Ctx,
-         const std::string &FileName) -> Expect<SpecTest::WasmUnit> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    Loader::Loader &Loader = VM.getLoader();
-    Validator::Validator &Validator = VM.getValidator();
-    EXPECTED_TRY(auto ASTMod, Loader.parseModule(FileName));
-    EXPECTED_TRY(Validator.validate(*ASTMod.get()));
-    return ASTMod;
+
+  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::instantiate(
+        static_cast<TestContext *>(Ctx)->VM, ModName,
+        *std::get<std::unique_ptr<AST::Module>>(Unit));
   };
-  T.onInstanceFromDef = [](SpecTest::ContextHandle Ctx,
-                           const std::string &ModName,
-                           const AST::Module &ASTMod) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.registerModule(ModName, ASTMod);
-  };
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx,
-                       const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName)
-        .and_then([&VM]() { return VM.validate(); })
-        .and_then([&VM]() { return VM.instantiate(); });
-  };
-  // Helper function to call functions.
+
   T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
                   const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes)
-      -> Expect<std::vector<std::pair<ValVariant, ValType>>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    if (!ModName.empty()) {
-      // Invoke function of named module. Named modules are registered in Store
-      // Manager.
-      return VM.execute(ModName, Field, Params, ParamTypes);
-    } else {
-      // Invoke function of anonymous module. Anonymous modules are instantiated
-      // in the VM.
-      return VM.execute(Field, Params, ParamTypes);
-    }
+                  const std::vector<ValType> &ParamTypes) {
+    return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
+                              Field, Params, ParamTypes);
   };
-  // Helper function to get values.
-  T.onGet =
-      [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-         const std::string &Field) -> Expect<std::pair<ValVariant, ValType>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    // Get module instance.
-    const WasmEdge::Runtime::Instance::ModuleInstance *ModInst = nullptr;
-    if (ModName.empty()) {
-      ModInst = VM.getActiveModule();
-    } else {
-      ModInst = VM.getStoreManager().findModule(ModName);
-    }
-    if (ModInst == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-
-    // Get global instance.
-    WasmEdge::Runtime::Instance::GlobalInstance *GlobInst =
-        ModInst->findGlobalExports(Field);
-    if (unlikely(GlobInst == nullptr)) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-    return std::make_pair(GlobInst->getValue(),
-                          GlobInst->getGlobalType().getValType());
+  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                    const std::string &Alias) {
+    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
+                                     ModName, Alias);
+  };
+  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+               const std::string &Field) {
+    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
   };
 
   T.run(Proposal, UnitName);
 }
 
 TEST_P(LazyJITCoreTest, TestSuites) {
-  const auto [Proposal, Conf, UnitName] = T.resolve(GetParam());
-  const auto &ConfRef = Conf;
+  const auto [Proposal, Config, UnitName] = T.resolve(GetParam());
+  const auto &ConfRef = Config;
 
   // Define context structure
   struct TestContext {
@@ -1598,14 +1407,9 @@ TEST_P(LazyJITCoreTest, TestSuites) {
     CopyConf.getCompilerConfigure().setOptimizationLevel(
         WasmEdge::CompilerConfigure::OptimizationLevel::O0);
     auto *Ctx = new TestContext(CopyConf);
-    if (Parent != nullptr && !SharedModules.empty()) {
-      auto *P = static_cast<TestContext *>(Parent);
-      for (const auto &[ParentName, AliasName] : SharedModules) {
-        const auto *ModInst = P->VM.getStoreManager().findModule(ParentName);
-        if (ModInst != nullptr) {
-          Ctx->VM.registerModule(AliasName, *ModInst);
-        }
-      }
+    if (Parent != nullptr) {
+      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
+                               SharedModules);
     }
     return Ctx;
   };
@@ -1614,50 +1418,23 @@ TEST_P(LazyJITCoreTest, TestSuites) {
     delete static_cast<TestContext *>(Ctx);
   };
 
-  T.onModule = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    if (!ModName.empty()) {
-      return VM.registerModule(ModName, FileName);
-    } else {
-      return VM.loadWasm(FileName)
-          .and_then([&VM]() { return VM.validate(); })
-          .and_then([&VM]() { return VM.instantiate(); });
-    }
+  T.onParse = [](SpecTest::ContextHandle, std::string_view Source,
+                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
+    return SpecTestVM::parse(Source, Type, Conf);
   };
-  T.onLoad = [](SpecTest::ContextHandle Ctx,
-                const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName);
-  };
+
   T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName).and_then([&VM]() { return VM.validate(); });
+                    SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
   };
-  T.onModuleDefine =
-      [](SpecTest::ContextHandle Ctx,
-         const std::string &FileName) -> Expect<SpecTest::WasmUnit> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    Loader::Loader &Loader = VM.getLoader();
-    Validator::Validator &Validator = VM.getValidator();
-    EXPECTED_TRY(auto ASTMod, Loader.parseModule(FileName));
-    EXPECTED_TRY(Validator.validate(*ASTMod.get()));
-    return ASTMod;
+
+  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
+    return SpecTestVM::instantiate(
+        static_cast<TestContext *>(Ctx)->VM, ModName,
+        *std::get<std::unique_ptr<AST::Module>>(Unit));
   };
-  T.onInstanceFromDef = [](SpecTest::ContextHandle Ctx,
-                           const std::string &ModName,
-                           const AST::Module &ASTMod) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.registerModule(ModName, ASTMod);
-  };
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx,
-                       const std::string &FileName) -> Expect<void> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    return VM.loadWasm(FileName)
-        .and_then([&VM]() { return VM.validate(); })
-        .and_then([&VM]() { return VM.instantiate(); });
-  };
+
   // Helper function to call functions.
   T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
@@ -1675,30 +1452,14 @@ TEST_P(LazyJITCoreTest, TestSuites) {
       return VM.execute(Field, Params, ParamTypes);
     }
   };
-  // Helper function to get values.
-  T.onGet =
-      [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-         const std::string &Field) -> Expect<std::pair<ValVariant, ValType>> {
-    auto &VM = static_cast<TestContext *>(Ctx)->VM;
-    // Get module instance.
-    const WasmEdge::Runtime::Instance::ModuleInstance *ModInst = nullptr;
-    if (ModName.empty()) {
-      ModInst = VM.getActiveModule();
-    } else {
-      ModInst = VM.getStoreManager().findModule(ModName);
-    }
-    if (ModInst == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-
-    // Get global instance.
-    WasmEdge::Runtime::Instance::GlobalInstance *GlobInst =
-        ModInst->findGlobalExports(Field);
-    if (unlikely(GlobInst == nullptr)) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-    return std::make_pair(GlobInst->getValue(),
-                          GlobInst->getGlobalType().getValType());
+  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+                    const std::string &Alias) {
+    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
+                                     ModName, Alias);
+  };
+  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+               const std::string &Field) {
+    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
   };
 
   T.run(Proposal, UnitName);
@@ -2307,6 +2068,128 @@ TEST(AOTNullLocal, AbstractRefTypeIsBottomTyped) {
   EXPECT_EQ((*RTestExtern)[0].first.get<uint32_t>(), 1u);
 }
 
+TEST(AOTRefValue, TypedByValue) {
+  // The compiled code keeps the type of a reference in its value: a host
+  // reference is non-null and internalizes to an any, an externalized struct
+  // passes the host and unwraps to itself, and a function reference refers to
+  // its function.
+  //
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (table (export "tab") 2 externref)
+  //   (global (export "func") (mut funcref) (ref.null func))
+  //   (func $wrap (export "wrap") (result externref)
+  //     (extern.convert_any (struct.new $s (i32.const 42))))
+  //   (func (export "unwrap") (param externref) (result i32)
+  //     (struct.get $s 0
+  //       (ref.cast (ref $s) (any.convert_extern (local.get 0)))))
+  //   (func (export "test") (param i32) (result i32)
+  //     (ref.test (ref extern) (table.get 0 (local.get 0))))
+  //   (func (export "test_struct") (param i32) (result i32)
+  //     (ref.test (ref $s) (any.convert_extern (table.get 0 (local.get 0)))))
+  //   (func (export "set_func")
+  //     (global.set 0 (ref.func $wrap)))
+  //   (elem declare func $wrap))
+  std::array<WasmEdge::Byte, 203> RefValueWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x16, 0x05, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x6f, 0x60, 0x01, 0x6f, 0x01, 0x7f,
+      0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x03, 0x06, 0x05, 0x01,
+      0x02, 0x03, 0x03, 0x04, 0x04, 0x04, 0x01, 0x6f, 0x00, 0x02, 0x06, 0x06,
+      0x01, 0x70, 0x01, 0xd0, 0x70, 0x0b, 0x07, 0x3e, 0x07, 0x03, 0x74, 0x61,
+      0x62, 0x01, 0x00, 0x04, 0x66, 0x75, 0x6e, 0x63, 0x03, 0x00, 0x04, 0x77,
+      0x72, 0x61, 0x70, 0x00, 0x00, 0x06, 0x75, 0x6e, 0x77, 0x72, 0x61, 0x70,
+      0x00, 0x01, 0x04, 0x74, 0x65, 0x73, 0x74, 0x00, 0x02, 0x0b, 0x74, 0x65,
+      0x73, 0x74, 0x5f, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x03, 0x08,
+      0x73, 0x65, 0x74, 0x5f, 0x66, 0x75, 0x6e, 0x63, 0x00, 0x04, 0x09, 0x05,
+      0x01, 0x03, 0x00, 0x01, 0x00, 0x0a, 0x36, 0x05, 0x09, 0x00, 0x41, 0x2a,
+      0xfb, 0x00, 0x00, 0xfb, 0x1b, 0x0b, 0x0d, 0x00, 0x20, 0x00, 0xfb, 0x1a,
+      0xfb, 0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b, 0x09, 0x00, 0x20, 0x00,
+      0x25, 0x00, 0xfb, 0x14, 0x6f, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x25, 0x00,
+      0xfb, 0x1a, 0xfb, 0x14, 0x00, 0x0b, 0x06, 0x00, 0xd2, 0x00, 0x24, 0x00,
+      0x0b, 0x00, 0x14, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x07, 0x01, 0x00,
+      0x04, 0x77, 0x72, 0x61, 0x70, 0x04, 0x04, 0x01, 0x00, 0x01, 0x73};
+
+  const ScopedTempFile Artifact("AOTRefValueTest", WASMEDGE_LIB_EXTENSION);
+  const auto &Path = Artifact.get();
+
+  WasmEdge::Configure Conf;
+  Conf.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+
+  WasmEdge::VM::VM VM(Conf);
+  WasmEdge::Loader::Loader Loader(Conf);
+  WasmEdge::Validator::Validator ValidatorEngine(Conf);
+  WasmEdge::LLVM::Compiler Compiler(Conf);
+  WasmEdge::LLVM::CodeGen CodeGen(Conf);
+
+  auto Module = Loader.parseModule(RefValueWasm);
+  ASSERT_TRUE(Module);
+  ASSERT_TRUE(ValidatorEngine.validate(**Module));
+  auto Data = Compiler.compile(**Module);
+  ASSERT_TRUE(Data);
+  ASSERT_TRUE(CodeGen.codegen(RefValueWasm, std::move(*Data), Path));
+
+  ASSERT_TRUE(VM.loadWasm(Path));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+
+  const auto *ModInst = VM.getActiveModule();
+  ASSERT_NE(ModInst, nullptr);
+  const auto *WrapFn = ModInst->findFuncExports("wrap");
+  ASSERT_NE(WrapFn, nullptr);
+  ASSERT_TRUE(WrapFn->isCompiledFunction());
+  auto *TabInst = ModInst->findTableExports("tab");
+  ASSERT_NE(TabInst, nullptr);
+  const std::vector<WasmEdge::ValType> I32{
+      WasmEdge::ValType(WasmEdge::TypeCode::I32)};
+
+  // A host reference is non-null by its value, unlike the null reference of
+  // the other table entry, and internalizes to an any that is not the struct.
+  int Object = 0;
+  ASSERT_TRUE(TabInst->setRefAddr(0, WasmEdge::RefVariant(&Object)));
+  auto Test = VM.execute("test", {WasmEdge::ValVariant(UINT32_C(0))}, I32);
+  ASSERT_TRUE(Test);
+  EXPECT_EQ((*Test)[0].first.get<uint32_t>(), 1U);
+  Test = VM.execute("test", {WasmEdge::ValVariant(UINT32_C(1))}, I32);
+  ASSERT_TRUE(Test);
+  EXPECT_EQ((*Test)[0].first.get<uint32_t>(), 0U);
+  Test = VM.execute("test_struct", {WasmEdge::ValVariant(UINT32_C(0))}, I32);
+  ASSERT_TRUE(Test);
+  EXPECT_EQ((*Test)[0].first.get<uint32_t>(), 0U);
+
+  // An externalized struct is `(ref extern)` for the host, and unwraps to
+  // itself when the host hands it back as an argument or a table entry.
+  auto Wrapped = VM.execute("wrap");
+  ASSERT_TRUE(Wrapped);
+  ASSERT_EQ((*Wrapped).size(), 1U);
+  EXPECT_EQ((*Wrapped)[0].second,
+            WasmEdge::ValType(WasmEdge::TypeCode::Ref,
+                              WasmEdge::TypeCode::ExternRef));
+  auto Unwrapped =
+      VM.execute("unwrap", {(*Wrapped)[0].first}, {(*Wrapped)[0].second});
+  ASSERT_TRUE(Unwrapped);
+  EXPECT_EQ((*Unwrapped)[0].first.get<uint32_t>(), 42U);
+  ASSERT_TRUE(
+      TabInst->setRefAddr(1, (*Wrapped)[0].first.get<WasmEdge::RefVariant>()));
+  Test = VM.execute("test", {WasmEdge::ValVariant(UINT32_C(1))}, I32);
+  ASSERT_TRUE(Test);
+  EXPECT_EQ((*Test)[0].first.get<uint32_t>(), 1U);
+  Test = VM.execute("test_struct", {WasmEdge::ValVariant(UINT32_C(1))}, I32);
+  ASSERT_TRUE(Test);
+  EXPECT_EQ((*Test)[0].first.get<uint32_t>(), 1U);
+
+  // A function reference refers to its function.
+  ASSERT_TRUE(VM.execute("set_func"));
+  auto *GlobInst = ModInst->findGlobalExports("func");
+  ASSERT_NE(GlobInst, nullptr);
+  EXPECT_EQ(WasmEdge::retrieveFuncRef(
+                GlobInst->getValue().get<WasmEdge::RefVariant>()),
+            WrapFn);
+
+  VM.cleanup();
+}
+
 TEST(AOTTmpValues, LoopKeepsNativeStackFlat) {
   // The temporary values of the runtime calls in a loop must not grow the
   // native stack on every iteration (issue #4636).
@@ -2399,6 +2282,265 @@ TEST(AOTTmpValues, LoopKeepsNativeStackFlat) {
   ASSERT_TRUE(R);
   ASSERT_EQ(R->size(), 1u);
   EXPECT_EQ((*R)[0].first.get<uint32_t>(), 500000u);
+}
+
+TEST(AOTAtomicStore, LeftoverOperandStack) {
+  // An atomic store instruction consumes an address and a value from the
+  // operand stack and pushes nothing. AOT/JIT must pop the address rather than
+  // leaving it on the stack (issue #5559).
+  //
+  // (module
+  //   (memory 1 1 shared)
+  //   (func (export "i32_store") (result i32)
+  //     i32.const 10 i32.const 0 i32.const 1 i32.atomic.store i32.const 5
+  //     i32.add)
+  //   (func (export "i32_store8") (result i32)
+  //     i32.const 20 i32.const 0 i32.const 2 i32.atomic.store8 i32.const 5
+  //     i32.add)
+  //   (func (export "i32_store16") (result i32)
+  //     i32.const 30 i32.const 0 i32.const 3 i32.atomic.store16 i32.const 5
+  //     i32.add)
+  //   (func (export "i64_store") (result i64)
+  //     i64.const 40 i32.const 0 i64.const 4 i64.atomic.store i64.const 5
+  //     i64.add)
+  //   (func (export "i64_store8") (result i64)
+  //     i64.const 50 i32.const 0 i64.const 5 i64.atomic.store8 i64.const 5
+  //     i64.add)
+  //   (func (export "i64_store16") (result i64)
+  //     i64.const 60 i32.const 0 i64.const 6 i64.atomic.store16 i64.const 5
+  //     i64.add)
+  //   (func (export "i64_store32") (result i64)
+  //     i64.const 70 i32.const 0 i64.const 7 i64.atomic.store32 i64.const 5
+  //     i64.add)
+  //   (func (export "f32_store") (result f32)
+  //     f32.const 2.5 i32.const 0 i32.const 8 i32.atomic.store f32.const 1
+  //     f32.add))
+  std::array<WasmEdge::Byte, 286> AtomicStoreWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7e, 0x60, 0x00, 0x01, 0x7d, 0x03,
+      0x09, 0x08, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x05, 0x04,
+      0x01, 0x03, 0x01, 0x01, 0x07, 0x69, 0x08, 0x09, 0x69, 0x33, 0x32, 0x5f,
+      0x73, 0x74, 0x6f, 0x72, 0x65, 0x00, 0x00, 0x0a, 0x69, 0x33, 0x32, 0x5f,
+      0x73, 0x74, 0x6f, 0x72, 0x65, 0x38, 0x00, 0x01, 0x0b, 0x69, 0x33, 0x32,
+      0x5f, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x31, 0x36, 0x00, 0x02, 0x09, 0x69,
+      0x36, 0x34, 0x5f, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x00, 0x03, 0x0a, 0x69,
+      0x36, 0x34, 0x5f, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x38, 0x00, 0x04, 0x0b,
+      0x69, 0x36, 0x34, 0x5f, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x31, 0x36, 0x00,
+      0x05, 0x0b, 0x69, 0x36, 0x34, 0x5f, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x33,
+      0x32, 0x00, 0x06, 0x09, 0x66, 0x33, 0x32, 0x5f, 0x73, 0x74, 0x6f, 0x72,
+      0x65, 0x00, 0x07, 0x0a, 0x88, 0x01, 0x08, 0x0f, 0x00, 0x41, 0x0a, 0x41,
+      0x00, 0x41, 0x01, 0xfe, 0x17, 0x02, 0x00, 0x41, 0x05, 0x6a, 0x0b, 0x0f,
+      0x00, 0x41, 0x14, 0x41, 0x00, 0x41, 0x02, 0xfe, 0x19, 0x00, 0x00, 0x41,
+      0x05, 0x6a, 0x0b, 0x0f, 0x00, 0x41, 0x1e, 0x41, 0x00, 0x41, 0x03, 0xfe,
+      0x1a, 0x01, 0x00, 0x41, 0x05, 0x6a, 0x0b, 0x0f, 0x00, 0x42, 0x28, 0x41,
+      0x00, 0x42, 0x04, 0xfe, 0x18, 0x03, 0x00, 0x42, 0x05, 0x7c, 0x0b, 0x0f,
+      0x00, 0x42, 0x32, 0x41, 0x00, 0x42, 0x05, 0xfe, 0x1b, 0x00, 0x00, 0x42,
+      0x05, 0x7c, 0x0b, 0x0f, 0x00, 0x42, 0x3c, 0x41, 0x00, 0x42, 0x06, 0xfe,
+      0x1c, 0x01, 0x00, 0x42, 0x05, 0x7c, 0x0b, 0x10, 0x00, 0x42, 0xc6, 0x00,
+      0x41, 0x00, 0x42, 0x07, 0xfe, 0x1d, 0x02, 0x00, 0x42, 0x05, 0x7c, 0x0b,
+      0x15, 0x00, 0x43, 0x00, 0x00, 0x20, 0x40, 0x41, 0x00, 0x41, 0x08, 0xfe,
+      0x17, 0x02, 0x00, 0x43, 0x00, 0x00, 0x80, 0x3f, 0x92, 0x0b};
+
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+
+  {
+    auto Mod = compileToJIT(Conf, AtomicStoreWasm);
+    ASSERT_NE(Mod, nullptr);
+
+    Executor::Executor ExecEngine(Conf);
+    Runtime::StoreManager Store;
+    auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+    ASSERT_TRUE(InstOrErr);
+    auto Inst = std::move(*InstOrErr);
+
+    auto CheckFuncI32 = [&](std::string_view Name, uint32_t Expected) {
+      const auto *Func = Inst->findFuncExports(Name);
+      ASSERT_NE(Func, nullptr);
+      ASSERT_TRUE(Func->isCompiledFunction());
+      auto Res = ExecEngine.invoke(Func, {}, {});
+      ASSERT_TRUE(Res);
+      ASSERT_EQ(Res->size(), 1u);
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected) << Name;
+    };
+
+    auto CheckFuncI64 = [&](std::string_view Name, uint64_t Expected) {
+      const auto *Func = Inst->findFuncExports(Name);
+      ASSERT_NE(Func, nullptr);
+      ASSERT_TRUE(Func->isCompiledFunction());
+      auto Res = ExecEngine.invoke(Func, {}, {});
+      ASSERT_TRUE(Res);
+      ASSERT_EQ(Res->size(), 1u);
+      EXPECT_EQ((*Res)[0].first.get<uint64_t>(), Expected) << Name;
+    };
+
+    auto CheckFuncF32 = [&](std::string_view Name, float Expected) {
+      const auto *Func = Inst->findFuncExports(Name);
+      ASSERT_NE(Func, nullptr);
+      ASSERT_TRUE(Func->isCompiledFunction());
+      auto Res = ExecEngine.invoke(Func, {}, {});
+      ASSERT_TRUE(Res);
+      ASSERT_EQ(Res->size(), 1u);
+      EXPECT_FLOAT_EQ((*Res)[0].first.get<float>(), Expected) << Name;
+    };
+
+    CheckFuncI32("i32_store", 15u);
+    CheckFuncI32("i32_store8", 25u);
+    CheckFuncI32("i32_store16", 35u);
+    CheckFuncI64("i64_store", 45u);
+    CheckFuncI64("i64_store8", 55u);
+    CheckFuncI64("i64_store16", 65u);
+    CheckFuncI64("i64_store32", 75u);
+    CheckFuncF32("f32_store", 3.5f);
+  }
+
+  const ScopedTempFile Artifact("AOTAtomicStoreTest", WASMEDGE_LIB_EXTENSION);
+  Conf.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+  {
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+
+    auto Module = LoaderEngine.parseModule(AtomicStoreWasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(ValidatorEngine.validate(**Module));
+    auto Data = Compiler.compile(**Module);
+    ASSERT_TRUE(Data);
+    ASSERT_TRUE(
+        CodeGen.codegen(AtomicStoreWasm, std::move(*Data), Artifact.get()));
+  }
+
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Artifact.get()));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+
+  auto CheckAOTI32 = [&](std::string_view Name, uint32_t Expected) {
+    auto Res = VM.execute(Name);
+    ASSERT_TRUE(Res) << Name;
+    ASSERT_EQ(Res->size(), 1u);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected) << Name;
+  };
+  auto CheckAOTI64 = [&](std::string_view Name, uint64_t Expected) {
+    auto Res = VM.execute(Name);
+    ASSERT_TRUE(Res) << Name;
+    ASSERT_EQ(Res->size(), 1u);
+    EXPECT_EQ((*Res)[0].first.get<uint64_t>(), Expected) << Name;
+  };
+  auto CheckAOTF32 = [&](std::string_view Name, float Expected) {
+    auto Res = VM.execute(Name);
+    ASSERT_TRUE(Res) << Name;
+    ASSERT_EQ(Res->size(), 1u);
+    EXPECT_FLOAT_EQ((*Res)[0].first.get<float>(), Expected) << Name;
+  };
+
+  CheckAOTI32("i32_store", 15u);
+  CheckAOTI32("i32_store8", 25u);
+  CheckAOTI32("i32_store16", 35u);
+  CheckAOTI64("i64_store", 45u);
+  CheckAOTI64("i64_store8", 55u);
+  CheckAOTI64("i64_store16", 65u);
+  CheckAOTI64("i64_store32", 75u);
+  CheckAOTF32("f32_store", 3.5f);
+
+  VM.cleanup();
+}
+
+TEST(AOTAtomicRMW, IdempotentOutOfBoundsTraps) {
+  // An atomic RMW that leaves memory unchanged and whose result is unused must
+  // still trap on an out-of-bounds address, in JIT and in AOT (issue #5520).
+  // Each function accesses address 65536 of a one-page memory.
+  //
+  // (module
+  //   (memory 1)
+  //   (func (export "or16") (result i32)
+  //     (drop (i32.atomic.rmw16.or_u offset=1 (i32.const 65535) (i32.const 0)))
+  //     (i32.const 5))
+  //   (func (export "add32") (result i32)
+  //     (drop (i32.atomic.rmw.add offset=1 (i32.const 65535) (i32.const 0)))
+  //     (i32.const 5))
+  //   (func (export "sub8") (result i32)
+  //     (drop (i32.atomic.rmw8.sub_u offset=1 (i32.const 65535) (i32.const 0)))
+  //     (i32.const 5))
+  //   (func (export "xor64") (result i32)
+  //     (drop (i64.atomic.rmw.xor offset=1 (i32.const 65535) (i64.const 0)))
+  //     (i32.const 5))
+  //   (func (export "and32u") (result i32)
+  //     (drop (i64.atomic.rmw32.and_u offset=1 (i32.const 65535)
+  //       (i64.const -1)))
+  //     (i32.const 5)))
+  std::array<WasmEdge::Byte, 153> AtomicRMWWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+      0x00, 0x01, 0x7f, 0x03, 0x06, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+      0x03, 0x01, 0x00, 0x01, 0x07, 0x28, 0x05, 0x04, 0x6f, 0x72, 0x31, 0x36,
+      0x00, 0x00, 0x05, 0x61, 0x64, 0x64, 0x33, 0x32, 0x00, 0x01, 0x04, 0x73,
+      0x75, 0x62, 0x38, 0x00, 0x02, 0x05, 0x78, 0x6f, 0x72, 0x36, 0x34, 0x00,
+      0x03, 0x06, 0x61, 0x6e, 0x64, 0x33, 0x32, 0x75, 0x00, 0x04, 0x0a, 0x51,
+      0x05, 0x0f, 0x00, 0x41, 0xff, 0xff, 0x03, 0x41, 0x00, 0xfe, 0x36, 0x01,
+      0x01, 0x1a, 0x41, 0x05, 0x0b, 0x0f, 0x00, 0x41, 0xff, 0xff, 0x03, 0x41,
+      0x00, 0xfe, 0x1e, 0x02, 0x01, 0x1a, 0x41, 0x05, 0x0b, 0x0f, 0x00, 0x41,
+      0xff, 0xff, 0x03, 0x41, 0x00, 0xfe, 0x27, 0x00, 0x01, 0x1a, 0x41, 0x05,
+      0x0b, 0x0f, 0x00, 0x41, 0xff, 0xff, 0x03, 0x42, 0x00, 0xfe, 0x3b, 0x03,
+      0x01, 0x1a, 0x41, 0x05, 0x0b, 0x0f, 0x00, 0x41, 0xff, 0xff, 0x03, 0x42,
+      0x7f, 0xfe, 0x32, 0x02, 0x01, 0x1a, 0x41, 0x05, 0x0b};
+  const std::array<std::string_view, 5> Names{"or16"sv, "add32"sv, "sub8"sv,
+                                              "xor64"sv, "and32u"sv};
+
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+
+  {
+    auto Mod = compileToJIT(Conf, AtomicRMWWasm);
+    ASSERT_NE(Mod, nullptr);
+
+    Executor::Executor ExecEngine(Conf);
+    Runtime::StoreManager Store;
+    auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+    ASSERT_TRUE(InstOrErr);
+    auto Inst = std::move(*InstOrErr);
+
+    for (const auto Name : Names) {
+      const auto *Func = Inst->findFuncExports(Name);
+      ASSERT_NE(Func, nullptr);
+      ASSERT_TRUE(Func->isCompiledFunction());
+      auto Res = ExecEngine.invoke(Func, {}, {});
+      ASSERT_FALSE(Res) << Name << " returned instead of trapping in JIT";
+      EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds) << Name;
+    }
+  }
+
+  const ScopedTempFile Artifact("AOTAtomicRMWTest", WASMEDGE_LIB_EXTENSION);
+  Conf.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+  {
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+
+    auto Module = LoaderEngine.parseModule(AtomicRMWWasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(ValidatorEngine.validate(**Module));
+    auto Data = Compiler.compile(**Module);
+    ASSERT_TRUE(Data);
+    ASSERT_TRUE(
+        CodeGen.codegen(AtomicRMWWasm, std::move(*Data), Artifact.get()));
+  }
+
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Artifact.get()));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  for (const auto Name : Names) {
+    auto Res = VM.execute(Name);
+    ASSERT_FALSE(Res) << Name << " returned instead of trapping in AOT";
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds) << Name;
+  }
+  VM.cleanup();
 }
 
 } // namespace

@@ -46,6 +46,12 @@ jobs:
         run: |
           apt-get update
           apt-get install -y pkg-config
+      # CTest 4.5.0 runs the tests with megabytes of output about 10 times slower (#5598).
+      # Remove this step once the CMake issue is fixed.
+      - name: Downgrade CMake to 4.4.5
+        if: ${{ matrix.tests && startsWith(matrix.docker_tag, 'ubuntu-20.04') }}
+        run: |
+          apt-get install -y --allow-downgrades 'cmake=4.4.5-*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -98,6 +104,7 @@ jobs:
           cmake --build build --target wasmedge-fuzzpo
           cmake --build build --target wasmedge-fuzztool
           cmake --build build --target wasmedge-fuzzcomponent
+          cmake --build build --target wasmedge-fuzzwat
       - name: Test
         if: ${{ !matrix.coverage && !matrix.fuzzing && matrix.tests }}
         run: |
@@ -106,6 +113,25 @@ jobs:
           ./tools/wasmedge/wasmedge -v
           ctest
           cd -
+      - name: Check the build without the WAT loader
+        if: ${{ matrix.no_wat }}
+        run: |
+          # The build must not find or fetch tree-sitter, and libwasmedge must
+          # not hold the tree-sitter runtime. The runtime symbols are hidden,
+          # so the check reads the full symbol table, and not only the
+          # exported symbols.
+          if [ -e build/_deps/treesitter-src ]; then
+            echo "::error::The build without WAT fetched tree-sitter"
+            exit 1
+          fi
+          if grep '^TREESITTER_FOUND' build/CMakeCache.txt; then
+            echo "::error::The build without WAT looked for tree-sitter"
+            exit 1
+          fi
+          if nm build/lib/api/libwasmedge.so | grep ' ts_parser_'; then
+            echo "::error::libwasmedge holds tree-sitter symbols"
+            exit 1
+          fi
       - name: Check symbol exposure
         if: ${{ !matrix.coverage && !matrix.fuzzing }}
         run: |

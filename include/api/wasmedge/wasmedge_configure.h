@@ -48,6 +48,17 @@ WasmEdge_ConfigureCreate(void) WASMEDGE_CAPI_NOEXCEPT;
 /// WasmEdge_VMContext *VM = WasmEdge_VMCreate(Conf, NULL);
 /// ```
 ///
+/// Some proposals depend on other proposals:
+///
+///   1. ReferenceTypes depends on BulkMemoryOperations.
+///   2. FunctionReferences depends on ReferenceTypes.
+///   3. GC depends on FunctionReferences.
+///   4. ExceptionHandling depends on ReferenceTypes.
+///   5. RelaxSIMD depends on SIMD.
+///
+/// Adding a proposal also adds the proposals it depends on, directly or
+/// indirectly, with a warning logged for each of them.
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_ConfigureContext to add the proposal value.
@@ -57,6 +68,10 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureAddProposal(
     const enum WasmEdge_Proposal Prop) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Remove a proposal setting in the WasmEdge_ConfigureContext.
+///
+/// Removing a proposal also removes the proposals depending on it, directly or
+/// indirectly, with a warning logged for each of them. The dependencies are
+/// listed in `WasmEdge_ConfigureAddProposal`.
 ///
 /// This function is thread-safe.
 ///
@@ -137,6 +152,39 @@ WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureHasHostRegistration(
     const WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Set the experimental WebAssembly text format input flag.
+///
+/// When the flag is on, the loader accepts WAT text input in addition to a
+/// binary module. This feature is experimental, and the default is off.
+///
+/// The loader finds the format from the first bytes. The input is text if it
+/// starts with '(' after whitespace and ';;' comments, or if it holds only
+/// whitespace and comments. Text with only whitespace and comments is an empty
+/// module. An empty input is a binary module, so an empty text module needs at
+/// least one whitespace character or one comment. A UTF-8 BOM before the text
+/// counts only for the detection: the text format has no BOM, so the parser
+/// rejects it. In a build without the WAT loader (`WASMEDGE_BUILD_WAT=OFF`),
+/// the loader reads only the binary format. The flag is still kept, and
+/// WasmEdge_ConfigureIsEnableWAT returns it.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set.
+/// \param IsEnable true to enable the text format input.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
+                               const bool IsEnable) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the experimental WebAssembly text format input flag.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to check.
+///
+/// \returns true if the text format input is on, false if not.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsEnableWAT(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
 /// Set the page limit of memory instances.
 ///
 /// Limit the page count (64KiB per page) in memory instances.
@@ -158,6 +206,30 @@ WasmEdge_ConfigureSetMaxMemoryPage(WasmEdge_ConfigureContext *Cxt,
 ///
 /// \returns the page count limitation value.
 WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxMemoryPage(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the size limit of table instances.
+///
+/// Limit the element count in table instances. The default limit is 10000000
+/// elements.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the maximum table size.
+/// \param Size the maximum table size.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetMaxTableSize(WasmEdge_ConfigureContext *Cxt,
+                                  const uint64_t Size) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the setting of the size limit of table instances.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the maximum table size
+/// setting.
+///
+/// \returns the table size limitation value.
+WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxTableSize(
     const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Set the stack size limit of execution.

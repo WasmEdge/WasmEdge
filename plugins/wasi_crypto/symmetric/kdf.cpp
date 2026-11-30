@@ -47,8 +47,8 @@ WasiCryptoExpect<typename Hkdf<ShaNid>::Expand::State>
 Hkdf<ShaNid>::Expand::State::open(const Key &Key,
                                   OptionalRef<const Options>) noexcept {
   return openStateImpl(Key.ref(), EVP_PKEY_HKDEF_MODE_EXPAND_ONLY)
-      .map([&Key](auto &&Ctx) noexcept {
-        return State{std::move(Ctx), Key.ref()};
+      .map([&Key](auto &&NewCtx) noexcept {
+        return State{std::move(NewCtx), Key.ref()};
       });
 }
 
@@ -127,8 +127,8 @@ WasiCryptoExpect<typename Hkdf<ShaNid>::Extract::State>
 Hkdf<ShaNid>::Extract::State::open(const Key &Key,
                                    OptionalRef<const Options>) noexcept {
   return openStateImpl(Key.ref(), EVP_PKEY_HKDEF_MODE_EXTRACT_ONLY)
-      .map([&Key](auto &&Ctx) noexcept {
-        return State{std::move(Ctx), Key.ref()};
+      .map([&Key](auto &&NewCtx) noexcept {
+        return State{std::move(NewCtx), Key.ref()};
       });
 }
 
@@ -181,8 +181,9 @@ Hkdf<ShaNid>::openStateImpl(Span<const uint8_t> Key, int Mode) noexcept {
   opensslCheck(EVP_PKEY_derive_init(Ctx.get()));
   opensslCheck(EVP_PKEY_CTX_set_hkdf_md(Ctx.get(), getShaCtx()));
   opensslCheck(EVP_PKEY_CTX_hkdf_mode(Ctx.get(), Mode));
-  ensureOrReturn(EVP_PKEY_CTX_set1_hkdf_key(Ctx.get(), Key.data(), Key.size()),
-                 __WASI_CRYPTO_ERRNO_INVALID_KEY);
+  ensureOrReturn(
+      opensslOk(EVP_PKEY_CTX_set1_hkdf_key(Ctx.get(), Key.data(), Key.size())),
+      __WASI_CRYPTO_ERRNO_INVALID_KEY);
 
   return Ctx;
 }

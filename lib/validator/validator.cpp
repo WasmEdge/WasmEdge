@@ -244,6 +244,12 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::MultiTables);
   }
+  // The number of tables is limited.
+  if (Checker.getTables().size() > RuntimeConfigure::DefaultMaxTableCount) {
+    spdlog::error(ErrCode::Value::TooManyTables);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(ErrCode::Value::TooManyTables);
+  }
 
   // Multiple memories are for the MultiMemories proposal.
   if (Checker.getMemories().size() > 1 &&
@@ -252,6 +258,12 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     spdlog::error(ErrInfo::InfoProposal(Proposal::MultiMemories));
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::MultiMemories);
+  }
+  // The number of memories is limited.
+  if (Checker.getMemories().size() > RuntimeConfigure::DefaultMaxMemoryCount) {
+    spdlog::error(ErrCode::Value::TooManyMemories);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(ErrCode::Value::TooManyMemories);
   }
 
   // Set the validated flag.
@@ -546,9 +558,9 @@ Expect<void> Validator::validate(const AST::CodeSegment &CodeSeg,
   }
   // Add locals to this frame.
   for (auto Val : CodeSeg.getLocals()) {
+    // The local value type should be valid.
+    EXPECTED_TRY(Checker.validate(Val.second));
     for (uint32_t Cnt = 0; Cnt < Val.first; ++Cnt) {
-      // The local value type should be valid.
-      EXPECTED_TRY(Checker.validate(Val.second));
       Checker.addLocal(Val.second, false);
     }
   }
@@ -722,6 +734,13 @@ Expect<void> Validator::validate(const AST::ExportDesc &ExpDesc) {
           ErrInfo::IndexCategory::Global, Id,
           static_cast<uint32_t>(Checker.getGlobals().size())));
       return Unexpect(ErrCode::Value::InvalidGlobalIdx);
+    }
+    // Mutable global exports are for the ImportExportMutGlobals proposal.
+    if (Checker.getGlobals()[Id].second == ValMut::Var &&
+        unlikely(!Conf.hasProposal(Proposal::ImportExportMutGlobals))) {
+      spdlog::error(ErrCode::Value::InvalidMut);
+      spdlog::error(ErrInfo::InfoProposal(Proposal::ImportExportMutGlobals));
+      return Unexpect(ErrCode::Value::InvalidMut);
     }
     return {};
   default:
@@ -976,10 +995,11 @@ Expect<void> Validator::validateConstExpr(AST::InstrView Instrs,
     // Only these instructions are accepted.
     switch (Instr.getOpCode()) {
     case OpCode::Global__get: {
-      // For the initialization case, global indices must be imported globals.
+      // For the initialization case, global indices must be imported globals
+      // unless the ExtendedConst proposal is enabled.
       auto GlobIdx = Instr.getTargetIndex();
       uint32_t ValidGlobalSize = Checker.getNumImportGlobals();
-      if (Conf.hasProposal(Proposal::FunctionReferences)) {
+      if (Conf.hasProposal(Proposal::ExtendedConst)) {
         ValidGlobalSize = static_cast<uint32_t>(Checker.getGlobals().size());
       }
       if (GlobIdx >= ValidGlobalSize) {

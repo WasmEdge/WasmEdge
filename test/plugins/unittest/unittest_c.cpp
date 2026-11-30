@@ -6,7 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <string>
 
 namespace {
 WasmEdge_ModuleInstanceContext *createModuleC() {
@@ -46,6 +49,84 @@ WasmEdge_ModuleInstanceContext *createModuleCPP() {
   return ModCxt;
 }
 } // namespace
+
+TEST(wasmedgePluginTests, C_DefaultPaths) {
+  // Without WASMEDGE_PLUGIN_PATH, the plug-in installed next to the WasmEdge
+  // library is loaded. Only the C plug-in is installed there.
+  {
+    ASSERT_EQ(
+        WasmEdge_PluginFind(WasmEdge_StringWrap("wasmedge_plugintest_c", 21U)),
+        nullptr);
+#if WASMEDGE_OS_WINDOWS
+    ::_putenv_s("WASMEDGE_PLUGIN_PATH", "");
+    const auto Dir = std::filesystem::path(WASMEDGE_LIB_DIR "/../lib/wasmedge")
+                         .lexically_normal();
+#else
+    ::unsetenv("WASMEDGE_PLUGIN_PATH");
+    const auto Dir = std::filesystem::path(WASMEDGE_LIB_DIR "/wasmedge");
+#endif
+    const std::filesystem::path File =
+        WASMEDGE_LIB_PREFIX "wasmedgePluginTestModuleC" WASMEDGE_LIB_EXTENSION;
+    // The first directory created for the test, removed at the end.
+    auto Top = Dir;
+    while (!std::filesystem::exists(Top.parent_path())) {
+      Top = Top.parent_path();
+    }
+    struct DirCleanup {
+      std::filesystem::path Path;
+      std::filesystem::path Library;
+      ~DirCleanup() {
+        // A loaded library cannot be removed on Windows, so move it out first.
+        std::error_code Error;
+        const auto Moved = Library.filename().string() + ".loaded";
+        std::filesystem::rename(Library, Moved, Error);
+        std::filesystem::remove(Moved, Error);
+        std::filesystem::remove_all(Path, Error);
+      }
+    } Cleanup{Top, Dir / File};
+    std::error_code Error;
+    std::filesystem::create_directories(Dir, Error);
+    ASSERT_FALSE(Error);
+    std::filesystem::copy_file(
+        File, Dir / File, std::filesystem::copy_options::overwrite_existing,
+        Error);
+    ASSERT_FALSE(Error);
+    WasmEdge_PluginLoadWithDefaultPaths();
+    EXPECT_NE(
+        WasmEdge_PluginFind(WasmEdge_StringWrap("wasmedge_plugintest_c", 21U)),
+        nullptr);
+    EXPECT_EQ(WasmEdge_PluginFind(
+                  WasmEdge_StringWrap("wasmedge_plugintest_cpp", 23U)),
+              nullptr);
+  }
+
+#if WASMEDGE_OS_WINDOWS
+  const std::string Separator = ";";
+#else
+  const std::string Separator = ":";
+#endif
+  // The list starts and ends with a separator, and the entry is an absolute
+  // path, which contains the colon of the drive on Windows.
+  const std::string Paths =
+      Separator + std::filesystem::current_path().string() + Separator;
+#if WASMEDGE_OS_WINDOWS
+  ASSERT_EQ(::_putenv_s("WASMEDGE_PLUGIN_PATH", Paths.c_str()), 0);
+#else
+  ASSERT_EQ(::setenv("WASMEDGE_PLUGIN_PATH", Paths.c_str(), 1), 0);
+#endif
+  WasmEdge_PluginLoadWithDefaultPaths();
+#if WASMEDGE_OS_WINDOWS
+  ::_putenv_s("WASMEDGE_PLUGIN_PATH", "");
+#else
+  ::unsetenv("WASMEDGE_PLUGIN_PATH");
+#endif
+  EXPECT_NE(
+      WasmEdge_PluginFind(WasmEdge_StringWrap("wasmedge_plugintest_c", 21U)),
+      nullptr);
+  EXPECT_NE(
+      WasmEdge_PluginFind(WasmEdge_StringWrap("wasmedge_plugintest_cpp", 23U)),
+      nullptr);
+}
 
 TEST(wasmedgePluginTests, C_Run) {
   auto *ExecCxt = WasmEdge_ExecutorCreate(nullptr, nullptr);

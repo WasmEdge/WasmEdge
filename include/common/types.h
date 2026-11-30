@@ -21,14 +21,16 @@
 #include "common/variant.h"
 #include "endian.h"
 #include "experimental/bit.hpp"
-#include "experimental/simd/ext.hpp"
+#include "experimental/simd/vec.hpp"
 
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <optional>
 #include <type_traits>
+
+#if !defined(__GNUC__) && !defined(__clang__) && defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace WasmEdge {
 
@@ -68,15 +70,21 @@ using doublex2_t = SIMDArray<double, 16>;
 using floatx4_t = SIMDArray<float, 16>;
 
 /// Raw 128-bit storage passed in a vector register across the AOT boundary.
-/// The std::array backend (CXX26_SIMD_FORCE_GENERIC) makes this a struct,
-/// which is not returned in a vector register, so AOT and JIT need another
-/// backend.
-using RawV128 = cxx26::simd_ext::native_type_t<uint64x2_t>;
+/// It does not depend on the cxx26::simd backend, so CXX26_SIMD_FORCE_GENERIC
+/// keeps the AOT and JIT calling convention.
+#if defined(__GNUC__) || defined(__clang__)
+using RawV128 [[gnu::vector_size(16)]] = uint64_t;
+#elif defined(_M_X64)
+using RawV128 = __m128i;
+#else
+// Returned as an aggregate, which can break the vector return of ref.func.
+using RawV128 = std::array<uint64_t, 2>;
+#endif
 
 namespace detail {
 template <typename V> constexpr bool isV128Layout() noexcept {
   return sizeof(V) == 16 && alignof(V) == 16 &&
-         cxx26::simd::alignment_v<V> == 16 && std::is_trivially_copyable_v<V> &&
+         std::is_trivially_copyable_v<V> &&
          std::is_trivially_default_constructible_v<V>;
 }
 template <typename... V> constexpr bool allV128Layout() noexcept {
@@ -98,12 +106,12 @@ enum class AddressType : uint8_t { I32, I64 };
 //       |             | ValTypeCode  |         For the HeapType use
 //       |   0th:      | 0x7F, 0x7E,  | (Function references and GC proposal)
 //       | Reserved    | 0x7D, 0x7C,  | HeapTypeCode        |
-//       | (Padding)   |   (numtype)  | 0x00, 0x40,         |    Type index
+//       | (Zero)      |   (numtype)  | 0x00, 0x40,         |    Type index
 //  code |             | 0x7B,        | 0x70, 0x6F,         |    (uint32_t)
 //       |             |   (vectype)  | (func-ref proposal) |
 //       |   1st:      | 0x78, 0x77,  | 0x73, 0x72, 0x71,   |
-//       | Externalize | (packedtype) | 0x6E, 0x6D, 0x6C,   |
-//       |             | 0x64, 0x63   | 0x6B, 0x6A,         |
+//       | Reserved    | (packedtype) | 0x6E, 0x6D, 0x6C,   |
+//       | (Zero)      | 0x64, 0x63   | 0x6B, 0x6A,         |
 //       |             |   (reftype)  |    (GC proposal)    |
 //       |             |              | 0x69                |
 //       |             |              | (Exception handling proposal)
@@ -122,7 +130,7 @@ public:
   ValType() noexcept = default;
   // General constructors for initializing data.
   ValType(TypeCode C, TypeCode HT, uint32_t I) noexcept {
-    Inner.Data.Externalize = 0;
+    Inner.Data.Padding = 0;
     Inner.Data.Code = C;
     Inner.Data.HTCode = HT;
     Inner.Data.Idx = I;
@@ -132,7 +140,7 @@ public:
   }
   // Constructor for the value type codes without heap type immediates.
   ValType(TypeCode C) noexcept {
-    Inner.Data.Externalize = 0;
+    Inner.Data.Padding = 0;
     Inner.Data.Idx = 0;
     switch (C) {
     case TypeCode::I32:
@@ -173,7 +181,7 @@ public:
   }
   // Constructor for the value type with abs heap type in reference type.
   ValType(TypeCode C, TypeCode HT) noexcept {
-    Inner.Data.Externalize = 0;
+    Inner.Data.Padding = 0;
     Inner.Data.Code = C;
     Inner.Data.HTCode = HT;
     Inner.Data.Idx = 0;
@@ -181,7 +189,7 @@ public:
   }
   // Constructor for the value type with type index in reference type.
   ValType(TypeCode C, uint32_t I) noexcept {
-    Inner.Data.Externalize = 0;
+    Inner.Data.Padding = 0;
     Inner.Data.Code = C;
     Inner.Data.HTCode = TypeCode::TypeIndex;
     Inner.Data.Idx = I;
@@ -243,6 +251,7 @@ public:
     }
   }
 
+  // A type index counts as a function type: only the type list can tell.
   bool isFuncRefType() const noexcept {
     return (Inner.Data.HTCode == TypeCode::FuncRef) ||
            (Inner.Data.HTCode == TypeCode::NullFuncRef) ||
@@ -251,8 +260,7 @@ public:
 
   bool isExternRefType() const noexcept {
     return (Inner.Data.HTCode == TypeCode::ExternRef) ||
-           (Inner.Data.HTCode == TypeCode::NullExternRef) ||
-           Inner.Data.Externalize;
+           (Inner.Data.HTCode == TypeCode::NullExternRef);
   }
 
   bool isNullableRefType() const noexcept {
@@ -321,16 +329,11 @@ public:
     return *this;
   }
 
-  void setExternalized() noexcept { Inner.Data.Externalize = 1U; }
-  void setInternalized() noexcept { Inner.Data.Externalize = 0U; }
-  bool isExternalized() noexcept { return Inner.Data.Externalize != 0U; }
-
 private:
   union {
     uint8_t Raw[8];
     struct {
-      uint8_t Padding;
-      uint8_t Externalize;
+      uint16_t Padding;
       TypeCode Code;
       TypeCode HTCode;
       uint32_t Idx;
@@ -423,7 +426,7 @@ struct RefVariant {
   }
 
   // Getter and setter for type.
-  ValType getType() const noexcept {
+  const ValType getType() const noexcept {
     return cxx20::bit_cast<ValType>(toArray()[0]);
   }
   void setType(const ValType &VT) noexcept {
@@ -466,7 +469,7 @@ using ValVariant =
             int128_t, uint64x2_t, int64x2_t, uint32x4_t, int32x4_t, uint16x8_t,
             int16x8_t, uint8x16_t, int8x16_t, floatx4_t, doublex2_t,
             RefVariant>;
-static_assert(alignof(ValVariant) == cxx26::simd::alignment_v<uint64x2_t>);
+static_assert(alignof(ValVariant) == alignof(uint64x2_t));
 
 // <<<<<<<< Value definitions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
@@ -631,7 +634,7 @@ inline ValVariant ValueFromType(ValType Type) noexcept {
 
 inline const Runtime::Instance::FunctionInstance *
 retrieveFuncRef(const RefVariant &Val) {
-  if (!Val.getType().isFuncRefType()) {
+  if (Val.getType().getHeapTypeCode() != TypeCode::FuncRef) {
     return nullptr;
   }
   return Val.getPtr<Runtime::Instance::FunctionInstance>();

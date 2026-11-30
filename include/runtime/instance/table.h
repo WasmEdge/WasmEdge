@@ -20,8 +20,14 @@
 #include "common/spdlog.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string_view>
+#include <type_traits>
 
 namespace WasmEdge {
 namespace Runtime {
@@ -32,32 +38,42 @@ class ModuleInstance;
 class TableInstance {
 public:
   TableInstance() = delete;
-  TableInstance(const AST::TableType &TType) noexcept
-      : TabType(TType),
-        Refs(TType.getLimit().getMin(), RefVariant(TType.getRefType())),
-        InitValue(RefVariant(TType.getRefType())),
-        LiveSize(TType.getLimit().getMin()) {
+  TableInstance(const AST::TableType &TType,
+                uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
+      : TableInstance(TType, RefVariant(TType.getRefType()), SizeLim) {
     // The reference type should be nullable because there is no initial ref.
     // This constructor only handles abstract heap types correctly for null
     // refs. For concrete type indices, the caller should use the two-arg
     // constructor with a properly initialized RefVariant.
     assuming(TType.getRefType().isNullableRefType());
     assuming(TType.getRefType().isAbsHeapType());
-    DataPtr = Refs.data();
   }
-  TableInstance(const AST::TableType &TType, const RefVariant &InitVal) noexcept
-      : TabType(TType), Refs(TType.getLimit().getMin(), InitVal),
-        InitValue(InitVal), LiveSize(TType.getLimit().getMin()) {
+  /// The table size stays 0 if the allocation of the initial size failed.
+  TableInstance(const AST::TableType &TType, const RefVariant &InitVal,
+                uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
+      : TabType(TType), InitValue(InitVal), SizeLimit(SizeLim), LiveSize(0) {
+    using namespace std::literals;
     // If the reference type is not nullable, the initial reference is required.
     assuming(TType.getRefType().isNullableRefType() || !InitVal.isNull());
-    DataPtr = Refs.data();
+    uint64_t Size = TType.getLimit().getMin();
+    if (Size > SizeLimit) {
+      spdlog::error("Table Instance: Limited {} size in configuration."sv,
+                    SizeLimit);
+      Size = SizeLimit;
+    }
+    TabType.getLimit().setMin(0);
+    growRefs(Size, InitVal);
   }
   /// Constructor for a table instance defined by a module.
   TableInstance(const ModuleInstance *Mod, const AST::TableType &TType,
-                const RefVariant &InitVal) noexcept
-      : TableInstance(TType, InitVal) {
+                const RefVariant &InitVal,
+                uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
+      : TableInstance(TType, InitVal, SizeLim) {
     ModInst = Mod;
   }
+  TableInstance(const TableInstance &) = delete;
+  TableInstance &operator=(const TableInstance &) = delete;
+  ~TableInstance() noexcept { std::free(DataPtr); }
 
   /// Getter for the defining module instance, if any.
   const ModuleInstance *getModule() const noexcept { return ModInst; }
@@ -67,6 +83,9 @@ public:
     // The table size is bound to the limit in the table type.
     return TabType.getLimit().getMin();
   }
+
+  /// Get the size limit from the configuration.
+  uint64_t getSizeLimit() const noexcept { return SizeLimit; }
 
   /// Get a stable pointer to the live size field for compiled code.
   const uint64_t *getSizePtr() const noexcept { return &LiveSize; }
@@ -91,6 +110,7 @@ public:
 
   /// Grow table with initialization value.
   bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
+    using namespace std::literals;
     if (Count == 0) {
       return true;
     }
@@ -104,14 +124,26 @@ public:
     if (Count > MaxSizeCaped - Min) {
       return false;
     }
-    Refs.resize(Refs.size() + Count);
-    std::fill_n(Refs.end() - static_cast<std::ptrdiff_t>(Count), Count, Val);
-    DataPtr = Refs.data();
-    setLiveSize(Min + Count);
-    return true;
+    assuming(SizeLimit >= Min);
+    if (Count > SizeLimit - Min) {
+      spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
+                    "size in configuration."sv,
+                    SizeLimit);
+      return false;
+    }
+    return growRefs(Count, Val);
   }
   bool growTable(const uint64_t Count) noexcept {
     return growTable(Count, InitValue);
+  }
+
+  /// Shrink table.
+  bool shrinkTable(const uint64_t Count) noexcept {
+    if (Count > getSize()) {
+      return false;
+    }
+    setLiveSize(getSize() - Count);
+    return true;
   }
 
   /// Get slice of Refs[Offset : Offset + Length - 1]
@@ -123,8 +155,7 @@ public:
       spdlog::error(ErrInfo::InfoBoundary(Offset, Length, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
-    return Span<const RefVariant>(
-        Refs.begin() + static_cast<std::ptrdiff_t>(Offset), Length);
+    return Span<const RefVariant>(DataPtr + Offset, Length);
   }
 
   /// Replace the Refs[Dst :] by Slice[Src : Src + Length)
@@ -148,7 +179,7 @@ public:
     // Copy the references. The slice may be from the same table instance, so
     // use memmove semantics for the possible overlapping case.
     if (likely(Length > 0)) {
-      std::memmove(Refs.data() + Dst, Slice.data() + Src,
+      std::memmove(DataPtr + Dst, Slice.data() + Src,
                    Length * sizeof(RefVariant));
     }
     return {};
@@ -165,33 +196,68 @@ public:
     }
 
     // Fill the references.
-    std::fill_n(Refs.begin() + static_cast<std::ptrdiff_t>(Offset), Length,
-                Val);
+    std::fill_n(DataPtr + Offset, Length, Val);
     return {};
   }
 
   /// Get the elem address.
   Expect<RefVariant> getRefAddr(const uint64_t Idx) const noexcept {
-    if (Idx >= Refs.size()) {
+    if (Idx >= getSize()) {
       spdlog::error(ErrCode::Value::TableOutOfBounds);
       spdlog::error(ErrInfo::InfoBoundary(Idx, 1, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
-    return Refs[Idx];
+    return DataPtr[Idx];
   }
 
   /// Set the elem address.
   Expect<void> setRefAddr(const uint64_t Idx, const RefVariant &Val) {
-    if (Idx >= Refs.size()) {
+    if (Idx >= getSize()) {
       spdlog::error(ErrCode::Value::TableOutOfBounds);
       spdlog::error(ErrInfo::InfoBoundary(Idx, 1, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
-    Refs[Idx] = Val;
+    DataPtr[Idx] = Val;
     return {};
   }
 
 private:
+  /// Append references. Fail without changes if the allocation failed.
+  bool growRefs(const uint64_t Count, const RefVariant &Val) noexcept {
+    static_assert(std::is_trivially_copyable_v<RefVariant>);
+    const uint64_t MaxSize =
+        std::numeric_limits<size_t>::max() / sizeof(RefVariant);
+    const uint64_t Size = getSize();
+    if (Count > MaxSize - Size) {
+      return false;
+    }
+    const uint64_t NewSize = Size + Count;
+    if (NewSize > Capacity) {
+      // Grow geometrically, and fall back to the exact size.
+      const uint64_t NewCap = std::max(
+          NewSize, std::min({MaxSize, SizeLimit, Capacity + Capacity / 2}));
+      if (!reserveRefs(NewCap) &&
+          (NewCap == NewSize || !reserveRefs(NewSize))) {
+        return false;
+      }
+    }
+    std::uninitialized_fill_n(DataPtr + Size, Count, Val);
+    setLiveSize(NewSize);
+    return true;
+  }
+
+  /// Reallocate the buffer. Fail without changes if the allocation failed.
+  bool reserveRefs(const uint64_t NewCap) noexcept {
+    auto *NewPtr = static_cast<RefVariant *>(std::realloc(
+        DataPtr, static_cast<size_t>(NewCap) * sizeof(RefVariant)));
+    if (NewPtr == nullptr) {
+      return false;
+    }
+    DataPtr = NewPtr;
+    Capacity = NewCap;
+    return true;
+  }
+
   /// Update the size in the limit and its live mirror synchronously.
   void setLiveSize(const uint64_t Size) noexcept {
     TabType.getLimit().setMin(Size);
@@ -202,9 +268,10 @@ private:
   /// @{
   const ModuleInstance *ModInst = nullptr;
   AST::TableType TabType;
-  std::vector<RefVariant> Refs;
   RefVariant InitValue;
   RefVariant *DataPtr = nullptr;
+  uint64_t Capacity = 0;
+  uint64_t SizeLimit;
   uint64_t LiveSize;
   /// @}
 };

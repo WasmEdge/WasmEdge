@@ -1204,6 +1204,8 @@ WasiExpect<void> INode::fdWrite(Span<Span<const uint8_t>> IOVs,
   if (!Append) {
     OldOffset.QuadPart += NWritten;
     SetFilePointerEx(Handle, OldOffset, nullptr, FILE_BEGIN_);
+  } else if (NWritten > 0) {
+    SetFilePointerEx(Handle, _LARGE_INTEGER(0), nullptr, FILE_END_);
   }
 
   return Result;
@@ -2512,7 +2514,7 @@ void Poller::wait() noexcept {
       bool UnknownNBytes = false;
       u_long ReadBufUsed = 0;
       if (auto Res = ioctlsocket(Socket, FIONREAD, &ReadBufUsed);
-          unlikely(Res == 0)) {
+          unlikely(Res != 0)) {
         UnknownNBytes = true;
       }
       if (UnknownNBytes) {

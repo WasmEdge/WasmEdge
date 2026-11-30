@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #if !WASMEDGE_OS_WINDOWS
 #include <netinet/in.h>
@@ -1416,6 +1417,129 @@ TEST(WasiSockTest, SockOpt) {
     Env.fini();
   }
 }
+
+class WasiSockGetOptTest : public testing::Test {
+protected:
+  static constexpr uint32_t FdPtr = 0;
+  static constexpr uint32_t FlagSizePtr = 12;
+  static constexpr uint32_t FlagPtr = 25;
+  static constexpr uint32_t FlagCapacity = 16;
+  static constexpr uint32_t SockType = __WASI_SOCK_TYPE_SOCK_STREAM;
+
+  void SetUp() override {
+    Env.init({}, "test"s, {}, {});
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    MemInst = Mod.findMemoryExports("memory");
+    ASSERT_NE(MemInst, nullptr);
+    writeDummyMemoryContent(*MemInst);
+
+    WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
+    ASSERT_TRUE(
+        WasiSockOpen.run(CallFrame,
+                         std::array<WasmEdge::ValVariant, 3>{
+                             static_cast<uint32_t>(__WASI_ADDRESS_FAMILY_INET4),
+                             SockType, FdPtr},
+                         Errno));
+    ASSERT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    Fd = WasmEdge::EndianValue(*MemInst->getPointer<const int32_t *>(FdPtr))
+             .le();
+  }
+
+  void TearDown() override {
+    if (Fd >= 0) {
+      WasmEdge::Host::WasiFdClose WasiFdClose(Env);
+      WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{Fd},
+                      Errno);
+    }
+    Env.fini();
+  }
+
+  WasmEdge::Expect<void> getOpt(uint32_t OptName) {
+    return WasiSockGetOpt.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 5>{
+            Fd, static_cast<uint32_t>(__WASI_SOCK_OPT_LEVEL_SOL_SOCKET),
+            OptName, FlagPtr, FlagSizePtr},
+        Errno);
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod{""};
+  WasmEdge::Runtime::CallingFrame CallFrame{nullptr, &Mod};
+  WasmEdge::Runtime::Instance::MemoryInstance *MemInst = nullptr;
+  WasmEdge::Host::WasiSockGetOpt WasiSockGetOpt{Env};
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  int32_t Fd = -1;
+};
+
+TEST_F(WasiSockGetOptTest, RejectsShortIntegerBuffers) {
+  auto *FlagSize = MemInst->getPointer<uint32_t *>(FlagSizePtr);
+  auto Flag = MemInst->getSpan<uint8_t>(FlagPtr, FlagCapacity);
+  for (auto OptName : {__WASI_SOCK_OPT_SO_ERROR, __WASI_SOCK_OPT_SO_TYPE}) {
+    for (uint32_t Size = 0; Size < sizeof(int32_t); ++Size) {
+      SCOPED_TRACE(OptName);
+      SCOPED_TRACE(Size);
+      *FlagSize = WasmEdge::EndianValue(Size).le();
+      ASSERT_TRUE(getOpt(OptName));
+      EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_NOMEM);
+      EXPECT_EQ(WasmEdge::EndianValue(*FlagSize).le(), Size);
+      EXPECT_TRUE(std::all_of(Flag.begin(), Flag.end(),
+                              [](uint8_t Byte) { return Byte == 0xa5; }));
+    }
+  }
+}
+
+TEST_F(WasiSockGetOptTest, WritesUnalignedIntegerBuffers) {
+  auto *FlagSize = MemInst->getPointer<uint32_t *>(FlagSizePtr);
+  auto Flag = MemInst->getSpan<uint8_t>(FlagPtr, FlagCapacity);
+  const std::array<std::pair<uint32_t, int32_t>, 2> Options = {{
+      {__WASI_SOCK_OPT_SO_ERROR, __WASI_ERRNO_SUCCESS},
+      {__WASI_SOCK_OPT_SO_TYPE, SockType},
+  }};
+  for (const auto &[OptName, ExpectedValue] : Options) {
+    SCOPED_TRACE(OptName);
+    std::fill(Flag.begin(), Flag.end(), 0xa5);
+    *FlagSize = WasmEdge::EndianValue(FlagCapacity).le();
+    ASSERT_TRUE(getOpt(OptName));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(WasmEdge::EndianValue(*FlagSize).le(), sizeof(int32_t));
+    int32_t Value;
+    std::memcpy(&Value, Flag.data(), sizeof(Value));
+    EXPECT_EQ(WasmEdge::EndianValue(Value).le(), ExpectedValue);
+    EXPECT_TRUE(std::all_of(Flag.begin() + sizeof(Value), Flag.end(),
+                            [](uint8_t Byte) { return Byte == 0xa5; }));
+  }
+}
+
+#if WASMEDGE_OS_WINDOWS
+TEST_F(WasiSockGetOptTest, ChecksWindowsStructuredBuffers) {
+  auto *FlagSize = MemInst->getPointer<uint32_t *>(FlagSizePtr);
+  auto Flag = MemInst->getSpan<uint8_t>(FlagPtr, FlagCapacity);
+  const std::array<std::pair<uint32_t, uint32_t>, 3> Options = {{
+      {__WASI_SOCK_OPT_SO_LINGER, 2 * sizeof(int32_t)},
+      {__WASI_SOCK_OPT_SO_SNDTIMEO, 2 * sizeof(int64_t)},
+      {__WASI_SOCK_OPT_SO_RCVTIMEO, 2 * sizeof(int64_t)},
+  }};
+  for (const auto &[OptName, Size] : Options) {
+    SCOPED_TRACE(OptName);
+    std::fill(Flag.begin(), Flag.end(), 0xa5);
+    *FlagSize = WasmEdge::EndianValue(Size - 1).le();
+    ASSERT_TRUE(getOpt(OptName));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_NOMEM);
+    EXPECT_EQ(WasmEdge::EndianValue(*FlagSize).le(), Size - 1);
+    EXPECT_TRUE(std::all_of(Flag.begin(), Flag.end(),
+                            [](uint8_t Byte) { return Byte == 0xa5; }));
+
+    *FlagSize = WasmEdge::EndianValue(FlagCapacity).le();
+    ASSERT_TRUE(getOpt(OptName));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(WasmEdge::EndianValue(*FlagSize).le(), Size);
+    EXPECT_EQ(Flag[0], 0);
+  }
+}
+#endif
 
 TEST(WasiSockTest, SockGetLocalAddr_4) {
   WasmEdge::Host::WASI::Environ Env;

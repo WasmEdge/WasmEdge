@@ -188,37 +188,24 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
       // For the reference type cases of the return values, the types should be
       // transformed into abstract heap types due to the opaque of type indices.
       const auto &Ref = Val.get<RefVariant>();
-      ValType RefType = Ref.getType();
-      if (!Ref.isNull() && RType.isExternRefType()) {
+      ValType RefType;
+      if (Ref.isNull()) {
+        // A null reference has the bottom type of the declared type.
+        RefType = ValType(TypeCode::RefNull,
+                          toBottomType(FuncInst->getModule(), RType));
+      } else if (RType.isExternRefType()) {
         // The declared type tells that the reference is seen from outside.
         RefType = ValType(TypeCode::Ref, TypeCode::ExternRef);
-      } else if (!Ref.isNull() && RefType.isExternRefType()) {
-        // A reference to a host object is an any reference.
-        RefType = ValType(TypeCode::Ref, TypeCode::AnyRef);
-      }
-      if (!RefType.isAbsHeapType()) {
-        const auto &Table = Runtime::CanonicalTypeTable::getGlobal();
-        uint32_t Id = UINT32_MAX;
-        if (const auto *Header = Runtime::Matcher::getDataHeader(Ref)) {
-          Id = Header->TypeId;
-        } else {
-          auto *Inst = Ref.getFuncInst();
-          if (Inst != nullptr && Inst->getModule() != nullptr) {
-            Id = Inst->getModule()->getCanonicalTypeId(Inst->getTypeIndex());
-          } else if (Inst != nullptr) {
-            Id = Inst->getHostCanonicalTypeId().value_or(UINT32_MAX);
-          }
+      } else if (const auto Code = Runtime::Matcher::getHeapTypeCode(Ref)) {
+        RefType = ValType(TypeCode::Ref, *Code);
+      } else {
+        Span<const AST::SubType *const> TypeList;
+        if (const auto *ModInst = FuncInst->getModule()) {
+          TypeList = ModInst->getTypeList();
         }
-        if (Id < Table.size()) {
-          RefType = ValType(RefType.getCode(),
-                            Table.getType(Id).getCompositeType().expand());
-        }
+        RefType = ValType(TypeCode::Ref,
+                          AST::TypeMatcher::getTopHeapType(TypeList, RType));
       }
-      if (!Ref.isNull()) {
-        RefType.toNonNullableRef();
-      }
-      // Should use the value type from the reference here due to the dynamic
-      // typing rule of the null references.
       Returns[RTypes.size() - I - 1] = std::make_pair(Val, RefType);
     } else {
       // For the number type cases of the return values, the unused bits should

@@ -362,6 +362,10 @@ private:
 
   const Runtime::Instance::ModuleInstance *unsafeGetActiveModule() const;
 
+  /// Release the active module instance, with its lazy JIT binding, through
+  /// terminate(), which defers the deletion until no importer depends on it.
+  void unsafeReleaseActiveModule();
+
   enum class VMStage : uint8_t { Inited, Loaded, Validated, Instantiated };
 
   /// Store a module as the wasm unit held by the VM, and set the stage to

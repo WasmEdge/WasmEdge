@@ -307,6 +307,19 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 
+  // A < B for nonnegative lanes, where A - B cannot overflow.
+  static mask_storage less_nonnegative(const storage_type &A,
+                                       const storage_type &B) noexcept {
+    if constexpr (is_float) {
+      return signed_backend::lt(A, B);
+    } else {
+      // Copy the sign of each 64-bit difference to the whole lane.
+      const __m128i Difference = _mm_sub_epi64(A, B);
+      return _mm_shuffle_epi32(_mm_srai_epi32(Difference, 31),
+                               _MM_SHUFFLE(3, 3, 1, 1));
+    }
+  }
+
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
     using ib = signed_backend;
@@ -318,7 +331,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     const storage_type Sign = bit_and(A, SignMask);
     const storage_type Abs = _mm_andnot_si128(SignMask, A);
     [[maybe_unused]] const storage_type Positive = ib::eq(Sign, Zero);
-    [[maybe_unused]] const storage_type NonZero = bit_not(ib::eq(Abs, Zero));
+    [[maybe_unused]] const storage_type NonZero = less_nonnegative(Zero, Abs);
 
     // |A| < 1 rounds to zero or to one with the sign of A.
     storage_type Small = Sign;
@@ -329,17 +342,18 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
           bit_or(Small, bit_and(_mm_andnot_si128(Positive, NonZero), OneBits));
     } else if constexpr (R == std::round_to_nearest) {
       const storage_type HalfBits = Splat((exponent_bias - 1) << mantissa_bits);
-      Small = bit_or(Small, bit_and(ib::gt(Abs, HalfBits), OneBits));
+      Small = bit_or(Small, bit_and(less_nonnegative(HalfBits, Abs), OneBits));
     }
 
     // 1 <= |A| < 2^mantissa_bits clears the fraction bits, then adds one unit
     // when the rounding goes away from zero.
     const storage_type Unit = integer_unit(Abs);
     const storage_type FractionMask = ib::sub(Unit, Splat(1));
+    // Fraction and Half are nonnegative, even in discarded lanes.
     const storage_type Fraction = bit_and(Abs, FractionMask);
     const storage_type Truncated = _mm_andnot_si128(FractionMask, A);
     [[maybe_unused]] const storage_type HasFraction =
-        bit_not(ib::eq(Fraction, Zero));
+        less_nonnegative(Zero, Fraction);
     storage_type Up = Zero;
     if constexpr (R == std::round_toward_infinity) {
       Up = bit_and(HasFraction, Positive);
@@ -348,7 +362,8 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     } else if constexpr (R == std::round_to_nearest) {
       const storage_type Half = ub::shr(Unit, 1);
       const storage_type Odd = bit_not(ib::eq(bit_and(Truncated, Unit), Zero));
-      Up = bit_or(ib::gt(Fraction, Half), bit_and(ib::eq(Fraction, Half), Odd));
+      Up = bit_or(less_nonnegative(Half, Fraction),
+                  bit_and(ib::eq(Fraction, Half), Odd));
     }
     const storage_type Middle = ib::add(Truncated, bit_and(Up, Unit));
 
@@ -358,12 +373,12 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
         Splat((2 * exponent_bias + 1) << mantissa_bits);
     const storage_type QuietBit = Splat(int_type{1} << (mantissa_bits - 1));
     const storage_type Large =
-        bit_or(A, bit_and(ib::gt(Abs, InfBits), QuietBit));
+        bit_or(A, bit_and(less_nonnegative(InfBits, Abs), QuietBit));
 
     const storage_type IntegralBits =
         Splat((exponent_bias + mantissa_bits) << mantissa_bits);
-    return select(ib::gt(OneBits, Abs), Small,
-                  select(ib::gt(IntegralBits, Abs), Middle, Large));
+    return select(less_nonnegative(Abs, OneBits), Small,
+                  select(less_nonnegative(Abs, IntegralBits), Middle, Large));
   }
 #endif
   static storage_type ceil(const storage_type &A) noexcept {

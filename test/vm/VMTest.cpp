@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -41,11 +42,16 @@ namespace {
 using namespace WasmEdge;
 
 // (module
-//   (func (export "f") (result i32) i32.const 7))
-const std::array<WasmEdge::Byte, 34> ConstFuncWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
-    0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66,
-    0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
+//   (func (export "f") (result i32) i32.const <Result>))
+// Result stays below 64, so that it is a one-byte LEB128 immediate.
+constexpr std::array<WasmEdge::Byte, 34> constFuncWasm(WasmEdge::Byte Result) {
+  return {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00,   0x00, 0x00, 0x01,
+          0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,   0x03, 0x02, 0x01,
+          0x00, 0x07, 0x05, 0x01, 0x01, 0x66,   0x00, 0x00, 0x0a,
+          0x06, 0x01, 0x04, 0x00, 0x41, Result, 0x0b};
+}
+const auto ConstFuncWasm = constFuncWasm(7);
+const auto OtherConstFuncWasm = constFuncWasm(9);
 
 TEST(VMTest, WorkflowOrder) {
   // Test the workflow order.
@@ -132,9 +138,6 @@ TEST(VMTest, RunWasmFile) {
   //   3.  Failed run wasm file tracks stored unit.
 
   {
-    // Same as ConstFuncWasm, but the function returns 9.
-    auto OtherConstFuncWasm = ConstFuncWasm;
-    OtherConstFuncWasm[32] = 0x09;
     Configure Conf;
     VM::VM FreshVM(Conf);
     ASSERT_TRUE(FreshVM.runWasmFile(OtherConstFuncWasm, "f"));
@@ -281,6 +284,80 @@ TEST(VMTest, RegisterModule) {
     VM::VM TestVM(Conf);
     EXPECT_TRUE(TestVM.unregisterModule("no-such-module"));
   }
+}
+
+TEST(VMTest, ReplacedActiveModule) {
+  // Test importing from an active module that is replaced.
+  //
+  //   1.  Replaced by instantiate.
+  //   2.  Replaced by runWasmFile.
+  //   3.  Replaced by instantiate in the lazy JIT mode.
+
+  // (module
+  //   (import "a" "f" (func $f (result i32)))
+  //   (func (export "g") (result i32) call $f))
+  std::array<WasmEdge::Byte, 43> ImporterWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x02, 0x07, 0x01, 0x01, 0x61, 0x01, 0x66,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x67,
+      0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+
+  // Instantiate a module, register it as "a", and register its importer "b".
+  auto Setup = [&ImporterWasm](VM::VM &TestVM) {
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    ASSERT_NE(TestVM.getActiveModule(), nullptr);
+    ASSERT_TRUE(TestVM.registerModule("a", *TestVM.getActiveModule()));
+    ASSERT_TRUE(TestVM.registerModule("b", ImporterWasm));
+  };
+  auto ExpectResult =
+      [](const Expect<std::vector<std::pair<ValVariant, ValType>>> &Res,
+         uint32_t Expected) {
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
+      };
+
+  // Replaced by instantiate.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_NO_FATAL_FAILURE(Setup(TestVM));
+    const auto *OldModInst = TestVM.getActiveModule();
+    ASSERT_TRUE(TestVM.instantiate());
+    EXPECT_NE(TestVM.getActiveModule(), OldModInst);
+    ExpectResult(TestVM.execute("b", "g"), 7U);
+  }
+
+  // Replaced by runWasmFile.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_NO_FATAL_FAILURE(Setup(TestVM));
+    ExpectResult(TestVM.runWasmFile(OtherConstFuncWasm, "f"), 9U);
+    ExpectResult(TestVM.execute("f"), 9U);
+    ExpectResult(TestVM.execute("b", "g"), 7U);
+  }
+
+#ifdef WASMEDGE_USE_LLVM
+  // Replaced by instantiate in the lazy JIT mode.
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
+    VM::VM TestVM(Conf);
+    ASSERT_NO_FATAL_FAILURE(Setup(TestVM));
+    ExpectResult(TestVM.execute("f"), 7U);
+    const auto *OldModInst = TestVM.getActiveModule();
+    ASSERT_TRUE(OldModInst->findFuncExports("f")->isCompiledFunction());
+    ASSERT_TRUE(TestVM.instantiate());
+    EXPECT_NE(TestVM.getActiveModule(), OldModInst);
+    ExpectResult(TestVM.execute("f"), 7U);
+    EXPECT_TRUE(
+        TestVM.getActiveModule()->findFuncExports("f")->isCompiledFunction());
+    ExpectResult(TestVM.execute("b", "g"), 7U);
+  }
+#endif
 }
 
 TEST(VMTest, FailedInstantiation) {

@@ -77,6 +77,7 @@ using RawV128 [[gnu::vector_size(16)]] = uint64_t;
 #elif defined(_M_X64)
 using RawV128 = __m128i;
 #else
+// Returned as an aggregate, which can break the vector return of ref.func.
 using RawV128 = std::array<uint64_t, 2>;
 #endif
 

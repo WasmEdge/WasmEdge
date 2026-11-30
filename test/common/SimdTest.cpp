@@ -419,19 +419,16 @@ using BackendOf =
 
 // Whether F uses the x86 rounding without SSE4.1. A backend that loses the
 // member fails to compile.
-template <class F> struct IntegerRounding : std::false_type {};
-template <>
-struct IntegerRounding<M128iFamily>
-    : std::bool_constant<BackendOf<M128iFamily>::integer_rounding> {};
+template <class F> constexpr bool usesSse2RoundingFallback() {
+  if constexpr (std::is_same_v<F, M128iFamily>) {
+    return BackendOf<F>::uses_sse2_rounding_fallback;
 #if defined(__GNUC__) || defined(__clang__)
-template <>
-struct IntegerRounding<VectorExtFamily>
-    : std::bool_constant<
-          BackendOf<VectorExtFamily>::intrinsics::integer_rounding> {};
+  } else if constexpr (std::is_same_v<F, VectorExtFamily>) {
+    return BackendOf<F>::intrinsics::uses_sse2_rounding_fallback;
 #endif
-
-template <class F> constexpr bool usesIntegerRounding() {
-  return IntegerRounding<F>::value;
+  } else {
+    return false;
+  }
 }
 
 // Defined when the build uses the strict floating-point option.
@@ -443,7 +440,7 @@ constexpr bool StrictFloatingPoint = false;
 
 // Why the environment tests skip for F, or nullptr if they run.
 template <class F> constexpr const char *environmentSkipReason() {
-  if (!usesIntegerRounding<F>()) {
+  if (!usesSse2RoundingFallback<F>()) {
     return "only the x86 rounding without SSE4.1 is checked";
   }
   if (!StrictFloatingPoint) {

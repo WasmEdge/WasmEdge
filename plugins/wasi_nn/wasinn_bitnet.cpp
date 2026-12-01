@@ -2565,6 +2565,15 @@ Expect<ErrNo> computeSingle(WasiNNEnvironment &, WASINN::Graph &G,
   auto &GraphRef = G.get<Graph>();
   LOG_DEBUG(GraphRef.EnableDebugLog, "computeSingle"sv)
 
+  // An embedding llama context has no logits to sample from. The stream of
+  // the context stays as it is, and continues when the graph leaves the
+  // embedding mode.
+  if (GraphRef.Params.embedding) {
+    RET_ERROR(ErrNo::InvalidArgument,
+              "computeSingle: the graph is in embedding mode. Use compute to "sv
+              "get the embedding."sv)
+  }
+
   if (auto Res = ensureSampler(GraphRef, CxtRef, "computeSingle"sv);
       Res != ErrNo::Success) {
     return Res;

@@ -113,6 +113,18 @@ public:
     }
   }
 
+  /// Keep a heap instance alive for a holder outside the store, such as a
+  /// host reference to one of its functions.
+  void addHolder() noexcept { Life.addDependent(); }
+
+  /// Release a holder. Deletes the instance if its owner terminated it and no
+  /// holder or importer remains.
+  void releaseHolder() noexcept {
+    if (Life.releaseDependent()) {
+      delete this;
+    }
+  }
+
   /// Mark this module instance finalized (immutable). Idempotent, thread-safe.
   void finalizeInstantiation() const noexcept {
     if (InstantiateFinalized.load(std::memory_order_acquire)) {

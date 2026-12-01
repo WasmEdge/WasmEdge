@@ -568,14 +568,14 @@ bool retain_ref(const wasm::Ref *ref, const void *key) noexcept;
 // Make the externref of a wasm::Ref, or nothing if the reference heap cannot
 // box a non-null ref or the store cannot retain it.
 std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
-  const auto val = WasmEdge::RefVariant::makeExtern(ref);
-  if (ref != nullptr && val.isNull()) {
+  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
+  if (!val) {
     return std::nullopt;
   }
   if (ref != nullptr && !retain_ref(ref, ref)) {
     return std::nullopt;
   }
-  return val;
+  return *val;
 }
 
 std::optional<WasmEdge::RefVariant>

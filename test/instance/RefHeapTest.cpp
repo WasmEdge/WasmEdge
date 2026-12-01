@@ -826,7 +826,7 @@ TEST(RefHeap, GlobalFallsBackToChunk) {
 #endif
 }
 
-TEST(RefHeap, NoGlobalModeWithoutHeap) {
+TEST(RefHeap, NoHeapGivesErrors) {
 #if WASMEDGE_OS_LINUX
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   auto Child = []() {
@@ -851,6 +851,13 @@ TEST(RefHeap, NoGlobalModeWithoutHeap) {
     if (Mode || Mode.error() != ErrCode::Value::RefHeapFull || Version ||
         Version.error() != ErrCode::Value::RefHeapFull) {
       std::exit(5);
+    }
+    int Host = 0;
+    const auto Extern = RefVariant::tryMakeExtern(&Host);
+    if (Extern || Extern.error() != ErrCode::Value::RefHeapFull ||
+        !RefVariant::makeExtern(&Host).isNull() ||
+        !RefVariant::tryMakeExtern(nullptr)->isNull()) {
+      std::exit(6);
     }
     std::exit(0);
   };

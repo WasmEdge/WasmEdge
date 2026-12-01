@@ -1092,102 +1092,104 @@ E(TypeMismatch, 0x0200, "type mismatch")
 E(InvalidResultArity, 0x0201, "invalid result arity")
 // Sub type matching or validation failed
 E(InvalidSubType, 0x0202, "sub type")
+// Super type index not smaller than the sub type index
+E(InvalidForwardTypeUse, 0x0203, "forward use of type")
 // Sub type declares more than one super type
-E(MultipleSuperTypes, 0x0203, "multiple supertypes")
+E(MultipleSuperTypes, 0x0204, "multiple supertypes")
 // Invalid Tag type
-E(InvalidTagResultType, 0x0204, "non-empty tag result type")
+E(InvalidTagResultType, 0x0205, "non-empty tag result type")
 
 // Index spaces
 // Type index not defined
-E(InvalidTypeIdx, 0x0205, "unknown type")
+E(InvalidTypeIdx, 0x0206, "unknown type")
 // Function index not defined
-E(InvalidFuncIdx, 0x0206, "unknown function")
+E(InvalidFuncIdx, 0x0207, "unknown function")
 // Table index not defined
-E(InvalidTableIdx, 0x0207, "unknown table")
+E(InvalidTableIdx, 0x0208, "unknown table")
 // Memory index not defined
-E(InvalidMemoryIdx, 0x0208, "unknown memory")
+E(InvalidMemoryIdx, 0x0209, "unknown memory")
 // Global index not defined
-E(InvalidGlobalIdx, 0x0209, "unknown global")
+E(InvalidGlobalIdx, 0x020A, "unknown global")
 // Tag index not defined
-E(InvalidTagIdx, 0x020A, "unknown tag")
+E(InvalidTagIdx, 0x020B, "unknown tag")
 // Element segment index not defined
-E(InvalidElemIdx, 0x020B, "unknown elem segment")
+E(InvalidElemIdx, 0x020C, "unknown elem segment")
 // Data segment index not defined
-E(InvalidDataIdx, 0x020C, "unknown data segment")
+E(InvalidDataIdx, 0x020D, "unknown data segment")
 // Access unknown local index
-E(InvalidLocalIdx, 0x020D, "unknown local")
+E(InvalidLocalIdx, 0x020E, "unknown local")
 // Branch to unknown label index
-E(InvalidLabelIdx, 0x020E, "unknown label")
+E(InvalidLabelIdx, 0x020F, "unknown label")
 // Access unknown field index
-E(InvalidFieldIdx, 0x020F, "unknown field")
+E(InvalidFieldIdx, 0x0210, "unknown field")
 // Undeclared reference
-E(InvalidRefIdx, 0x0210, "undeclared function reference")
+E(InvalidRefIdx, 0x0211, "undeclared function reference")
 
 // Limits, tables, and memories
 // Invalid Limit grammar
-E(InvalidLimit, 0x0211, "size minimum must not be greater than maximum")
+E(InvalidLimit, 0x0212, "size minimum must not be greater than maximum")
 // Memory pages > 2^16 (without Mem64 proposal)
-E(InvalidMemPages, 0x0212, "memory size must be at most 65536 pages (4GiB)")
+E(InvalidMemPages, 0x0213, "memory size must be at most 65536 pages (4GiB)")
 // Memory pages > 2^32 (Mem64 proposal)
-E(InvalidMemPages64, 0x0213, "memory size")
+E(InvalidMemPages64, 0x0214, "memory size")
 // Table size > addr_type::max (Mem64 proposal)
-E(InvalidTableSize64, 0x0214, "table size")
+E(InvalidTableSize64, 0x0215, "table size")
 // Shared memory must have max
-E(SharedMemoryNoMax, 0x0215, "shared memory must have maximum")
+E(SharedMemoryNoMax, 0x0216, "shared memory must have maximum")
 // #Tables > 1 (without Ref-types proposal)
-E(MultiTables, 0x0216, "multiple tables")
+E(MultiTables, 0x0217, "multiple tables")
 // #Memories > 1 (without Multi-mem proposal)
-E(MultiMemories, 0x0217, "multiple memories")
+E(MultiMemories, 0x0218, "multiple memories")
 // #Tables > implementation limit
-E(TooManyTables, 0x0218, "too many tables")
+E(TooManyTables, 0x0219, "too many tables")
 // #Memories > implementation limit
-E(TooManyMemories, 0x0219, "too many memories")
+E(TooManyMemories, 0x021A, "too many memories")
 
 // Module fields
 // Should be constant expression
-E(ConstExprRequired, 0x021A, "constant expression required")
+E(ConstExprRequired, 0x021B, "constant expression required")
 // Export name conflicted
-E(DuplicateExportName, 0x021B, "duplicate export name")
+E(DuplicateExportName, 0x021C, "duplicate export name")
 // Invalid start function signature
-E(InvalidStartFunc, 0x021C, "start function")
+E(InvalidStartFunc, 0x021D, "start function")
 
 // Instructions
 // Alignment != natural
-E(InvalidAlignment, 0x021D, "atomic alignment must be natural")
+E(InvalidAlignment, 0x021E, "atomic alignment must be natural")
 // Alignment > natural
-E(AlignmentTooLarge, 0x021E, "alignment must not be larger than natural")
+E(AlignmentTooLarge, 0x021F, "alignment must not be larger than natural")
 // Offset out of range (Mem64 proposal)
-E(InvalidOffset, 0x021F, "offset out of range")
+E(InvalidOffset, 0x0220, "offset out of range")
 // Invalid lane index
-E(InvalidLaneIdx, 0x0220, "invalid lane index")
+E(InvalidLaneIdx, 0x0221, "invalid lane index")
 // Tried to store to const global value
-E(ImmutableGlobal, 0x0221, "immutable global")
+E(ImmutableGlobal, 0x0222, "immutable global")
 // Invalid uninitialized local
-E(InvalidUninitLocal, 0x0222, "uninitialized local")
+E(InvalidUninitLocal, 0x0223, "uninitialized local")
 // Invalid Br ref type
-E(InvalidBrRefType, 0x0223, "invalid br ref type")
+E(InvalidBrRefType, 0x0224, "invalid br ref type")
 
 // Structure and array types
 // Tried to store to const field of structure
-E(ImmutableField, 0x0224, "immutable field")
+E(ImmutableField, 0x0225, "immutable field")
 // Tried to store to const array
-E(ImmutableArray, 0x0225, "immutable array")
+E(ImmutableArray, 0x0226, "immutable array")
 // Defaultable field type required
-E(InvalidNotDefaultableField, 0x0226, "field type is not defaultable")
+E(InvalidNotDefaultableField, 0x0227, "field type is not defaultable")
 // Defaultable array type required
-E(InvalidNotDefaultableArray, 0x0227, "array type is not defaultable")
+E(InvalidNotDefaultableArray, 0x0228, "array type is not defaultable")
 // Unpacked field type required, but got packed one
-E(InvalidPackedField, 0x0228, "field is packed")
+E(InvalidPackedField, 0x0229, "field is packed")
 // Unpacked array type required, but got packed one
-E(InvalidPackedArray, 0x0229, "array is packed")
+E(InvalidPackedArray, 0x022A, "array is packed")
 // Packed field type required, but got unpacked one
-E(InvalidUnpackedField, 0x022A, "field is unpacked")
+E(InvalidUnpackedField, 0x022B, "field is unpacked")
 // Packed array type required, but got unpacked one
-E(InvalidUnpackedArray, 0x022B, "array is unpacked")
+E(InvalidUnpackedArray, 0x022C, "array is unpacked")
 // Two array types do not match
-E(ArrayTypesMismatch, 0x022C, "array types do not match")
+E(ArrayTypesMismatch, 0x022D, "array types do not match")
 // Should be a numeric type in the array type
-E(ArrayTypesNumtypeRequired, 0x022D, "array type is not numeric or vector")
+E(ArrayTypesNumtypeRequired, 0x022E, "array type is not numeric or vector")
 // @}
 
 // Component model validation phase

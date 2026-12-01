@@ -327,14 +327,21 @@ Validator::validate(const AST::SubType &Type, uint32_t OwnTypeIdx,
   }
 
   for (const auto &Index : Type.getSuperTypeIndices()) {
+    if (unlikely(Index >= TypeVec.size())) {
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
+      spdlog::error(
+          ErrInfo::InfoForbidIndex(ErrInfo::IndexCategory::DefinedType, Index,
+                                   static_cast<uint32_t>(TypeVec.size())));
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
+    }
     // A super type must be previously defined (smaller index than this sub
-    // type), so OwnTypeIdx is the exclusive bound, subsuming the range check.
+    // type).
     if (unlikely(Index >= OwnTypeIdx)) {
-      spdlog::error(ErrCode::Value::InvalidSubType);
+      spdlog::error(ErrCode::Value::InvalidForwardTypeUse);
       spdlog::error("    Super type index {} must be smaller than the sub type "
                     "index {}."sv,
                     Index, OwnTypeIdx);
-      return Unexpect(ErrCode::Value::InvalidSubType);
+      return Unexpect(ErrCode::Value::InvalidForwardTypeUse);
     }
 
     EXPECTED_TRY(

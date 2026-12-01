@@ -209,7 +209,7 @@ TEST_F(ValidatorRegressionTest, InvalidTypeIndex) {
   ASSERT_TRUE(Result);
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidTypeIdx);
 }
 
 TEST_F(ValidatorRegressionTest, InvalidSupertypeIndex) {
@@ -220,7 +220,8 @@ TEST_F(ValidatorRegressionTest, InvalidSupertypeIndex) {
   ASSERT_TRUE(Result);
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::InvalidForwardTypeUse);
 }
 
 TEST_F(ValidatorRegressionTest, ForwardSupertypeInRecGroup) {
@@ -247,7 +248,8 @@ TEST_F(ValidatorRegressionTest, ForwardSupertypeInRecGroup) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::InvalidForwardTypeUse);
 }
 
 TEST_F(ValidatorRegressionTest, CyclicSupertypeInRecGroup) {
@@ -276,7 +278,8 @@ TEST_F(ValidatorRegressionTest, CyclicSupertypeInRecGroup) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::InvalidForwardTypeUse);
 }
 
 TEST_F(ValidatorRegressionTest, CanonicalTypeIndices) {

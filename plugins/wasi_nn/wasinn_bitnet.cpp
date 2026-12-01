@@ -1874,12 +1874,20 @@ ErrNo ensureSampler(Graph &GraphRef, Context &CxtRef,
   return replaceSampler(GraphRef, CxtRef, LogPrefix);
 }
 
+// The contexts of a graph share the KV cache and the logits of the llama
+// context. Clear them, and record that they now belong to this context.
+void claimDecodeState(Graph &GraphRef, Context &CxtRef) noexcept {
+  llama_kv_cache_clear(GraphRef.LlamaContext.get());
+  CxtRef.NPos = 0;
+  CxtRef.DecodeGeneration = ++GraphRef.DecodeGeneration;
+}
+
 // Clear the context and reset the sampler.
 void clearContext(Graph &GraphRef, Context &CxtRef) noexcept {
   LOG_DEBUG(GraphRef.EnableDebugLog, "{}: clearContext"sv)
-  llama_kv_cache_clear(GraphRef.LlamaContext.get());
+  claimDecodeState(GraphRef, CxtRef);
   common_sampler_reset(CxtRef.LlamaSampler.get());
-  CxtRef.NPos = 0;
+  CxtRef.ComputeSingleStarted = false;
   CxtRef.LlamaOutputTokens.clear();
   CxtRef.LlamaOutputs.clear();
   LOG_DEBUG(GraphRef.EnableDebugLog, "{}: clearContext...Done"sv)
@@ -1920,6 +1928,31 @@ ErrNo evaluateInput(Graph &GraphRef, Context &CxtRef,
   }
 
   return ErrNo::Success;
+}
+
+// Decode the prompt and the generated tokens of a started stream again, after
+// another context or a llama context replacement took the decoded state. The
+// sampler keeps its history, so the stream continues where it stopped.
+//
+// Limitation: the replay decodes the whole stream under the graph lock each
+// time that the decoded state changes owner. Streams that take turns on each
+// step therefore cost a time that grows with the square of their length, and
+// they delay the other operations on the graph. A KV sequence for each stream
+// would remove the replay, but it costs memory for each context.
+ErrNo restoreStream(Graph &GraphRef, Context &CxtRef) noexcept {
+  claimDecodeState(GraphRef, CxtRef);
+  const int64_t BatchSize = getEffectivePromptBatchSize(GraphRef, CxtRef);
+  const Span<const llama_token> Outputs(CxtRef.LlamaOutputTokens.data(),
+                                        CxtRef.LlamaOutputTokens.size());
+  if (auto Res = evaluateTokens(
+          Span<const llama_token>(CxtRef.LlamaInputs.data(),
+                                  CxtRef.LlamaInputs.size()),
+          GraphRef, CxtRef.LlamaBatch, BatchSize, CxtRef.NPos, Outputs.empty());
+      Res != ErrNo::Success) {
+    return Res;
+  }
+  return evaluateTokens(Outputs, GraphRef, CxtRef.LlamaBatch, BatchSize,
+                        CxtRef.NPos, true);
 }
 
 // Sample and get the output token.
@@ -2298,6 +2331,7 @@ Expect<ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
     if (IsContextUpdated || GraphRef.LlamaContext == nullptr) {
       LOG_INFO(GraphRef.EnableLog,
                "setInput: Reloading llama context due to parameter change."sv)
+      ++GraphRef.DecodeGeneration;
       GraphRef.LlamaContext.reset();
       llama_context_params CtxParams =
           common_context_params_to_llama(GraphRef.Params);
@@ -2347,11 +2381,6 @@ Expect<ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
         "setInput: Graph is invalid. Please reload again by passing metadata "sv
         "in set_input or unload graph."sv)
   }
-
-  LOG_DEBUG(GraphRef.EnableLog, "setInput: Clearing KV cache for new prompt."sv)
-  llama_kv_cache_clear(GraphRef.LlamaContext.get());
-  LOG_DEBUG(GraphRef.EnableLog,
-            "setInput: Clearing KV cache for new prompt...done"sv)
 
   // Check tensor type.
   if (Tensor.RType != TensorType::U8) {
@@ -2551,6 +2580,12 @@ Expect<ErrNo> computeSingle(WasiNNEnvironment &, WASINN::Graph &G,
     }
 
     CxtRef.ComputeSingleStarted = true;
+  } else if (CxtRef.DecodeGeneration != GraphRef.DecodeGeneration) {
+    ReturnCode = restoreStream(GraphRef, CxtRef);
+    if (ReturnCode != ErrNo::Success) {
+      CxtRef.ComputeSingleStarted = false;
+      return ReturnCode;
+    }
   }
 
   // Main prediction process.

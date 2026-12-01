@@ -92,7 +92,7 @@ public:
   uint32_t GraphId;
   bool ComputeSingleStarted = false;
 
-  int32_t NPos = 0;
+  llama_pos NPos = 0;
   std::vector<llama_token> LlamaInputs;
   uint64_t LlamaNInputs = 0;
   std::vector<llama_token> LlamaOutputTokens;

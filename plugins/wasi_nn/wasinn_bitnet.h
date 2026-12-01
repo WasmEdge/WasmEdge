@@ -79,6 +79,10 @@ struct Graph {
   // Incremented on every model reload; a context whose sampler was built for
   // an older generation must rebuild it before use.
   uint64_t ModelGeneration = 0;
+  // Incremented when a context takes the KV cache and the logits of the llama
+  // context, and when the llama context is replaced. A started stream whose
+  // generation differs must decode its tokens again.
+  uint64_t DecodeGeneration = 0;
   LocalConfig Conf;
 };
 
@@ -103,6 +107,7 @@ public:
   std::vector<uint8_t> LlamaOutputs;
   CommonSamplerPtr LlamaSampler = nullptr;
   uint64_t SamplerGeneration = 0;
+  uint64_t DecodeGeneration = 0;
   int64_t PromptBatchCapacity = 0;
   struct llama_batch LlamaBatch{};
   struct llama_batch OutputBatch{};

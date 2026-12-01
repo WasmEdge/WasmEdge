@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/defines.h"
+#include "common/errcode.h"
 #include "common/filesystem.h"
 #include "opencvmini_module.h"
 #include "runtime/callingframe.h"
@@ -64,10 +65,68 @@ constexpr std::array<uint8_t, 158> TestRedPNG = {
 
 } // namespace
 
-TEST(WasmEdgeOpenCVMiniTest, Module) {
-  // Create the wasmedge_opencvmini module instance.
-  auto ImgMod = createModule();
-  ASSERT_TRUE(ImgMod);
+// Holds the module, a guest memory with the test PNG and the ".png"
+// extension, and helpers that call the host functions.
+class WasmEdgeOpenCVMiniTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    ImgMod = createModule();
+    ASSERT_TRUE(ImgMod);
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    MemInst = Mod.findMemoryExports("memory");
+    ASSERT_NE(MemInst, nullptr);
+    std::copy(TestRedPNG.begin(), TestRedPNG.end(),
+              MemInst->getPointer<uint8_t *>(InOffset));
+    std::copy(Ext.begin(), Ext.end(), MemInst->getPointer<char *>(ExtOffset));
+  }
+
+  // Returns FuncNotFound when the export is missing or is not a host
+  // function, and otherwise the result of the call.
+  WasmEdge::Expect<void> run(std::string_view Name,
+                             std::initializer_list<WasmEdge::ValVariant> Args,
+                             WasmEdge::Span<WasmEdge::ValVariant> Rets) {
+    auto *FuncInst = ImgMod->findFuncExports(Name);
+    if (FuncInst == nullptr) {
+      ADD_FAILURE() << "missing host function " << Name;
+      return WasmEdge::Unexpect(WasmEdge::ErrCode::Value::FuncNotFound);
+    }
+    if (!FuncInst->isHostFunction()) {
+      ADD_FAILURE() << Name << " is not a host function";
+      return WasmEdge::Unexpect(WasmEdge::ErrCode::Value::FuncNotFound);
+    }
+    return FuncInst->getHostFunc().run(CallFrame, Args, Rets);
+  }
+
+  void decode(uint32_t &MatKey) {
+    std::array<WasmEdge::ValVariant, 1> Rets = {UINT32_C(0)};
+    ASSERT_TRUE(run("wasmedge_opencvmini_imdecode",
+                    {InOffset, static_cast<uint32_t>(TestRedPNG.size())},
+                    Rets));
+    MatKey = Rets[0].get<uint32_t>();
+  }
+
+  WasmEdge::Expect<void> encode(uint32_t MatKey) {
+    return run("wasmedge_opencvmini_imencode",
+               {ExtOffset, static_cast<uint32_t>(Ext.size()), MatKey, OutOffset,
+                OutCap},
+               {});
+  }
+
+  static constexpr uint32_t InOffset = 0;
+  static constexpr uint32_t ExtOffset = 512;
+  static constexpr uint32_t OutOffset = 1024;
+  static constexpr uint32_t OutCap = 32768;
+  static constexpr std::string_view Ext = ".png";
+
+  std::unique_ptr<WasmEdge::Host::WasmEdgeOpenCVMiniModule> ImgMod;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod{""};
+  WasmEdge::Runtime::Instance::MemoryInstance *MemInst = nullptr;
+  WasmEdge::Runtime::CallingFrame CallFrame{nullptr, &Mod};
+};
+
+TEST_F(WasmEdgeOpenCVMiniTest, Module) {
   EXPECT_EQ(ImgMod->getFuncExportNum(), 17U);
   EXPECT_NE(ImgMod->findFuncExports("wasmedge_opencvmini_imdecode"), nullptr);
   EXPECT_NE(ImgMod->findFuncExports("wasmedge_opencvmini_imencode"), nullptr);
@@ -77,50 +136,12 @@ TEST(WasmEdgeOpenCVMiniTest, Module) {
   EXPECT_EQ(ImgMod->findFuncExports("wasmedge_opencvmini_waitkey"), nullptr);
 }
 
-TEST(WasmEdgeOpenCVMiniTest, ExecuteHostFunction) {
-  auto ImgMod = createModule();
-  ASSERT_TRUE(ImgMod);
-
-  // Create the calling frame with memory instance.
-  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
-  Mod.addHostMemory(
-      "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
-                    WasmEdge::AST::MemoryType(1)));
-  auto *MemInst = Mod.findMemoryExports("memory");
-  ASSERT_NE(MemInst, nullptr);
-  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
-
-  const uint32_t InOffset = 0;
-  const uint32_t ExtOffset = 512;
-  const uint32_t OutOffset = 1024;
-  const uint32_t OutCap = 32768;
-  constexpr std::string_view Ext = ".png";
-  std::copy(TestRedPNG.begin(), TestRedPNG.end(),
-            MemInst->getPointer<uint8_t *>(InOffset));
-  std::copy(Ext.begin(), Ext.end(), MemInst->getPointer<char *>(ExtOffset));
-
-  // Decode the PNG payload into a matrix.
-  auto *DecodeInst = ImgMod->findFuncExports("wasmedge_opencvmini_imdecode");
-  ASSERT_NE(DecodeInst, nullptr);
-  ASSERT_TRUE(DecodeInst->isHostFunction());
-  std::array<WasmEdge::ValVariant, 1> DecodeRets = {UINT32_C(0)};
-  ASSERT_TRUE(DecodeInst->getHostFunc().run(
-      CallFrame,
-      std::initializer_list<WasmEdge::ValVariant>{
-          InOffset, static_cast<uint32_t>(TestRedPNG.size())},
-      DecodeRets));
-  const uint32_t MatKey = DecodeRets[0].get<uint32_t>();
-
-  // Encode the matrix back into guest memory.
-  auto *EncodeInst = ImgMod->findFuncExports("wasmedge_opencvmini_imencode");
-  ASSERT_NE(EncodeInst, nullptr);
-  ASSERT_TRUE(EncodeInst->isHostFunction());
-  ASSERT_TRUE(EncodeInst->getHostFunc().run(
-      CallFrame,
-      std::initializer_list<WasmEdge::ValVariant>{
-          ExtOffset, static_cast<uint32_t>(Ext.size()), MatKey, OutOffset,
-          OutCap},
-      {}));
+TEST_F(WasmEdgeOpenCVMiniTest, ExecuteHostFunction) {
+  // Decode the PNG payload into a matrix, and encode it back into guest
+  // memory.
+  uint32_t MatKey = 0;
+  ASSERT_NO_FATAL_FAILURE(decode(MatKey));
+  ASSERT_TRUE(encode(MatKey));
 
   // The output buffer must now hold a PNG stream.
   constexpr std::array<uint8_t, 8> PngMagic = {0x89U, 0x50U, 0x4EU, 0x47U,

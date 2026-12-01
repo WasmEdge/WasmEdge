@@ -192,6 +192,14 @@ TEST(ErrInfoTest, Info__Proposal) {
   EXPECT_TRUE(true);
 }
 
+TEST(ErrInfoTest, Phase) {
+  WasmEdge::ErrCode Code1(WasmEdge::ErrCode::Value::Unreachable);
+  fmt::print("{}\n"sv, Code1.getErrCodePhase());
+  WasmEdge::ErrCode Code2(WasmEdge::ErrCategory::WASM, 0x0F01U);
+  fmt::print("{}\n"sv, Code2.getErrCodePhase());
+  EXPECT_TRUE(true);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

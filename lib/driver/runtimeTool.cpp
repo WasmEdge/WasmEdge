@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -21,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace std::literals;
@@ -130,22 +133,27 @@ uint32_t toU32(const std::string &S) {
   return static_cast<uint32_t>(Val);
 }
 
-float toF32(const std::string &S) {
-  std::size_t Pos = 0;
-  const auto Val = std::stof(S, &Pos);
-  if (Pos != S.size()) {
+template <typename T>
+T toFloating(const std::string &S, T (&Conv)(const char *, char **)) {
+  const char *Begin = S.c_str();
+  char *End = nullptr;
+  const auto SavedErrNo = std::exchange(errno, 0);
+  const T Val = Conv(Begin, &End);
+  const bool Overflow = errno == ERANGE && std::isinf(Val);
+  errno = SavedErrNo;
+  if (End == Begin || End != Begin + S.size()) {
     throw std::invalid_argument(S);
+  }
+  if (Overflow) {
+    throw std::out_of_range(S);
   }
   return Val;
 }
 
+float toF32(const std::string &S) { return toFloating<float>(S, std::strtof); }
+
 double toF64(const std::string &S) {
-  std::size_t Pos = 0;
-  const auto Val = std::stod(S, &Pos);
-  if (Pos != S.size()) {
-    throw std::invalid_argument(S);
-  }
-  return Val;
+  return toFloating<double>(S, std::strtod);
 }
 
 // Helper to parse the arguments beyond the function parameters.

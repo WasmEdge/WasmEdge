@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -138,6 +139,12 @@ REFHEAP_TEST_NOINLINE void operator delete(void *P, std::size_t) noexcept {
 }
 
 namespace WasmEdge::Runtime {
+struct RefHeapTestAccess {
+  static void setPageOps(RefHeap &Heap, RefHeap::PageOps Pages) noexcept {
+    Heap.Pages = Pages;
+  }
+};
+
 template <> struct HeapTraits<Hidden> {
   static constexpr HeapKind Kind = HeapKind::Exception;
 };
@@ -187,6 +194,35 @@ bool newReachesLibrary() {
   const uint64_t Before = NewCount;
   static_cast<void>(makeHeap(RefHeap::getDefaultMode()));
   return NewCount != Before;
+}
+
+/// Resets and recommits of a slot of at least this size fail.
+uint64_t FailingPageSize = 0;
+uint64_t RecommitCalls = 0;
+
+Allocator::ResetResult fakeReset(uint8_t *Pointer, uint64_t Size) noexcept {
+  if (Size < FailingPageSize) {
+    std::memset(Pointer, 0, Size);
+    return Allocator::ResetResult::Zeroed;
+  }
+  if (!Allocator::set_chunk_no_access(Pointer, Size)) {
+    ADD_FAILURE() << "cannot remove the access to the pages";
+    return Allocator::ResetResult::Unchanged;
+  }
+  return Allocator::ResetResult::Decommitted;
+}
+
+bool fakeRecommit(uint8_t *Pointer, uint64_t Size) noexcept {
+  ++RecommitCalls;
+  if (Size >= FailingPageSize) {
+    return false;
+  }
+  if (!Allocator::set_chunk_readable_writable(Pointer, Size)) {
+    ADD_FAILURE() << "cannot restore the access to the pages";
+    return false;
+  }
+  std::memset(Pointer, 0, Size);
+  return true;
 }
 
 class NopHost : public Runtime::HostFunction<NopHost> {
@@ -239,11 +275,12 @@ TEST(RefHeapTest, DataSlot) {
   //
   //   1.  A small slot gives a span that starts at its header.
   //   2.  A large slot spans several blocks and ends at its size.
-  //   3.  Loads and stores stay inside the slot.
-  //   4.  Forged offsets reach no slot and no object.
-  //   5.  An allocation past the heap limits reports RefHeapFull.
-  //   6.  The blocks of freed small slots serve other sizes.
-  //   7.  In chunk mode, a large slot is contiguous.
+  //   3.  A reused large slot reads as zeros.
+  //   4.  Loads and stores stay inside the slot.
+  //   5.  Forged offsets reach no slot and no object.
+  //   6.  An allocation past the heap limits reports RefHeapFull.
+  //   7.  The blocks of freed small slots serve other sizes.
+  //   8.  In chunk mode, a large slot is contiguous.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -307,6 +344,27 @@ TEST(RefHeapTest, DataSlot) {
     }
     EXPECT_FALSE(dataSpan(*Heap, *A, 0, 128));
     EXPECT_FALSE(dataSpan(*Heap, *A, 65536, 16));
+  }
+
+  // A reused large slot reads as zeros.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    constexpr uint64_t Payload = 200000 - sizeof(HeapHeader);
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto A = Heap->allocate(HeapKind::Array, 200000);
+    ASSERT_TRUE(A);
+    auto *Bytes = dataSpan(*Heap, *A, sizeof(HeapHeader), Payload);
+    ASSERT_NE(Bytes, nullptr);
+    std::memset(Bytes, 0xab, Payload);
+    Heap->free(*A);
+    auto B = Heap->allocate(HeapKind::Array, 200000);
+    ASSERT_TRUE(B);
+    EXPECT_EQ(*B, *A);
+    Bytes = dataSpan(*Heap, *B, sizeof(HeapHeader), Payload);
+    ASSERT_NE(Bytes, nullptr);
+    EXPECT_TRUE(std::all_of(Bytes, Bytes + Payload,
+                            [](uint8_t Byte) { return Byte == 0; }));
   }
 
   // Loads and stores stay inside the slot.
@@ -679,6 +737,8 @@ TEST(RefHeapTest, AllocationFailure) {
   //   1.  The heap creation reports RefHeapFull.
   //   2.  A failed allocation or free keeps the blocks.
   //   3.  A free without memory waits for the next free.
+  //   4.  The decommitted scan passes a slot that cannot recommit.
+  //   5.  The pending scan passes a slot that cannot recommit.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -790,6 +850,151 @@ TEST(RefHeapTest, AllocationFailure) {
       ++Reused;
     }
     EXPECT_EQ(Reused, Freed);
+  }
+
+  // The decommitted scan passes a slot that cannot recommit.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    FailingPageSize = 0;
+    RecommitCalls = 0;
+    constexpr uint64_t PlainSize = 150000;
+    constexpr uint64_t BigSize = 200000;
+    constexpr uint64_t FillSize = 100000;
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    std::vector<uint32_t> Offs;
+    for (const uint64_t Size : {PlainSize, BigSize, PlainSize, PlainSize,
+                                FillSize, PlainSize, BigSize}) {
+      auto Off = Heap->allocate(HeapKind::Array, Size);
+      ASSERT_TRUE(Off);
+      Offs.push_back(*Off);
+    }
+    const uint32_t Big = Offs[1];
+    const uint32_t Isolated = Offs[3];
+    const uint32_t Last = Offs[6];
+
+    FailingPageSize = BigSize;
+    Heap->free(Offs[5]);
+    Heap->free(Last);
+    Heap->free(Big);
+
+    FailingPageSize = UINT64_MAX;
+    RecommitCalls = 0;
+    AllowedNews = 0;
+    Heap->free(Isolated);
+    AllowedNews = -1;
+    EXPECT_EQ(RecommitCalls, 1U);
+
+    auto Reused = Heap->allocate(HeapKind::Array, BigSize);
+    ASSERT_TRUE(Reused);
+    EXPECT_EQ(*Reused, Big);
+    EXPECT_EQ(RecommitCalls, 2U);
+  }
+
+  // The pending scan passes a slot that cannot recommit.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    FailingPageSize = 0;
+    RecommitCalls = 0;
+    constexpr uint64_t PlainSize = 100000;
+    constexpr uint64_t BigSize = 200000;
+    constexpr uint64_t RunSize = 10 * RefHeap::kBlockSize;
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    std::vector<uint32_t> Offs;
+    for (const uint64_t Size :
+         {PlainSize, PlainSize, BigSize, PlainSize, PlainSize, PlainSize}) {
+      auto Off = Heap->allocate(HeapKind::Array, Size);
+      ASSERT_TRUE(Off);
+      Offs.push_back(*Off);
+    }
+    const uint32_t Isolated = Offs[0];
+    const uint32_t Big = Offs[2];
+    const uint32_t Next = Offs[4];
+    const uint32_t Joining = Offs[5];
+
+    FailingPageSize = BigSize;
+    Heap->free(Offs[3]);
+    Heap->free(Big);
+
+    FailingPageSize = UINT64_MAX;
+    RecommitCalls = 0;
+    AllowedNews = 0;
+    Heap->free(Joining);
+    Heap->free(Isolated);
+    Heap->free(Next);
+    auto Run = Heap->allocate(HeapKind::Array, RunSize);
+    AllowedNews = -1;
+    EXPECT_EQ(RecommitCalls, 1U);
+    ASSERT_TRUE(Run);
+    EXPECT_EQ(*Run, Big);
+
+    auto Reused = Heap->allocate(HeapKind::Array, PlainSize);
+    ASSERT_TRUE(Reused);
+    EXPECT_EQ(*Reused, Isolated);
+  }
+}
+
+TEST(RefHeapTest, DecommittedPages) {
+  // Test the reuse of decommitted pages.
+  //
+  //   1.  Decommitted data waits for a recommit.
+
+  const std::vector<HeapMode> Modes = supportedModes();
+  if (Modes.empty()) {
+    GTEST_SKIP() << "this host supports no heap address mode";
+  }
+
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    FailingPageSize = 0;
+    RecommitCalls = 0;
+    constexpr uint64_t SmallSize = 200000;
+    constexpr uint64_t BigSize = 600000;
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    auto Small = Heap->allocate(HeapKind::Array, SmallSize);
+    ASSERT_TRUE(Small);
+    auto Big = Heap->allocate(HeapKind::Array, BigSize);
+    ASSERT_TRUE(Big);
+    for (const auto &[Off, Size] :
+         {std::pair{*Small, SmallSize}, std::pair{*Big, BigSize}}) {
+      auto *Bytes =
+          dataSpan(*Heap, Off, sizeof(HeapHeader), Size - sizeof(HeapHeader));
+      ASSERT_NE(Bytes, nullptr);
+      std::memset(Bytes, 0xab, Size - sizeof(HeapHeader));
+    }
+
+    FailingPageSize = 0;
+    Heap->free(*Small);
+    Heap->free(*Big);
+    auto Other = Heap->allocate(HeapKind::Array, SmallSize);
+    ASSERT_TRUE(Other);
+    EXPECT_NE(*Other, *Small);
+    EXPECT_NE(*Other, *Big);
+
+    FailingPageSize = BigSize;
+    auto Reused = Heap->allocate(HeapKind::Array, SmallSize);
+    ASSERT_TRUE(Reused);
+    EXPECT_EQ(*Reused, *Small);
+    auto *Bytes = dataSpan(*Heap, *Reused, sizeof(HeapHeader),
+                           SmallSize - sizeof(HeapHeader));
+    ASSERT_NE(Bytes, nullptr);
+    EXPECT_TRUE(std::all_of(Bytes, Bytes + SmallSize - sizeof(HeapHeader),
+                            [](uint8_t Byte) { return Byte == 0; }));
+
+    FailingPageSize = UINT64_MAX;
+    auto BigReused = Heap->allocate(HeapKind::Array, BigSize);
+    ASSERT_TRUE(BigReused);
+    EXPECT_EQ(*BigReused, *Big);
+    Bytes = dataSpan(*Heap, *BigReused, sizeof(HeapHeader),
+                     BigSize - sizeof(HeapHeader));
+    ASSERT_NE(Bytes, nullptr);
+    EXPECT_TRUE(std::all_of(Bytes, Bytes + BigSize - sizeof(HeapHeader),
+                            [](uint8_t Byte) { return Byte == 0; }));
   }
 }
 
@@ -1385,9 +1590,16 @@ TEST(RefHeapTest, Modes) {
       RefHeap::kBlockSize % static_cast<unsigned long>(PageSize) == 0;
 #endif
   EXPECT_EQ(RefHeap::isModeSupported(HeapMode::Chunk), BlockAlignedPages);
+#if WASMEDGE_OS_WINDOWS || ((WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS) &&        \
+                            (defined(__x86_64__) || defined(__aarch64__) ||    \
+                             (defined(__riscv) && __riscv_xlen == 64)))
   EXPECT_EQ(RefHeap::isModeSupported(HeapMode::Flat),
-            BlockAlignedPages && WASMEDGE_ALLOCATOR_IS_STABLE &&
-                sizeof(void *) == 8);
+            BlockAlignedPages && sizeof(void *) == 8);
+#else
+  if (!BlockAlignedPages || sizeof(void *) != 8) {
+    EXPECT_FALSE(RefHeap::isModeSupported(HeapMode::Flat));
+  }
+#endif
   if (!RefHeap::isModeSupported(HeapMode::Chunk)) {
     const auto Heap = RefHeap::create(RefHeap::Limits{});
     ASSERT_FALSE(Heap);

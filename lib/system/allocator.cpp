@@ -253,6 +253,35 @@ bool Allocator::set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept {
 #endif
 }
 
+Allocator::ResetResult Allocator::reset_chunk(uint8_t *Pointer [[maybe_unused]],
+                                              uint64_t Size
+                                              [[maybe_unused]]) noexcept {
+#if WASMEDGE_OS_WINDOWS
+  if (!winapi::VirtualFree(Pointer, Size, winapi::MEM_DECOMMIT_)) {
+    return ResetResult::Unchanged;
+  }
+  return recommit_chunk(Pointer, Size) ? ResetResult::Zeroed
+                                       : ResetResult::Decommitted;
+#elif WASMEDGE_OS_LINUX && defined(HAVE_MMAP)
+  if (madvise(Pointer, Size, MADV_DONTNEED) == 0) {
+    return ResetResult::Zeroed;
+  }
+  return ResetResult::Unchanged;
+#else
+  return ResetResult::Unchanged;
+#endif
+}
+
+bool Allocator::recommit_chunk(uint8_t *Pointer [[maybe_unused]],
+                               uint64_t Size [[maybe_unused]]) noexcept {
+#if WASMEDGE_OS_WINDOWS
+  return winapi::VirtualAlloc(Pointer, Size, winapi::MEM_COMMIT_,
+                              winapi::PAGE_READWRITE_) != nullptr;
+#else
+  return false;
+#endif
+}
+
 bool Allocator::tryAllocate(void (*Fn)(void *), void *Data) noexcept {
   try {
     Fn(Data);

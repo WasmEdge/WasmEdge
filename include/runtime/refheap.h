@@ -17,6 +17,7 @@
 #include "common/defines.h"
 #include "common/errcode.h"
 #include "runtime/heapmode.h"
+#include "system/allocator.h"
 
 #include <atomic>
 #include <cstddef>
@@ -301,6 +302,7 @@ public:
 private:
   template <typename T> friend class UniqueHeapPtr;
   template <typename T> friend class SharedHeapPtr;
+  friend struct RefHeapTestAccess;
 
   template <typename T> struct Constructed {
     HeapHeader *Header;
@@ -377,7 +379,7 @@ private:
     /// First block of the slot in the high half, slot size in the low half.
     std::atomic<uint64_t> Info = 0;
     std::atomic<std::atomic<uint64_t> *> LiveBits = nullptr;
-    /// Live slots of a small slot block.
+    /// Live slots of a small slot block, or the next decommitted slot.
     uint32_t Used = 0;
   };
 
@@ -474,7 +476,15 @@ private:
   /// Give the space of the dead slot of `SlotSize` bytes that starts in the
   /// block `BlockIdx` back to the indexes. Uses the spare index entries.
   void releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept;
-  /// Release the pending dead slots while the spare entries can be prepared.
+  /// Clear the live bit of the data slot `Slot`, the `SlotIdx`th slot of the
+  /// block `BlockIdx`, end its header, clear or discard its bytes, and give
+  /// it back with releaseData. A slot whose pages stay decommitted waits in
+  /// the decommitted list instead.
+  void retireData(uint8_t *Slot, uint32_t BlockIdx, uint32_t SlotIdx,
+                  uint32_t SlotSize) noexcept;
+  /// Release each pending dead slot whose spare entries can be prepared, then
+  /// each decommitted slot that also gets its pages again. The other slots
+  /// stay in their lists.
   void releasePending() noexcept;
   void initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off,
                   bool Live) noexcept;
@@ -519,6 +529,17 @@ private:
   /// Offset of the first dead data slot whose space is not yet back in the
   /// indexes, or 0. The TypeId of each such slot holds the next offset.
   uint32_t PendingFree = 0;
+  /// First block of the first dead large slot whose pages a reset left
+  /// decommitted, or 0. The Used field of each such block holds the next.
+  uint32_t DecommittedHead = 0;
+  /// Page operations on dead large data slots.
+  struct PageOps {
+    /// Resets the pages of a slot that just died.
+    Allocator::ResetResult (*Reset)(uint8_t *, uint64_t) noexcept;
+    /// Gives pages again to a slot that a reset left decommitted.
+    bool (*Recommit)(uint8_t *, uint64_t) noexcept;
+  };
+  PageOps Pages{&Allocator::reset_chunk, &Allocator::recommit_chunk};
   /// Entries and a bitmap that the reserve functions prepare, so that the
   /// indexes can change without an allocation.
   decltype(FreeRuns)::node_type SpareRun;

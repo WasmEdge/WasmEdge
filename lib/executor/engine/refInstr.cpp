@@ -3,6 +3,7 @@
 
 #include "executor/executor.h"
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -69,6 +70,22 @@ void writeField(uint8_t *Dst, const ValType &Type,
     return Write(Val.get<uint128_t>());
   default:
     return Write(Val.get<RefVariant>());
+  }
+}
+
+/// Write `Val` to the `Count` fields of `Size` bytes at `Dst`. The value is
+/// encoded once, then its bytes are copied.
+void fillFields(uint8_t *Dst, const ValType &Type, const uint32_t Size,
+                const uint32_t Count, const ValVariant &Val) noexcept {
+  if (Count == 0) {
+    return;
+  }
+  writeField(Dst, Type, Val);
+  const uint64_t Total = static_cast<uint64_t>(Count) * Size;
+  for (uint64_t Done = Size; Done < Total;) {
+    const uint64_t Bytes = std::min(Done, Total - Done);
+    std::memcpy(Dst + Done, Dst, Bytes);
+    Done += Bytes;
   }
 }
 
@@ -629,21 +646,17 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
   auto *Owner = const_cast<Runtime::Instance::ModuleInstance *>(ModInst);
   EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, ElemSize));
   EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, ElemSize));
-  auto Fill = [&](const ValVariant &Val) noexcept {
-    for (uint32_t I = 0; I < Length; I++) {
-      writeField(Elems + I * ElemSize, VType, Val);
-    }
-  };
   switch (Init) {
   case ArrayInit::Default:
     assuming(Args.empty());
     if (VType.isRefType()) {
-      Fill(RefVariant(toBottomType(ModInst, VType)));
+      fillFields(Elems, VType, ElemSize, Length,
+                 RefVariant(toBottomType(ModInst, VType)));
     }
     break;
   case ArrayInit::Repeat:
     assuming(Args.size() == 1);
-    Fill(Args[0]);
+    fillFields(Elems, VType, ElemSize, Length, Args[0]);
     break;
   case ArrayInit::Fixed:
     assuming(Args.size() == Length);
@@ -748,9 +761,7 @@ Executor::arrayFill(const Runtime::Instance::ModuleInstance *ModInst,
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, Idx, Cnt, ElemSize));
-  for (uint32_t I = 0; I < Cnt; I++) {
-    writeField(Elems + static_cast<size_t>(I) * ElemSize, VType, Val);
-  }
+  fillFields(Elems, VType, ElemSize, Cnt, Val);
   return {};
 }
 

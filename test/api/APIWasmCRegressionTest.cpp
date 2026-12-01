@@ -1308,4 +1308,54 @@ TEST(APIWasmCRegressionTest, ExternTableKeepsEachHandle) {
   wasm_engine_delete(engine);
 }
 
+// (module
+//   (table (export "nf") 1 nullfuncref)
+//   (table (export "ne") 1 nullexternref))
+const std::array<uint8_t, 30> BottomTablesWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x07,
+    0x02, 0x73, 0x00, 0x01, 0x72, 0x00, 0x01, 0x07, 0x0b, 0x02,
+    0x02, 0x6e, 0x66, 0x01, 0x00, 0x02, 0x6e, 0x65, 0x01, 0x01};
+
+// Regression test: a table of a bottom reference type accepts only null.
+TEST(APIWasmCRegressionTest, BottomTableTakesOnlyNull) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, BottomTablesWasm.size());
+  std::copy(BottomTablesWasm.begin(), BottomTablesWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+  wasm_extern_vec_t imports = {0, nullptr};
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports, nullptr);
+  wasm_module_delete(module);
+  ASSERT_NE(nullptr, instance);
+
+  wasm_functype_t *ftype = wasm_functype_new_0_0();
+  wasm_func_t *func = wasm_func_new(store, ftype, firstCallback);
+  wasm_functype_delete(ftype);
+  ASSERT_NE(nullptr, func);
+
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(2U, exports.size);
+  for (size_t i = 0; i < exports.size; ++i) {
+    wasm_table_t *table = wasm_extern_as_table(exports.data[i]);
+    ASSERT_NE(nullptr, table) << i;
+    EXPECT_FALSE(wasm_table_set(table, 0, wasm_func_as_ref(func))) << i;
+    EXPECT_EQ(nullptr, wasm_table_get(table, 0)) << i;
+    EXPECT_TRUE(wasm_table_set(table, 0, nullptr)) << i;
+    EXPECT_FALSE(wasm_table_grow(table, 1, wasm_func_as_ref(func))) << i;
+    EXPECT_EQ(1U, wasm_table_size(table)) << i;
+  }
+
+  wasm_extern_vec_delete(&exports);
+  wasm_func_delete(func);
+  wasm_instance_delete(instance);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 } // namespace

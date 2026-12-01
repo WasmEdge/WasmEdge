@@ -503,12 +503,19 @@ template <> struct wasm_category_val<wasm_instance_t> {
   static const auto value = wasm_category_enum::INSTANCE;
 };
 
-// Imports shim that aliases (does not own) the user's runtime instances.
+// Imports shim that aliases the user's runtime instances. It keeps a handle
+// to each import, so the instances live as long as the shim.
 class wasm_import_module_t
     : public WasmEdge::Runtime::Instance::ModuleInstance {
 public:
   explicit wasm_import_module_t(std::string_view name) noexcept
       : WasmEdge::Runtime::Instance::ModuleInstance(name) {}
+  ~wasm_import_module_t() noexcept override { unlink_failed(); }
+
+  // Link the shim of a failed instantiation into the list of its store, so
+  // that the store can release the imports before it is deleted.
+  void link_failed(wasm_store_t *s) noexcept;
+  void unlink_failed() noexcept;
 
   WasmEdge::Expect<void>
   aliasFunc(std::string_view name,
@@ -541,11 +548,16 @@ public:
     exportMemory(name, MemCount++);
   }
 
+  std::vector<wasm::own<wasm::Extern>> imports;
+
 private:
   uint32_t FuncCount = 0;
   uint32_t GlobCount = 0;
   uint32_t TabCount = 0;
   uint32_t MemCount = 0;
+  wasm_store_t *failedStore = nullptr;
+  wasm_import_module_t *failedPrev = nullptr;
+  wasm_import_module_t *failedNext = nullptr;
 };
 
 // Keep the object of `ref` alive until its store is deleted. The store keeps
@@ -606,10 +618,11 @@ struct wasm_store_t : public wasm::Store {
   // the start function runs, so a new instance adds them without allocation.
   instance_map_t instances;
   // Function views made while their instance was not created yet, such as a
-  // reference that a start function gives to the host. The new instance
-  // takes the views of its modules. Instance::make drops the rest when the
-  // outermost instantiation ends. The list links the views themselves, so
-  // adding a view cannot fail.
+  // reference that a start function gives to the host. Each view holds its
+  // module until the new instance takes the views of its modules. Instance::
+  // make drops the rest from the list when the outermost instantiation ends,
+  // and those views keep holding the module of a failed instantiation. The
+  // list links the views themselves, so adding a view cannot fail.
   wasm_func_t *pending = nullptr;
   uint32_t instantiating = 0;
   wasm_allocmgr_t allocmgr;
@@ -624,7 +637,47 @@ struct wasm_store_t : public wasm::Store {
   // deleted. A released heap slot could otherwise take a new object while the
   // engine still holds its offset.
   std::unordered_map<const void *, wasm::own<wasm::Ref>> retained;
+  // The import shims of failed instantiations that are still alive. The
+  // failed module or a function view of it keeps them, and each shim keeps
+  // its imports. A shim leaves the list when it is deleted.
+  wasm_import_module_t *failedShims = nullptr;
+
+  ~wasm_store_t() noexcept {
+    while (failedShims) {
+      auto *shim = failedShims;
+      shim->unlink_failed();
+      auto imports = std::move(shim->imports);
+      imports.clear();
+    }
+  }
 };
+
+void wasm_import_module_t::link_failed(wasm_store_t *s) noexcept {
+  failedStore = s;
+  failedPrev = nullptr;
+  failedNext = s->failedShims;
+  if (failedNext) {
+    failedNext->failedPrev = this;
+  }
+  s->failedShims = this;
+}
+
+void wasm_import_module_t::unlink_failed() noexcept {
+  if (!failedStore) {
+    return;
+  }
+  if (failedPrev) {
+    failedPrev->failedNext = failedNext;
+  } else {
+    failedStore->failedShims = failedNext;
+  }
+  if (failedNext) {
+    failedNext->failedPrev = failedPrev;
+  }
+  failedStore = nullptr;
+  failedPrev = nullptr;
+  failedNext = nullptr;
+}
 
 // wasm_valtype_t implementation.
 struct wasm_valtype_t : public wasm::ValType {
@@ -842,6 +895,7 @@ struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
       holder;
   WasmEdge::Runtime::Instance::FunctionInstance *inst = nullptr;
   wasm_instance_t *owner = nullptr;
+  WasmEdge::Runtime::Instance::ModuleInstance *held = nullptr;
   wasm_func_t *pendingPrev = nullptr;
   wasm_func_t *pendingNext = nullptr;
 
@@ -982,12 +1036,10 @@ struct wasm_instance_t : public wasm::Instance,
       wasm::Store *s,
       std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance> &&mi,
       std::vector<std::unique_ptr<wasm_import_module_t>> &&imps,
-      std::vector<wasm::own<wasm::Extern>> &&retained,
       std::vector<export_entry_t> &&exps,
       wasm_store_t::instance_map_t &&nodes) noexcept
       : wasm_ref_base_t<wasm_instance_t>(s), exportorder(std::move(exps)),
-        retainedImports(std::move(retained)), importmods(std::move(imps)),
-        modinst(std::move(mi)) {
+        importmods(std::move(imps)), modinst(std::move(mi)) {
     // Each node has the key of an import module, or a null key for the
     // module instance.
     while (!nodes.empty()) {
@@ -1011,12 +1063,14 @@ struct wasm_instance_t : public wasm::Instance,
     }
   }
   std::vector<export_entry_t> exportorder;
-  // Keep host-provided imports alive for the instance's lifetime.
-  std::vector<wasm::own<wasm::Extern>> retainedImports;
   std::vector<std::unique_ptr<wasm_import_module_t>> importmods;
   std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance> modinst;
 
-  void release_refs() noexcept { retainedImports.clear(); }
+  void release_refs() noexcept {
+    for (auto &imp : importmods) {
+      imp->imports.clear();
+    }
+  }
 
 private:
   void adopt_pending() noexcept;
@@ -1029,8 +1083,12 @@ wasm_func_t::wasm_func_t(
     if (auto it = store->instances.find(mod); it != store->instances.end()) {
       owner = it->second;
       store->allocmgr.link(owner);
-    } else if (store->instantiating > 0) {
-      link_pending();
+    } else {
+      held = const_cast<WasmEdge::Runtime::Instance::ModuleInstance *>(mod);
+      held->addHolder();
+      if (store->instantiating > 0) {
+        link_pending();
+      }
     }
   }
 }
@@ -1040,6 +1098,9 @@ wasm_func_t::~wasm_func_t() noexcept {
     store->allocmgr.unlink(owner);
   } else {
     unlink_pending();
+  }
+  if (held) {
+    held->releaseHolder();
   }
 }
 
@@ -1051,6 +1112,8 @@ void wasm_instance_t::adopt_pending() noexcept {
       f->unlink_pending();
       f->owner = this;
       store->allocmgr.link(this);
+      f->held->releaseHolder();
+      f->held = nullptr;
     }
     f = next;
   }
@@ -3454,16 +3517,11 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
 
   // One shim per distinct module-name (executor resolves by name).
   std::unordered_map<std::string, std::unique_ptr<wasm_import_module_t>> modmap;
-  // Retain each host-provided import for the instance's lifetime; the import
-  // shim only borrows the underlying runtime instance pointer.
-  std::vector<wasm::own<wasm::Extern>> retainedImports;
-  retainedImports.reserve(importsec.size());
   for (size_t i = 0; i < importsec.size(); ++i) {
     auto *ext = imports[i];
     if (!ext) {
       return nullptr;
     }
-    retainedImports.push_back(ext->copy());
     auto modname = std::string(importsec[i].getModuleName());
     auto name = std::string(importsec[i].getExternalName());
     auto it = modmap.find(modname);
@@ -3474,6 +3532,7 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
               .first;
     }
     auto *modinst = it->second.get();
+    modinst->imports.push_back(ext->copy());
     switch (ext->kind()) {
     case wasm::ExternKind::FUNC: {
       auto *cfunc = static_cast<wasm_func_t *>(ext->func());
@@ -3528,6 +3587,14 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
   } catch (const std::bad_alloc &) {
     return nullptr;
   }
+  // The failed module keeps the shims that it imports, and each shim keeps
+  // its imports until the last holder of the module releases it.
+  auto terminate_failed_shims = [&](auto &shims) noexcept {
+    for (auto &imp : shims) {
+      imp->link_failed(cstore);
+      imp.release()->terminate();
+    }
+  };
 
   // Temporarily register each shim so instantiateModule can resolve imports
   // by name; unregister all after to avoid collisions on later calls.
@@ -3579,15 +3646,18 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
           buildTrap(store, res.error(),
                     cmodule->ast->getStartSection().getContent().value_or(0));
     }
-    for (auto &imp : importmods) {
-      imp.release()->terminate();
-    }
+    terminate_failed_shims(importmods);
     return nullptr;
   }
 
-  return wasm::make_own(new (std::nothrow) wasm_instance_t(
-      store, std::move(*res), std::move(importmods), std::move(retainedImports),
-      std::move(exportorder), std::move(instanceNodes)));
+  auto *inst = new (std::nothrow)
+      wasm_instance_t(store, std::move(*res), std::move(importmods),
+                      std::move(exportorder), std::move(instanceNodes));
+  if (!inst) {
+    (*res).release()->terminate();
+    terminate_failed_shims(importmods);
+  }
+  return wasm::make_own(inst);
 }
 
 wasm::own<wasm::Instance> wasm::Instance::copy() const {

@@ -3579,6 +3579,9 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
           buildTrap(store, res.error(),
                     cmodule->ast->getStartSection().getContent().value_or(0));
     }
+    for (auto &imp : importmods) {
+      imp.release()->terminate();
+    }
     return nullptr;
   }
 

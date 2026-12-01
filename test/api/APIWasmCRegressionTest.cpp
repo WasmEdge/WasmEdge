@@ -799,6 +799,66 @@ TEST(APIWasmCRegressionTest, StartCallbackKeepsInstance) {
   wasm_engine_delete(engine);
 }
 
+// (module
+//   (import "" "cb" (func $cb (param funcref)))
+//   (func $f (result i32) (i32.const N))
+//   (elem declare func $f)
+//   (func $start (call $cb (ref.func $f)) (unreachable))
+//   (start $start))
+std::array<uint8_t, 62> failingStartWasm(uint8_t N) {
+  return {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03,
+          0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x70, 0x00, 0x60, 0x00, 0x00,
+          0x02, 0x07, 0x01, 0x00, 0x02, 0x63, 0x62, 0x00, 0x01, 0x03, 0x03,
+          0x02, 0x00, 0x02, 0x08, 0x01, 0x02, 0x09, 0x05, 0x01, 0x03, 0x00,
+          0x01, 0x01, 0x0a, 0x0e, 0x02, 0x04, 0x00, 0x41, N,    0x0b, 0x07,
+          0x00, 0xd2, 0x01, 0x10, 0x00, 0x00, 0x0b};
+}
+
+bool instantiateFailingStart(wasm_store_t *store, wasm_func_t *callback,
+                             uint8_t N) {
+  const auto Wasm = failingStartWasm(N);
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, Wasm.size());
+  std::copy(Wasm.begin(), Wasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  if (!module) {
+    return false;
+  }
+  wasm_extern_t *externs[] = {wasm_func_as_extern(callback)};
+  wasm_extern_vec_t imports = WASM_ARRAY_VEC(externs);
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *inst = wasm_instance_new(store, module, &imports, &trap);
+  wasm_module_delete(module);
+  const bool Failed = inst == nullptr && trap != nullptr;
+  wasm_instance_delete(inst);
+  wasm_trap_delete(trap);
+  return Failed;
+}
+
+wasm_trap_t *dropCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
+  return nullptr;
+}
+
+// Regression test: the import shims of a failed instantiation stay alive while
+// the store keeps the failed module, which imports from them.
+TEST(APIWasmCRegressionTest, FailedStartKeepsImports) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_functype_t *ftype =
+      wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
+  wasm_func_t *drop = wasm_func_new(store, ftype, dropCallback);
+  wasm_functype_delete(ftype);
+  ASSERT_NE(nullptr, drop);
+
+  EXPECT_TRUE(instantiateFailingStart(store, drop, 7));
+  EXPECT_TRUE(instantiateFailingStart(store, drop, 9));
+
+  wasm_func_delete(drop);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 wasm_table_t *newTable(wasm_store_t *store, wasm_valkind_t kind) {
   wasm_limits_t limits = {2, 2};
   wasm_tabletype_t *ttype = wasm_tabletype_new(wasm_valtype_new(kind), &limits);

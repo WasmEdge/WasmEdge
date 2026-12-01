@@ -1289,6 +1289,42 @@ TEST_F(ValidatorRegressionTest, SelectRejectsBottomRefAfterUnreachable) {
   EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
+TEST_F(ValidatorRegressionTest, StructNewDefaultRejectsNonDefaultableField) {
+  // Module: (module
+  //   (type $s (struct (field (ref func))))
+  //   (func (drop (struct.new_default $s))))
+  std::array<WasmEdge::Byte, 33> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+      0x5f, 0x01, 0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
+      0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0xfb, 0x01, 0x00, 0x1a, 0x0b};
+
+  auto Result = LoadEngine->parseModule(Wasm);
+  ASSERT_TRUE(Result);
+
+  auto ValidationResult = ValidEngine->validate(**Result);
+  ASSERT_FALSE(ValidationResult);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::InvalidNotDefaultableField);
+}
+
+TEST_F(ValidatorRegressionTest, ArrayNewDefaultRejectsNonDefaultableElement) {
+  // Module: (module
+  //   (type $a (array (ref func)))
+  //   (func (drop (array.new_default $a (i32.const 1)))))
+  std::array<WasmEdge::Byte, 34> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5e,
+      0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0a,
+      0x01, 0x08, 0x00, 0x41, 0x01, 0xfb, 0x07, 0x00, 0x1a, 0x0b};
+
+  auto Result = LoadEngine->parseModule(Wasm);
+  ASSERT_TRUE(Result);
+
+  auto ValidationResult = ValidEngine->validate(**Result);
+  ASSERT_FALSE(ValidationResult);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::InvalidNotDefaultableArray);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

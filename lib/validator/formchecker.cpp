@@ -713,9 +713,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       if (Instr.getOpCode() == OpCode::Struct__new) {
         Fields.emplace_back(unpackType(FType.getStorageType()));
       } else if (!FType.getStorageType().isDefaultable()) {
-        spdlog::error(ErrCode::Value::TypeMismatch);
+        spdlog::error(ErrCode::Value::InvalidNotDefaultableField);
         spdlog::error("    Value type should be defaultable."sv);
-        return Unexpect(ErrCode::Value::TypeMismatch);
+        return Unexpect(ErrCode::Value::InvalidNotDefaultableField);
       }
     }
     return StackTrans(Fields, {ValType(TypeCode::Ref, Instr.getTargetIndex())});
@@ -775,9 +775,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
                         {ValType(TypeCode::Ref, Instr.getTargetIndex())});
     } else if (Instr.getOpCode() == OpCode::Array__new_default) {
       if (!SType.isDefaultable()) {
-        spdlog::error(ErrCode::Value::TypeMismatch);
+        spdlog::error(ErrCode::Value::InvalidNotDefaultableArray);
         spdlog::error("    Value type should be defaultable."sv);
-        return Unexpect(ErrCode::Value::TypeMismatch);
+        return Unexpect(ErrCode::Value::InvalidNotDefaultableArray);
       }
       return StackTrans({ValType(TypeCode::I32)},
                         {ValType(TypeCode::Ref, Instr.getTargetIndex())});

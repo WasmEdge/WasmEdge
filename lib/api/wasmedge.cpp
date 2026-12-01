@@ -951,12 +951,14 @@ WasmEdge_ResultGetCategory(const WasmEdge_Result Res) noexcept {
 
 WASMEDGE_CAPI_EXPORT const char *
 WasmEdge_ResultGetMessage(const WasmEdge_Result Res) noexcept {
-  if (WasmEdge_ResultGetCategory(Res) != WasmEdge_ErrCategory_WASM) {
-    return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefError].data();
+  if (WasmEdge_ResultGetCategory(Res) == WasmEdge_ErrCategory_WASM) {
+    if (auto Iter = WasmEdge::ErrCodeStr.find(
+            static_cast<WasmEdge::ErrCode::Value>(WasmEdge_ResultGetCode(Res)));
+        Iter != WasmEdge::ErrCodeStr.end()) {
+      return Iter->second.data();
+    }
   }
-  return WasmEdge::ErrCodeStr[static_cast<WasmEdge::ErrCode::Value>(
-                                  WasmEdge_ResultGetCode(Res))]
-      .data();
+  return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefError].data();
 }
 
 // <<<<<<<< WasmEdge result functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

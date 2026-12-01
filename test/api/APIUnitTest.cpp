@@ -765,6 +765,10 @@ TEST(APICoreTest, Result) {
   EXPECT_NE(WasmEdge_ResultGetMessage(Res1), nullptr);
   EXPECT_NE(WasmEdge_ResultGetMessage(Res2), nullptr);
   EXPECT_NE(WasmEdge_ResultGetMessage(Res3), nullptr);
+  // Result with a code out of the error codes
+  WasmEdge_Result Res4 =
+      WasmEdge_ResultGen(WasmEdge_ErrCategory_WASM, 0x00FFFFFFU);
+  EXPECT_NE(WasmEdge_ResultGetMessage(Res4), nullptr);
 }
 
 TEST(APICoreTest, Configure) {

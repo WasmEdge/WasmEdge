@@ -253,6 +253,15 @@ bool Allocator::set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept {
 #endif
 }
 
+bool Allocator::reset_chunk(uint8_t *Pointer [[maybe_unused]],
+                            uint64_t Size [[maybe_unused]]) noexcept {
+#if WASMEDGE_OS_LINUX && defined(HAVE_MMAP)
+  return madvise(Pointer, Size, MADV_DONTNEED) == 0;
+#else
+  return false;
+#endif
+}
+
 bool Allocator::tryAllocate(void (*Fn)(void *), void *Data) noexcept {
   try {
     Fn(Data);

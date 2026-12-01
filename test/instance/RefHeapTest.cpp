@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -228,6 +229,25 @@ TEST_P(RefHeapModes, LargeData) {
   }
   EXPECT_FALSE(dataSpan(*Heap, *A, 0, 128));
   EXPECT_FALSE(dataSpan(*Heap, *A, 65536, 16));
+}
+
+TEST_P(RefHeapModes, LargeDataReuseIsZero) {
+  constexpr uint64_t Payload = 200000 - sizeof(HeapHeader);
+  auto Heap = makeHeap(GetParam());
+  ASSERT_TRUE(Heap) << "heap creation failed";
+  auto A = Heap->allocate(HeapKind::Array, 200000);
+  ASSERT_TRUE(A);
+  auto *Bytes = dataSpan(*Heap, *A, sizeof(HeapHeader), Payload);
+  ASSERT_NE(Bytes, nullptr);
+  std::memset(Bytes, 0xab, Payload);
+  Heap->free(*A);
+  auto B = Heap->allocate(HeapKind::Array, 200000);
+  ASSERT_TRUE(B);
+  EXPECT_EQ(*B, *A);
+  Bytes = dataSpan(*Heap, *B, sizeof(HeapHeader), Payload);
+  ASSERT_NE(Bytes, nullptr);
+  EXPECT_TRUE(std::all_of(Bytes, Bytes + Payload,
+                          [](uint8_t Byte) { return Byte == 0; }));
 }
 
 TEST_P(RefHeapModes, ObjectSlots) {

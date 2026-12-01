@@ -474,6 +474,11 @@ private:
   /// Give the space of the dead slot of `SlotSize` bytes that starts in the
   /// block `BlockIdx` back to the indexes. Uses the spare index entries.
   void releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept;
+  /// Clear the live bit of the data slot `Slot`, the `SlotIdx`th slot of the
+  /// block `BlockIdx`, end its header, clear or discard its bytes, and give
+  /// it back with releaseData.
+  void retireData(uint8_t *Slot, uint32_t BlockIdx, uint32_t SlotIdx,
+                  uint32_t SlotSize) noexcept;
   /// Release the pending dead slots while the spare entries can be prepared.
   void releasePending() noexcept;
   void initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off,

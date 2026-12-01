@@ -47,6 +47,10 @@ public:
   static bool set_chunk_readable_writable(uint8_t *Pointer,
                                           uint64_t Size) noexcept;
   static bool set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept;
+  /// Give the pages of a writable range back to the system and keep the
+  /// range, which then reads as zero. Fails, and leaves the range as it is,
+  /// if the system cannot do that.
+  static bool reset_chunk(uint8_t *Pointer, uint64_t Size) noexcept;
 
   /// Call `Fn(Data)` and return false if a memory allocation in it fails. Code
   /// built without exceptions can handle a failed allocation through it.

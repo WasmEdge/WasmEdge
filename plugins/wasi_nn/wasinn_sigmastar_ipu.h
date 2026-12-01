@@ -14,6 +14,7 @@
 #include <vector>
 
 // sgs_transformers C++ API
+#include "auto_tokenizer.h"
 #include "model.h"
 #include "streamer.h"
 #endif
@@ -31,8 +32,13 @@ namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 // Model-level state, filled into the dispatch-layer WASINN::Graph variant.
 struct Graph {
   std::filesystem::path ModelDir;         // unpacked temp model directory
+  std::filesystem::path ModelPath;        // model dir (borrowed or owned)
   std::unique_ptr<sgsmz::Model> Model;    // from_pretrained() result
   int MaxNewTokens = 32;                  // Phase 1: from metadata JSON
+
+  // Phase 4 text-input path: lazy-created tokenizer (only when a text tensor
+  // or textual output is used), so token-id-only callers pay no cost.
+  std::unique_ptr<sgsmz::AutoTokenizer> Tokenizer;
   ~Graph();                               // removes ModelDir on destruction
 };
 
@@ -94,6 +100,8 @@ struct Context {
   std::vector<int> OutputIds;             // compute: generated token ids
   bool HasInput = false;
   bool HasOutput = false;
+  bool InputIsText = false;               // setInput used U8 text tensor
+  bool UseChatTemplate = true;            // wrap text with Qwen chat template
 
   // Phase 2 single-token streaming state.
   bool ComputeSingleStarted = false;      // compute_single has begun

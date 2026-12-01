@@ -177,12 +177,24 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   }
 
   // ---- Mode A: path mode (Phase 1 for large models) -------------------------
-  // Builders[0] = "file://<absolute model dir>" (UTF-8 bytes).
+  // Builders[0] = "file://<absolute model dir>" (direct), or
+  //               "preload:<absolute model dir>" (via --nn-preload).
   // Avoids pushing a ~200MB tar into wasm linear memory. Trusted-app only.
   std::string B0(Builders[0].begin(), Builders[0].end());
   const std::string Prefix = "file://";
+  const std::string PreloadPrefix = "preload:";
   if (B0.rfind(Prefix, 0) == 0) {
     ModelPath = B0.substr(Prefix.size());
+    if (!std::filesystem::exists(ModelPath / "config.json")) {
+      spdlog::error("{}path-mode model invalid: {}", TAG, ModelPath.string());
+      return ErrNo::ModelNotFound;
+    }
+    SG.MaxNewTokens = 32;
+    SG.ModelDir.clear();
+  } else if (B0.rfind(PreloadPrefix, 0) == 0) {
+    // --nn-preload default:SIGMASTAR_IPU:CPU:<model path> passes the path as
+    // "preload:<path>" (see wasinnenv.cpp). Treat it like file:// mode.
+    ModelPath = B0.substr(PreloadPrefix.size());
     if (!std::filesystem::exists(ModelPath / "config.json")) {
       spdlog::error("{}path-mode model invalid: {}", TAG, ModelPath.string());
       return ErrNo::ModelNotFound;
@@ -230,7 +242,9 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::ModelNotFound;
   }
 
-  // Qwen2 architecture is registered by qwen2.cpp (linked into this plugin).
+  // The concrete architecture (e.g. Qwen2ForCausalLM) is registered by the
+  // builder's licensed SDK, which is linked in out-of-tree via
+  // WASINN_SIGMASTAR_SDK. No vendor architecture source is shipped here.
   // Phase 3 perf: time model loading separately from inference.
   auto LoadStart = std::chrono::steady_clock::now();
   // Phase 3 error handling: from_pretrained() throws (e.g. MI_IPU_CreateCHN
@@ -263,6 +277,8 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                     std::chrono::steady_clock::now() - LoadStart)
                     .count();
   SG.Model->set_max_new_tokens(SG.MaxNewTokens);
+  SG.ModelPath = ModelPath;   // remember for lazy tokenizer init (text path)
+  SG.Tokenizer.reset();       // drop tokenizer from a previous load
   G.setReady();
   spdlog::info("{}model loaded: {} (max_new_tokens={}, load={:.1f}ms)", TAG,
                ModelPath.string(), SG.MaxNewTokens, LoadMs);
@@ -280,6 +296,8 @@ Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   SC.OutputIds.clear();
   SC.HasInput = false;
   SC.HasOutput = false;
+  SC.InputIsText = false;
+  SC.UseChatTemplate = true;
   // Phase 3: reset single-token streaming state on context re-init, otherwise
   // a reused context can emit stale tokens from a prior stream.
   SC.ComputeSingleStarted = false;
@@ -287,15 +305,71 @@ Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   return ErrNo::Success;
 }
 
-Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                        WASINN::Context &C, uint32_t Index,
                        const WASINN::TensorData &Tensor) noexcept {
+  auto &SC = C.get<Context>();
   if (Index != 0) {
     spdlog::error("{}only index 0 supported, got {}", TAG, Index);
     return ErrNo::InvalidArgument;
   }
+
+  // ---- Path B: U8 tensor = UTF-8 prompt text; tokenize on the host ---------
+  if (Tensor.RType == TensorType::U8) {
+    if (Tensor.Tensor.empty()) {
+      spdlog::error("{}set_input: empty text tensor", TAG);
+      return ErrNo::InvalidArgument;
+    }
+    auto &SG = G.get<Graph>();
+    if (!SG.Model || SG.ModelPath.empty()) {
+      spdlog::error("{}set_input: model not loaded", TAG);
+      return ErrNo::RuntimeError;
+    }
+    try {
+      // Lazy-create tokenizer: token-id callers never pay the 11MB parse cost.
+      if (!SG.Tokenizer) {
+        SG.Tokenizer =
+            std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
+      }
+      const std::string Prompt(
+          reinterpret_cast<const char *>(Tensor.Tensor.data()),
+          Tensor.Tensor.size());
+      std::vector<std::pair<std::string, std::string>> Messages;
+      Messages.emplace_back("user", Prompt);
+      std::string Formatted = Prompt;
+      if (SC.UseChatTemplate) {
+        Formatted = SG.Tokenizer->apply_chat_template(Messages, true);
+      }
+      auto Encoded = SG.Tokenizer->encode(Formatted);
+      auto It = Encoded.find("input_ids");
+      if (It == Encoded.end() || It->second.empty()) {
+        spdlog::error("{}set_input: tokenizer returned no input_ids", TAG);
+        SC.InputIds.clear();
+        SC.HasInput = false;
+        return ErrNo::RuntimeError;
+      }
+      SC.InputIds = It->second;
+      SC.InputIsText = true;
+      spdlog::info("{}set_input: tokenized {} bytes -> {} tokens", TAG,
+                   Tensor.Tensor.size(), SC.InputIds.size());
+    } catch (const std::exception &E) {
+      spdlog::error("{}set_input: tokenize threw: {}", TAG, E.what());
+      SC.InputIds.clear();
+      SC.HasInput = false;
+      SC.InputIsText = false;
+      return ErrNo::RuntimeError;
+    }
+    SC.HasInput = true;
+    SC.HasOutput = false;
+    SC.ComputeSingleStarted = false;
+    SC.NextTokenIndex = 0;
+    return ErrNo::Success;
+  }
+
+  // ---- Existing path: I32 tensor = pre-tokenized ids ----------------------
   if (Tensor.RType != TensorType::I32) {
-    spdlog::error("{}tensor must be I32 token ids", TAG);
+    spdlog::error("{}tensor must be I32 token ids or U8 text, got {}", TAG,
+                  static_cast<int>(Tensor.RType));
     return ErrNo::InvalidArgument;
   }
   if (Tensor.Dimension.size() != 1) {
@@ -306,11 +380,11 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &,
     spdlog::error("{}tensor byte size not multiple of 4", TAG);
     return ErrNo::InvalidArgument;
   }
-  auto &SC = C.get<Context>();
   SC.InputIds.clear();
   const int32_t *P = reinterpret_cast<const int32_t *>(Tensor.Tensor.data());
   size_t Count = Tensor.Tensor.size() / sizeof(int32_t);
   SC.InputIds.assign(P, P + Count);
+  SC.InputIsText = false;
   SC.HasInput = !SC.InputIds.empty();
   SC.HasOutput = false;
   // Phase 3: also reset streaming state on new input, so a context switching
@@ -374,17 +448,44 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   return ErrNo::Success;
 }
 
-Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                         WASINN::Context &C, uint32_t Index,
                         WasmEdge::Span<uint8_t> OutBuffer,
                         uint32_t &BytesWritten) noexcept {
-  if (Index != 0) {
-    spdlog::error("{}get_output: only index 0 supported, got {}", TAG, Index);
-    return ErrNo::InvalidArgument;
-  }
   auto &SC = C.get<Context>();
   if (!SC.HasOutput) {
     spdlog::error("{}no output available", TAG);
+    return ErrNo::InvalidArgument;
+  }
+
+  // ---- Index 1: decoded UTF-8 text (Path B) -------------------------------
+  if (Index == 1) {
+    auto &SG = G.get<Graph>();
+    try {
+      if (!SG.Tokenizer) {
+        SG.Tokenizer =
+            std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
+      }
+      const std::string Text = SG.Tokenizer->decode(SC.OutputIds);
+      if (OutBuffer.size() < Text.size()) {
+        spdlog::error("{}text output buffer too small: {} < {}", TAG,
+                      OutBuffer.size(), Text.size());
+        return ErrNo::TooLarge;
+      }
+      std::memcpy(OutBuffer.data(), Text.data(), Text.size());
+      BytesWritten = static_cast<uint32_t>(Text.size());
+      spdlog::info("{}get_output: decoded {} tokens -> {} bytes", TAG,
+                   SC.OutputIds.size(), Text.size());
+      return ErrNo::Success;
+    } catch (const std::exception &E) {
+      spdlog::error("{}get_output: decode threw: {}", TAG, E.what());
+      return ErrNo::RuntimeError;
+    }
+  }
+
+  if (Index != 0) {
+    spdlog::error("{}get_output: only index 0 (ids) or 1 (text), got {}", TAG,
+                  Index);
     return ErrNo::InvalidArgument;
   }
   size_t Need = SC.OutputIds.size() * sizeof(int32_t);

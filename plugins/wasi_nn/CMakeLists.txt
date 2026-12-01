@@ -20,7 +20,6 @@ wasmedge_add_library(wasmedgePluginWasiNN
   wasinn_mlx.cpp
   wasinn_bitnet.cpp
   wasinn_sigmastar_ipu.cpp
-  sigs_qwen2.cpp
 )
 
 include(WASINNDeps)
@@ -101,14 +100,43 @@ foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
     endif()
   endif()
 
-  # SigmaStar IPU backend: link sgs_transformers + MI runtime (vendor SDK).
+  # SigmaStar IPU backend (opt-in, external SDK only).
+  #
+  # This backend contains no vendor source or headers. Anyone who enables it
+  # must already have a licensed SigmaStar SDK installation and point
+  # WASINN_SIGMASTAR_SDK at its root. The build system never downloads,
+  # vendors, or redistributes any SigmaStar material, and the upstream CI
+  # does not build or test this backend.
+  #
+  # Expected layout under WASINN_SIGMASTAR_SDK:
+  #   include/                 public sgs_transformers headers (model.h,
+  #                            auto_tokenizer.h, streamer.h, ...)
+  #   lib/                     prebuilt static libraries
+  #   mi_libs/                 MI runtime shared libraries (mi_ipu, mi_sys, ...)
   if(BACKEND STREQUAL "sigmastar_ipu")
-    if(NOT DEFINED SGS_LIB_DIR OR NOT DEFINED SGS_INCLUDE_DIR OR NOT DEFINED SGS_SDK_INCLUDE_DIR)
-      message(FATAL_ERROR "sigmastar_ipu backend requires -DSGS_LIB_DIR, -DSGS_INCLUDE_DIR, -DSGS_SDK_INCLUDE_DIR")
+    if(NOT DEFINED WASINN_SIGMASTAR_SDK OR WASINN_SIGMASTAR_SDK STREQUAL "")
+      message(FATAL_ERROR
+        "The sigmastar_ipu backend requires an external, licensed SigmaStar SDK. "
+        "Set -DWASINN_SIGMASTAR_SDK=<path> to your own SDK installation root. "
+        "No vendor code is included in this repository.")
     endif()
-    target_include_directories(wasmedgePluginWasiNN PRIVATE
+    set(SGS_INCLUDE_DIR "${WASINN_SIGMASTAR_SDK}/include")
+    set(SGS_LIB_DIR "${WASINN_SIGMASTAR_SDK}/lib")
+    set(SIGMASTAR_MI_LIB_DIR "${WASINN_SIGMASTAR_SDK}/mi_libs")
+
+    # Model architectures (e.g. Qwen2ForCausalLM) register themselves through
+    # REGISTER_ARCHITECTURE() in SDK example sources. Those files are vendor
+    # code and are NOT shipped here. Builders may pass their own licensed
+    # architecture sources via -DWASINN_SIGMASTAR_ARCH_SOURCES=<file>[;<file>].
+    # This repository carries no copy of them.
+    if(DEFINED WASINN_SIGMASTAR_ARCH_SOURCES AND NOT WASINN_SIGMASTAR_ARCH_SOURCES STREQUAL "")
+      target_sources(wasmedgePluginWasiNN PRIVATE ${WASINN_SIGMASTAR_ARCH_SOURCES})
+    endif()
+
+    # Vendor headers are compiled as SYSTEM: they must not be promoted to
+    # errors by this plugin's -Werror flags.
+    target_include_directories(wasmedgePluginWasiNN SYSTEM PRIVATE
       ${SGS_INCLUDE_DIR}
-      ${SGS_SDK_INCLUDE_DIR}
     )
     target_link_libraries(wasmedgePluginWasiNN PRIVATE
       ${SGS_LIB_DIR}/libsgs_transformers.a

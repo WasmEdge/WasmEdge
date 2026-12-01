@@ -1414,11 +1414,19 @@ retrieve_funcinst(const wasm::Ref *ref) {
 
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
-// and a function whose type does not match becomes a null funcref. Gives
-// nothing if the reference heap cannot box a non-null external reference.
+// and a function whose type does not match becomes a null funcref. A bottom
+// type such as nofunc or noextern holds only null, so every reference becomes
+// null. Gives nothing if the reference heap cannot box a non-null external
+// reference.
 std::optional<WasmEdge::RefVariant>
 make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
+  if (const auto code = vt.getHeapTypeCode();
+      code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return WasmEdge::RefVariant(
+        WasmEdge::ValType(WasmEdge::TypeCode::RefNull, code));
+  }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
     if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex &&
@@ -1438,8 +1446,8 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
 
 // Check that a wasm::Ref can be stored as the reference type `vt` of a table
 // or a global in the module `mod`, without boxing it. The type
-// must be funcref or externref, null needs a nullable type, and a function
-// must match a typed function reference.
+// must be funcref or externref, null needs a nullable type, a bottom type
+// takes only null, and a function must match a typed function reference.
 bool is_storable_ref(const WasmEdge::ValType &vt,
                      const WasmEdge::Runtime::Instance::ModuleInstance *mod,
                      const wasm::Ref *ref) {
@@ -1449,10 +1457,15 @@ bool is_storable_ref(const WasmEdge::ValType &vt,
   if (ref == nullptr) {
     return vt.isNullableRefType();
   }
+  const auto code = vt.getHeapTypeCode();
+  if (code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return false;
+  }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
     return inst != nullptr &&
-           (vt.getHeapTypeCode() != WasmEdge::TypeCode::TypeIndex ||
+           (code != WasmEdge::TypeCode::TypeIndex ||
             WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst));
   }
   return true;

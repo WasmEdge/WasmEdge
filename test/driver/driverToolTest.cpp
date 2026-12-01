@@ -638,6 +638,36 @@ TEST(ParseSubcommand, OutputTableMemoryStartElementData) {
                  " - segment[1] passive size=2"}));
 }
 
+TEST(ParseSubcommand, OutputElementSegmentFlags) {
+  // (module
+  //   (func $f)
+  //   (table 1 funcref)
+  //   (table 1 funcref)
+  //   (elem (i32.const 0) func $f)
+  //   (elem (table 0) (i32.const 0) func $f)
+  //   (elem (table 1) (i32.const 0) func $f)
+  //   (elem funcref (ref.null func))
+  //   (elem declare funcref (ref.null func)))
+  // Segment 1 uses the explicit table index encoding (flag 2).
+  const std::array<uint8_t, 70> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x07, 0x02, 0x70, 0x00, 0x01,
+      0x70, 0x00, 0x01, 0x09, 0x23, 0x05, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00,
+      0x02, 0x00, 0x41, 0x00, 0x0b, 0x00, 0x01, 0x00, 0x02, 0x01, 0x41, 0x00,
+      0x0b, 0x00, 0x01, 0x00, 0x05, 0x70, 0x01, 0xd0, 0x70, 0x0b, 0x07, 0x70,
+      0x01, 0xd0, 0x70, 0x0b, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+  std::string Path =
+      writeWasmToFile(Wasm.data(), Wasm.size(), "element_flags_test.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path);
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(R.Stdout, {" - segment[0] flags=0 table=0",
+                                     " - segment[1] flags=2 table=0",
+                                     " - segment[2] flags=2 table=1",
+                                     " - segment[3] flags=5 passive",
+                                     " - segment[4] flags=7 declarative"}));
+}
+
 TEST(ParseSubcommand, OutputImportedTagType) {
   auto R = callParseCaptureStdout({tagImportTestPath().c_str()});
   ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);

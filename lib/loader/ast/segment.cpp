@@ -110,6 +110,7 @@ Expect<void> Loader::loadSegment(AST::ElementSegment &ElemSeg) {
     }));
   } else {
     EXPECTED_TRY(Check, FMgr.readU32().map_error(ReportError));
+    ElemSeg.setBinaryFlags(Check);
   }
 
   // Check the prefix byte.

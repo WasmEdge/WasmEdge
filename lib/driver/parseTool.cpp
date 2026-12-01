@@ -368,8 +368,9 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
       const auto &Entries = Elem.getInitExprs();
       switch (Elem.getMode()) {
       case AST::ElementSegment::ElemMode::Active: {
-        fmt::print(" - segment[{}] flags=0 table={} type={} count={}", I,
-                   Elem.getIdx(), Elem.getRefType(), Entries.size());
+        fmt::print(" - segment[{}] flags={} table={} type={} count={}", I,
+                   Elem.getBinaryFlags().value_or(0), Elem.getIdx(),
+                   Elem.getRefType(), Entries.size());
         std::string OffsetStr = getInitExprStr(Elem.getExpr());
         if (!OffsetStr.empty())
           fmt::print(" - init {}", OffsetStr);
@@ -377,12 +378,14 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
         break;
       }
       case AST::ElementSegment::ElemMode::Passive:
-        fmt::print(" - segment[{}] flags=1 passive type={} count={}\n", I,
-                   Elem.getRefType(), Entries.size());
+        fmt::print(" - segment[{}] flags={} passive type={} count={}\n", I,
+                   Elem.getBinaryFlags().value_or(1), Elem.getRefType(),
+                   Entries.size());
         break;
       case AST::ElementSegment::ElemMode::Declarative:
-        fmt::print(" - segment[{}] flags=3 declarative type={} count={}\n", I,
-                   Elem.getRefType(), Entries.size());
+        fmt::print(" - segment[{}] flags={} declarative type={} count={}\n", I,
+                   Elem.getBinaryFlags().value_or(3), Elem.getRefType(),
+                   Entries.size());
         break;
       }
       for (uint32_t J = 0; J < Entries.size(); J++) {

@@ -1111,6 +1111,55 @@ TEST(WasiNNBitNetTest, StreamState) {
     EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
   }
 }
+
+TEST(WasiNNBitNetTest, EmbeddingMode) {
+  // Test compute_single in the embedding mode.
+  //
+  //   1.  The call is rejected.
+  //   2.  A stream continues after the embedding mode is left.
+
+  // The call is rejected.
+  {
+    BitNetTwoContexts T;
+    ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+    // An embedding llama context has no logits, so compute_single is rejected
+    // instead of sampling.
+    ASSERT_EQ(
+        T.setInput(T.CtxIds[0], 1, R"({"pooling-type":1,"embedding":true})"sv),
+        ErrNo::Success);
+    ASSERT_EQ(T.setInput(T.CtxIds[0], 0, "Once upon a time, "sv),
+              ErrNo::Success);
+    EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[0]), ErrNo::InvalidArgument);
+    EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::Success);
+  }
+
+  // A stream continues after the embedding mode is left.
+  {
+    BitNetTwoContexts T;
+    ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+    ASSERT_EQ(T.setInput(T.CtxIds[1], 1, R"({"temp":0,"n-predict":4})"sv),
+              ErrNo::Success);
+    const auto Expected = T.stream(T.CtxIds[1], "Once upon a time, "sv, 3);
+    ASSERT_EQ(Expected.size(), 3U);
+
+    // The first context turns the embedding mode on and off between the
+    // steps of the stream, which is rejected while the mode is on.
+    ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv),
+              ErrNo::Success);
+    ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+    ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"embedding":true})"sv),
+              ErrNo::Success);
+    EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::InvalidArgument);
+    ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"embedding":false})"sv),
+              ErrNo::Success);
+    EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+    EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+    EXPECT_EQ(T.context(T.CtxIds[1]).LlamaOutputTokens, Expected);
+    EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+  }
+}
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_BITNET
 
 } // namespace WASINN

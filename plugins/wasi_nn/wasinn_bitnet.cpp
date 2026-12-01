@@ -1774,7 +1774,7 @@ ErrNo reservePromptBatch(const Graph &GraphRef, Context &CxtRef,
 
 // Fill a batch with tokens (smaller than batch size) and position data.
 void fillBatch(Span<const llama_token> Tokens, int64_t BatchSize,
-               llama_batch &Batch, int &NPos, bool IsLogit = false) {
+               llama_batch &Batch, llama_pos &NPos, bool IsLogit = false) {
   assuming(BatchSize >= static_cast<int64_t>(Tokens.size()));
   assuming(Batch.token != nullptr);
   assuming(Batch.pos != nullptr);
@@ -1783,7 +1783,7 @@ void fillBatch(Span<const llama_token> Tokens, int64_t BatchSize,
   Batch.n_tokens = static_cast<int32_t>(Tokens.size());
   for (uint32_t I = 0; I < Tokens.size(); I++) {
     Batch.token[I] = Tokens[I];
-    Batch.pos[I] = NPos + I;
+    Batch.pos[I] = NPos + static_cast<llama_pos>(I);
     Batch.logits[I] = false;
   }
 
@@ -1793,25 +1793,28 @@ void fillBatch(Span<const llama_token> Tokens, int64_t BatchSize,
   }
 
   // Move the position.
-  NPos += static_cast<int>(Tokens.size());
+  NPos += static_cast<llama_pos>(Tokens.size());
 }
 
 // Evaluate tokens. Construct the batch from tokens and decode.
 ErrNo evaluateTokens(Span<const llama_token> Tokens, Graph &GraphRef,
-                     llama_batch &Batch, int64_t BatchSize, int &NPos,
+                     llama_batch &Batch, int64_t BatchSize, llama_pos &NPos,
                      bool IsLogits = false) noexcept {
   if (BatchSize <= 0) {
     RET_ERROR(ErrNo::RuntimeError, "evaluateTokens: batch size is zero."sv)
   }
 
-  // End the inference if the context is full.
-  uint32_t NCtx = llama_n_ctx(GraphRef.LlamaContext.get());
-  if (NPos + static_cast<uint32_t>(Tokens.size()) > NCtx) {
+  // End the inference if the context is full. Compare the token count with
+  // the free positions before narrowing it.
+  assuming(NPos >= 0);
+  const uint32_t NCtx = llama_n_ctx(GraphRef.LlamaContext.get());
+  const uint32_t Used = static_cast<uint32_t>(NPos);
+  if (Used > NCtx || Tokens.size() > NCtx - Used) {
     LOG_INFO(
         GraphRef.EnableLog,
-        "evaluateTokens: the context if full ({} / {} tokens). Please increase your "sv
-        "context size."sv,
-        NPos + static_cast<uint32_t>(Tokens.size()), NCtx)
+        "evaluateTokens: the context is full ({} + {} / {} tokens). Please "sv
+        "increase your context size."sv,
+        Used, Tokens.size(), NCtx)
     return ErrNo::ContextFull;
   }
 

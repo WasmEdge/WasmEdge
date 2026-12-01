@@ -6,6 +6,7 @@
 #include "utils/evp_wrapper.h"
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 #include <cstdint>
@@ -211,18 +212,21 @@ Cipher<CipherNid>::State::decryptImpl(Span<uint8_t> Out,
 template <int CipherNid>
 WasiCryptoExpect<typename Cipher<CipherNid>::State>
 Cipher<CipherNid>::State::clone() const noexcept {
-  // XXX: These cipher didn't implement context duplication from OpenSSL 3.0.0
-  // https://github.com/openssl/openssl/issues/20978
-  if (0x30000000 <= OPENSSL_VERSION_NUMBER &&
-      (CipherNid == NID_aes_128_gcm || CipherNid == NID_aes_256_gcm ||
-       CipherNid == NID_chacha20_poly1305)) {
-    return WasiCryptoUnexpect(__WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
-  }
-
   EvpCipherCtxPtr CloneCtx{EVP_CIPHER_CTX_new()};
+  ensureOrReturn(CloneCtx, __WASI_CRYPTO_ERRNO_ALGORITHM_FAILURE);
   {
     std::scoped_lock Lock{Ctx->Mutex};
-    opensslCheck(EVP_CIPHER_CTX_copy(CloneCtx.get(), Ctx->RawCtx.get()));
+    ERR_set_mark();
+    const auto Copied = EVP_CIPHER_CTX_copy(CloneCtx.get(), Ctx->RawCtx.get());
+    const auto Error = ERR_peek_last_error();
+    ERR_pop_to_mark();
+    if (Copied != 1) {
+      if (ERR_GET_LIB(Error) == ERR_LIB_EVP &&
+          ERR_GET_REASON(Error) == EVP_R_NOT_ABLE_TO_COPY_CTX) {
+        return WasiCryptoUnexpect(__WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
+      }
+      return WasiCryptoUnexpect(__WASI_CRYPTO_ERRNO_ALGORITHM_FAILURE);
+    }
   }
 
   return State{std::move(CloneCtx), Ctx->Nonce};

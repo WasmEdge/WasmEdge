@@ -157,7 +157,20 @@ TEST_F(WasiCryptoTest, KxDh) {
 }
 
 #if OPENSSL_VERSION_NUMBER >= 0x30500000L
-TEST_F(WasiCryptoTest, KxMlKemKeypairGenerate) {
+class WasiCryptoMlKemTest : public WasiCryptoTest {
+protected:
+  void SetUp() override {
+    auto Key = keypairGenerate(__WASI_ALGORITHM_TYPE_KEY_EXCHANGE,
+                               "ML-KEM-512"sv, std::nullopt);
+    if (!Key && Key.error() == __WASI_CRYPTO_ERRNO_UNSUPPORTED_ALGORITHM) {
+      GTEST_SKIP() << "The loaded OpenSSL provider does not support ML-KEM";
+    }
+    ASSERT_TRUE(Key);
+    ASSERT_TRUE(keypairClose(*Key));
+  }
+};
+
+TEST_F(WasiCryptoMlKemTest, KxMlKemKeypairGenerate) {
   auto MlKemGenerateTest = [this](std::string_view Alg, size_t PkSize) {
     SCOPED_TRACE(Alg);
 
@@ -196,7 +209,7 @@ TEST_F(WasiCryptoTest, KxMlKemKeypairGenerate) {
   MlKemGenerateTest("ML-KEM-1024"sv, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemKeyAccessors) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemKeyAccessors) {
   auto MlKemAccessorTest = [this](std::string_view Alg, size_t PkSize) {
     SCOPED_TRACE(Alg);
 
@@ -234,7 +247,7 @@ TEST_F(WasiCryptoTest, KxMlKemKeyAccessors) {
   MlKemAccessorTest("ML-KEM-1024"sv, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemKeypairFromPkAndSk) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemKeypairFromPkAndSk) {
   auto MlKemToKeyPairTest = [this](std::string_view Alg, size_t PkSize) {
     SCOPED_TRACE(Alg);
 
@@ -285,7 +298,7 @@ TEST_F(WasiCryptoTest, KxMlKemKeypairFromPkAndSk) {
   MlKemToKeyPairTest("ML-KEM-1024"sv, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemEncapsulate) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemEncapsulate) {
   auto MlKemEncapsulateTest = [this](std::string_view Alg, size_t CtSize) {
     SCOPED_TRACE(Alg);
     constexpr size_t SecretSize = 32;
@@ -331,7 +344,7 @@ TEST_F(WasiCryptoTest, KxMlKemEncapsulate) {
   MlKemEncapsulateTest("ML-KEM-1024"sv, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemRoundTrip) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemRoundTrip) {
   auto MlKemRoundTripTest = [this](std::string_view Alg, size_t CtSize) {
     SCOPED_TRACE(Alg);
     constexpr size_t SecretSize = 32;
@@ -384,7 +397,7 @@ TEST_F(WasiCryptoTest, KxMlKemRoundTrip) {
   MlKemRoundTripTest("ML-KEM-1024"sv, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemPublickeyImport) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemPublickeyImport) {
   auto MlKemPkImportTest = [this](std::string_view Alg, size_t PkSize,
                                   size_t CtSize) {
     SCOPED_TRACE(Alg);
@@ -456,7 +469,7 @@ TEST_F(WasiCryptoTest, KxMlKemPublickeyImport) {
   MlKemPkImportTest("ML-KEM-1024"sv, 1568, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemSecretkeyExport) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemSecretkeyExport) {
   auto MlKemSkExportTest = [this](std::string_view Alg, size_t PkSize,
                                   size_t SkSize) {
     SCOPED_TRACE(Alg);
@@ -503,7 +516,7 @@ TEST_F(WasiCryptoTest, KxMlKemSecretkeyExport) {
   MlKemSkExportTest("ML-KEM-1024"sv, 1568, 3168);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemSecretkeyImport) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemSecretkeyImport) {
   auto MlKemSkImportTest = [this](std::string_view Alg, size_t PkSize,
                                   size_t SkSize, size_t CtSize) {
     SCOPED_TRACE(Alg);
@@ -599,7 +612,7 @@ TEST_F(WasiCryptoTest, KxMlKemSecretkeyImport) {
   MlKemSkImportTest("ML-KEM-1024"sv, 1568, 3168, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemKeypairExport) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemKeypairExport) {
   auto MlKemKpExportTest = [this](std::string_view Alg, size_t PkSize,
                                   size_t SkSize) {
     SCOPED_TRACE(Alg);
@@ -647,7 +660,7 @@ TEST_F(WasiCryptoTest, KxMlKemKeypairExport) {
   MlKemKpExportTest("ML-KEM-1024"sv, 1568, 3168);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemKeypairImport) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemKeypairImport) {
   auto MlKemKpImportTest = [this](std::string_view Alg, size_t PkSize,
                                   size_t SkSize, size_t CtSize) {
     SCOPED_TRACE(Alg);
@@ -744,7 +757,7 @@ TEST_F(WasiCryptoTest, KxMlKemKeypairImport) {
   MlKemKpImportTest("ML-KEM-1024"sv, 1568, 3168, 1568);
 }
 
-TEST_F(WasiCryptoTest, KxMlKemKnownAnswerTests) {
+TEST_F(WasiCryptoMlKemTest, KxMlKemKnownAnswerTests) {
   auto MlKemKatTest = [this](std::string_view Alg, const MlKemKat &Kat) {
     SCOPED_TRACE(Alg);
     const auto Seed = mlKemKatBytes(Kat.Seed);

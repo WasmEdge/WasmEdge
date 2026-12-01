@@ -31,6 +31,10 @@ COPY wasi-crypto/build-openssl.sh .
 ENV OpenSSL_DIR="/root/openssl-1.1.1n/openssl"
 RUN [ "/bin/bash", "build-openssl.sh" ]
 
+ENV WASMEDGE_OPENSSL_35_PREFIX="/opt/wasmedge-openssl-3.5"
+COPY wasi-crypto/install-openssl-3.5.sh .
+RUN bash install-openssl-3.5.sh "$WASMEDGE_OPENSSL_35_PREFIX"
+
 COPY ffmpeg/install-ffmpeg-v7.1.1.sh .
 RUN [ "/bin/bash", "install-ffmpeg-v7.1.1.sh" ]
 ENV PKG_CONFIG_PATH=/root/FFmpeg-n7.1.1/output/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}

@@ -17,6 +17,13 @@ rustup target add wasm32-wasip1
 
 Note that if you install WasmEdge using install script, you need to download `wasi-crypto` plugin from [release page](https://github.com/WasmEdge/WasmEdge/releases/) and put it into `$HOME/.wasmedge/plugin/`.
 
+Starting with the 0.19.0 release, the prebuilt plugin loads OpenSSL 3 from the host.
+Install the package providing `libcrypto.so.3` on Linux or `brew install openssl@3`
+on macOS. Ubuntu 20.04 also needs a separately maintained OpenSSL 3 runtime.
+Restart processes using the plugin after updating OpenSSL so they load the patched
+library. ML-KEM requires an OpenSSL provider that supports it, such as the default
+provider in OpenSSL 3.5 or later.
+
 Or you can build wasmedge from scratch with wasi-crypto plugin enabled.
 
 ```bash

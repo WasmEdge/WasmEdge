@@ -31,6 +31,7 @@ TEST_F(WasiCryptoTest, Aeads) {
     WASI_CRYPTO_EXPECT_SUCCESS(TagSize, symmetricStateMaxTagLen(State1Handle));
     EXPECT_EQ(TagSize, MaxTagSize);
 
+    auto Clone = symmetricStateClone(State1Handle);
     std::vector<uint8_t> CiphertextWithTag(Msg.size() + MaxTagSize);
 
     WASI_CRYPTO_EXPECT_SUCCESS(
@@ -38,6 +39,18 @@ TEST_F(WasiCryptoTest, Aeads) {
         symmetricStateEncrypt(State1Handle, CiphertextWithTag, Msg));
     EXPECT_EQ(OutTagSize, CiphertextWithTag.size());
     WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(State1Handle));
+
+    if (Clone) {
+      EXPECT_NE(*Clone, State1Handle);
+      std::vector<uint8_t> CloneOutput(CiphertextWithTag.size());
+      WASI_CRYPTO_EXPECT_SUCCESS(
+          CloneSize, symmetricStateEncrypt(*Clone, CloneOutput, Msg));
+      EXPECT_EQ(CloneSize, OutTagSize);
+      EXPECT_EQ(CloneOutput, CiphertextWithTag);
+      WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(*Clone));
+    } else {
+      EXPECT_EQ(Clone.error(), __WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
+    }
 
     {
       WASI_CRYPTO_EXPECT_SUCCESS(
@@ -93,26 +106,6 @@ TEST_F(WasiCryptoTest, Aeads) {
                                  __WASI_CRYPTO_ERRNO_INVALID_OPERATION);
       WASI_CRYPTO_EXPECT_FAILURE(symmetricStateRatchet(State4Handle),
                                  __WASI_CRYPTO_ERRNO_INVALID_OPERATION);
-    }
-
-    bool IsSymmetricStateCloneImplemented = true;
-    // XXX: These cipher didn't implement context duplication from OpenSSL 3.0.0
-    // https://github.com/openssl/openssl/issues/20978
-    if (0x30000000 <= OPENSSL_VERSION_NUMBER &&
-        (Name == "AES-128-GCM"sv || Name == "AES-256-GCM"sv ||
-         Name == "CHACHA20-POLY1305"sv)) {
-      IsSymmetricStateCloneImplemented = false;
-    }
-
-    if (IsSymmetricStateCloneImplemented) {
-      // Clone checking.
-      WASI_CRYPTO_EXPECT_SUCCESS(NewStateHandle,
-                                 symmetricStateClone(State4Handle));
-      EXPECT_NE(State4Handle, NewStateHandle);
-      WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(NewStateHandle));
-    } else {
-      WASI_CRYPTO_EXPECT_FAILURE(symmetricStateClone(State4Handle),
-                                 __WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
     }
 
     WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(State4Handle));

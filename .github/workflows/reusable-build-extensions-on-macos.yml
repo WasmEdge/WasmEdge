@@ -69,13 +69,17 @@ jobs:
         run: |
           brew install ninja opencv@5 rust ffmpeg@7
           brew unlink ffmpeg
+      - if: ${{ matrix.dir == 'wasi_crypto' }}
+        name: Select shared OpenSSL 3.5
+        run: |
+          brew install openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
       - name: Build ${{ matrix.plugin }}
         shell: bash
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           export PKG_CONFIG_PATH="$(brew --prefix)/opt/ffmpeg@7/lib/pkgconfig:$PKG_CONFIG_PATH"
-          export OpenSSL_DIR="$(brew --prefix)/opt/openssl"
           export CC=clang
           export CXX=clang++
           cmake -Bbuild -GNinja \
@@ -84,7 +88,6 @@ jobs:
             -DWASMEDGE_BUILD_TESTS=${{ inputs.release && 'OFF' || 'ON' }} \
             -DWASMEDGE_BUILD_TOOLS=OFF \
             -DWASMEDGE_USE_LLVM=OFF \
-            -DOPENSSL_ROOT_DIR=${OpenSSL_DIR} \
             ${{ matrix.options }}
           cmake --build build --target ${target}
       - if: ${{ !inputs.release && (matrix.dir == 'wasi_nn' || matrix.dir == 'wasmedge_stablediffusion') && github.ref == 'refs/heads/master' && steps.ml-fixtures.outputs.cache-hit != 'true' }}
@@ -105,15 +108,22 @@ jobs:
           echo "artifacts=${prefix}-*.tar.gz" >> $GITHUB_OUTPUT
       - name: Package ${{ matrix.plugin }}
         shell: bash
+        env:
+          PLUGIN: ${{ matrix.plugin }}
         run: |
-          cp -f ${output_dir}/${bin_name} ${bin_name}
-          if [[ "${{ matrix.plugin }}" == *mlx* ]]; then
+          if [[ "$PLUGIN" == wasi_crypto ]]; then
+            bash .github/scripts/package_wasi_crypto.sh build "$bin_name" "$OPENSSL_ROOT_DIR" \
+              ${{ !inputs.release && '--test' || '' }}
+          else
+            cp -f "$output_dir/$bin_name" "$bin_name"
+          fi
+          if [[ "$PLUGIN" == *mlx* ]]; then
             cp -f build/_deps/mlx-build/mlx/backend/metal/kernels/mlx.metallib .
-            tar -zcvf ${{ steps.var.outputs.artifact }} \
-              ${bin_name} \
+            tar -zcvf "${{ steps.var.outputs.artifact }}" \
+              "$bin_name" \
               mlx.metallib
           else
-            tar -zcvf ${{ steps.var.outputs.artifact }} ${bin_name}
+            tar -zcvf "${{ steps.var.outputs.artifact }}" "$bin_name"
           fi
       - if: ${{ matrix.dir == 'wasmedge_stablediffusion' }}
         name: Check that the packaged ${{ matrix.plugin }} loads
@@ -137,13 +147,12 @@ jobs:
             -DWASMEDGE_BUILD_TOOLS=OFF \
             -DWASMEDGE_USE_LLVM=OFF \
             -DWASMEDGE_PLUGIN_STABLEDIFFUSION_METAL=OFF \
-            -DOPENSSL_ROOT_DIR=${OpenSSL_DIR} \
             ${{ matrix.options }}
           cmake --build build --target ${target}
 
           cp -f ${output_dir}/${bin_name} ${bin_name}
           tar -zcvf ${{ steps.var.outputs.artifact_test }} ${bin_name}
-      - if: ${{ !inputs.release }}
+      - if: ${{ !inputs.release && matrix.dir != 'wasi_crypto' }}
         name: Test ${{ matrix.plugin }}
         run: |
           if [[ -z "${{ matrix.testBin }}" ]]; then

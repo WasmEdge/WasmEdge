@@ -1427,12 +1427,19 @@ bool retain_ref(const wasm::Ref *ref, const void *key) noexcept {
 
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
-// and a function whose type does not match becomes a null funcref. Gives
-// nothing if the reference heap cannot box a non-null external reference, or
-// if the store cannot retain the reference.
+// and a function whose type does not match becomes a null funcref. A bottom
+// type such as nofunc or noextern holds only null, so every reference becomes
+// null. Gives nothing if the reference heap cannot box a non-null external
+// reference, or if the store cannot retain the reference.
 std::optional<WasmEdge::RefVariant>
 make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
+  if (const auto code = vt.getHeapTypeCode();
+      code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return WasmEdge::RefVariant(
+        WasmEdge::ValType(WasmEdge::TypeCode::RefNull, code));
+  }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
     if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex &&

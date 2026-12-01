@@ -1955,14 +1955,29 @@ Expect<ErrNo> getEmbedding(Graph &GraphRef, Context &CxtRef) noexcept {
     }
   }
 
-  // Check if the input is too long.
-  const int64_t BatchSize = getEffectivePromptBatchSize(GraphRef, CxtRef);
+  // A context opened under a smaller batch-size has a smaller prompt batch.
+  // Grow it, so that the limit depends only on the llama context.
+  if (auto Res = reservePromptBatch(GraphRef, CxtRef, "getEmbedding"sv);
+      Res != ErrNo::Success) {
+    return Res;
+  }
+
+  // Check if the input is too long. The llama context must pool the whole
+  // prompt in one physical batch.
+  const int64_t BatchSize = std::min(
+      getDecodeBatchLimit(GraphRef),
+      static_cast<int64_t>(llama_n_ubatch(GraphRef.LlamaContext.get())));
   if (static_cast<int64_t>(CxtRef.LlamaInputs.size()) > BatchSize) {
     RET_ERROR(
         ErrNo::PromptTooLong,
-        "getEmbedding: the prompt is too long. Your input has {} tokens exceeds batch "sv
-        "size {}. Please reduce the input size or increase your batch-size."sv,
-        CxtRef.LlamaInputs.size(), BatchSize)
+        "getEmbedding: the prompt has {} tokens, exceeding the effective "sv
+        "limit of {} (requested batch-size: {}, context n_batch: {}, "sv
+        "context n_ubatch: {}). Reduce the input size or reload the model "sv
+        "with larger batch-size and ubatch-size; changing these settings via "sv
+        "set_input alone does not rebuild the context."sv,
+        CxtRef.LlamaInputs.size(), BatchSize, GraphRef.Params.n_batch,
+        llama_n_batch(GraphRef.LlamaContext.get()),
+        llama_n_ubatch(GraphRef.LlamaContext.get()))
   }
 
   // Evaluate the input tokens.

@@ -804,6 +804,8 @@ TEST(WasiNNBitNetTest, PromptBatch) {
   // Test the batch that a prompt is decoded with.
   //
   //   1.  A prompt is split by the batch that the context owns.
+  //   2.  An embedding prompt grows the batch of an older context.
+  //   3.  An embedding prompt must fit the physical batch.
 
   // A prompt is split by the batch that the context owns.
   {
@@ -838,6 +840,53 @@ TEST(WasiNNBitNetTest, PromptBatch) {
               ErrNo::Success);
     ASSERT_GT(T.context(T.CtxIds[0]).LlamaInputs.size(), 128U);
     EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::Success);
+  }
+
+  // An embedding prompt grows the batch of an older context.
+  {
+    BitNetTwoContexts T;
+    ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+    // A context opened with 4 slots accepts the same prompts as a new one
+    // after the graph allows a larger embedding prompt.
+    ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"batch-size":4})"sv),
+              ErrNo::Success);
+    uint32_t SmallCtxId = 0;
+    ASSERT_NO_FATAL_FAILURE(T.initContext(SmallCtxId));
+    ASSERT_EQ(T.context(SmallCtxId).PromptBatchCapacity, 4);
+    ASSERT_EQ(
+        T.setInput(
+            T.CtxIds[0], 1,
+            R"({"batch-size":64,"ubatch-size":64,"pooling-type":1,"embedding":true})"sv),
+        ErrNo::Success);
+    ASSERT_EQ(T.setInput(SmallCtxId, 0, "Once upon a time, "sv),
+              ErrNo::Success);
+    ASSERT_GT(T.context(SmallCtxId).LlamaInputs.size(), 4U);
+    EXPECT_EQ(T.run("compute"sv, SmallCtxId), ErrNo::Success);
+  }
+
+  // An embedding prompt must fit the physical batch.
+  {
+    BitNetTwoContexts T;
+    ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+    // An embedding is pooled over one physical batch, so a prompt over the
+    // ubatch-size is rejected even when it fits the batch-size.
+    ASSERT_EQ(
+        T.setInput(
+            T.CtxIds[0], 1,
+            R"({"batch-size":64,"ubatch-size":4,"pooling-type":1,"embedding":true})"sv),
+        ErrNo::Success);
+    ASSERT_EQ(T.graph().Params.n_ubatch, 4);
+    ASSERT_EQ(T.setInput(T.CtxIds[0], 0, "Once upon a time, "sv),
+              ErrNo::Success);
+    auto &Inputs = T.context(T.CtxIds[0]).LlamaInputs;
+    ASSERT_GT(Inputs.size(), 4U);
+    const auto FullInputs = Inputs;
+    Inputs.resize(4);
+    EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::Success);
+    Inputs.assign(FullInputs.begin(), FullInputs.begin() + 5);
+    EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::PromptTooLong);
   }
 }
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_BITNET

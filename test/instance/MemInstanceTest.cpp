@@ -106,15 +106,15 @@ TEST(MemInstanceTest, ShrinkAndRegrow) {
 
 TEST(TableInstanceTest, ShrinkAndRegrow) {
   Runtime::Instance::TableInstance Table(
-      AST::TableType(TypeCode::FuncRef, 1, 3));
+      AST::TableType(TypeCode::FuncRef, 1, 3), false);
   const auto *SizePtr = Table.getSizePtr();
-  auto **DataPtr = &Table.getDataPtr();
+  auto **DataPtr = Table.getDataPtrAddr();
   ASSERT_TRUE(Table.growTable(2));
   EXPECT_FALSE(Table.shrinkTable(4));
   ASSERT_TRUE(Table.shrinkTable(2));
   EXPECT_EQ(Table.getSize(), 1U);
   EXPECT_EQ(*SizePtr, 1U);
-  EXPECT_EQ(DataPtr, &Table.getDataPtr());
+  EXPECT_EQ(DataPtr, Table.getDataPtrAddr());
   ASSERT_TRUE(Table.growTable(2));
   EXPECT_EQ(*SizePtr, 3U);
   ASSERT_TRUE(Table.shrinkTable(3));
@@ -125,13 +125,13 @@ TEST(TableInstanceTest, ShrinkAndRegrow) {
 
 TEST(TableInstanceTest, SizeLimit) {
   Runtime::Instance::TableInstance Clamped(AST::TableType(TypeCode::FuncRef, 5),
-                                           2);
+                                           false, 2);
   EXPECT_EQ(Clamped.getSize(), 2U);
   EXPECT_EQ(*Clamped.getSizePtr(), 2U);
   EXPECT_FALSE(Clamped.growTable(1));
 
   Runtime::Instance::TableInstance Table(
-      AST::TableType(TypeCode::FuncRef, 1, 8), 4);
+      AST::TableType(TypeCode::FuncRef, 1, 8), false, 4);
   EXPECT_EQ(Table.getSizeLimit(), 4U);
   EXPECT_FALSE(Table.growTable(4));
   ASSERT_TRUE(Table.growTable(3));
@@ -139,7 +139,7 @@ TEST(TableInstanceTest, SizeLimit) {
   EXPECT_FALSE(Table.growTable(1));
 
   Runtime::Instance::TableInstance Unlimited(
-      AST::TableType(TypeCode::FuncRef, 1, 8));
+      AST::TableType(TypeCode::FuncRef, 1, 8), false);
   EXPECT_TRUE(Unlimited.growTable(7));
 }
 

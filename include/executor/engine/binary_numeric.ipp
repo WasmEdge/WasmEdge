@@ -10,36 +10,38 @@ namespace WasmEdge {
 namespace Executor {
 
 template <typename T>
-TypeN<T> Executor::runAddOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeN<T> Executor::runAddOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Integer case: Return the result of (v1 + v2) modulo 2^N.
   // Floating case: NaN, inf, and zeros are handled.
-  Val1.get<T>() += Val2.get<T>();
+  StackMgr.emplaceTop(Val1 + Val2);
   return {};
 }
 
 template <typename T>
-TypeN<T> Executor::runSubOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeN<T> Executor::runSubOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Integer case: Return the result of (v1 - v2) modulo 2^N.
   // Floating case: NaN, inf, and zeros are handled.
-  Val1.get<T>() -= Val2.get<T>();
+  StackMgr.emplaceTop(Val1 - Val2);
   return {};
 }
 
 template <typename T>
-TypeN<T> Executor::runMulOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeN<T> Executor::runMulOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Integer case: Return the result of (v1 * v2) modulo 2^N.
   // Floating case: NaN, inf, and zeros are handled.
-  Val1.get<T>() *= Val2.get<T>();
+  StackMgr.emplaceTop(Val1 * Val2);
   return {};
 }
 
 template <typename T>
-TypeT<T> Executor::runDivOp(const AST::Instruction &Instr, ValVariant &Val1,
-                            const ValVariant &Val2) const {
-  T &V1 = Val1.get<T>();
-  const T &V2 = Val2.get<T>();
+TypeT<T> Executor::runDivOp(Runtime::StackManager &StackMgr,
+                            const AST::Instruction &Instr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   if constexpr (!std::is_floating_point_v<T>) {
-    if (V2 == 0) {
+    if (Val2 == 0) {
       // Integer case: If v2 is 0, then the result is undefined.
       spdlog::error(ErrCode::Value::DivideByZero);
       spdlog::error(ErrInfo::InfoInstruction(
@@ -47,8 +49,8 @@ TypeT<T> Executor::runDivOp(const AST::Instruction &Instr, ValVariant &Val1,
           {ValTypeFromType<T>(), ValTypeFromType<T>()}, std::is_signed_v<T>));
       return Unexpect(ErrCode::Value::DivideByZero);
     }
-    if (std::is_signed_v<T> && V1 == std::numeric_limits<T>::min() &&
-        V2 == static_cast<T>(-1)) {
+    if (std::is_signed_v<T> && Val1 == std::numeric_limits<T>::min() &&
+        Val2 == static_cast<T>(-1)) {
       // Signed Integer case: If signed(v1) / signed(v2) is 2^(N − 1), then the
       // result is undefined.
       spdlog::error(ErrCode::Value::IntegerOverflow);
@@ -63,17 +65,16 @@ TypeT<T> Executor::runDivOp(const AST::Instruction &Instr, ValVariant &Val1,
   // Else, return the result of v1 / v2.
   // Integer case: truncated toward zero.
   // Floating case: +-0.0, NaN, and Inf cases are handled.
-  V1 /= V2;
+  StackMgr.emplaceTop(Val1 / Val2);
   return {};
 }
 
 template <typename T>
-TypeI<T> Executor::runRemOp(const AST::Instruction &Instr, ValVariant &Val1,
-                            const ValVariant &Val2) const {
-  T &I1 = Val1.get<T>();
-  const T &I2 = Val2.get<T>();
+TypeI<T> Executor::runRemOp(Runtime::StackManager &StackMgr,
+                            const AST::Instruction &Instr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // If i2 is 0, then the result is undefined.
-  if (I2 == 0) {
+  if (Val2 == 0) {
     spdlog::error(ErrCode::Value::DivideByZero);
     spdlog::error(ErrInfo::InfoInstruction(
         Instr.getOpCode(), Instr.getOffset(), {Val1, Val2},
@@ -81,160 +82,163 @@ TypeI<T> Executor::runRemOp(const AST::Instruction &Instr, ValVariant &Val1,
     return Unexpect(ErrCode::Value::DivideByZero);
   }
   // Otherwise, return i1 % i2. Signed cases are handled.
-  if (std::is_signed_v<T> && I2 == static_cast<T>(-1)) {
+  if (std::is_signed_v<T> && Val2 == static_cast<T>(-1)) {
     // Signed integer case: If signed(v2) is -1, then the result is 0.
-    I1 = 0;
+    StackMgr.emplaceTop(static_cast<T>(0));
   } else {
-    I1 %= I2;
+    StackMgr.emplaceTop(Val1 % Val2);
   }
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runAndOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeU<T> Executor::runAndOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Return the bitwise conjunction of i1 and i2.
-  Val1.get<T>() &= Val2.get<T>();
+  StackMgr.emplaceTop(Val1 & Val2);
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runOrOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeU<T> Executor::runOrOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Return the bitwise disjunction of i1 and i2.
-  Val1.get<T>() |= Val2.get<T>();
+  StackMgr.emplaceTop(Val1 | Val2);
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runXorOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeU<T> Executor::runXorOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Return the bitwise exclusive disjunction of i1 and i2.
-  Val1.get<T>() ^= Val2.get<T>();
+  StackMgr.emplaceTop(Val1 ^ Val2);
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runShlOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeU<T> Executor::runShlOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Return the result of i1 << (i2 modulo N), modulo 2^N.
-  Val1.get<T>() <<= (Val2.get<T>() % static_cast<T>(sizeof(T) * 8));
+  const T Shift = Val2 % static_cast<T>(sizeof(T) * 8);
+  StackMgr.emplaceTop(Val1 << Shift);
   return {};
 }
 
 template <typename T>
-TypeI<T> Executor::runShrOp(ValVariant &Val1, const ValVariant &Val2) const {
+TypeI<T> Executor::runShrOp(Runtime::StackManager &StackMgr) const noexcept {
   // Return the result of i1 >> (i2 modulo N).
   // In signed case, extended with the sign bit of i1.
   // In unsigned case, extended with 0 bits.
   using UT = std::make_unsigned_t<T>;
-  Val1.get<T>() >>= (Val2.get<UT>() % static_cast<T>(sizeof(T) * 8));
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<UT, T>();
+  const UT Shift = Val2 % static_cast<T>(sizeof(T) * 8);
+  StackMgr.emplaceTop(Val1 >> Shift);
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runRotlOp(ValVariant &Val1, const ValVariant &Val2) const {
-  T &I1 = Val1.get<T>();
-  // Let k be i2 modulo N.
-  const T K = Val2.get<T>() % static_cast<T>(sizeof(T) * 8);
-  // Return the result of rotating i1 left by k bits.
-  if (likely(K != 0)) {
-    I1 = (I1 << K) | (I1 >> static_cast<T>(sizeof(T) * 8 - K));
+TypeU<T> Executor::runRotlOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
+  // Let Shift be Val2 modulo N.
+  const T Shift = Val2 % static_cast<T>(sizeof(T) * 8);
+  const T ReverseShift = static_cast<T>(sizeof(T) * 8) - Shift;
+  // Return the result of rotating i1 left by Shift bits.
+  if (likely(Shift != 0)) {
+    StackMgr.emplaceTop((Val1 << Shift) | (Val1 >> ReverseShift));
   }
   return {};
 }
 
 template <typename T>
-TypeU<T> Executor::runRotrOp(ValVariant &Val1, const ValVariant &Val2) const {
-  T &I1 = Val1.get<T>();
-  // Let k be i2 modulo N.
-  const T K = Val2.get<T>() % static_cast<T>(sizeof(T) * 8);
-  // Return the result of rotating i1 left by k bits.
-  if (likely(K != 0)) {
-    I1 = (I1 >> K) | (I1 << static_cast<T>(sizeof(T) * 8 - K));
+TypeU<T> Executor::runRotrOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
+  // Let Shift be i2 modulo N.
+  const T Shift = Val2 % static_cast<T>(sizeof(T) * 8);
+  const T ReverseShift = static_cast<T>(sizeof(T) * 8) - Shift;
+  // Return the result of rotating i1 right by Shift bits.
+  if (likely(Shift != 0)) {
+    StackMgr.emplaceTop((Val1 >> Shift) | (Val1 << ReverseShift));
   }
   return {};
 }
 
 template <typename T>
-TypeF<T> Executor::runMinOp(ValVariant &Val1, const ValVariant &Val2) const {
-  T &Z1 = Val1.get<T>();
-  const T &Z2 = Val2.get<T>();
+TypeF<T> Executor::runMinOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   const T kZero = 0.0;
-  if (std::isnan(Z1) || std::isnan(Z2)) {
-    if (!std::isnan(Z1)) {
-      Z1 = Z2;
+  if (unlikely(std::isnan(Val1) || std::isnan(Val2))) {
+    T Result = Val1;
+    if (!std::isnan(Val1)) {
+      Result = Val2;
     }
-    Z1 = quietNaN(Z1);
-  } else if (Z1 == kZero && Z2 == kZero &&
-             std::signbit(Z1) != std::signbit(Z2)) {
+    StackMgr.emplaceTop(quietNaN(Result));
+  } else if (Val1 == kZero && Val2 == kZero &&
+             std::signbit(Val1) != std::signbit(Val2)) {
     // If both z1 and z2 are zeroes of opposite signs, then return -0.0.
-    Z1 = -kZero;
+    StackMgr.emplaceTop(-kZero);
   } else {
     // Otherwise, return the min of z1 and z2. (Inf cases are handled.)
-    Z1 = std::min(Z1, Z2);
+    StackMgr.emplaceTop(std::min(Val1, Val2));
   }
   return {};
 }
 
 template <typename T>
-TypeF<T> Executor::runMaxOp(ValVariant &Val1, const ValVariant &Val2) const {
-  T &Z1 = Val1.get<T>();
-  const T &Z2 = Val2.get<T>();
+TypeF<T> Executor::runMaxOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   const T kZero = 0.0;
-  if (std::isnan(Z1) || std::isnan(Z2)) {
-    if (!std::isnan(Z1)) {
-      Z1 = Z2;
+  if (unlikely(std::isnan(Val1) || std::isnan(Val2))) {
+    T Result = Val1;
+    if (!std::isnan(Val1)) {
+      Result = Val2;
     }
-    Z1 = quietNaN(Z1);
-  } else if (Z1 == kZero && Z2 == kZero &&
-             std::signbit(Z1) != std::signbit(Z2)) {
+    StackMgr.emplaceTop(quietNaN(Result));
+  } else if (Val1 == kZero && Val2 == kZero &&
+             std::signbit(Val1) != std::signbit(Val2)) {
     // If both z1 and z2 are zeroes of opposite signs, then return +0.0.
-    Z1 = kZero;
+    StackMgr.emplaceTop(kZero);
   } else {
     // Otherwise, return the max of z1 and z2. (Inf cases are handled.)
-    Z1 = std::max(Z1, Z2);
+    StackMgr.emplaceTop(std::max(Val1, Val2));
   }
   return {};
 }
 
 template <typename T>
-TypeF<T> Executor::runCopysignOp(ValVariant &Val1,
-                                 const ValVariant &Val2) const {
-  T &Z1 = Val1.get<T>();
-  const T &Z2 = Val2.get<T>();
+TypeF<T>
+Executor::runCopysignOp(Runtime::StackManager &StackMgr) const noexcept {
+  const auto [Val2, Val1] = StackMgr.popsPeekTop<T, T>();
   // Return z1 with the same sign with z2.
-  Z1 = std::copysign(Z1, Z2);
+  StackMgr.emplaceTop(std::copysign(Val1, Val2));
   return {};
 }
 
-inline Expect<void> Executor::runAdd128Op(ValVariant &Val1Lo,
-                                          ValVariant &Val1Hi,
-                                          const ValVariant &Val2Lo,
-                                          const ValVariant &Val2Hi) const {
-  // Store (v1 + v2) modulo 2^128 in the low and high halves of v1.
-  const uint64_t LhsLo = Val1Lo.get<uint64_t>();
-  const uint64_t Lo = LhsLo + Val2Lo.get<uint64_t>();
-  Val1Lo.get<uint64_t>() = Lo;
-  Val1Hi.get<uint64_t>() +=
-      Val2Hi.get<uint64_t>() + static_cast<uint64_t>(Lo < LhsLo);
+inline Expect<void>
+Executor::runAdd128Op(Runtime::StackManager &StackMgr) const noexcept {
+  // Push (v1 + v2) modulo 2^128 as its low and high halves.
+  const auto [RhsHi, RhsLo, LhsHi, LhsLo] =
+      StackMgr.popsPeekTop<uint64_t, uint64_t, uint64_t, uint64_t>();
+  const uint64_t Lo = LhsLo + RhsLo;
+  StackMgr.emplaceTop(Lo);
+  StackMgr.push(LhsHi + RhsHi + static_cast<uint64_t>(Lo < LhsLo));
   return {};
 }
 
-inline Expect<void> Executor::runSub128Op(ValVariant &Val1Lo,
-                                          ValVariant &Val1Hi,
-                                          const ValVariant &Val2Lo,
-                                          const ValVariant &Val2Hi) const {
-  // Store (v1 - v2) modulo 2^128 in the low and high halves of v1.
-  const uint64_t LhsLo = Val1Lo.get<uint64_t>();
-  const uint64_t RhsLo = Val2Lo.get<uint64_t>();
-  Val1Lo.get<uint64_t>() = LhsLo - RhsLo;
-  Val1Hi.get<uint64_t>() -=
-      Val2Hi.get<uint64_t>() + static_cast<uint64_t>(LhsLo < RhsLo);
+inline Expect<void>
+Executor::runSub128Op(Runtime::StackManager &StackMgr) const noexcept {
+  // Push (v1 - v2) modulo 2^128 as its low and high halves.
+  const auto [RhsHi, RhsLo, LhsHi, LhsLo] =
+      StackMgr.popsPeekTop<uint64_t, uint64_t, uint64_t, uint64_t>();
+  StackMgr.emplaceTop(LhsLo - RhsLo);
+  StackMgr.push(LhsHi - RhsHi - static_cast<uint64_t>(LhsLo < RhsLo));
   return {};
 }
 
 template <typename T>
-TypeI<T> Executor::runMulWideOp(ValVariant &Val1, ValVariant &Val2) const {
-  // Multiply two T values and store the low half in v1 and the high half in v2.
-  const uint64_t Lhs = Val1.get<uint64_t>();
-  const uint64_t Rhs = Val2.get<uint64_t>();
+TypeI<T>
+Executor::runMulWideOp(Runtime::StackManager &StackMgr) const noexcept {
+  // Multiply two T values and push the low half and then the high half.
+  const auto [Rhs, Lhs] = StackMgr.popsPeekTop<uint64_t, uint64_t>();
   const uint128_t Product =
       static_cast<uint128_t>(Lhs) * static_cast<uint128_t>(Rhs);
   uint64_t Hi = static_cast<uint64_t>(Product >> 64U);
@@ -242,8 +246,8 @@ TypeI<T> Executor::runMulWideOp(ValVariant &Val1, ValVariant &Val2) const {
     Hi -= (Lhs >> 63U) ? Rhs : 0U;
     Hi -= (Rhs >> 63U) ? Lhs : 0U;
   }
-  Val1.get<uint64_t>() = static_cast<uint64_t>(Product);
-  Val2.get<uint64_t>() = Hi;
+  StackMgr.emplaceTop(static_cast<uint64_t>(Product));
+  StackMgr.push(Hi);
   return {};
 }
 

@@ -19,8 +19,10 @@
 #include "common/spdlog.h"
 #include "executor/coredump.h"
 #include "executor/restore.h"
+#include "gc/allocator.h"
 #include "loader/loader.h"
 #include "loader/serialize.h"
+#include "runtime/instance/gc.h"
 #include "validator/validator.h"
 #include "vm/vm.h"
 
@@ -2099,10 +2101,10 @@ TEST_F(CoredumpState, RestoreTableGrowAndLimits) {
   Runtime::Instance::ModuleInstance Target("different-name");
   ASSERT_TRUE(Source.addHostTable(
       "t", std::make_unique<Runtime::Instance::TableInstance>(
-               AST::TableType(TypeCode::FuncRef, 3, 3))));
+               AST::TableType(TypeCode::FuncRef, 3, 3), false)));
   ASSERT_TRUE(Target.addHostTable(
       "t", std::make_unique<Runtime::Instance::TableInstance>(
-               AST::TableType(TypeCode::FuncRef, 1, 3))));
+               AST::TableType(TypeCode::FuncRef, 1, 3), false)));
   Coredump::Request Req;
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Sources{
       &Source};
@@ -2115,7 +2117,7 @@ TEST_F(CoredumpState, RestoreTableGrowAndLimits) {
   Runtime::Instance::ModuleInstance Limited("limited");
   ASSERT_TRUE(Limited.addHostTable(
       "t", std::make_unique<Runtime::Instance::TableInstance>(
-               AST::TableType(TypeCode::FuncRef, 1, 3), 2)));
+               AST::TableType(TypeCode::FuncRef, 1, 3), false, 2)));
   const std::array LimitedModules{&Limited};
   const auto Result = Coredump::restore({LimitedModules, Path});
   ASSERT_FALSE(Result);
@@ -2135,18 +2137,19 @@ TEST_F(CoredumpState, RestoreSharedInstances) {
                     AST::MemoryType(1, 3))));
   ASSERT_TRUE(Owner.addHostTable(
       "table", std::make_unique<Runtime::Instance::TableInstance>(
-                   AST::TableType(TypeCode::FuncRef, 1, 4))));
-  WasmEdge::VM::VM First(Conf), Second(Conf);
-  for (auto *Instance : {&First, &Second}) {
-    ASSERT_TRUE(Instance->registerModule(Owner));
-    ASSERT_TRUE(Instance->loadWasm(Imports));
-    ASSERT_TRUE(Instance->validate());
-    ASSERT_TRUE(Instance->instantiate());
-  }
-  auto *A =
-      const_cast<Runtime::Instance::ModuleInstance *>(First.getActiveModule());
-  auto *B =
-      const_cast<Runtime::Instance::ModuleInstance *>(Second.getActiveModule());
+                   AST::TableType(TypeCode::FuncRef, 1, 4), false)));
+  // One VM imports the growable table twice: the GC allocator of one
+  // executor refuses a growable table that another executor already owns.
+  WasmEdge::VM::VM Instance(Conf);
+  ASSERT_TRUE(Instance.registerModule(Owner));
+  ASSERT_TRUE(Instance.registerModule("a"sv, Imports));
+  ASSERT_TRUE(Instance.registerModule("b"sv, Imports));
+  auto *A = const_cast<Runtime::Instance::ModuleInstance *>(
+      Instance.getStoreManager().findModule("a"sv));
+  auto *B = const_cast<Runtime::Instance::ModuleInstance *>(
+      Instance.getStoreManager().findModule("b"sv));
+  ASSERT_NE(A, nullptr);
+  ASSERT_NE(B, nullptr);
   const std::array Modules{A, B};
   const std::array<const Runtime::Instance::ModuleInstance *, 2> Sources{A, B};
   Coredump::Request Req;
@@ -2168,7 +2171,7 @@ TEST_F(CoredumpState, RestoreSharedInstances) {
                     AST::MemoryType(1, 3))));
   ASSERT_TRUE(Independent.addHostTable(
       "table", std::make_unique<Runtime::Instance::TableInstance>(
-                   AST::TableType(TypeCode::FuncRef, 1, 4))));
+                   AST::TableType(TypeCode::FuncRef, 1, 4), false)));
   const std::array WrongModules{A, &Independent};
   const auto Result = Coredump::restore({WrongModules, Path});
   ASSERT_FALSE(Result);
@@ -2187,10 +2190,10 @@ TEST_F(CoredumpState, RestoreExternReferences) {
   Runtime::Instance::ModuleInstance Host("host");
   ASSERT_TRUE(Host.addHostTable(
       "table", std::make_unique<Runtime::Instance::TableInstance>(
-                   AST::TableType(TypeCode::ExternRef, 1, 2))));
+                   AST::TableType(TypeCode::ExternRef, 1, 2), false)));
   ASSERT_TRUE(Host.addHostGlobal(
       "global", std::make_unique<Runtime::Instance::GlobalInstance>(
-                    AST::GlobalType(TypeCode::ExternRef, ValMut::Var),
+                    AST::GlobalType(TypeCode::ExternRef, ValMut::Var), false,
                     RefVariant(TypeCode::ExternRef))));
   const std::array Modules{&Host};
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Sources{&Host};
@@ -2444,7 +2447,7 @@ TEST_F(CoredumpState, StackModulesAppended) {
   const auto *Active = VM->getActiveModule();
   const auto *B = VM->getStoreManager().findModule("B"sv);
   const std::array Modules{B};
-  Runtime::StackManager Stack;
+  Runtime::StackManager Stack(VM->getExecutor().getController());
   Stack.pushFrame(Active, nullptr);
   Coredump::Request Req;
   Req.Modules = Modules;
@@ -2634,7 +2637,7 @@ TEST_F(CoredumpState, SharedTable) {
 TEST_F(CoredumpState, ExternRefTable) {
   Runtime::Instance::ModuleInstance Host("host"sv);
   auto Table = std::make_unique<Runtime::Instance::TableInstance>(
-      AST::TableType(ValType(TypeCode::ExternRef), AST::Limit(2)));
+      AST::TableType(ValType(TypeCode::ExternRef), AST::Limit(2)), false);
   int Value = 42;
   ASSERT_TRUE(
       Table->setRefAddr(0, RefVariant(ValType(TypeCode::ExternRef), &Value)));
@@ -2688,7 +2691,7 @@ TEST_F(CoredumpState, ForeignFunction) {
   const auto PrintIdx = static_cast<uint32_t>(It - Functions.begin());
   Runtime::Instance::ModuleInstance Holder("holder"sv);
   auto Table = std::make_unique<Runtime::Instance::TableInstance>(
-      AST::TableType(ValType(TypeCode::FuncRef), AST::Limit(1)));
+      AST::TableType(ValType(TypeCode::FuncRef), AST::Limit(1)), false);
   const auto Ref = Active->getTableInstances()[0]->getRefAddr(0);
   ASSERT_TRUE(Ref);
   ASSERT_TRUE(Table->setRefAddr(0, *Ref));
@@ -3063,11 +3066,14 @@ TEST_F(CoredumpState, ReferenceHierarchies) {
     ASSERT_TRUE(Host.addHostTable(
         std::to_string(I),
         std::make_unique<Runtime::Instance::TableInstance>(
-            AST::TableType(Types[I], AST::Limit(130)), RefVariant(Types[I]))));
+            AST::TableType(Types[I], AST::Limit(130)), RefVariant(Types[I]),
+            AST::TypeMatcher::refTypeCanHoldGCObject(Types[I], {}))));
     ASSERT_TRUE(Host.addHostGlobal(
         std::to_string(I),
         std::make_unique<Runtime::Instance::GlobalInstance>(
-            AST::GlobalType(Types[I], ValMut::Var), RefVariant(Types[I]))));
+            AST::GlobalType(Types[I], ValMut::Var),
+            AST::TypeMatcher::refTypeCanHoldGCObject(Types[I], {}),
+            RefVariant(Types[I]))));
   }
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{&Host};
   Coredump::Request Req;
@@ -3160,7 +3166,7 @@ TEST_F(CoredumpState, WasmgdbReferenceGlobal) {
   Runtime::Instance::ModuleInstance Host("host"sv);
   ASSERT_TRUE(Host.addHostGlobal(
       "ref"sv, std::make_unique<Runtime::Instance::GlobalInstance>(
-                   AST::GlobalType(TypeCode::StructRef, ValMut::Var),
+                   AST::GlobalType(TypeCode::StructRef, ValMut::Var), true,
                    RefVariant(TypeCode::StructRef))));
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{&Host};
   Coredump::Request Req;
@@ -3178,6 +3184,160 @@ TEST_F(CoredumpState, WasmgdbReferenceGlobal) {
     EXPECT_EQ(Instrs[0].getValType(), Expected);
     EXPECT_EQ(Mod.getCustomSections().size(), ForWasmgdb ? 4U : 7U);
   }
+}
+
+class Collect : public WasmEdge::Runtime::HostFunction<Collect> {
+public:
+  Expect<void> body(const WasmEdge::Runtime::CallingFrame &CF) {
+    // Collect scans only the registered roots (value stack, tables, globals,
+    // host-roots), not the native stack. The interpreter fully controls the
+    // value stack at each collection point, so dropped arrays are reclaimed
+    // deterministically; native-stack scanning (as AOT does) could retain a
+    // just-dropped object and make the exact usage asserts flaky.
+    EXPECT_TRUE(CF.getExecutor()->getAllocator().manualCollect());
+    return {};
+  }
+};
+
+class Record : public WasmEdge::Runtime::HostFunction<Record> {
+public:
+  Expect<void> body(const WasmEdge::Runtime::CallingFrame &CF) {
+    MemoryUsageLog.push_back(CF.getExecutor()->getAllocator().getMemoryUsage());
+    return {};
+  }
+  Span<const uint64_t> getLog() const noexcept { return MemoryUsageLog; }
+
+private:
+  std::vector<uint64_t> MemoryUsageLog;
+};
+
+class GCModule : public WasmEdge::Runtime::Instance::ModuleInstance {
+public:
+  GCModule() : ModuleInstance("gc") {
+    addHostFunc("coll", std::make_unique<Collect>());
+    auto RP = std::make_unique<Record>();
+    R = RP.get();
+    addHostFunc("rec", std::move(RP));
+  }
+  Span<const uint64_t> getLog() const noexcept { return R->getLog(); }
+
+private:
+  Record *R = nullptr;
+};
+
+TEST(GC, gc) {
+  std::array<WasmEdge::Byte, 117> Wasm{
+      0x00, 0x61, 0x73, 0x6d,       // wasm magic
+      0x01, 0x00, 0x00, 0x00,       // module version
+      0x01,                         // type section
+      0x07,                         // section size
+      0x02,                         // type count
+      0x5e,                         // array type
+      0x7f, 0x01,                   // i32 mutable
+      0x60,                         // function type
+      0x00, 0x00,                   // 0 arguments 0 results
+      0x02,                         // import section
+      0x14,                         // section size
+      0x02,                         // import count
+      0x02, 0x67, 0x63,             // "gc"
+      0x04, 0x63, 0x6f, 0x6c, 0x6c, // "coll"
+      0x00,                         // import kind: function
+      0x01,                         // import type index: 1
+      0x02, 0x67, 0x63,             // "gc"
+      0x03, 0x72, 0x65, 0x63,       // "rec"
+      0x00,                         // import kind: function
+      0x01,                         // import type index: 1
+      0x03,                         // function section
+      0x02,                         // section size
+      0x01,                         // function count
+      0x01,                         // function type index: 1
+      0x07,                         // export section
+      0x06,                         // section size
+      0x01,                         // export count
+      0x02, 0x67, 0x63,             // export name "gc"
+      0x00,                         // export kind: function
+      0x02,                         // export index
+      0x0a,                         // code section
+      0x40,                         // section size
+      0x01,                         // function count
+      0x3e,                         // function size
+      0x00,                         // local size
+      0x10, 0x01,                   // call 1 (gc.rec) 0
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 0
+      0x41, 0x04,                   // i32.const 4
+      0xfb, 0x07, 0x00,             // array.new_default 0
+      0x10, 0x01,                   // call 1 (gc.rec) 96
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 96
+      0x1a,                         // drop
+      0x10, 0x01,                   // call 1 (gc.rec) 96
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 0
+      0x41, 0x08,                   // i32.const 8
+      0xfb, 0x07, 0x00,             // array.new_default 0
+      0x1a,                         // drop
+      0x10, 0x01,                   // call 1 (gc.rec) 160
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 160
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 0
+      0x41, 0x0c,                   // i32.const 12
+      0xfb, 0x07, 0x00,             // array.new_default 0
+      0x10, 0x01,                   // call 1 (gc.rec) 224
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 224
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 224
+      0x1a,                         // drop
+      0x10, 0x00,                   // call 0 (gc.coll)
+      0x10, 0x01,                   // call 1 (gc.rec) 0
+      0x0b,                         // end
+  };
+
+  WasmEdge::Configure Conf;
+  Conf.addProposal(WasmEdge::Proposal::GC);
+  // Host modules must outlive the VM that terminates them; declare first.
+  GCModule GCMod;
+  WasmEdge::VM::VM VM(Conf);
+  VM.registerModule(GCMod);
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  // autoCollect off: only the wasm's explicit coll calls run, else a background
+  // cycle between rec snapshots makes the exact byte asserts flaky.
+  VM.getExecutor().getAllocator().setManualGC(true);
+  ASSERT_TRUE(VM.execute("gc"));
+  auto Result = GCMod.getLog();
+
+  // allocate() charges sizeof(Header) + Size, where Size = sizeof(RawData) +
+  // N * sizeof(ValVariant); derive the expected byte totals for the 4/8/12
+  // element arrays from that formula instead of hard-coding them.
+  constexpr auto GCBytes = [](uint32_t N) constexpr {
+    return sizeof(WasmEdge::GC::Allocator::Header) +
+           sizeof(WasmEdge::Runtime::Instance::GCInstance::RawData) +
+           static_cast<size_t>(N) * sizeof(WasmEdge::ValVariant);
+  };
+  const size_t Bytes4 = GCBytes(4);
+  const size_t Bytes8 = GCBytes(8);
+  const size_t Bytes12 = GCBytes(12);
+
+  ASSERT_EQ(Result.size(), 13);
+  EXPECT_EQ(Result[0], 0);
+  EXPECT_EQ(Result[1], 0);
+  EXPECT_EQ(Result[2], Bytes4);
+  EXPECT_EQ(Result[3], Bytes4);
+  EXPECT_EQ(Result[4], Bytes4);
+  EXPECT_EQ(Result[5], 0);
+  EXPECT_EQ(Result[6], Bytes8);
+  // The 160-byte array survives: born-gray keeps an object through the first
+  // cycle after allocation (reclaimed only once a later cycle finds it white).
+  EXPECT_EQ(Result[7], Bytes8);
+  EXPECT_EQ(Result[8], 0);
+  EXPECT_EQ(Result[9], Bytes12);
+  EXPECT_EQ(Result[10], Bytes12);
+  EXPECT_EQ(Result[11], Bytes12);
+  EXPECT_EQ(Result[12], 0);
 }
 
 } // namespace

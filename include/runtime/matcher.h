@@ -52,9 +52,11 @@ public:
     Span<const AST::SubType *const> GotTypeList = ExpTypeList;
     const AST::SubType *HostType = nullptr;
     if (!VT.isAbsHeapType()) {
-      const auto *Inst = Ref.getPtr<Instance::CompositeBase>();
-      if (Inst->getModule()) {
-        GotTypeList = Inst->getModule()->getTypeList();
+      // A concrete-typed reference begins with its defining module; see
+      // RefVariant::getInnerPtr.
+      if (const auto *RefMod =
+              Ref.getInnerPtr<const Instance::ModuleInstance>()) {
+        GotTypeList = RefMod->getTypeList();
       }
     } else if (VT.getHeapTypeCode() == TypeCode::FuncRef) {
       const auto *FuncInst = retrieveFuncRef(Ref);

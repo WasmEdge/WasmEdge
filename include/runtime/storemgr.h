@@ -37,6 +37,9 @@ public:
     // When destroying this store manager, unlink all the registered module
     // instances.
     reset();
+    if (FailedMod) {
+      FailedMod.release()->terminate();
+    }
   }
 
   /// Get the length of the list of registered modules.
@@ -130,13 +133,11 @@ private:
 
   /// Collect the instantiation failed module.
   void recycleModule(std::unique_ptr<Instance::ModuleInstance> &&Mod) {
-    if (FailedMod) {
-      auto *OldMod = FailedMod.release();
-      if (OldMod) {
-        OldMod->terminate();
-      }
-    }
+    auto *OldMod = FailedMod.release();
     FailedMod = std::move(Mod);
+    if (OldMod) {
+      OldMod->terminate();
+    }
   }
 
   /// \name Module name mapping.

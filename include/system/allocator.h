@@ -48,6 +48,22 @@ public:
   static bool set_chunk_readable_writable(uint8_t *Pointer,
                                           uint64_t Size) noexcept;
   static bool set_chunk_no_access(uint8_t *Pointer, uint64_t Size) noexcept;
+  /// Result of reset_chunk.
+  enum class ResetResult {
+    /// The range keeps its access and reads as zero.
+    Zeroed,
+    /// The system cannot do it. The range is as it was.
+    Unchanged,
+    /// The range has no pages but stays reserved. It must not be used until
+    /// a later recommit_chunk on it returns true.
+    Decommitted,
+  };
+  /// Give the pages of a writable range back to the system and keep the
+  /// range, which then reads as zero. The range always stays reserved.
+  static ResetResult reset_chunk(uint8_t *Pointer, uint64_t Size) noexcept;
+  /// Give pages again to a range that reset_chunk left decommitted. Returns
+  /// true if the range is then writable and reads as zero.
+  static bool recommit_chunk(uint8_t *Pointer, uint64_t Size) noexcept;
 
   /// Call `Fn(Data)` and return false if a memory allocation in it fails. Code
   /// built without exceptions can handle a failed allocation through it.

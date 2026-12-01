@@ -873,17 +873,35 @@ void RefHeap::freeData(uint32_t Off) noexcept {
     Header->Live.store(0, std::memory_order_release);
     Header->Kind = HeapKind::Free;
     Header->TypeId = PendingFree;
-    std::memset(Slot + sizeof(HeapHeader), 0, SlotSize - sizeof(HeapHeader));
     PendingFree = Off;
     return;
   }
+  retireData(Slot, BlockIdx, SlotIdx, SlotSize);
+  releasePending();
+}
+
+void RefHeap::retireData(uint8_t *Slot, uint32_t BlockIdx, uint32_t SlotIdx,
+                         uint32_t SlotSize) noexcept {
   auto *Bits = Blocks[BlockIdx].LiveBits.load(std::memory_order_relaxed);
   Bits[SlotIdx / 64].fetch_and(~(UINT64_C(1) << (SlotIdx % 64)),
                                std::memory_order_acq_rel);
   std::destroy_at(reinterpret_cast<HeapHeader *>(Slot));
-  std::memset(Slot, 0, SlotSize);
+  if (SlotSize <= kMaxSmallSize) {
+    std::memset(Slot, 0, SlotSize);
+  } else {
+    switch (Pages.Reset(Slot, SlotSize)) {
+    case Allocator::ResetResult::Zeroed:
+      break;
+    case Allocator::ResetResult::Unchanged:
+      std::memset(Slot, 0, SlotSize);
+      break;
+    case Allocator::ResetResult::Decommitted:
+      Blocks[BlockIdx].Used = DecommittedHead;
+      DecommittedHead = BlockIdx;
+      return;
+    }
+  }
   releaseData(BlockIdx, SlotSize);
-  releasePending();
 }
 
 void RefHeap::releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept {
@@ -911,25 +929,43 @@ void RefHeap::releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept {
 }
 
 void RefHeap::releasePending() noexcept {
-  while (PendingFree != 0) {
-    const uint32_t Off = PendingFree;
+  uint32_t *Pending = &PendingFree;
+  while (*Pending != 0) {
+    const uint32_t Off = *Pending;
     const uint32_t BlockIdx = Off >> kBlockShift;
     const auto SlotSize = static_cast<uint32_t>(
         Blocks[BlockIdx].Info.load(std::memory_order_relaxed));
+    uint8_t *Slot = getDataAddr(Off);
+    auto *Header = reinterpret_cast<HeapHeader *>(Slot);
     try {
       reserveRelease(BlockIdx, SlotSize);
     } catch (const std::bad_alloc &) {
-      return;
+      Pending = &Header->TypeId;
+      continue;
     }
-    auto *Header = reinterpret_cast<HeapHeader *>(getDataAddr(Off));
-    PendingFree = Header->TypeId;
+    *Pending = Header->TypeId;
     const uint32_t SlotIdx =
         SlotSize <= kMaxSmallSize ? (Off & kBlockMask) / SlotSize : 0;
-    auto *Bits = Blocks[BlockIdx].LiveBits.load(std::memory_order_relaxed);
-    Bits[SlotIdx / 64].fetch_and(~(UINT64_C(1) << (SlotIdx % 64)),
-                                 std::memory_order_acq_rel);
-    std::destroy_at(Header);
-    std::memset(getDataAddr(Off), 0, sizeof(HeapHeader));
+    retireData(Slot, BlockIdx, SlotIdx, SlotSize);
+  }
+  uint32_t *Link = &DecommittedHead;
+  while (*Link != 0) {
+    const uint32_t BlockIdx = *Link;
+    auto &Blk = Blocks[BlockIdx];
+    const auto SlotSize =
+        static_cast<uint32_t>(Blk.Info.load(std::memory_order_relaxed));
+    try {
+      reserveRelease(BlockIdx, SlotSize);
+    } catch (const std::bad_alloc &) {
+      Link = &Blk.Used;
+      continue;
+    }
+    if (!Pages.Recommit(getDataAddr(BlockIdx << kBlockShift), SlotSize)) {
+      Link = &Blk.Used;
+      continue;
+    }
+    *Link = Blk.Used;
+    Blk.Used = 0;
     releaseData(BlockIdx, SlotSize);
   }
 }

@@ -95,6 +95,11 @@ protected:
     std::copy(Ext.begin(), Ext.end(), MemInst->getPointer<char *>(ExtOffset));
   }
 
+  static void expectHostFuncError(const WasmEdge::Expect<void> &Res) {
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::HostFuncError);
+  }
+
   // Returns FuncNotFound when the export is missing or is not a host
   // function, and otherwise the result of the call.
   WasmEdge::Expect<void> run(std::string_view Name,
@@ -152,6 +157,24 @@ TEST_F(WasmEdgeOpenCVMiniFuncTest, ExecuteHostFunction) {
   auto OutSpan = MemInst->getSpan<const uint8_t>(OutOffset, PngMagic.size());
   ASSERT_EQ(OutSpan.size(), PngMagic.size());
   EXPECT_TRUE(std::equal(PngMagic.begin(), PngMagic.end(), OutSpan.begin()));
+}
+
+TEST_F(WasmEdgeOpenCVMiniFuncTest, UnknownHandles) {
+  uint32_t Known = 0;
+  ASSERT_NO_FATAL_FAILURE(decode(Known));
+  std::array<WasmEdge::ValVariant, 1> Rets = {UINT32_C(0)};
+
+  // Unknown source and kernel handles are rejected.
+  const uint32_t Unknown = UINT32_C(0xFFFFFFFF);
+  expectHostFuncError(run("wasmedge_opencvmini_blur",
+                          {Unknown, UINT32_C(3), UINT32_C(3)}, Rets));
+  expectHostFuncError(run("wasmedge_opencvmin_dilate", {Unknown, Known}, Rets));
+  expectHostFuncError(run("wasmedge_opencvmin_dilate", {Known, Unknown}, Rets));
+  expectHostFuncError(run("wasmedge_opencvmini_erode", {Unknown, Known}, Rets));
+  expectHostFuncError(run("wasmedge_opencvmini_erode", {Known, Unknown}, Rets));
+  expectHostFuncError(
+      run("wasmedge_opencvmini_imwrite",
+          {ExtOffset, static_cast<uint32_t>(Ext.size()), Unknown}, {}));
 }
 
 GTEST_API_ int main(int argc, char **argv) {

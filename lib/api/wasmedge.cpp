@@ -191,6 +191,41 @@ inline ValType genValType(const WasmEdge_ValType &T) noexcept {
   return ValType(R);
 }
 
+// Helper function for checking a value type from the C API.
+inline bool isValType(const WasmEdge_ValType &T) noexcept {
+  const ValType VT = genValType(T);
+  return VT.isNumType() || VT.isRefType();
+}
+
+// Helper functions for checking the enumeration values from the C API.
+inline constexpr bool isProposal(const WasmEdge_Proposal Prop) noexcept {
+  return static_cast<uint32_t>(Prop) <
+         static_cast<uint32_t>(WasmEdge::Proposal::Max);
+}
+inline constexpr bool isStandard(const WasmEdge_Standard Std) noexcept {
+  return static_cast<uint32_t>(Std) <
+         static_cast<uint32_t>(WasmEdge::Standard::Max);
+}
+inline constexpr bool
+isHostRegistration(const WasmEdge_HostRegistration Host) noexcept {
+  return static_cast<uint32_t>(Host) <
+         static_cast<uint32_t>(WasmEdge::HostRegistration::Max);
+}
+inline constexpr bool isRunMode(const WasmEdge_RunMode Mode) noexcept {
+  return static_cast<uint32_t>(Mode) <=
+         static_cast<uint32_t>(WasmEdge_RunMode_LazyJIT);
+}
+inline constexpr bool
+isOptimizationLevel(const WasmEdge_CompilerOptimizationLevel Level) noexcept {
+  return static_cast<uint32_t>(Level) <=
+         static_cast<uint32_t>(WasmEdge_CompilerOptimizationLevel_Oz);
+}
+inline constexpr bool
+isOutputFormat(const WasmEdge_CompilerOutputFormat Format) noexcept {
+  return static_cast<uint32_t>(Format) <=
+         static_cast<uint32_t>(WasmEdge_CompilerOutputFormat_Wasm);
+}
+
 inline std::filesystem::path genPath(const char *Path) {
   return (Path && *Path) ? std::filesystem::absolute(Path)
                          : std::filesystem::path();
@@ -259,7 +294,8 @@ genParamPair(const WasmEdge_Value *Val, const uint32_t Len) {
       break;
     }
     default:
-      assumingUnreachable();
+      // The signature check of the executor rejects an unknown value type.
+      break;
     }
   }
   return {VVec, TVec};
@@ -940,7 +976,7 @@ WasmEdge_ConfigureCreate(void) noexcept {
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureAddProposal(WasmEdge_ConfigureContext *Cxt,
                               const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
+  if (Cxt && isProposal(Prop)) {
     const auto Type = static_cast<WasmEdge::Proposal>(Prop);
     const auto Implied = Cxt->Conf.addProposal(Type);
     for (size_t I = 0; I < Implied.size(); I++) {
@@ -956,7 +992,7 @@ WasmEdge_ConfigureAddProposal(WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureRemoveProposal(WasmEdge_ConfigureContext *Cxt,
                                  const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
+  if (Cxt && isProposal(Prop)) {
     const auto Type = static_cast<WasmEdge::Proposal>(Prop);
     const auto Implied = Cxt->Conf.removeProposal(Type);
     for (size_t I = 0; I < Implied.size(); I++) {
@@ -972,7 +1008,7 @@ WasmEdge_ConfigureRemoveProposal(WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT bool
 WasmEdge_ConfigureHasProposal(const WasmEdge_ConfigureContext *Cxt,
                               const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
+  if (Cxt && isProposal(Prop)) {
     return Cxt->Conf.hasProposal(static_cast<WasmEdge::Proposal>(Prop));
   }
   return false;
@@ -981,7 +1017,7 @@ WasmEdge_ConfigureHasProposal(const WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetWASMStandard(WasmEdge_ConfigureContext *Cxt,
                                   const enum WasmEdge_Standard Std) noexcept {
-  if (Cxt) {
+  if (Cxt && isStandard(Std)) {
     Cxt->Conf.setWASMStandard(static_cast<WasmEdge::Standard>(Std));
   }
 }
@@ -989,7 +1025,7 @@ WasmEdge_ConfigureSetWASMStandard(WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureAddHostRegistration(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     Cxt->Conf.addHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
   }
@@ -998,7 +1034,7 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureAddHostRegistration(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureRemoveHostRegistration(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     Cxt->Conf.removeHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
   }
@@ -1007,7 +1043,7 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureRemoveHostRegistration(
 WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureHasHostRegistration(
     const WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     return Cxt->Conf.hasHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
   }
@@ -1081,7 +1117,7 @@ WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxStackSize(
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetRunMode(WasmEdge_ConfigureContext *Cxt,
                              const enum WasmEdge_RunMode Mode) noexcept {
-  if (Cxt) {
+  if (Cxt && isRunMode(Mode)) {
     Cxt->Conf.getRuntimeConfigure().setRunMode(
         static_cast<WasmEdge::RunMode>(Mode));
   }
@@ -1137,7 +1173,7 @@ WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureIsForceInterpreter(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureCompilerSetOptimizationLevel(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_CompilerOptimizationLevel Level) noexcept {
-  if (Cxt) {
+  if (Cxt && isOptimizationLevel(Level)) {
     Cxt->Conf.getCompilerConfigure().setOptimizationLevel(
         static_cast<WasmEdge::CompilerConfigure::OptimizationLevel>(Level));
   }
@@ -1156,7 +1192,7 @@ WasmEdge_ConfigureCompilerGetOptimizationLevel(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureCompilerSetOutputFormat(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_CompilerOutputFormat Format) noexcept {
-  if (Cxt) {
+  if (Cxt && isOutputFormat(Format)) {
     Cxt->Conf.getCompilerConfigure().setOutputFormat(
         static_cast<WasmEdge::CompilerConfigure::OutputFormat>(Format));
   }
@@ -1494,6 +1530,10 @@ WASMEDGE_CAPI_EXPORT WasmEdge_FunctionTypeContext *WasmEdge_FunctionTypeCreate(
     const WasmEdge_ValType *ParamList, const uint32_t ParamLen,
     const WasmEdge_ValType *ReturnList, const uint32_t ReturnLen) noexcept {
   try {
+    if (!std::all_of(ParamList, ParamList + ParamLen, isValType) ||
+        !std::all_of(ReturnList, ReturnList + ReturnLen, isValType)) {
+      return nullptr;
+    }
     auto *Cxt = new WasmEdge::AST::FunctionType;
     if (ParamLen > 0) {
       Cxt->getParamTypes().resize(ParamLen);
@@ -1653,12 +1693,15 @@ WASMEDGE_CAPI_EXPORT WasmEdge_GlobalTypeContext *
 WasmEdge_GlobalTypeCreate(const WasmEdge_ValType ValType,
                           const enum WasmEdge_Mutability Mut) noexcept {
   try {
-    return toGlobTypeCxt(new WasmEdge::AST::GlobalType(
-        genValType(ValType), static_cast<WasmEdge::ValMut>(Mut)));
+    if (isValType(ValType) &&
+        (Mut == WasmEdge_Mutability_Const || Mut == WasmEdge_Mutability_Var)) {
+      return toGlobTypeCxt(new WasmEdge::AST::GlobalType(
+          genValType(ValType), static_cast<WasmEdge::ValMut>(Mut)));
+    }
   } catch (...) {
     handleCAPIError();
-    return nullptr;
   }
+  return nullptr;
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_ValType
@@ -2856,6 +2899,11 @@ WasmEdge_TableInstanceCreateWithSizeLimit(
         spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
         return nullptr;
       }
+      if (!TType.getRefType().isAbsHeapType()) {
+        // The null reference of a defined type has no type out of a module.
+        spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
+        return nullptr;
+      }
       auto TabInst =
           std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
               TType, SizeLimit);
@@ -3749,7 +3797,7 @@ WASMEDGE_CAPI_EXPORT WasmEdge_ModuleInstanceContext *
 WasmEdge_VMGetImportModuleContext(
     const WasmEdge_VMContext *Cxt,
     const enum WasmEdge_HostRegistration Reg) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Reg)) {
     return toModCxt(
         Cxt->VM.getImportModule(static_cast<WasmEdge::HostRegistration>(Reg)));
   }

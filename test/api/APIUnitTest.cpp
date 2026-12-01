@@ -818,6 +818,22 @@ TEST(APICoreTest, Configure) {
   WasmEdge_ConfigureRemoveProposal(Conf, WasmEdge_Proposal_ReferenceTypes);
   EXPECT_FALSE(
       WasmEdge_ConfigureHasProposal(Conf, WasmEdge_Proposal_ExceptionHandling));
+  // Tests for proposals out of the enumeration.
+  for (auto Prop : {static_cast<WasmEdge_Proposal>(0xFFU),
+                    static_cast<WasmEdge_Proposal>(0x100U)}) {
+    WasmEdge_ConfigureAddProposal(Conf, Prop);
+    EXPECT_FALSE(WasmEdge_ConfigureHasProposal(Conf, Prop));
+    WasmEdge_ConfigureRemoveProposal(Conf, Prop);
+  }
+  EXPECT_TRUE(WasmEdge_ConfigureHasProposal(
+      Conf, WasmEdge_Proposal_ImportExportMutGlobals));
+  // Tests for WASM standards out of the enumeration.
+  for (auto Std : {static_cast<WasmEdge_Standard>(0xFFU),
+                   static_cast<WasmEdge_Standard>(0x100U)}) {
+    WasmEdge_ConfigureSetWASMStandard(Conf, Std);
+    EXPECT_TRUE(
+        WasmEdge_ConfigureHasProposal(Conf, WasmEdge_Proposal_MultiValue));
+  }
   // Tests for host registrations.
   WasmEdge_ConfigureAddHostRegistration(ConfNull,
                                         WasmEdge_HostRegistration_Wasi);
@@ -832,6 +848,15 @@ TEST(APICoreTest, Configure) {
                                            WasmEdge_HostRegistration_Wasi);
   EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(
       ConfNull, WasmEdge_HostRegistration_Wasi));
+  EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(
+      Conf, WasmEdge_HostRegistration_Wasi));
+  // Tests for host registrations out of the enumeration.
+  for (auto Host : {static_cast<WasmEdge_HostRegistration>(0xFFU),
+                    static_cast<WasmEdge_HostRegistration>(0x100U)}) {
+    WasmEdge_ConfigureAddHostRegistration(Conf, Host);
+    EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(Conf, Host));
+    WasmEdge_ConfigureRemoveHostRegistration(Conf, Host);
+  }
   EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(
       Conf, WasmEdge_HostRegistration_Wasi));
   // Tests for memory limits.
@@ -873,6 +898,12 @@ TEST(APICoreTest, Configure) {
   EXPECT_EQ(WasmEdge_ConfigureGetRunMode(Conf), WasmEdge_RunMode_Interpreter);
   WasmEdge_ConfigureSetRunMode(Conf, WasmEdge_RunMode_LazyJIT);
   EXPECT_EQ(WasmEdge_ConfigureGetRunMode(Conf), WasmEdge_RunMode_LazyJIT);
+  // Tests for run modes out of the enumeration.
+  for (auto Mode : {static_cast<WasmEdge_RunMode>(0xFFU),
+                    static_cast<WasmEdge_RunMode>(0x100U)}) {
+    WasmEdge_ConfigureSetRunMode(Conf, Mode);
+    EXPECT_EQ(WasmEdge_ConfigureGetRunMode(Conf), WasmEdge_RunMode_LazyJIT);
+  }
   // Cross-API consistency with deprecated SetForceInterpreter /
   // IsForceInterpreter.
   WasmEdge_ConfigureSetRunMode(Conf, WasmEdge_RunMode_JIT);
@@ -892,12 +923,22 @@ TEST(APICoreTest, Configure) {
             WasmEdge_CompilerOptimizationLevel_Os);
   EXPECT_EQ(WasmEdge_ConfigureCompilerGetOptimizationLevel(Conf),
             WasmEdge_CompilerOptimizationLevel_Os);
+  // Tests for an optimization level out of the enumeration.
+  WasmEdge_ConfigureCompilerSetOptimizationLevel(
+      Conf, static_cast<WasmEdge_CompilerOptimizationLevel>(0xFFU));
+  EXPECT_EQ(WasmEdge_ConfigureCompilerGetOptimizationLevel(Conf),
+            WasmEdge_CompilerOptimizationLevel_Os);
   WasmEdge_ConfigureCompilerSetOutputFormat(
       ConfNull, WasmEdge_CompilerOutputFormat_Native);
   WasmEdge_ConfigureCompilerSetOutputFormat(
       Conf, WasmEdge_CompilerOutputFormat_Native);
   EXPECT_NE(WasmEdge_ConfigureCompilerGetOutputFormat(ConfNull),
             WasmEdge_CompilerOutputFormat_Native);
+  EXPECT_EQ(WasmEdge_ConfigureCompilerGetOutputFormat(Conf),
+            WasmEdge_CompilerOutputFormat_Native);
+  // Tests for an output format out of the enumeration.
+  WasmEdge_ConfigureCompilerSetOutputFormat(
+      Conf, static_cast<WasmEdge_CompilerOutputFormat>(0xFFU));
   EXPECT_EQ(WasmEdge_ConfigureCompilerGetOutputFormat(Conf),
             WasmEdge_CompilerOutputFormat_Native);
   WasmEdge_ConfigureCompilerSetDumpIR(ConfNull, true);
@@ -972,6 +1013,15 @@ TEST(APICoreTest, FunctionType) {
   EXPECT_EQ(WasmEdge_FunctionTypeGetParameters(FType, Buf1, 6), 0U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetReturns(FType, Buf1, 6), 0U);
   WasmEdge_FunctionTypeDelete(FType);
+
+  // Function type with a type out of the value types
+  Param[0] = WasmEdge_ValType{};
+  FType = WasmEdge_FunctionTypeCreate(&Param[0], 6, &Result[0], 3);
+  EXPECT_EQ(FType, nullptr);
+  Param[0] = WasmEdge_ValTypeGenI32();
+  Result[2] = WasmEdge_ValType{};
+  FType = WasmEdge_FunctionTypeCreate(&Param[0], 6, &Result[0], 3);
+  EXPECT_EQ(FType, nullptr);
 }
 
 TEST(APICoreTest, TableType) {
@@ -1024,6 +1074,17 @@ TEST(APICoreTest, GlobalType) {
             WasmEdge_Mutability_Const);
   WasmEdge_GlobalTypeDelete(GType);
   WasmEdge_GlobalTypeDelete(nullptr);
+
+  // Global type with a type out of the value types
+  GType =
+      WasmEdge_GlobalTypeCreate(WasmEdge_ValType{}, WasmEdge_Mutability_Var);
+  EXPECT_EQ(GType, nullptr);
+  // Global type with a mutability out of the enumeration
+  for (auto Mut : {static_cast<WasmEdge_Mutability>(0xFFU),
+                   static_cast<WasmEdge_Mutability>(0x100U)}) {
+    GType = WasmEdge_GlobalTypeCreate(WasmEdge_ValTypeGenV128(), Mut);
+    EXPECT_EQ(GType, nullptr);
+  }
 }
 
 TEST(APICoreTest, ImportType) {
@@ -2141,6 +2202,11 @@ TEST(APICoreTest, ExecutorWithStatistics) {
   EXPECT_TRUE(
       isErrMatch(WasmEdge_ErrCode_FuncSigMismatch,
                  WasmEdge_ExecutorInvoke(ExecCxt, FuncCxt, P, 2, R, 2)));
+  // Function type mismatch with an unknown value type
+  P[0] = WasmEdge_Value{};
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_FuncSigMismatch,
+                 WasmEdge_ExecutorInvoke(ExecCxt, FuncCxt, P, 2, R, 2)));
   P[0] = WasmEdge_ValueGenI32(123);
   // Discard result.
   R[0] = WasmEdge_ValueGenI32(0);
@@ -2770,6 +2836,16 @@ TEST(APICoreTest, Instance) {
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_NonNullRequired,
                          WasmEdge_TableInstanceSetData(TabCxt, Val, 5)));
   WasmEdge_TableInstanceDelete(TabCxt);
+
+  // Table instance create without init (reference of a defined type)
+  VType = WasmEdge_ValTypeGenFuncRef();
+  VType.Data[3] = WasmEdge_TypeCode_TypeIndex;
+  TabLim = WasmEdge_LimitCreate(10, false);
+  TabType = WasmEdge_TableTypeCreate(VType, TabLim);
+  WasmEdge_LimitDelete(TabLim);
+  TabCxt = WasmEdge_TableInstanceCreate(TabType);
+  EXPECT_EQ(TabCxt, nullptr);
+  WasmEdge_TableTypeDelete(TabType);
 
   // Memory instance
   WasmEdge_LimitContext *MemLim;
@@ -4277,6 +4353,10 @@ TEST(APICoreTest, VM) {
   P[0] = WasmEdge_ValueGenI64(123);
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_FuncSigMismatch,
                          WasmEdge_VMExecute(VM, FuncName, P, 2, R, 2)));
+  // Function type mismatch with an unknown value type
+  P[0] = WasmEdge_Value{};
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_FuncSigMismatch,
+                         WasmEdge_VMExecute(VM, FuncName, P, 2, R, 2)));
   P[0] = WasmEdge_ValueGenI32(123);
   // Function not found
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_FuncNotFound,
@@ -4448,6 +4528,9 @@ TEST(APICoreTest, VM) {
       nullptr);
   EXPECT_EQ(WasmEdge_VMGetImportModuleContext(nullptr,
                                               WasmEdge_HostRegistration_Wasi),
+            nullptr);
+  EXPECT_EQ(WasmEdge_VMGetImportModuleContext(
+                VM, static_cast<WasmEdge_HostRegistration>(0x100U)),
             nullptr);
 
   // Get a registered plug-in module from the VM.

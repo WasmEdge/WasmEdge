@@ -1698,7 +1698,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
                              Proposal::ReferenceTypes}),
                     "(module (table 1 funcref) (table 1 funcref) "
                     "(func (call_indirect 1 (i32.const 0))))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   // Before Reference Types, the text grammar of call_indirect has no table
   // index. An explicit 0 and an identifier of table 0 need the proposal, and
   // an omitted index does not.
@@ -1712,8 +1712,8 @@ TEST(WatConverterTest, InstructionProposalGate) {
                                 " (type $sig) (i32.const 0))))");
     };
     EXPECT_EQ(CallCase(""), ErrCode::Value::Success);
-    EXPECT_EQ(CallCase("0"), ErrCode::Value::ExpectedZeroByte);
-    EXPECT_EQ(CallCase("$t"), ErrCode::Value::ExpectedZeroByte);
+    EXPECT_EQ(CallCase("0"), ErrCode::Value::ZeroByteExpected);
+    EXPECT_EQ(CallCase("$t"), ErrCode::Value::ZeroByteExpected);
   }
   EXPECT_EQ(errConf(without({Proposal::MultiMemories}),
                     "(module (memory 1) (memory 1) "
@@ -1723,7 +1723,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
                     "(module (memory 1) (memory 1) "
                     "(func (memory.fill 1 (i32.const 0) (i32.const 0) "
                     "(i32.const 0))))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_TRUE(ok("(module (memory 1) (memory 1) "
                  "(func (drop (i32.load 1 (i32.const 0)))))"));
   // Before the proposal, the text grammar has no memory index. An explicit 0
@@ -1751,7 +1751,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
         "(memory.fill 0 (i32.const 0) (i32.const 0) (i32.const 0))",
         "(memory.copy 0 0 (i32.const 0) (i32.const 0) (i32.const 0))",
         "(memory.init 0 $d (i32.const 0) (i32.const 0) (i32.const 0))"}) {
-    EXPECT_EQ(MemCase(Body), ErrCode::Value::ExpectedZeroByte) << Body;
+    EXPECT_EQ(MemCase(Body), ErrCode::Value::ZeroByteExpected) << Body;
   }
   for (const char *Body :
        {"(drop (i32.load 0 (i32.const 0)))",
@@ -1905,10 +1905,10 @@ TEST(WatConverterTest, FieldProposalGate) {
             ErrCode::Value::MalformedExportKind);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (import \"m\" \"g\" (global (mut i32))))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (global (import \"m\" \"g\") (mut i32)))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (import \"m\" \"g\" (global i32)))"),
             ErrCode::Value::Success);
@@ -1924,14 +1924,14 @@ TEST(WatConverterTest, SegmentProposalGate) {
       without({Proposal::GC, Proposal::FunctionReferences,
                Proposal::ReferenceTypes, Proposal::BulkMemoryOperations});
   EXPECT_EQ(errConf(NoBulk, "(module (data \"x\"))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (func $f) (elem func $f))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (func $f) (elem declare func $f))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (memory 1) (memory 1) "
                             "(data (memory 1) (i32.const 0) \"x\"))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (memory 1) (func $f) (table 1 funcref) "
                             "(elem (i32.const 0) $f) "
                             "(data (i32.const 0) \"x\"))"),
@@ -1946,7 +1946,7 @@ TEST(WatConverterTest, ImplicitTypeWalkKeepsFirstError) {
       {Proposal::RelaxSIMD, Proposal::SIMD, Proposal::ImportExportMutGlobals});
   EXPECT_EQ(errConf(Conf, "(module (import \"a\" \"b\" "
                           "(global (mut i32))) (func (param v128)))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
 }
 
 // The end of a folded block gets the offset of the closing parenthesis, as

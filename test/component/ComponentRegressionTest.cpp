@@ -930,7 +930,7 @@ TEST(Component, RecTypeWithSelfSuperTypeRejected) {
   ASSERT_TRUE(VM.loadWasm(Vec));
   auto Res = VM.validate();
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidFuncTypeIdx);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
 }
 
 TEST(Component, ExportAscriptionInstanceMissingExportRejected) {

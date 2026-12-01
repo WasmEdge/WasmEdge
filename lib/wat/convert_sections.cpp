@@ -892,7 +892,7 @@ Expect<void> Converter::needSegmentIds() const {
     return {};
   }
   return needProposal(Proposal::BulkMemoryOperations,
-                      ErrCode::Value::ExpectedZeroByte);
+                      ErrCode::Value::ZeroByteExpected);
 }
 
 // The target of an elem or a data segment before the (table ...) or the

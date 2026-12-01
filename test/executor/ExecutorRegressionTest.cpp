@@ -1454,7 +1454,7 @@ TEST(ExecutorRegression, CallIndirectNonFuncTable) {
   // instead of letting the struct reference reach the executor as a function.
   auto Result = VM.validate();
   ASSERT_FALSE(Result);
-  EXPECT_EQ(Result.error(), ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(Result.error(), ErrCode::Value::TypeMismatch);
 }
 
 /// Regression test for return_call to an imported host function.

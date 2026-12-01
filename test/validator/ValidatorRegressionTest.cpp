@@ -385,7 +385,7 @@ TEST_F(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
   //
   // The element segment's ref type (ref $t0) must be a subtype of the
   // table's element type (ref null $t1). Since $t0 is a supertype of $t1
-  // (not a subtype), validation must fail with TypeCheckFailed.
+  // (not a subtype), validation must fail with TypeMismatch.
   std::array<WasmEdge::Byte, 54> Wasm = {
       // Preamble
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -417,8 +417,7 @@ TEST_F(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefAssert) {
@@ -446,8 +445,7 @@ TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefAssert) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefTrap) {
@@ -626,8 +624,7 @@ TEST_F(ValidatorRegressionTest, BrTableAfterUnreachableOperandMismatch) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that br_table after unreachable keeps a bottom value pushed by select
@@ -686,8 +683,7 @@ TEST_F(ValidatorRegressionTest, ArrayNewFixedHugeCountUnderflow) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that a huge array.new_fixed operand count after unreachable passes.
@@ -740,8 +736,7 @@ TEST_F(ValidatorRegressionTest,
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Add128PreservesStackPrefix) {
@@ -857,8 +852,7 @@ TEST_F(ValidatorRegressionTest, Add128RejectsOperandType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsOperandType) {
@@ -881,8 +875,7 @@ TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsOperandType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Add128RejectsMissingOperand) {
@@ -909,8 +902,7 @@ TEST_F(ValidatorRegressionTest, Add128RejectsMissingOperand) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsMissingOperand) {
@@ -936,8 +928,7 @@ TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsMissingOperand) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Sub128RejectsResultType) {
@@ -961,8 +952,7 @@ TEST_F(ValidatorRegressionTest, Sub128RejectsResultType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, SignedMulWideRejectsResultType) {
@@ -985,8 +975,7 @@ TEST_F(ValidatorRegressionTest, SignedMulWideRejectsResultType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Add128AfterUnreachable) {
@@ -1050,8 +1039,7 @@ TEST_F(ValidatorRegressionTest, Sub128RejectsOperandTypeAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest,
@@ -1074,8 +1062,7 @@ TEST_F(ValidatorRegressionTest,
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
@@ -1094,8 +1081,7 @@ TEST_F(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::InvalidFuncTypeIdx);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidTypeIdx);
 }
 
 TEST_F(ValidatorRegressionTest, DisabledProposals) {
@@ -1123,7 +1109,7 @@ TEST_F(ValidatorRegressionTest, DisabledProposals) {
   auto Res =
       Validate(MutGlobalWasm, WasmEdge::Proposal::ImportExportMutGlobals);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::InvalidMut);
+  EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::MalformedMutability);
 
   // A global.get of a defined global needs the ExtendedConst proposal.
   EXPECT_TRUE(Validate(GlobalGetWasm, WasmEdge::Proposal::FunctionReferences));
@@ -1204,8 +1190,7 @@ TEST_F(ValidatorRegressionTest, ExternConvertRejectsNumberAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that the result of any.convert_extern after unreachable is an any
@@ -1223,8 +1208,7 @@ TEST_F(ValidatorRegressionTest, AnyConvertRejectsHeapTypeAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that ref.as_non_null and br_on_null after unreachable result in
@@ -1261,8 +1245,7 @@ TEST_F(ValidatorRegressionTest, RefAsNonNullRejectsNumberAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that the result of br_on_null after unreachable is not a number.
@@ -1281,8 +1264,7 @@ TEST_F(ValidatorRegressionTest, BrOnNullRejectsNumberAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that select without a type rejects the result of ref.as_non_null
@@ -1301,8 +1283,7 @@ TEST_F(ValidatorRegressionTest, SelectRejectsBottomRefAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 } // namespace

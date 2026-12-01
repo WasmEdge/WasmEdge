@@ -15,6 +15,9 @@
 #include <memory>
 #include <new>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #if !WASMEDGE_OS_WINDOWS && defined(HAVE_MMAP)
 #include <unistd.h>
 #endif
@@ -31,6 +34,20 @@ constexpr uint32_t kBitmapWords = RefHeap::kBlockSize / 32 / 64;
 constexpr uint64_t k4G = UINT64_C(1) << 32;
 constexpr uint32_t kChunkGuard = 65536;
 constexpr uint32_t kBlocksPerChunk = RefHeap::kChunkSize / RefHeap::kBlockSize;
+
+// Index of the lowest set bit of `V`, which is not zero.
+uint32_t getLowestSetBit(uint64_t V) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+  unsigned long Idx = 0;
+  if (_BitScanForward(&Idx, static_cast<unsigned long>(V))) {
+    return static_cast<uint32_t>(Idx);
+  }
+  _BitScanForward(&Idx, static_cast<unsigned long>(V >> 32));
+  return static_cast<uint32_t>(Idx) + 32;
+#else
+  return static_cast<uint32_t>(__builtin_ctzll(V));
+#endif
+}
 
 // Whether the host protects and discards memory in units that divide a block.
 // The guards and the discards of the heap work on whole blocks.
@@ -584,11 +601,7 @@ Expect<RefHeap::DataView> RefHeap::allocateData(HeapKind Kind, uint64_t Size,
       }
     }
     assuming(Free != 0);
-    SlotIdx = Word * 64;
-    while ((Free & 1) == 0) {
-      Free >>= 1;
-      ++SlotIdx;
-    }
+    SlotIdx = Word * 64 + getLowestSetBit(Free);
     if (++Blocks[B].Used == SlotCount) {
       auto Node = Partial.extract(Partial.begin());
       if (!SpareClass) {

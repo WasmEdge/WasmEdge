@@ -1070,15 +1070,20 @@ TEST(APIWasmCTest, Func) {
   wasm_functype_delete(ftype11);
   ASSERT_NE(nullptr, func11);
   wasm_val_vec_t nodata = {1, nullptr};
-  EXPECT_EQ(nullptr, wasm_func_call(func11, &nodata, &nodata));
+  wasm_trap_t *call_trap = wasm_func_call(func11, &nodata, &nodata);
+  EXPECT_NE(nullptr, call_trap);
+  wasm_trap_delete(call_trap);
   wasm_val_t arg = i32Val(7);
   wasm_val_t res = i32Val(0);
   wasm_val_vec_t args = {1, &arg};
   wasm_val_vec_t results = {1, &res};
   EXPECT_EQ(nullptr, wasm_func_call(func11, &args, &results));
   EXPECT_EQ(7, res.of.i32);
+  EXPECT_EQ(nullptr, wasm_func_call(func11, &args, &nodata));
   arg.kind = 77;
-  EXPECT_EQ(nullptr, wasm_func_call(func11, &args, &results));
+  call_trap = wasm_func_call(func11, &args, &results);
+  EXPECT_NE(nullptr, call_trap);
+  wasm_trap_delete(call_trap);
   wasm_func_delete(func11);
 
   // wasm-c-api does not define wasm_func_vec_t, so no vec ops here.
@@ -1152,6 +1157,158 @@ TEST(APIWasmCTest, Global) {
   EXPECT_TRUE(true);
 }
 
+TEST(APIWasmCTest, GlobalSetChecksMutabilityAndKind) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_val_t got{};
+
+  // A const global keeps its value.
+  wasm_globaltype_t *const_type =
+      wasm_globaltype_new(wasm_valtype_new(WASM_I32), WASM_CONST);
+  wasm_val_t init = i32Val(11);
+  wasm_global_t *const_global = wasm_global_new(store, const_type, &init);
+  ASSERT_NE(nullptr, const_global);
+  wasm_val_t newv = i32Val(99);
+  wasm_global_set(const_global, &newv);
+  wasm_global_get(const_global, &got);
+  EXPECT_EQ(WASM_I32, got.kind);
+  EXPECT_EQ(11, got.of.i32);
+
+  // A var global ignores a value of another kind.
+  wasm_globaltype_t *var_type =
+      wasm_globaltype_new(wasm_valtype_new(WASM_I64), WASM_VAR);
+  wasm_val_t init64 = i64Val(-5);
+  wasm_global_t *var_global = wasm_global_new(store, var_type, &init64);
+  ASSERT_NE(nullptr, var_global);
+  wasm_val_t wrong_i32 = i32Val(-1);
+  wasm_global_set(var_global, &wrong_i32);
+  wasm_global_get(var_global, &got);
+  EXPECT_EQ(WASM_I64, got.kind);
+  EXPECT_EQ(-5, got.of.i64);
+  wasm_val_t wrong_f64 = f64Val(1.0);
+  wasm_global_set(var_global, &wrong_f64);
+  wasm_global_get(var_global, &got);
+  EXPECT_EQ(-5, got.of.i64);
+  wasm_val_t right = i64Val(42);
+  wasm_global_set(var_global, &right);
+  wasm_global_get(var_global, &got);
+  EXPECT_EQ(42, got.of.i64);
+
+  wasm_global_delete(const_global);
+  wasm_global_delete(var_global);
+  wasm_globaltype_delete(const_type);
+  wasm_globaltype_delete(var_type);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+TEST(APIWasmCTest, GlobalNewChecksKind) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_globaltype_t *gtype =
+      wasm_globaltype_new(wasm_valtype_new(WASM_I64), WASM_VAR);
+  wasm_val_t wrong_f64 = f64Val(1.0);
+  wasm_global_t *global = wasm_global_new(store, gtype, &wrong_f64);
+  EXPECT_EQ(nullptr, global);
+  wasm_global_delete(global);
+  wasm_val_t wrong_i32 = i32Val(-1);
+  global = wasm_global_new(store, gtype, &wrong_i32);
+  EXPECT_EQ(nullptr, global);
+  wasm_global_delete(global);
+
+  wasm_val_t right = i64Val(7);
+  global = wasm_global_new(store, gtype, &right);
+  ASSERT_NE(nullptr, global);
+  wasm_val_t got{};
+  wasm_global_get(global, &got);
+  EXPECT_EQ(WASM_I64, got.kind);
+  EXPECT_EQ(7, got.of.i64);
+
+  wasm_global_delete(global);
+  wasm_globaltype_delete(gtype);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+TEST(APIWasmCTest, FuncCallChecksArguments) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_functype_t *ftype = wasm_functype_new_1_1(wasm_valtype_new(WASM_I64),
+                                                 wasm_valtype_new(WASM_I64));
+  wasm_func_t *func = wasm_func_new(
+      store, ftype,
+      [](const wasm_val_vec_t *args, wasm_val_vec_t *results) -> wasm_trap_t * {
+        results->data[0] = args->data[0];
+        return nullptr;
+      });
+  wasm_functype_delete(ftype);
+  ASSERT_NE(nullptr, func);
+  wasm_val_t data[2] = {i32Val(-1), i64Val(2)};
+  wasm_val_t res = i64Val(0);
+  wasm_val_vec_t args = {1, data};
+  wasm_val_vec_t results = {1, &res};
+
+  // An argument of another kind.
+  wasm_trap_t *trap = wasm_func_call(func, &args, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+  data[0] = f64Val(1.0);
+  trap = wasm_func_call(func, &args, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+
+  // Too many and too few arguments.
+  data[0] = i64Val(1);
+  args.size = 2;
+  trap = wasm_func_call(func, &args, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+  args.size = 0;
+  trap = wasm_func_call(func, &args, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+  trap = wasm_func_call(func, nullptr, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+  EXPECT_EQ(0, res.of.i64);
+
+  data[0] = i64Val(-1);
+  args.size = 1;
+  EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
+  EXPECT_EQ(WASM_I64, res.kind);
+  EXPECT_EQ(-1, res.of.i64);
+
+  wasm_func_delete(func);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+TEST(APIWasmCTest, HostFuncChecksResults) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_functype_t *ftype = wasm_functype_new_0_1(wasm_valtype_new(WASM_I64));
+  wasm_func_t *func = wasm_func_new(
+      store, ftype,
+      [](const wasm_val_vec_t *, wasm_val_vec_t *results) -> wasm_trap_t * {
+        results->data[0] = f64Val(1.0);
+        return nullptr;
+      });
+  wasm_functype_delete(ftype);
+  ASSERT_NE(nullptr, func);
+  wasm_val_vec_t args = WASM_EMPTY_VEC;
+  wasm_val_t res = i64Val(0);
+  wasm_val_vec_t results = {1, &res};
+  wasm_trap_t *trap = wasm_func_call(func, &args, &results);
+  EXPECT_NE(nullptr, trap);
+  wasm_trap_delete(trap);
+  wasm_func_delete(func);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 TEST(APIWasmCTest, Table) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
@@ -1193,6 +1350,17 @@ TEST(APIWasmCTest, Table) {
   EXPECT_TRUE(wasm_table_grow(table, 1, nullptr));
   EXPECT_EQ(2U, wasm_table_size(table));
   EXPECT_FALSE(wasm_table_grow(nullptr, 1, nullptr));
+
+  // grow: the table size limit of the engine applies.
+  wasm_limits_t limits_nomax = {1, wasm_limits_max_default};
+  wasm_tabletype_t *ttype_nomax =
+      wasm_tabletype_new(wasm_valtype_new(WASM_EXTERNREF), &limits_nomax);
+  wasm_table_t *table_nomax = wasm_table_new(store, ttype_nomax, nullptr);
+  ASSERT_NE(nullptr, table_nomax);
+  EXPECT_FALSE(wasm_table_grow(table_nomax, 10000000, nullptr));
+  EXPECT_EQ(1U, wasm_table_size(table_nomax));
+  wasm_table_delete(table_nomax);
+  wasm_tabletype_delete(ttype_nomax);
 
   // as_extern.
   wasm_extern_t *as_ext = wasm_table_as_extern(table);
@@ -1803,6 +1971,118 @@ TEST(APIWasmCTest, FuncRef) {
   wasm_func_delete(nine);
   wasm_func_delete(cb);
   wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+wasm_trap_t *returnEnvCallback(void *env, const wasm_val_vec_t *,
+                               wasm_val_vec_t *results) {
+  wasm_val_copy(&results->data[0], static_cast<const wasm_val_t *>(env));
+  return nullptr;
+}
+
+wasm_trap_t *returnArgCallback(const wasm_val_vec_t *args,
+                               wasm_val_vec_t *results) {
+  wasm_val_copy(&results->data[0], &args->data[0]);
+  return nullptr;
+}
+
+TEST(APIWasmCTest, RefTypeTakesEitherRefKind) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_functype_t *nine_type =
+      wasm_functype_new_0_1(wasm_valtype_new(WASM_I32));
+  wasm_func_t *nine = wasm_func_new(store, nine_type, nineCallback);
+  wasm_functype_delete(nine_type);
+  ASSERT_NE(nullptr, nine);
+
+  wasm_val_t val = i32Val(0);
+  wasm_val_t res = i32Val(0);
+  wasm_val_vec_t no_args = WASM_EMPTY_VEC;
+  wasm_val_vec_t args = {1, &val};
+  wasm_val_vec_t results = {1, &res};
+
+  // WASM_REF_VAL and WASM_INIT_VAL carry the WASM_EXTERNREF kind.
+  const wasm_valkind_t kinds[] = {WASM_FUNCREF, WASM_EXTERNREF};
+  wasm_ref_t *const refs[] = {wasm_func_as_ref(nine), nullptr};
+  for (wasm_valkind_t type : kinds) {
+    wasm_functype_t *id_type =
+        wasm_functype_new_1_1(wasm_valtype_new(type), wasm_valtype_new(type));
+    wasm_func_t *func_id = wasm_func_new(store, id_type, returnArgCallback);
+    wasm_functype_delete(id_type);
+    ASSERT_NE(nullptr, func_id);
+    wasm_functype_t *get_type = wasm_functype_new_0_1(wasm_valtype_new(type));
+    wasm_func_t *func_get = wasm_func_new_with_env(
+        store, get_type, returnEnvCallback, &val, nullptr);
+    wasm_functype_delete(get_type);
+    ASSERT_NE(nullptr, func_get);
+    wasm_globaltype_t *gtype =
+        wasm_globaltype_new(wasm_valtype_new(type), WASM_VAR);
+    val.kind = type;
+    val.of.ref = nullptr;
+    wasm_global_t *set_global = wasm_global_new(store, gtype, &val);
+    ASSERT_NE(nullptr, set_global);
+
+    auto check = [&](wasm_ref_t *ref) {
+      EXPECT_EQ(type, res.kind);
+      if (!ref) {
+        EXPECT_EQ(nullptr, res.of.ref);
+      } else if (type == WASM_FUNCREF) {
+        EXPECT_EQ(9, callFuncRef(res));
+      } else {
+        EXPECT_TRUE(wasm_ref_same(ref, res.of.ref));
+      }
+      wasm_val_delete(&res);
+      res = i32Val(0);
+    };
+
+    for (wasm_valkind_t kind : kinds) {
+      for (wasm_ref_t *ref : refs) {
+        val.kind = kind;
+        val.of.ref = ref;
+        EXPECT_EQ(nullptr, wasm_func_call(func_id, &args, &results));
+        check(ref);
+        EXPECT_EQ(nullptr, wasm_func_call(func_get, &no_args, &results));
+        check(ref);
+        wasm_global_t *new_global = wasm_global_new(store, gtype, &val);
+        ASSERT_NE(nullptr, new_global);
+        wasm_global_get(new_global, &res);
+        check(ref);
+        wasm_global_delete(new_global);
+        // Start from the other value, so an ignored set is seen.
+        wasm_val_t other = val;
+        other.kind = type;
+        other.of.ref = ref ? nullptr : wasm_func_as_ref(nine);
+        wasm_global_set(set_global, &other);
+        wasm_global_set(set_global, &val);
+        wasm_global_get(set_global, &res);
+        check(ref);
+      }
+    }
+
+    // A number is not a reference.
+    val.kind = type;
+    val.of.ref = wasm_func_as_ref(nine);
+    wasm_global_set(set_global, &val);
+    val = i64Val(1);
+    wasm_trap_t *trap = wasm_func_call(func_id, &args, &results);
+    EXPECT_NE(nullptr, trap);
+    wasm_trap_delete(trap);
+    trap = wasm_func_call(func_get, &no_args, &results);
+    EXPECT_NE(nullptr, trap);
+    wasm_trap_delete(trap);
+    EXPECT_EQ(nullptr, wasm_global_new(store, gtype, &val));
+    wasm_global_set(set_global, &val);
+    wasm_global_get(set_global, &res);
+    check(wasm_func_as_ref(nine));
+
+    wasm_global_delete(set_global);
+    wasm_globaltype_delete(gtype);
+    wasm_func_delete(func_get);
+    wasm_func_delete(func_id);
+  }
+
+  wasm_func_delete(nine);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }

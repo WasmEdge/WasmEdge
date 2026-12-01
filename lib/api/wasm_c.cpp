@@ -575,11 +575,11 @@ private:
 // Make the externref of a wasm::Ref, or nothing if the reference heap cannot
 // box a non-null ref. The externref does not keep the object of `ref` alive.
 std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
-  const auto val = WasmEdge::RefVariant::makeExtern(ref);
-  if (ref != nullptr && val.isNull()) {
+  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
+  if (!val) {
     return std::nullopt;
   }
-  return val;
+  return *val;
 }
 
 std::optional<WasmEdge::RefVariant>

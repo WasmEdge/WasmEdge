@@ -457,8 +457,11 @@ struct RefVariant {
     return make(ValType(TypeCode::Ref, TypeCode::ExnRef), P);
   }
   // Make an external reference to a host object. The host pointer goes into
-  // a box in the reference heap. A null pointer or a full heap gives a null
-  // reference.
+  // a box in the reference heap. A null pointer gives a null reference, and
+  // RefHeapFull means that the heap cannot box a non-null pointer.
+  WASMEDGE_EXPORT static Expect<RefVariant>
+  tryMakeExtern(const void *P) noexcept;
+  // Same as tryMakeExtern, but a full heap gives a null reference.
   WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
 
   // Getter for the heap offset or the tagged i31 value.

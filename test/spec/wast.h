@@ -5,6 +5,9 @@
 
 #include "common/types.h"
 
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -20,8 +23,9 @@ namespace Wast {
 
 /// Make the opaque host reference that a spec test names by a number. Each
 /// number has one host object for the rest of the process, so no number
-/// becomes a pointer and reference 0 is not null.
-inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
+/// becomes a pointer and reference 0 is not null. The result is empty if the
+/// heap cannot box the object.
+inline std::optional<RefVariant> tryMakeHostRef(TypeCode Code, uint64_t Val) {
   static std::mutex Mutex;
   static std::unordered_map<uint64_t, std::unique_ptr<uint64_t>> Objects;
   std::unique_lock Lock(Mutex);
@@ -29,7 +33,22 @@ inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
   if (!Object) {
     Object = std::make_unique<uint64_t>(Val);
   }
-  return RefVariant(Code, RefVariant::makeExtern(Object.get()));
+  auto Ref = RefVariant::tryMakeExtern(Object.get());
+  if (!Ref) {
+    return std::nullopt;
+  }
+  return RefVariant(Code, *Ref);
+}
+
+/// Make the host reference of tryMakeHostRef. The process aborts if the heap
+/// cannot box the object, so a test never compares a null in place of the
+/// reference.
+inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
+  if (auto Ref = tryMakeHostRef(Code, Val)) {
+    return *Ref;
+  }
+  std::fprintf(stderr, "cannot box the host reference %" PRIu64 "\n", Val);
+  std::abort();
 }
 
 struct Result {

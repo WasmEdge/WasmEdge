@@ -13,6 +13,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -35,7 +36,7 @@ WasmEdgeOpenCVMiniImdecode::body(const Runtime::CallingFrame &Frame,
   std::vector<char> Content(Buf.begin(), Buf.end());
   cv::Mat Img = cv::imdecode(cv::InputArray(Content), cv::IMREAD_COLOR);
 
-  return Env.insertMat(Img);
+  return Env.insertMat(std::move(Img));
 }
 
 Expect<uint32_t> WasmEdgeOpenCVMiniBlur::body(const Runtime::CallingFrame &,
@@ -45,7 +46,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniBlur::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::blur(Src, Dst, cv::Size(KernelWidth, KernelHeight));
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -55,7 +56,7 @@ WasmEdgeOpenCVMiniBilateralFilter::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::bilateralFilter(Src, Dst, D, SigmaColor, SigmaSpace);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -65,13 +66,13 @@ WasmEdgeOpenCVMiniBoxFilter::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::boxFilter(Src, Dst, Ddepth, cv::Size(KernelWidth, KernelHeight));
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
 WasmEdgeOpenCVMiniEmptyMat::body(const Runtime::CallingFrame &) {
   cv::Mat Kernel;
-  return Env.insertMat(Kernel);
+  return Env.insertMat(std::move(Kernel));
 }
 
 Expect<uint32_t> WasmEdgeOpenCVMiniDilate::body(const Runtime::CallingFrame &,
@@ -81,7 +82,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniDilate::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Kernel, Env.getMat(KernelMatKey));
   cv::Mat Dst;
   cv::dilate(Src, Dst, Kernel);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t> WasmEdgeOpenCVMiniErode::body(const Runtime::CallingFrame &,
@@ -91,7 +92,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniErode::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Kernel, Env.getMat(KernelMatKey));
   cv::Mat Dst;
   cv::erode(Src, Dst, Kernel);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -101,7 +102,7 @@ WasmEdgeOpenCVMiniGaussianBlur::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::GaussianBlur(Src, Dst, cv::Size(KernelWidth, KernelHeight), SigmaX);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -110,7 +111,7 @@ WasmEdgeOpenCVMiniLaplacian::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::Laplacian(Src, Dst, Ddepth);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -119,7 +120,7 @@ WasmEdgeOpenCVMiniMedianBlur::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::medianBlur(Src, Dst, Ksize);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t> WasmEdgeOpenCVMiniPyrDown::body(const Runtime::CallingFrame &,
@@ -129,7 +130,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniPyrDown::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::pyrDown(Src, Dst, cv::Size(KernelWidth, KernelHeight));
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t> WasmEdgeOpenCVMiniPyrUp::body(const Runtime::CallingFrame &,
@@ -139,7 +140,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniPyrUp::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::pyrUp(Src, Dst, cv::Size(KernelWidth, KernelHeight));
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<void> WasmEdgeOpenCVMiniImwrite::body(const Runtime::CallingFrame &Frame,
@@ -217,6 +218,11 @@ Expect<void> WasmEdgeOpenCVMiniImencode::body(
   return {};
 }
 
+Expect<void> WasmEdgeOpenCVMiniReleaseMat::body(const Runtime::CallingFrame &,
+                                                uint32_t MatKey) {
+  return Env.releaseMat(MatKey);
+}
+
 Expect<uint32_t>
 WasmEdgeOpenCVMiniNormalize::body(const Runtime::CallingFrame &,
                                   uint32_t SrcMatKey) {
@@ -224,7 +230,7 @@ WasmEdgeOpenCVMiniNormalize::body(const Runtime::CallingFrame &,
   cv::Mat Dst;
   // convert each elements `v` of `Src` to `(1/255) * v + 0`
   Src.convertTo(Dst, CV_32F, 1. / 255., 0.);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<uint32_t>
@@ -234,7 +240,7 @@ WasmEdgeOpenCVMiniBilinearSampling::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::resize(Src, Dst, cv::Size(OutImgW, OutImgH), 0, 0, cv::INTER_LINEAR);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 Expect<void> WasmEdgeOpenCVMiniRectangle::body(
@@ -257,7 +263,7 @@ Expect<uint32_t> WasmEdgeOpenCVMiniCvtColor::body(const Runtime::CallingFrame &,
   EXPECTED_TRY(auto Src, Env.getMat(SrcMatKey));
   cv::Mat Dst;
   cv::cvtColor(Src, Dst, Code, DestChannelN);
-  return Env.insertMat(Dst);
+  return Env.insertMat(std::move(Dst));
 }
 
 } // namespace Host

@@ -5885,6 +5885,18 @@ public:
         ->get<WasmEdge::Host::WASINN::BitNet::Context>();
   }
 
+  // Runs a stream of Count tokens on the context and returns its tokens.
+  std::vector<llama_token> stream(uint32_t CtxId, std::string_view Prompt,
+                                  size_t Count) {
+    EXPECT_EQ(setInput(CtxId, 0, Prompt), ErrNo::Success);
+    for (size_t I = 0; I < Count; ++I) {
+      EXPECT_EQ(run("compute_single"sv, CtxId), ErrNo::Success);
+    }
+    auto Tokens = context(CtxId).LlamaOutputTokens;
+    EXPECT_EQ(run("fini_single"sv, CtxId), ErrNo::Success);
+    return Tokens;
+  }
+
   // Returns HostCallFailed when the function is missing or the call traps, so
   // that no stale Errno is reported as the result.
   ErrNo call(std::string_view Name,
@@ -6126,4 +6138,83 @@ TEST(WasiNNTest, BitNetBackendReloadThenFinishOtherContextStream) {
   EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
 }
 
+TEST(WasiNNTest, BitNetBackendContextReloadContinuesOtherContextStream) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  // Greedy sampling makes the stream repeatable.
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, R"({"temp":0,"n-predict":4})"sv),
+            ErrNo::Success);
+  const auto Expected = T.stream(T.CtxIds[1], "Once upon a time, "sv, 3);
+  ASSERT_EQ(Expected.size(), 3U);
+
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+  ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+
+  // The first context replaces only the llama context, which drops the KV
+  // cache and the logits of the stream of the second context.
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"ctx-size":1024})"sv),
+            ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_EQ(T.context(T.CtxIds[1]).LlamaOutputTokens, Expected);
+  EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+}
+
+TEST(WasiNNTest, BitNetBackendAlternatingStreams) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  for (uint32_t CtxId : T.CtxIds) {
+    ASSERT_EQ(T.setInput(CtxId, 1, R"({"temp":0,"n-predict":4})"sv),
+              ErrNo::Success);
+  }
+  const auto &CtxIds = T.CtxIds;
+  const std::array<std::string_view, 2> Prompts = {"Once upon a time, "sv,
+                                                   "The quick brown fox "sv};
+  std::array<std::vector<llama_token>, 2> Expected;
+  for (size_t I = 0; I < 2; ++I) {
+    Expected[I] = T.stream(CtxIds[I], Prompts[I], 3);
+    ASSERT_EQ(Expected[I].size(), 3U);
+  }
+
+  // The two contexts run their streams one step at a time in turn, so each
+  // step follows a step of the other stream.
+  for (size_t I = 0; I < 2; ++I) {
+    ASSERT_EQ(T.setInput(CtxIds[I], 0, Prompts[I]), ErrNo::Success);
+  }
+  for (size_t Step = 0; Step < 3; ++Step) {
+    for (uint32_t CtxId : CtxIds) {
+      EXPECT_EQ(T.run("compute_single"sv, CtxId), ErrNo::Success);
+    }
+  }
+  for (size_t I = 0; I < 2; ++I) {
+    EXPECT_EQ(T.context(CtxIds[I]).LlamaOutputTokens, Expected[I]);
+    EXPECT_EQ(T.run("fini_single"sv, CtxIds[I]), ErrNo::Success);
+  }
+}
+
+TEST(WasiNNTest, BitNetBackendComputeBetweenOtherContextStreamSteps) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"n-predict":4})"sv), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, R"({"temp":0,"n-predict":4})"sv),
+            ErrNo::Success);
+  const auto Expected = T.stream(T.CtxIds[1], "Once upon a time, "sv, 3);
+  ASSERT_EQ(Expected.size(), 3U);
+
+  // The first context sets a prompt and runs an inference between the steps
+  // of the stream of the second context. Both use the KV cache and the
+  // logits of the same llama context.
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+  ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 0, "The quick brown fox "sv),
+            ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  ASSERT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_EQ(T.context(T.CtxIds[1]).LlamaOutputTokens, Expected);
+  EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+}
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_BITNET

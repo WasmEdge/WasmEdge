@@ -4,10 +4,12 @@
 #pragma once
 
 #include "plugin/plugin.h"
+#include "plugin/resource_table.h"
 
 #include <cstdint>
-#include <map>
+#include <memory>
 #include <opencv2/core/mat.hpp>
+#include <utility>
 
 namespace WasmEdge {
 namespace Host {
@@ -16,22 +18,30 @@ class WasmEdgeOpenCVMiniEnvironment {
 public:
   WasmEdgeOpenCVMiniEnvironment() noexcept;
 
-  std::map<uint32_t, cv::Mat> MatPool;
+  Expect<cv::Mat> getMat(uint32_t MatKey) const {
+    if (auto Mat = MatPool.get(MatKey)) {
+      return *Mat;
+    }
+    return Unexpect(ErrCode::Value::HostFuncError);
+  }
 
-  Expect<cv::Mat> getMat(uint32_t MatKey) {
-    if (auto V = this->MatPool.find(MatKey); V != this->MatPool.end()) {
-      return V->second;
-    } else {
+  Expect<uint32_t> insertMat(cv::Mat Img) {
+    if (auto MatKey =
+            MatPool.insert(std::make_shared<cv::Mat>(std::move(Img)))) {
+      return *MatKey;
+    }
+    return Unexpect(ErrCode::Value::HostFuncError);
+  }
+
+  Expect<void> releaseMat(uint32_t MatKey) {
+    if (MatPool.remove(MatKey) == nullptr) {
       return Unexpect(ErrCode::Value::HostFuncError);
     }
+    return {};
   }
 
-  Expect<uint32_t> insertMat(const cv::Mat &Img) {
-    // cv::Mat::flags contains magic signature & I believe it's a good enough
-    // key for this purpose.
-    this->MatPool[static_cast<uint32_t>(Img.flags)] = Img;
-    return static_cast<uint32_t>(Img.flags);
-  }
+private:
+  Plugin::ResourceTable<cv::Mat> MatPool;
 };
 
 } // namespace Host

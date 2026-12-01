@@ -6025,4 +6025,105 @@ TEST(WasiNNTest, BitNetBackendEmbeddingPhysicalBatch) {
   Inputs.assign(FullInputs.begin(), FullInputs.begin() + 5);
   EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::PromptTooLong);
 }
+
+namespace {
+// The grammar of the reload tests allows only lowercase letters and spaces.
+constexpr std::string_view LowercaseGrammar =
+    R"({"grammar":"root ::= [a-z ]+","n-predict":4})";
+
+bool matchesLowercaseGrammar(const std::vector<uint8_t> &Output) {
+  return !Output.empty() &&
+         std::all_of(Output.begin(), Output.end(), [](uint8_t C) {
+           return C == ' ' || (C >= 'a' && C <= 'z');
+         });
+}
+
+// A second grammar that allows only digits.
+constexpr std::string_view DigitGrammar =
+    R"({"grammar":"root ::= [0-9]+","n-predict":4})";
+
+bool matchesDigitGrammar(const std::vector<uint8_t> &Output) {
+  return !Output.empty() &&
+         std::all_of(Output.begin(), Output.end(),
+                     [](uint8_t C) { return C >= '0' && C <= '9'; });
+}
+} // namespace
+
+TEST(WasiNNTest, BitNetBackendReloadRebuildsOtherContextSampler) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  // The second context gets a grammar sampler and starts a stream.
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, LowercaseGrammar), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+  ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+
+  // The first context reloads the model, which frees the vocabulary that the
+  // grammar sampler of the second context refers to.
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"n-gpu-layers":1})"sv),
+            ErrNo::Success);
+
+  // The second context gets a new sampler for the reloaded model, so its
+  // stream starts again and still follows the grammar.
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_EQ(T.context(T.CtxIds[1]).LlamaOutputTokens.size(), 1U);
+  EXPECT_TRUE(matchesLowercaseGrammar(T.context(T.CtxIds[1]).LlamaOutputs));
+  EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+}
+
+TEST(WasiNNTest, BitNetBackendReloadKeepsSamplerSettingsOfEachContext) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  // Each context selects its own grammar, and the second context starts a
+  // stream.
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, LowercaseGrammar), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+  ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, DigitGrammar), ErrNo::Success);
+
+  // The first context reloads the model. The rebuilt sampler of the second
+  // context keeps its own grammar, not the grammar that the first context
+  // selected last.
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"n-gpu-layers":1})"sv),
+            ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_TRUE(matchesLowercaseGrammar(T.context(T.CtxIds[1]).LlamaOutputs));
+  EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 0, "Once upon a time, "sv), ErrNo::Success);
+  EXPECT_EQ(T.run("compute"sv, T.CtxIds[0]), ErrNo::Success);
+  EXPECT_TRUE(matchesDigitGrammar(T.context(T.CtxIds[0]).LlamaOutputs));
+}
+
+TEST(WasiNNTest, BitNetBackendReloadThenComputeOtherContext) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, LowercaseGrammar), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+
+  // compute uses the sampler of the second context before any other call
+  // rebuilds it for the reloaded model.
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"n-gpu-layers":1})"sv),
+            ErrNo::Success);
+  EXPECT_EQ(T.run("compute"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_TRUE(matchesLowercaseGrammar(T.context(T.CtxIds[1]).LlamaOutputs));
+}
+
+TEST(WasiNNTest, BitNetBackendReloadThenFinishOtherContextStream) {
+  BitNetTwoContexts T;
+  ASSERT_NO_FATAL_FAILURE(T.setUp());
+
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 1, LowercaseGrammar), ErrNo::Success);
+  ASSERT_EQ(T.setInput(T.CtxIds[1], 0, "Once upon a time, "sv), ErrNo::Success);
+  ASSERT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+
+  // The second context finishes its stream while its sampler still refers to
+  // the model that the first context freed.
+  ASSERT_EQ(T.setInput(T.CtxIds[0], 1, R"({"n-gpu-layers":1})"sv),
+            ErrNo::Success);
+  EXPECT_EQ(T.run("fini_single"sv, T.CtxIds[1]), ErrNo::Success);
+  EXPECT_EQ(T.run("compute_single"sv, T.CtxIds[1]), ErrNo::Success);
+}
+
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_BITNET

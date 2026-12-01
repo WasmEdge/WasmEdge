@@ -76,12 +76,16 @@ struct Graph {
   TempModelFile TempModel;
   LlamaModelPtr LlamaModel = nullptr;
   LlamaContextPtr LlamaContext = nullptr;
+  // Incremented on every model reload; a context whose sampler was built for
+  // an older generation must rebuild it before use.
+  uint64_t ModelGeneration = 0;
   LocalConfig Conf;
 };
 
 struct Context {
 public:
-  Context(uint32_t GId, Graph &G) noexcept : GraphId(GId), Conf(G.Conf) {}
+  Context(uint32_t GId, Graph &G) noexcept
+      : GraphId(GId), Conf(G.Conf), SamplerParams(G.Params.sparams) {}
   Context(const Context &) = delete;
   Context &operator=(const Context &) = delete;
   ~Context() noexcept {
@@ -98,11 +102,15 @@ public:
   std::vector<llama_token> LlamaOutputTokens;
   std::vector<uint8_t> LlamaOutputs;
   CommonSamplerPtr LlamaSampler = nullptr;
+  uint64_t SamplerGeneration = 0;
   int64_t PromptBatchCapacity = 0;
   struct llama_batch LlamaBatch{};
   struct llama_batch OutputBatch{};
 
   LocalConfig Conf;
+  // The sampler settings of this context. The graph keeps the settings of the
+  // last metadata, which can come from another context.
+  common_sampler_params SamplerParams;
 };
 
 #else

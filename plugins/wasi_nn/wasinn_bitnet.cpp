@@ -1600,8 +1600,7 @@ ErrNo applyMetadata(Graph &GraphRef, LocalConfig &ConfRef,
 // Parse metadata from JSON.
 ErrNo parseMetadata(Graph &GraphRef, LocalConfig &ConfRef,
                     const std::string &Metadata, bool *IsModelUpdated = nullptr,
-                    bool *IsContextUpdated = nullptr,
-                    bool *IsSamplerUpdated = nullptr) noexcept {
+                    bool *IsContextUpdated = nullptr) noexcept {
   // Parse metadata from the json.
   simdjson::dom::parser Parser;
   simdjson::dom::element Doc;
@@ -1642,22 +1641,17 @@ ErrNo parseMetadata(Graph &GraphRef, LocalConfig &ConfRef,
     *IsContextUpdated = true;
   }
 
-  // Check if the sampler parameters are updated.
-  if (IsSamplerUpdated &&
-      (PrevParams.sparams.temp != GraphRef.Params.sparams.temp ||
-       PrevParams.sparams.top_p != GraphRef.Params.sparams.top_p ||
-       PrevParams.sparams.penalty_repeat !=
-           GraphRef.Params.sparams.penalty_repeat ||
-       PrevParams.sparams.penalty_present !=
-           GraphRef.Params.sparams.penalty_present ||
-       PrevParams.sparams.penalty_freq !=
-           GraphRef.Params.sparams.penalty_freq ||
-       PrevParams.sparams.grammar != GraphRef.Params.sparams.grammar ||
-       PrevParams.sparams.seed != GraphRef.Params.sparams.seed)) {
-    *IsSamplerUpdated = true;
-  }
-
   return ErrNo::Success;
+}
+
+// Check if a sampler built with the settings Old must be rebuilt for New.
+bool isSamplerChanged(const common_sampler_params &Old,
+                      const common_sampler_params &New) noexcept {
+  return Old.temp != New.temp || Old.top_p != New.top_p ||
+         Old.penalty_repeat != New.penalty_repeat ||
+         Old.penalty_present != New.penalty_present ||
+         Old.penalty_freq != New.penalty_freq || Old.grammar != New.grammar ||
+         Old.seed != New.seed;
 }
 
 // <<<<<<<< Metadata related functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -1846,6 +1840,40 @@ ErrNo evaluateTokens(Span<const llama_token> Tokens, Graph &GraphRef,
   return ErrNo::Success;
 }
 
+// Replace the sampler with one built for the current model. The new sampler
+// has no history, so the stream of the context restarts.
+ErrNo replaceSampler(Graph &GraphRef, Context &CxtRef,
+                     std::string_view LogPrefix) noexcept {
+  CxtRef.LlamaSampler.reset();
+  CxtRef.ComputeSingleStarted = false;
+  if (GraphRef.LlamaModel == nullptr) {
+    RET_ERROR(ErrNo::InvalidArgument, "{}: the llama model is not loaded."sv,
+              LogPrefix)
+  }
+  CxtRef.LlamaSampler.reset(
+      common_sampler_init(GraphRef.LlamaModel.get(), CxtRef.SamplerParams));
+  if (CxtRef.LlamaSampler == nullptr) {
+    RET_ERROR(ErrNo::InvalidArgument, "{}: unable to init sampler."sv,
+              LogPrefix)
+  }
+  CxtRef.SamplerGeneration = GraphRef.ModelGeneration;
+  return ErrNo::Success;
+}
+
+// A sampler built before a model reload refers to the freed model.
+bool isSamplerFresh(const Graph &GraphRef, const Context &CxtRef) noexcept {
+  return CxtRef.LlamaSampler != nullptr &&
+         CxtRef.SamplerGeneration == GraphRef.ModelGeneration;
+}
+
+ErrNo ensureSampler(Graph &GraphRef, Context &CxtRef,
+                    std::string_view LogPrefix) noexcept {
+  if (isSamplerFresh(GraphRef, CxtRef)) {
+    return ErrNo::Success;
+  }
+  return replaceSampler(GraphRef, CxtRef, LogPrefix);
+}
+
 // Clear the context and reset the sampler.
 void clearContext(Graph &GraphRef, Context &CxtRef) noexcept {
   LOG_DEBUG(GraphRef.EnableDebugLog, "{}: clearContext"sv)
@@ -1927,8 +1955,8 @@ ErrNo sampleOutput(Graph &GraphRef, Context &CxtRef,
   }
 
   // Deal with end of text token.
-  // Only stop on EOS if GraphRef.Params.sparams.ignore_eos is false.
-  if (!GraphRef.Params.sparams.ignore_eos) {
+  // Only stop on EOS if CxtRef.SamplerParams.ignore_eos is false.
+  if (!CxtRef.SamplerParams.ignore_eos) {
     if (llama_token_is_eog(GraphRef.LlamaModel.get(), Id)) {
       LOG_INFO(GraphRef.EnableLog, "sampleOutput: EOS token found."sv)
       return ErrNo::EndOfSequence;
@@ -2193,8 +2221,10 @@ Expect<ErrNo> initExecCtx(WasiNNEnvironment &, WASINN::Graph &G,
   }
 
   // Allocate the sampler
-  CxtRef.LlamaSampler.reset(
-      common_sampler_init(GraphRef.LlamaModel.get(), GraphRef.Params.sparams));
+  if (auto Res = replaceSampler(GraphRef, CxtRef, "initExecCtx"sv);
+      Res != ErrNo::Success) {
+    return Res;
+  }
 
   LOG_DEBUG(GraphRef.EnableDebugLog, "initExecCtx...Done"sv)
   return ErrNo::Success;
@@ -2212,16 +2242,20 @@ Expect<ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
     LOG_DEBUG(GraphRef.EnableDebugLog, "setInput: found Metadata, processing"sv)
     bool IsModelUpdated = false;
     bool IsContextUpdated = false;
-    bool IsSamplerUpdated = false;
     const std::string Metadata(
         reinterpret_cast<const char *>(Tensor.Tensor.data()),
         Tensor.Tensor.size());
 
     auto Res = parseMetadata(GraphRef, CxtRef.Conf, Metadata, &IsModelUpdated,
-                             &IsContextUpdated, &IsSamplerUpdated);
+                             &IsContextUpdated);
     if (Res != ErrNo::Success) {
       RET_ERROR(Res, "setInput: failed to parse metadata."sv)
     }
+    // The context takes the sampler settings of the graph, which can include
+    // settings that another context made.
+    const bool IsSamplerUpdated =
+        isSamplerChanged(CxtRef.SamplerParams, GraphRef.Params.sparams);
+    CxtRef.SamplerParams = GraphRef.Params.sparams;
     // Reconcile this graph's llama log gate with the reparsed EnableLog.
     installLlamaLog(GraphRef);
 
@@ -2238,17 +2272,17 @@ Expect<ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
           static_cast<int32_t>(GraphRef.Params.n_gpu_layers);
       ModelParams.main_gpu = static_cast<int32_t>(GraphRef.Params.main_gpu);
 
-      // Free all resources that depend on the old model.
+      // Free all resources that depend on the old model. The samplers of the
+      // other contexts are rebuilt on their next use through the model
+      // generation.
+      ++GraphRef.ModelGeneration;
       GraphRef.LlamaModel.reset();
 
       // Due to the model change, the context and sampler should also be
       // reloaded. The new context and sampler will be created in the next
       // block.
       GraphRef.LlamaContext.reset();
-      if (CxtRef.LlamaSampler) {
-        CxtRef.LlamaSampler.reset();
-        CxtRef.LlamaSampler = nullptr;
-      }
+      CxtRef.LlamaSampler.reset();
 
       // Attempt to load the model from file with new parameters.
       GraphRef.LlamaModel.reset(llama_load_model_from_file(
@@ -2276,14 +2310,13 @@ Expect<ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
     }
 
     // Re-initialize sampler if its parameters changed OR if it was cleared.
-    if (IsSamplerUpdated || CxtRef.LlamaSampler == nullptr) {
+    if (IsSamplerUpdated || !isSamplerFresh(GraphRef, CxtRef)) {
       LOG_INFO(GraphRef.EnableLog,
                "setInput: Re-initializing sampler due to parameter change."sv);
-      CxtRef.LlamaSampler.reset(common_sampler_init(GraphRef.LlamaModel.get(),
-                                                    GraphRef.Params.sparams));
-      if (CxtRef.LlamaSampler == nullptr) {
+      if (auto SamplerRes = replaceSampler(GraphRef, CxtRef, "setInput"sv);
+          SamplerRes != ErrNo::Success) {
         G.setInvalid();
-        RET_ERROR(ErrNo::InvalidArgument, "setInput: unable to init sampler."sv)
+        return SamplerRes;
       }
     }
 
@@ -2393,6 +2426,11 @@ Expect<ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
   auto &GraphRef = G.get<Graph>();
   LOG_DEBUG(GraphRef.EnableDebugLog, "compute");
 
+  if (auto Res = ensureSampler(GraphRef, CxtRef, "compute"sv);
+      Res != ErrNo::Success) {
+    return Res;
+  }
+
   // Clear the context and reset the sampler.
   clearContext(GraphRef, CxtRef);
 
@@ -2498,6 +2536,11 @@ Expect<ErrNo> computeSingle(WasiNNEnvironment &, WASINN::Graph &G,
   auto &GraphRef = G.get<Graph>();
   LOG_DEBUG(GraphRef.EnableDebugLog, "computeSingle"sv)
 
+  if (auto Res = ensureSampler(GraphRef, CxtRef, "computeSingle"sv);
+      Res != ErrNo::Success) {
+    return Res;
+  }
+
   auto ReturnCode = ErrNo::Success;
   if (!CxtRef.ComputeSingleStarted) {
     // Clear the context and reset the sampler.
@@ -2530,6 +2573,10 @@ Expect<ErrNo> finiSingle(WasiNNEnvironment &, WASINN::Graph &G,
   auto &CxtRef = C.get<Context>();
   auto &GraphRef = G.get<Graph>();
   LOG_DEBUG(GraphRef.EnableDebugLog, "finiSingle");
+
+  if (!isSamplerFresh(GraphRef, CxtRef)) {
+    CxtRef.LlamaSampler.reset();
+  }
 
   // A failed set_input reload can leave a null llama context or sampler and
   // fini_single still admits the graph, so guard both.

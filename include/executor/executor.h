@@ -551,8 +551,7 @@ private:
   Expect<void> runGlobalSetOp(Runtime::StackManager &StackMgr,
                               uint32_t Idx) const noexcept;
   /// ======= Reference instructions =======
-  Expect<void> runRefNullOp(Runtime::StackManager &StackMgr,
-                            const ValType &Type) const noexcept;
+  Expect<void> runRefNullOp(Runtime::StackManager &StackMgr) const noexcept;
   Expect<void> runRefIsNullOp(ValVariant &Val) const noexcept;
   Expect<void> runRefFuncOp(Runtime::StackManager &StackMgr,
                             uint32_t Idx) const noexcept;
@@ -610,7 +609,6 @@ private:
   Expect<void> runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
                             ValVariant &Val, const AST::Instruction &Instr,
                             const bool IsCast = false) const noexcept;
-  Expect<void> runRefConvOp(RefVariant &Val, TypeCode TCode) const noexcept;
   Expect<void> runRefI31Op(ValVariant &Val) const noexcept;
   Expect<void> runI31GetOp(ValVariant &Val, const AST::Instruction &Instr,
                            const bool IsSigned = false) const noexcept;

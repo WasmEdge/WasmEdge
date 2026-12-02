@@ -55,6 +55,7 @@ struct Compiler::CompileContext {
   LLVM::Type Int64x2Ty;
   LLVM::Type Doublex2Ty;
   LLVM::Type Int128x1Ty;
+  LLVM::Type RefTy;
   LLVM::Type Int8PtrTy;
   LLVM::Type Int32PtrTy;
   LLVM::Type Int64PtrTy;
@@ -155,7 +156,7 @@ struct Compiler::CompileContext {
   }
   LLVM::Value getTable(LLVM::Builder &Builder, LLVM::Value ModCtx,
                        uint32_t Index) noexcept {
-    auto RefPtrTy = Int64x2Ty.getPointerTo();
+    auto RefPtrTy = RefTy.getPointerTo();
     auto Array = Builder.createExtractValue(ModCtx, 2);
     auto VPtrPtr = Builder.createLoad(
         RefPtrTy.getPointerTo(),
@@ -314,10 +315,8 @@ toLLVMRetsType(LLVM::Context LLContext,
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const WasmEdge::AST::FunctionType &FuncType) noexcept;
-LLVM::Value
-toLLVMConstantZero(LLVM::Context LLContext, const WasmEdge::ValType &ValType,
-                   WasmEdge::Span<const WasmEdge::AST::CompositeType *const>
-                       CompositeTypes) noexcept;
+LLVM::Value toLLVMConstantZero(LLVM::Context LLContext,
+                               const WasmEdge::ValType &ValType) noexcept;
 std::vector<LLVM::Value> unpackStruct(LLVM::Builder &Builder,
                                       LLVM::Value Struct) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,

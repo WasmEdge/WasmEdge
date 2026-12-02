@@ -46,15 +46,9 @@ fi
 # spec test suite runs in the interpreter to cover the chunk mode decode on
 # a 32-bit target.
 #
-# Compiled code support on ARMv7 is limited, also without the reference heap.
-# Compiled code that passes a reference to the runtime, such as a call_ref or
-# a struct access, gives wrong results, and several linear memory spec suites
-# fail. wasmedgeLLVMTests runs only the compiled cases that work: the
-# call_indirect decode of heap offsets, the i31 encoding, native shared
-# libraries, and universal wasm files with scalar code.
-#
-# wasmedgeExecutorTests runs without the tests that compile such code, for
-# the same reason.
+# wasmedgeLLVMTests runs the compiled cases that do not depend on the linear
+# memory spec suites, several of which fail on ARMv7, also without the
+# reference heap.
 #
 # Under QEMU, the address space limit of
 # RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
@@ -79,9 +73,6 @@ TESTS="
 
 test_filter() {
   case "$1" in
-    wasmedgeExecutorTests)
-      echo "-ExecutorRegressionTest.Function:ExecutorRegressionTest.Table:ExecutorRegressionTest.ControlInstruction:ExecutorRegressionTest.CallRefTypeCheck:ExecutorRegressionTest.ReferenceInstruction"
-      ;;
     wasmedgeRuntimeTests)
       if [ "$USE_QEMU" -eq 1 ]; then
         echo "-RefHeapTest.GlobalUnderAddressLimit"
@@ -90,7 +81,7 @@ test_filter() {
       fi
       ;;
     wasmedgeLLVMTests)
-      echo "LLVMReferenceTest.CallIndirectDecodesOffset:LLVMReferenceTest.I31*:LLVMRegressionTest.SharedLibraryRequiresAOTMode:AOTVersionTest.UniversalScalarWasmDropsOtherVersion:AOTVersionTest.UniversalCallIndirectWasmNamesHeapMode"
+      echo "LLVMReferenceTest.*:AOTVersionTest.*:LLVMInterruptTest.*:LLVMRegressionTest.CrossModule*:LLVMRegressionTest.TmpValues*:LLVMRegressionTest.ReferenceInstruction:LLVMRegressionTest.MemoryInstruction:LLVMRegressionTest.SIMDInstruction:LLVMRegressionTest.AtomicInstruction:LLVMRegressionTest.SharedLibraryRequiresAOTMode"
       ;;
     *) echo "*" ;;
   esac

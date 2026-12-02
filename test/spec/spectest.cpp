@@ -126,31 +126,21 @@ RefHierarchy hierarchyOf(TypeCode Code) noexcept {
   }
 }
 
-// Give the runtime heap type of the reference R, which is not null. For a
-// type index, the header of its data slot gives StructRef or ArrayRef, and a
-// function gives FuncRef.
+// Give the runtime heap type of the reference R, which is not null. The heap
+// offset gives it, and a host object in an extern box gives AnyRef.
 TypeCode runtimeHeapType(const RefVariant &R) noexcept {
-  const auto Code = R.getType().getHeapTypeCode();
-  if (Code != TypeCode::TypeIndex) {
-    return Code;
-  }
-  if (const auto *Header = Runtime::Matcher::getDataHeader(R)) {
-    return Header->Kind == Runtime::HeapKind::Struct ? TypeCode::StructRef
-                                                     : TypeCode::ArrayRef;
-  }
-  return R.getFuncInst() != nullptr ? TypeCode::FuncRef : TypeCode::Epsilon;
+  return Runtime::Matcher::getHeapTypeCode(R).value_or(TypeCode::Epsilon);
 }
 
 // Give the hierarchy of the reference Got. For a type index, the value gives
-// it, and a null value holds the bottom type of its hierarchy.
+// it, and a null value has none.
 RefHierarchy hierarchyOf(const std::pair<ValVariant, ValType> &Got) noexcept {
   if (const auto H = hierarchyOf(Got.second.getHeapTypeCode());
       H != RefHierarchy::None) {
     return H;
   }
   const auto &R = Got.first.get<RefVariant>();
-  return hierarchyOf(R.isNull() ? R.getType().getHeapTypeCode()
-                                : runtimeHeapType(R));
+  return R.isNull() ? RefHierarchy::None : hierarchyOf(runtimeHeapType(R));
 }
 
 // Tell if a reference that is not null, with the runtime heap type Kind, fits

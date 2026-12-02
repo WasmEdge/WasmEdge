@@ -557,6 +557,23 @@ WasmEdge_Result externFail(void *, const WasmEdge_CallingFrameContext *,
   return WasmEdge_ResultGen(WasmEdge_ErrCategory_UserLevelError, 0x5678);
 }
 
+bool upperRefBytesZero(const WasmEdge_Value &Val) {
+  uint8_t Bytes[sizeof(Val.Value)];
+  std::memcpy(Bytes, &Val.Value, sizeof(Bytes));
+  const uint8_t Zero[sizeof(Bytes) - sizeof(uint32_t)] = {};
+  return std::memcmp(Bytes + sizeof(uint32_t), Zero, sizeof(Zero)) == 0;
+}
+
+WasmEdge_Result externEcho(void *Data, const WasmEdge_CallingFrameContext *,
+                           const WasmEdge_Value *In, WasmEdge_Value *Out) {
+  // {externref} -> {externref}
+  *static_cast<bool *>(Data) = upperRefBytesZero(In[0]);
+  Out[0] = In[0];
+  std::memset(reinterpret_cast<uint8_t *>(&Out[0].Value) + sizeof(uint32_t),
+              0x5A, sizeof(Out[0].Value) - sizeof(uint32_t));
+  return WasmEdge_Result_Success;
+}
+
 WasmEdge_Result externWrap(void *This, void *Data,
                            const WasmEdge_CallingFrameContext *MemCxt,
                            const WasmEdge_Value *In, const uint32_t,
@@ -845,6 +862,7 @@ TEST(APIUnitTest, Value) {
   Val = WasmEdge_ValueGenExternRef(&Vec);
   EXPECT_TRUE(WasmEdge_ValTypeIsExternRef(Val.Type));
   EXPECT_EQ(WasmEdge_ValueGetFuncRef(Val), nullptr);
+  EXPECT_TRUE(upperRefBytesZero(Val));
   EXPECT_EQ(
       static_cast<std::vector<uint32_t> *>(WasmEdge_ValueGetExternRef(Val))
           ->data()[1],
@@ -864,6 +882,34 @@ TEST(APIUnitTest, Value) {
     WasmEdge_FunctionInstanceDelete(FuncCxt);
     WasmEdge_FunctionTypeDelete(EmptyFuncType);
   }
+}
+
+TEST(APIUnitTest, ValueRefRoundTrip) {
+  WasmEdge_ValType RefType = WasmEdge_ValTypeGenExternRef();
+  WasmEdge_FunctionTypeContext *FuncType =
+      WasmEdge_FunctionTypeCreate(&RefType, 1, &RefType, 1);
+  bool ParamZeroed = false;
+  WasmEdge_FunctionInstanceContext *FuncCxt =
+      WasmEdge_FunctionInstanceCreate(FuncType, externEcho, &ParamZeroed, 0);
+  WasmEdge_FunctionTypeDelete(FuncType);
+  ASSERT_NE(FuncCxt, nullptr);
+  WasmEdge_ExecutorContext *ExecCxt = WasmEdge_ExecutorCreate(nullptr, nullptr);
+  ASSERT_NE(ExecCxt, nullptr);
+
+  int32_t Object = 7;
+  WasmEdge_Value P = WasmEdge_ValueGenExternRef(&Object);
+  std::memset(reinterpret_cast<uint8_t *>(&P.Value) + sizeof(uint32_t), 0xA5,
+              sizeof(P.Value) - sizeof(uint32_t));
+  WasmEdge_Value R = WasmEdge_ValueGenI32(-1);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_ExecutorInvoke(ExecCxt, FuncCxt, &P, 1, &R, 1)));
+  EXPECT_TRUE(ParamZeroed);
+  EXPECT_TRUE(WasmEdge_ValTypeIsExternRef(R.Type));
+  EXPECT_TRUE(upperRefBytesZero(R));
+  EXPECT_EQ(WasmEdge_ValueGetExternRef(R), &Object);
+
+  WasmEdge_ExecutorDelete(ExecCxt);
+  WasmEdge_FunctionInstanceDelete(FuncCxt);
 }
 
 TEST(APIUnitTest, String) {

@@ -170,7 +170,7 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // Reference Instructions
     case OpCode::Ref__null:
-      return runRefNullOp(StackMgr, Instr.getValType());
+      return runRefNullOp(StackMgr);
     case OpCode::Ref__is_null:
       return runRefIsNullOp(StackMgr.getTop());
     case OpCode::Ref__func:
@@ -246,11 +246,9 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
     case OpCode::Ref__cast_null:
       return runRefTestOp(StackMgr.getModule(), StackMgr.getTop(), Instr, true);
     case OpCode::Any__convert_extern:
-      return runRefConvOp(StackMgr.getTop().get<RefVariant>(),
-                          TypeCode::AnyRef);
     case OpCode::Extern__convert_any:
-      return runRefConvOp(StackMgr.getTop().get<RefVariant>(),
-                          TypeCode::ExternRef);
+      // A reference is the same value seen from inside and from outside.
+      return {};
     case OpCode::Ref__i31:
       return runRefI31Op(StackMgr.getTop());
     case OpCode::I31__get_s:

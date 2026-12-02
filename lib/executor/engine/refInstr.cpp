@@ -244,10 +244,9 @@ void logTableOOB(const ErrCode &Code,
 
 } // namespace
 
-Expect<void> Executor::runRefNullOp(Runtime::StackManager &StackMgr,
-                                    const ValType &Type) const noexcept {
-  // A null reference is typed with the least type in its respective hierarchy.
-  StackMgr.push(RefVariant(toBottomType(StackMgr.getModule(), Type)));
+Expect<void>
+Executor::runRefNullOp(Runtime::StackManager &StackMgr) const noexcept {
+  StackMgr.push(RefVariant());
   return {};
 }
 
@@ -259,8 +258,7 @@ Expect<void> Executor::runRefIsNullOp(ValVariant &Val) const noexcept {
 Expect<void> Executor::runRefFuncOp(Runtime::StackManager &StackMgr,
                                     uint32_t Idx) const noexcept {
   const auto *FuncInst = getFuncInstByIdx(StackMgr.getModule(), Idx);
-  StackMgr.push(RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
-                                     FuncInst->getHeapOffset()));
+  StackMgr.push(RefVariant::makeFunc(FuncInst->getHeapOffset()));
   return {};
 }
 
@@ -532,17 +530,6 @@ Executor::runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
   return {};
 }
 
-Expect<void> Executor::runRefConvOp(RefVariant &Ref,
-                                    TypeCode TCode) const noexcept {
-  // A non-null reference is the same value seen from inside and from outside.
-  if (Ref.isNull()) {
-    Ref = RefVariant(ValType(TypeCode::RefNull, TCode == TypeCode::AnyRef
-                                                    ? TypeCode::NullRef
-                                                    : TypeCode::NullExternRef));
-  }
-  return {};
-}
-
 Expect<void> Executor::runRefI31Op(ValVariant &Val) const noexcept {
   Val = RefVariant::makeI31(Val.get<uint32_t>());
   return {};
@@ -580,18 +567,16 @@ Executor::structNew(const Runtime::Instance::ModuleInstance *ModInstArg,
   auto *ModInst = const_cast<Runtime::Instance::ModuleInstance *>(ModInstArg);
   EXPECTED_TRY(const auto View,
                ModInst->newStruct(TypeIdx, Layout.PayloadSize));
+  const auto Ref = RefVariant::makeStruct(View.getOffset());
+  if (Args.empty()) {
+    return Ref;
+  }
+  assuming(Args.size() == N);
   EXPECTED_TRY(uint8_t *Fields, getFieldSpan(View, 0, Layout.PayloadSize));
   for (uint32_t I = 0; I < N; I++) {
-    const auto &VType = FieldTypes[I].getStorageType();
-    if (!Args.empty()) {
-      writeField(Fields + Positions[I], VType, Args[I]);
-    } else if (VType.isRefType()) {
-      writeField(Fields + Positions[I], VType,
-                 RefVariant(toBottomType(ModInstArg, VType)));
-    }
+    writeField(Fields + Positions[I], FieldTypes[I].getStorageType(), Args[I]);
   }
-  return RefVariant::makeStruct(ValType(TypeCode::Ref, TypeIdx),
-                                View.getOffset());
+  return Ref;
 }
 
 Expect<Executor::StructField>
@@ -655,10 +640,6 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
   switch (Init) {
   case ArrayInit::Default:
     assuming(Args.empty());
-    if (VType.isRefType()) {
-      fillFields(Elems, VType, ElemSize, Length,
-                 RefVariant(toBottomType(ModInst, VType)));
-    }
     break;
   case ArrayInit::Repeat:
     assuming(Args.size() == 1);
@@ -671,8 +652,7 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
     }
     break;
   }
-  return RefVariant::makeArray(ValType(TypeCode::Ref, TypeIdx),
-                               View.getOffset());
+  return RefVariant::makeArray(View.getOffset());
 }
 
 Expect<RefVariant>
@@ -690,8 +670,7 @@ Executor::arrayNewData(const Runtime::Instance::ModuleInstance *ModInst,
   EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, BSize));
   EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, BSize));
   copySegment(Elems, Src, Length, BSize);
-  return RefVariant::makeArray(ValType(TypeCode::Ref, TypeIdx),
-                               View.getOffset());
+  return RefVariant::makeArray(View.getOffset());
 }
 
 Expect<RefVariant>
@@ -707,8 +686,7 @@ Executor::arrayNewElem(const Runtime::Instance::ModuleInstance *ModInst,
   EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, ElemSize));
   EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, ElemSize));
   copySegmentRefs(Elems, Src, Length);
-  return RefVariant::makeArray(ValType(TypeCode::Ref, TypeIdx),
-                               View.getOffset());
+  return RefVariant::makeArray(View.getOffset());
 }
 
 Expect<uint32_t> Executor::arrayLen(const RefVariant &Ref) const noexcept {

@@ -65,7 +65,7 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
       Fault::emitFault(Res.error());
     }
     if constexpr (std::is_same_v<RetT, RefVariant>) {
-      return (*Res).getRawData();
+      return (*Res).getOffset();
     } else if constexpr (!std::is_void_v<RetT>) {
       return *Res;
     }
@@ -252,8 +252,7 @@ Executor::proxyRefFunc(Runtime::StackManager &,
                        const uint32_t FuncIdx) noexcept {
   auto *FuncInst = getFuncInstByIdx(ModInst, FuncIdx);
   assuming(FuncInst);
-  return RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
-                              FuncInst->getHeapOffset());
+  return RefVariant::makeFunc(FuncInst->getHeapOffset());
 }
 
 Expect<RefVariant>

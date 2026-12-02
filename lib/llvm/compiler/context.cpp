@@ -3,9 +3,7 @@
 
 #include "compiler/context.h"
 
-#include <array>
 #include <cstdint>
-#include <cstring>
 #include <initializer_list>
 #include <string_view>
 #include <utility>
@@ -39,28 +37,28 @@ Compiler::CompileContext::CompileContext(
       Floatx4Ty(LLVM::Type::getVectorType(FloatTy, 4)),
       Int64x2Ty(LLVM::Type::getVectorType(Int64Ty, 2)),
       Doublex2Ty(LLVM::Type::getVectorType(DoubleTy, 2)),
-      Int128x1Ty(LLVM::Type::getVectorType(Int128Ty, 1)),
+      Int128x1Ty(LLVM::Type::getVectorType(Int128Ty, 1)), RefTy(Int32Ty),
       Int8PtrTy(Int8Ty.getPointerTo()), Int32PtrTy(Int32Ty.getPointerTo()),
       Int64PtrTy(Int64Ty.getPointerTo()), Int128PtrTy(Int128Ty.getPointerTo()),
       Int8PtrPtrTy(Int8PtrTy.getPointerTo()),
-      ModCtxTy(
-          LLVM::Type::getStructType("ModCtx",
-                                    std::initializer_list<LLVM::Type>{
-                                        // MemoryPtrs
-                                        Int8PtrTy.getPointerTo(),
-                                        // MemorySizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // TableRefs
-                                        Int64x2Ty.getPointerTo().getPointerTo(),
-                                        // TableSizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // Globals
-                                        Int128PtrTy.getPointerTo(),
-                                        // ModuleInst
-                                        Int8PtrTy,
-                                        // Tags
-                                        Int8PtrPtrTy,
-                                    })),
+      ModCtxTy(LLVM::Type::getStructType(
+          "ModCtx",
+          std::initializer_list<LLVM::Type>{
+              // MemoryPtrs
+              Int8PtrTy.getPointerTo(),
+              // MemorySizes
+              Int64PtrTy.getPointerTo(),
+              // TableRefs
+              RefTy.getPointerTo().getPointerTo().getPointerTo(),
+              // TableSizes
+              Int64PtrTy.getPointerTo(),
+              // Globals
+              Int128PtrTy.getPointerTo(),
+              // ModuleInst
+              Int8PtrTy,
+              // Tags
+              Int8PtrPtrTy,
+          })),
       ModCtxPtrTy(ModCtxTy.getPointerTo()),
       ExecCtxTy(LLVM::Type::getStructType(
           "ExecCtx",
@@ -149,11 +147,11 @@ LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const ValType &ValType) noexcept {
   switch (ValType.getCode()) {
   case TypeCode::I32:
+  case TypeCode::Ref:
+  case TypeCode::RefNull:
     return LLContext.getInt32Ty();
   case TypeCode::I64:
     return LLContext.getInt64Ty();
-  case TypeCode::Ref:
-  case TypeCode::RefNull:
   case TypeCode::V128:
     return LLVM::Type::getVectorType(LLContext.getInt64Ty(), 2);
   case TypeCode::F32:
@@ -223,32 +221,15 @@ LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
   return LLVM::Type::getFunctionType(RetTy, ArgsTy);
 }
 
-LLVM::Value toLLVMConstantZero(
-    LLVM::Context LLContext, const ValType &ValType,
-    Span<const AST::CompositeType *const> CompositeTypes) noexcept {
+LLVM::Value toLLVMConstantZero(LLVM::Context LLContext,
+                               const ValType &ValType) noexcept {
   switch (ValType.getCode()) {
   case TypeCode::I32:
+  case TypeCode::Ref:
+  case TypeCode::RefNull:
     return LLVM::Value::getConstNull(LLContext.getInt32Ty());
   case TypeCode::I64:
     return LLVM::Value::getConstNull(LLContext.getInt64Ty());
-  case TypeCode::Ref:
-  case TypeCode::RefNull: {
-    // Type the null refs with the bottom heap type of their hierarchy, which
-    // is the type an invocation reports for a null result.
-    TypeCode HTCode = ValType.getHeapTypeCode();
-    if (!ValType.isAbsHeapType()) {
-      assuming(ValType.getTypeIndex() < CompositeTypes.size());
-      const auto *CompType = CompositeTypes[ValType.getTypeIndex()];
-      assuming(CompType != nullptr);
-      HTCode = CompType->expand();
-    }
-    const WasmEdge::ValType VType(TypeCode::RefNull,
-                                  AST::TypeMatcher::getBottomHeapType(HTCode));
-    const auto Raw = VType.getRawData();
-    std::array<uint64_t, 2> Data{};
-    std::memcpy(Data.data(), Raw.data(), Raw.size());
-    return LLVM::Value::getConstVector64(LLContext, Data);
-  }
   case TypeCode::V128:
     return LLVM::Value::getConstNull(
         LLVM::Type::getVectorType(LLContext.getInt64Ty(), 2));

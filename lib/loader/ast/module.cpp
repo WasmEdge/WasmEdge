@@ -5,6 +5,7 @@
 #include "loader/loader.h"
 #include "loader/shared_library.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +19,39 @@ using namespace std::literals;
 namespace WasmEdge {
 namespace Loader {
 
+namespace {
+Expect<void> loadBranchHints(Span<const Byte> Content,
+                             AST::BranchHintSection &Sec) {
+  FileMgr VecMgr;
+  VecMgr.setCode(Content);
+  EXPECTED_TRY(uint32_t FuncCnt, VecMgr.readU32());
+  for (uint32_t I = 0; I < FuncCnt; ++I) {
+    EXPECTED_TRY(uint32_t FuncIdx, VecMgr.readU32());
+    if (!Sec.getContent().empty() &&
+        FuncIdx <= Sec.getContent().back().FuncIdx) {
+      return Unexpect(ErrCode::Value::IllegalGrammar);
+    }
+    auto &Func = Sec.getContent().emplace_back();
+    Func.FuncIdx = FuncIdx;
+    EXPECTED_TRY(uint32_t HintCnt, VecMgr.readU32());
+    for (uint32_t J = 0; J < HintCnt; ++J) {
+      EXPECTED_TRY(uint32_t Offset, VecMgr.readU32());
+      EXPECTED_TRY(uint32_t Size, VecMgr.readU32());
+      EXPECTED_TRY(Byte Value, VecMgr.readByte());
+      if ((!Func.Hints.empty() && Offset <= Func.Hints.back().Offset) ||
+          Size != 1 || Value > 1) {
+        return Unexpect(ErrCode::Value::IllegalGrammar);
+      }
+      Func.Hints.push_back({Offset, Value == 1});
+    }
+  }
+  if (VecMgr.getRemainSize() != 0) {
+    return Unexpect(ErrCode::Value::SectionSizeMismatch);
+  }
+  return {};
+}
+} // namespace
+
 // Load binary to construct Module node. See "include/loader/loader.h".
 Expect<void> Loader::loadModule(AST::Module &Mod,
                                 std::optional<uint64_t> Bound) {
@@ -29,6 +63,7 @@ Expect<void> Loader::loadModule(AST::Module &Mod,
 
   // Variables to record the loaded section types.
   HasDataSection = false;
+  bool HasBranchHintSection = false;
   std::vector<uint8_t> Secs = {0x0BU, 0x0AU, 0x0CU, 0x09U, 0x08U, 0x07U, 0x06U,
                                0x0DU, 0x05U, 0x04U, 0x03U, 0x02U, 0x01U};
   uint64_t Offset = FMgr.getOffset();
@@ -61,11 +96,35 @@ Expect<void> Loader::loadModule(AST::Module &Mod,
     }
 
     switch (NewSectionId) {
-    case 0x00:
-      Mod.getCustomSections().emplace_back();
-      EXPECTED_TRY(
-          loadSection(Mod.getCustomSections().back()).map_error(ReportError));
+    case 0x00: {
+      auto &Custom = Mod.getCustomSections().emplace_back();
+      EXPECTED_TRY(loadSection(Custom).map_error(ReportError));
+      if (Custom.getName() != "metadata.code.branch_hint"sv) {
+        break;
+      }
+      // The branch hint section only gives hints, so a misplaced or malformed
+      // one is ignored instead of failing the module.
+      if (HasBranchHintSection) {
+        spdlog::warn("Ignoring the duplicated branch hint section at offset "
+                     "{}."sv,
+                     Custom.getStartOffset());
+      } else if (std::find(Secs.begin(), Secs.end(), 0x0AU) == Secs.end()) {
+        spdlog::warn("Ignoring the branch hint section after the code section "
+                     "at offset {}."sv,
+                     Custom.getStartOffset());
+      } else {
+        AST::BranchHintSection Hints;
+        if (auto Res = loadBranchHints(Custom.getContent(), Hints); !Res) {
+          spdlog::warn("Ignoring the malformed branch hint section at offset "
+                       "{}: {}"sv,
+                       Custom.getStartOffset(), Res.error());
+        } else {
+          Mod.getBranchHintSection() = std::move(Hints);
+        }
+      }
+      HasBranchHintSection = true;
       break;
+    }
     case 0x01:
       EXPECTED_TRY(loadSection(Mod.getTypeSection()).map_error(ReportError));
       break;

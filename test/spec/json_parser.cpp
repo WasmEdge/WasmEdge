@@ -142,15 +142,14 @@ static void parseValueList(const simdjson::dom::array &Args,
       case TypeCode::ExternRef:
       case TypeCode::AnyRef:
         if (ValueStr == "null"sv) {
-          Vals.emplace_back(RefVariant(*TC));
+          Vals.emplace_back(RefVariant());
         } else {
-          Vals.emplace_back(
-              makeHostRef(*TC, std::stoul(std::string(ValueStr))));
+          Vals.emplace_back(makeHostRef(std::stoul(std::string(ValueStr))));
         }
         break;
       case TypeCode::FuncRef:
         if (ValueStr == "null"sv) {
-          Vals.emplace_back(RefVariant(TypeCode::FuncRef));
+          Vals.emplace_back(RefVariant());
         } else {
           assumingUnreachable();
         }
@@ -255,7 +254,7 @@ static Result parseOneExpected(const simdjson::dom::object &Element) {
     R.Type = ValType(TypeCode::AnyRef);
     if (ValueStr == "null"sv) {
       R.AnyNullRef = true;
-      R.Value = ValVariant(RefVariant(TypeCode::AnyRef));
+      R.Value = ValVariant(RefVariant());
     } else {
       R.OpaqueRef = true;
       R.Value = ValVariant(static_cast<uint64_t>(0));
@@ -297,7 +296,7 @@ static Result parseOneExpected(const simdjson::dom::object &Element) {
     case TypeCode::NullExternRef:
     case TypeCode::ExnRef:
     case TypeCode::NullExnRef:
-      R.Value = ValVariant(RefVariant(*TC));
+      R.Value = ValVariant(RefVariant());
       return R;
     default:
       break;
@@ -309,7 +308,7 @@ static Result parseOneExpected(const simdjson::dom::object &Element) {
   switch (*TC) {
   case TypeCode::ExternRef:
   case TypeCode::AnyRef:
-    R.Value = ValVariant(makeHostRef(*TC, std::stoul(std::string(ValueStr))));
+    R.Value = ValVariant(makeHostRef(std::stoul(std::string(ValueStr))));
     return R;
   case TypeCode::FuncRef:
     // This is an opaque function reference. Only the type is important, and

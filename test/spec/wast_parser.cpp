@@ -214,7 +214,7 @@ private:
     if (!HasHeapType) {
       reportError(N, "ref.null needs a heap type");
     }
-    Args.emplace_back(RefVariant(Code));
+    Args.emplace_back(RefVariant());
     Types.emplace_back(Code);
   }
 
@@ -224,11 +224,11 @@ private:
     const uint32_t Val = Operand.isNull() ? 0
                                           : literal(Operand, nodeText(Operand),
                                                     &parseInt<uint32_t>);
-    if (auto Ref = tryMakeHostRef(Code, Val)) {
+    if (auto Ref = tryMakeHostRef(Val)) {
       Args.emplace_back(*Ref);
     } else {
       reportError(N, "cannot box the host reference");
-      Args.emplace_back(RefVariant(Code));
+      Args.emplace_back(RefVariant());
     }
     Types.emplace_back(Code);
   }
@@ -240,7 +240,7 @@ private:
     if (C.valid()) {
       reportError(C.node(), "unexpected operand of a constant");
     }
-    Args.emplace_back(RefVariant(TypeCode::FuncRef));
+    Args.emplace_back(RefVariant());
     Types.emplace_back(TypeCode::FuncRef);
   }
 
@@ -440,7 +440,7 @@ private:
       R.AnyNullRef = true;
     }
     R.Type = ValType(Code);
-    R.Value = RefVariant(Code);
+    R.Value = RefVariant();
     return R;
   }
 
@@ -457,11 +457,11 @@ private:
                                                     &parseInt<uint32_t>);
     Result R;
     R.Type = ValType(Code);
-    if (auto Ref = tryMakeHostRef(Code, Val)) {
+    if (auto Ref = tryMakeHostRef(Val)) {
       R.Value = *Ref;
     } else {
       reportError(Where, "cannot box the host reference");
-      R.Value = RefVariant(Code);
+      R.Value = RefVariant();
     }
     return R;
   }
@@ -477,7 +477,7 @@ private:
   Result makeOpaqueRefResult(TypeCode Code) {
     Result R;
     R.Type = ValType(Code);
-    R.Value = RefVariant(Code);
+    R.Value = RefVariant();
     R.OpaqueRef = true;
     return R;
   }

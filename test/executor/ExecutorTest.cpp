@@ -1180,11 +1180,8 @@ public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
 };
 
-static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
-  const auto Raw = Ref.getRawData();
-  std::array<uint64_t, 2> Words;
-  std::memcpy(Words.data(), &Raw, sizeof(Words));
-  return Words[1];
+static uint32_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
+  return Ref.getOffset();
 }
 
 TEST(RefVariant, Factories) {
@@ -1193,7 +1190,6 @@ TEST(RefVariant, Factories) {
   using Runtime::HeapKind;
   alignas(16) static std::array<std::byte, 64> Storage{};
   auto *Addr = Storage.data();
-  const ValType Def(TypeCode::Ref, 3);
   auto *Heap = Runtime::RefHeap::getGlobal();
   ASSERT_NE(Heap, nullptr);
   auto Word = [](const RefVariant &Ref) { return refWord(Ref); };
@@ -1202,29 +1198,25 @@ TEST(RefVariant, Factories) {
   ASSERT_TRUE(FuncObj);
   const auto *FuncPtr = FuncObj->get();
   const auto Func = RefVariant::makeFunc(FuncPtr);
-  EXPECT_EQ(Func.getType(), ValType(TypeCode::RefNull, TypeCode::FuncRef));
-  EXPECT_EQ(Word(Func), static_cast<uint64_t>(Heap->getOffset(FuncPtr)));
+  EXPECT_EQ(Word(Func), static_cast<uint32_t>(Heap->getOffset(FuncPtr)));
   EXPECT_EQ(Func.getOffset(), FuncObj->getOffset());
   EXPECT_EQ(Func.getFuncInst(), FuncPtr);
   EXPECT_FALSE(Heap->getDataView(Func.getOffset(), HeapKind::Struct));
   EXPECT_EQ(Func.getExceptionInst(), nullptr);
-  const auto TypedFunc = RefVariant::makeFunc(Def, FuncPtr);
-  EXPECT_EQ(TypedFunc.getType(), Def);
-  EXPECT_EQ(TypedFunc.getFuncInst(), FuncPtr);
+  const auto FuncByOffset = RefVariant::makeFunc(FuncObj->getOffset());
+  EXPECT_EQ(FuncByOffset.getFuncInst(), FuncPtr);
 
   auto StructObj = Heap->makeData(HeapKind::Struct, 0U, 0U, 16U);
   ASSERT_TRUE(StructObj);
-  const auto Struct = RefVariant::makeStruct(Def, StructObj->Slot.getOffset());
-  EXPECT_EQ(Struct.getType(), Def);
-  EXPECT_EQ(Word(Struct), static_cast<uint64_t>(StructObj->Slot.getOffset()));
+  const auto Struct = RefVariant::makeStruct(StructObj->Slot.getOffset());
+  EXPECT_EQ(Word(Struct), static_cast<uint32_t>(StructObj->Slot.getOffset()));
   EXPECT_TRUE(Heap->getDataView(Struct.getOffset(), HeapKind::Struct));
   EXPECT_FALSE(Heap->getDataView(Struct.getOffset(), HeapKind::Array));
   EXPECT_EQ(Struct.getFuncInst(), nullptr);
   auto ArrayObj = Heap->makeData(HeapKind::Array, 0U, 1U, 16U);
   ASSERT_TRUE(ArrayObj);
-  const auto Array = RefVariant::makeArray(Def, ArrayObj->Slot.getOffset());
-  EXPECT_EQ(Array.getType(), Def);
-  EXPECT_EQ(Word(Array), static_cast<uint64_t>(ArrayObj->Slot.getOffset()));
+  const auto Array = RefVariant::makeArray(ArrayObj->Slot.getOffset());
+  EXPECT_EQ(Word(Array), static_cast<uint32_t>(ArrayObj->Slot.getOffset()));
   EXPECT_TRUE(Heap->getDataView(Array.getOffset(), HeapKind::Array));
   EXPECT_FALSE(Heap->getDataView(Array.getOffset(), HeapKind::Struct));
 
@@ -1232,8 +1224,7 @@ TEST(RefVariant, Factories) {
       reinterpret_cast<Inst::TagInstance *>(Addr), {});
   ASSERT_TRUE(ExnObj);
   const auto Exn = RefVariant::makeException(ExnObj->get());
-  EXPECT_EQ(Exn.getType(), ValType(TypeCode::Ref, TypeCode::ExnRef));
-  EXPECT_EQ(Word(Exn), static_cast<uint64_t>(ExnObj->getOffset()));
+  EXPECT_EQ(Word(Exn), static_cast<uint32_t>(ExnObj->getOffset()));
   EXPECT_EQ(Exn.getExceptionInst(), ExnObj->get());
   EXPECT_EQ(Exn.getFuncInst(), nullptr);
 
@@ -1242,34 +1233,18 @@ TEST(RefVariant, Factories) {
                   .isNull());
 
   const auto Extern = RefVariant::makeExtern(Addr + 8);
-  EXPECT_EQ(Extern.getType(), ValType(TypeCode::RefNull, TypeCode::ExternRef));
   EXPECT_EQ(Extern.getExternPtr<std::byte>(), Addr + 8);
   EXPECT_EQ(retrieveExternRef<std::byte>(Extern), Addr + 8);
   EXPECT_TRUE(Extern.isSameRef(RefVariant::makeExtern(Addr + 8)));
   EXPECT_FALSE(Extern.isSameRef(RefVariant::makeExtern(Addr + 9)));
   EXPECT_NE(Extern.getOffset() & Runtime::RefHeap::kTagObject, 0U);
-  EXPECT_EQ(Word(Extern) >> 32, 0U);
   EXPECT_EQ(
       static_cast<const Runtime::ExternBox *>(
           Heap->decodeObject(Runtime::HeapKind::ExternBox, Extern.getOffset()))
           ->Host,
       Addr + 8);
-  {
-    const ValType ExternVT(TypeCode::RefNull, TypeCode::ExternRef);
-    EXPECT_EQ(RefVariant(ExternVT, Func).getExternPtr<void>(), nullptr);
-    EXPECT_EQ(RefVariant(ExternVT, RefVariant::makeI31(5)).getExternPtr<void>(),
-              nullptr);
-    auto Host = Runtime::Instance::FunctionInstance::create(
-        std::make_unique<NopHost>());
-    ASSERT_TRUE(Host);
-    EXPECT_EQ(RefVariant(ExternVT, RefVariant::makeFunc(Host->get()))
-                  .getExternPtr<void>(),
-              nullptr);
-  }
-
-  for (const auto &Null :
-       {RefVariant::makeExtern(nullptr),
-        RefVariant(ValType(TypeCode::RefNull, 0)), RefVariant()}) {
+  for (const auto &Null : {RefVariant::makeExtern(nullptr),
+                           RefVariant::makeFunc(0U), RefVariant()}) {
     EXPECT_TRUE(Null.isNull());
     EXPECT_EQ(Null.getFuncInst(), nullptr);
     EXPECT_EQ(Null.getExceptionInst(), nullptr);
@@ -1277,12 +1252,11 @@ TEST(RefVariant, Factories) {
     EXPECT_EQ(retrieveExternRef<void>(Null), nullptr);
   }
 
-  EXPECT_TRUE(Func.isSameRef(TypedFunc));
+  EXPECT_TRUE(Func.isSameRef(FuncByOffset));
   EXPECT_FALSE(Func.isSameRef(Struct));
   EXPECT_TRUE(RefVariant::makeI31(5).isSameRef(RefVariant::makeI31(5)));
   EXPECT_FALSE(RefVariant::makeI31(5).isSameRef(RefVariant::makeI31(6)));
-  EXPECT_TRUE(
-      RefVariant().isSameRef(RefVariant(ValType(TypeCode::RefNull, 0))));
+  EXPECT_TRUE(RefVariant().isSameRef(RefVariant::makeExtern(nullptr)));
 }
 
 TEST(RefVariant, StaleFunction) {
@@ -1384,11 +1358,11 @@ TEST(I31Encoding, Interpreter) {
     }
     return (*R)[0].first.get<RefVariant>();
   };
-  // The 31-bit payload sits above a set low bit, and the upper half is zero.
-  EXPECT_EQ(refWord(Mk(0U)), UINT64_C(1));
+  // The 31-bit payload sits above a set low bit.
+  EXPECT_EQ(refWord(Mk(0U)), UINT32_C(1));
   EXPECT_FALSE(Mk(0U).isNull());
-  EXPECT_EQ(refWord(Mk(0x40000000U)), UINT64_C(0x80000001));
-  EXPECT_EQ(refWord(Mk(0xFFFFFFFFU)), UINT64_C(0xFFFFFFFF));
+  EXPECT_EQ(refWord(Mk(0x40000000U)), UINT32_C(0x80000001));
+  EXPECT_EQ(refWord(Mk(0xFFFFFFFFU)), UINT32_C(0xFFFFFFFF));
 
   auto Get = [&](std::string_view Name, uint32_t V) -> uint32_t {
     std::vector<ValVariant> Params = {Mk(V)};
@@ -1569,7 +1543,7 @@ TEST(CanonicalTypeTable, FieldLayout) {
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::I64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::F64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::V128)), 16U);
-  EXPECT_EQ(Table::getFieldSize(AnyRef), 16U);
+  EXPECT_EQ(Table::getFieldSize(AnyRef), 4U);
 
   Table Types;
   auto MixId = registerLone(
@@ -1582,8 +1556,8 @@ TEST(CanonicalTypeTable, FieldLayout) {
   const auto Mixed = Types.getStructLayout(*MixId);
   EXPECT_EQ(std::vector<uint32_t>(Mixed.FieldPositions.begin(),
                                   Mixed.FieldPositions.end()),
-            (std::vector<uint32_t>{0U, 4U, 8U, 16U, 32U, 48U}));
-  EXPECT_EQ(Mixed.PayloadSize, 50U);
+            (std::vector<uint32_t>{0U, 4U, 8U, 12U, 16U, 32U}));
+  EXPECT_EQ(Mixed.PayloadSize, 34U);
 
   auto EmptyId = registerLone(Types, makeStructType({}), 1U);
   ASSERT_TRUE(EmptyId);
@@ -1736,11 +1710,11 @@ TEST(RefVariant, FunctionMatchesOwnType) {
   const auto *Nop = Host.findFuncExports("nop"sv);
   ASSERT_NE(Nop, nullptr);
   ASSERT_EQ(Nop->getTypeIndex(), 1U);
-  const auto Forged = RefVariant::makeFunc(ValType(TypeCode::Ref, 0U), Nop);
+  const auto Ref = RefVariant::makeFunc(Nop);
   EXPECT_FALSE(
-      Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 0U), Forged));
+      Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 0U), Ref));
   EXPECT_TRUE(
-      Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 1U), Forged));
+      Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 1U), Ref));
 }
 
 std::array<WasmEdge::Byte, 41> RefTestFuncWasm{
@@ -2549,9 +2523,8 @@ TEST_F(CoredumpState, RestoreRoundTrip) {
       ASSERT_TRUE(Table.shrinkTable(3));
     }
     ASSERT_TRUE(Mem.fillBytes(0xA5, 0, Mem.getSize()));
-    ASSERT_TRUE(
-        Table.fillRefs(RefVariant(TypeCode::FuncRef), 0, Table.getSize()));
-    Active->getGlobalInstances()[0]->setValue(RefVariant(TypeCode::FuncRef));
+    ASSERT_TRUE(Table.fillRefs(RefVariant(), 0, Table.getSize()));
+    Active->getGlobalInstances()[0]->setValue(RefVariant());
     Active->getGlobalInstances()[1]->setValue(uint32_t(99));
     ASSERT_TRUE(Coredump::restore({Modules, SavedPath}));
     ASSERT_NO_FATAL_FAILURE(generate(Req, Dump));
@@ -2847,9 +2820,9 @@ TEST_F(CoredumpState, RestoreExternReferences) {
       "table", std::make_unique<Runtime::Instance::TableInstance>(
                    AST::TableType(TypeCode::ExternRef, 1, 2))));
   ASSERT_TRUE(Host.addHostGlobal(
-      "global", std::make_unique<Runtime::Instance::GlobalInstance>(
-                    AST::GlobalType(TypeCode::ExternRef, ValMut::Var),
-                    RefVariant(TypeCode::ExternRef))));
+      "global",
+      std::make_unique<Runtime::Instance::GlobalInstance>(
+          AST::GlobalType(TypeCode::ExternRef, ValMut::Var), RefVariant())));
   const std::array Modules{&Host};
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Sources{&Host};
   Coredump::Request Req;
@@ -2868,7 +2841,7 @@ TEST_F(CoredumpState, RestoreExternReferences) {
     if (Table) {
       ASSERT_TRUE(Host.getTableInstances()[0]->setRefAddr(
           0, RefVariant::makeExtern(&Value)));
-      Host.getGlobalInstances()[0]->setValue(RefVariant(TypeCode::ExternRef));
+      Host.getGlobalInstances()[0]->setValue(RefVariant());
     } else {
       Host.getGlobalInstances()[0]->setValue(RefVariant::makeExtern(&Value));
     }
@@ -3719,11 +3692,11 @@ TEST_F(CoredumpState, ReferenceHierarchies) {
     ASSERT_TRUE(Host.addHostTable(
         std::to_string(I),
         std::make_unique<Runtime::Instance::TableInstance>(
-            AST::TableType(Types[I], AST::Limit(130)), RefVariant(Types[I]))));
+            AST::TableType(Types[I], AST::Limit(130)), RefVariant())));
     ASSERT_TRUE(Host.addHostGlobal(
         std::to_string(I),
         std::make_unique<Runtime::Instance::GlobalInstance>(
-            AST::GlobalType(Types[I], ValMut::Var), RefVariant(Types[I]))));
+            AST::GlobalType(Types[I], ValMut::Var), RefVariant())));
   }
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{&Host};
   Coredump::Request Req;
@@ -3815,9 +3788,9 @@ TEST_F(CoredumpState, MissingGCReferences) {
 TEST_F(CoredumpState, WasmgdbReferenceGlobal) {
   Runtime::Instance::ModuleInstance Host("host"sv);
   ASSERT_TRUE(Host.addHostGlobal(
-      "ref"sv, std::make_unique<Runtime::Instance::GlobalInstance>(
-                   AST::GlobalType(TypeCode::StructRef, ValMut::Var),
-                   RefVariant(TypeCode::StructRef))));
+      "ref"sv,
+      std::make_unique<Runtime::Instance::GlobalInstance>(
+          AST::GlobalType(TypeCode::StructRef, ValMut::Var), RefVariant())));
   const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{&Host};
   Coredump::Request Req;
   Req.Modules = Modules;

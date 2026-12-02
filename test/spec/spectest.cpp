@@ -129,34 +129,24 @@ RefHierarchy hierarchyOf(TypeCode Code) noexcept {
   }
 }
 
-// Give the runtime heap type of the reference R, which is not null. A struct
-// or an array with a defined type lives in a data slot, whose header gives its
-// kind. A function with a defined type gives FuncRef. The other references
-// hold an abstract heap type, such as I31Ref or ExternRef. A converted
-// reference keeps the heap type of its value.
+// Give the runtime heap type of the reference R, which is not null. The heap
+// offset of the reference gives it, such as StructRef, I31Ref or FuncRef. A
+// host object in an extern box gives AnyRef. A converted reference keeps the
+// heap type of its value.
 TypeCode runtimeHeapType(const RefVariant &R) noexcept {
-  const auto Code = R.getType().getHeapTypeCode();
-  if (Code != TypeCode::TypeIndex) {
-    return Code;
-  }
-  if (const auto *Header = Runtime::Matcher::getDataHeader(R)) {
-    return Header->Kind == Runtime::HeapKind::Struct ? TypeCode::StructRef
-                                                     : TypeCode::ArrayRef;
-  }
-  return R.getFuncInst() != nullptr ? TypeCode::FuncRef : TypeCode::Epsilon;
+  return Runtime::Matcher::getHeapTypeCode(R).value_or(TypeCode::Epsilon);
 }
 
 // Give the hierarchy of the reference Got. The result type gives it, except
-// for a type index, where the value gives it. A null value holds the bottom
-// type of its hierarchy.
+// for a type index, where the value gives it. A null value has no hierarchy
+// of its own.
 RefHierarchy hierarchyOf(const std::pair<ValVariant, ValType> &Got) noexcept {
   if (const auto H = hierarchyOf(Got.second.getHeapTypeCode());
       H != RefHierarchy::None) {
     return H;
   }
   const auto &R = Got.first.get<RefVariant>();
-  return hierarchyOf(R.isNull() ? R.getType().getHeapTypeCode()
-                                : runtimeHeapType(R));
+  return R.isNull() ? RefHierarchy::None : hierarchyOf(runtimeHeapType(R));
 }
 
 // Tell if a reference that is not null, with the runtime heap type Kind, fits

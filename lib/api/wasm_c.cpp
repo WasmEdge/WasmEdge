@@ -1415,8 +1415,7 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
   if (const auto code = vt.getHeapTypeCode();
       code == WasmEdge::TypeCode::NullFuncRef ||
       code == WasmEdge::TypeCode::NullExternRef) {
-    return WasmEdge::RefVariant(
-        WasmEdge::ValType(WasmEdge::TypeCode::RefNull, code));
+    return WasmEdge::RefVariant();
   }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
@@ -1428,12 +1427,9 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
       if (!retain_ref(ref, inst)) {
         return std::nullopt;
       }
-      return WasmEdge::RefVariant::makeFunc(
-          WasmEdge::ValType(WasmEdge::TypeCode::RefNull,
-                            WasmEdge::TypeCode::FuncRef),
-          inst->getHeapOffset());
+      return WasmEdge::RefVariant::makeFunc(inst->getHeapOffset());
     }
-    return WasmEdge::RefVariant(WasmEdge::ValType(WasmEdge::TypeCode::FuncRef));
+    return WasmEdge::RefVariant();
   }
   return make_externref(ref);
 }

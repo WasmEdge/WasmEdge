@@ -25,7 +25,7 @@ namespace Wast {
 /// number has one host object for the rest of the process, so no number
 /// becomes a pointer and reference 0 is not null. The result is empty if the
 /// heap cannot box the object.
-inline std::optional<RefVariant> tryMakeHostRef(TypeCode Code, uint64_t Val) {
+inline std::optional<RefVariant> tryMakeHostRef(uint64_t Val) {
   static std::mutex Mutex;
   static std::unordered_map<uint64_t, std::unique_ptr<uint64_t>> Objects;
   std::unique_lock Lock(Mutex);
@@ -37,14 +37,14 @@ inline std::optional<RefVariant> tryMakeHostRef(TypeCode Code, uint64_t Val) {
   if (!Ref) {
     return std::nullopt;
   }
-  return RefVariant(Code, *Ref);
+  return *Ref;
 }
 
 /// Make the host reference of tryMakeHostRef. The process aborts if the heap
 /// cannot box the object, so a test never compares a null in place of the
 /// reference.
-inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
-  if (auto Ref = tryMakeHostRef(Code, Val)) {
+inline RefVariant makeHostRef(uint64_t Val) {
+  if (auto Ref = tryMakeHostRef(Val)) {
     return *Ref;
   }
   std::fprintf(stderr, "cannot box the host reference %" PRIu64 "\n", Val);

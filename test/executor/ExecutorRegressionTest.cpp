@@ -112,10 +112,7 @@ bool checkNullTableEntry(VM::VM &VMInst) {
   }
   auto Ref = *RefRes;
   EXPECT_TRUE(Ref.isNull());
-  EXPECT_TRUE(Ref.getType().isAbsHeapType())
-      << "Null reference in concrete-typed table must be normalized to an "
-         "abstract heap type (issue #4757)";
-  return Ref.isNull() && Ref.getType().isAbsHeapType();
+  return Ref.isNull();
 }
 
 // clang-format off
@@ -751,8 +748,7 @@ TEST(ExecutorRegression, RefTestNullAbility) {
   // reference is non-nullable. Both ref.test targets should succeed.
   {
     int DummyObj = 42;
-    RefVariant AnyRefVal(ValType(TypeCode::RefNull, TypeCode::AnyRef),
-                         RefVariant::makeExtern(&DummyObj));
+    RefVariant AnyRefVal = RefVariant::makeExtern(&DummyObj);
 
     std::vector<ValVariant> Params = {ValVariant(AnyRefVal)};
     std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -782,11 +778,11 @@ TEST(ExecutorRegression, RefTestNullAbility) {
 
   // --- Part 2: Null anyref input ---
   //
-  // When a null anyref is externalized, extern.convert_any creates a new
-  // RefVariant with type (ref null noextern).
+  // When a null anyref is externalized, extern.convert_any keeps the null
+  // reference, which has the bottom type of every hierarchy.
   // A null value should match nullable target but not non-nullable.
   {
-    RefVariant NullAnyRef(ValType(TypeCode::RefNull, TypeCode::NullRef));
+    RefVariant NullAnyRef;
 
     std::vector<ValVariant> Params = {ValVariant(NullAnyRef)};
     std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -849,11 +845,10 @@ TEST(ExecutorRegression, RefTestNullAbility) {
 
   // --- Part 4: Null externref round-trip ---
   //
-  // When a null externref is internalized, it becomes (ref null none).
-  // When externalized, a null value becomes (ref null noextern).
+  // When a null externref is internalized or externalized, it stays the null
+  // reference.
   {
-    RefVariant NullExternRef(
-        ValType(TypeCode::RefNull, TypeCode::NullExternRef));
+    RefVariant NullExternRef;
 
     std::vector<ValVariant> Params = {ValVariant(NullExternRef)};
     std::vector<ValType> ParamTypes = {ValType(TypeCode::ExternRef)};
@@ -1421,7 +1416,7 @@ void checkHostRefValueType(const Configure &Conf) {
   auto *TabInst = VM.getActiveModule()->findTableExports("tab");
   ASSERT_NE(TabInst, nullptr);
   ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
-  ASSERT_TRUE(TabInst->setRefAddr(1, RefVariant(ValType(TypeCode::ExternRef))));
+  ASSERT_TRUE(TabInst->setRefAddr(1, RefVariant()));
 
   const auto Run = [&VM](std::string_view Name, uint32_t Index) -> uint32_t {
     auto Result =
@@ -1610,8 +1605,7 @@ void checkInvokeArgumentValueType(const Configure &Conf) {
   EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
   // A null reference fails for a non-null parameter type.
-  Res = VM.execute("take_non_null",
-                   {ValVariant(RefVariant(ValType(TypeCode::ExternRef)))},
+  Res = VM.execute("take_non_null", {ValVariant(RefVariant())},
                    {ValType(TypeCode::ExternRef)});
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::NonNullRequired);

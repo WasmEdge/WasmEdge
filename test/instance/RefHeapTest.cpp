@@ -603,11 +603,10 @@ TEST(RefHeap, FunctionKnowsItsOffset) {
   ASSERT_TRUE(Mod.addHostFunc("nop"sv, std::make_unique<NopHost>()));
   const auto *Func = Mod.findFuncExports("nop"sv);
   ASSERT_NE(Func, nullptr);
-  const ValType VT(TypeCode::Ref, TypeCode::FuncRef);
-  const auto ByAddress = RefVariant::makeFunc(VT, Func);
+  const auto ByAddress = RefVariant::makeFunc(Func);
   ASSERT_FALSE(ByAddress.isNull());
   EXPECT_EQ(Func->getHeapOffset(), ByAddress.getOffset());
-  const auto ByOffset = RefVariant::makeFunc(VT, Func->getHeapOffset());
+  const auto ByOffset = RefVariant::makeFunc(Func->getHeapOffset());
   EXPECT_TRUE(ByOffset.isSameRef(ByAddress));
   EXPECT_EQ(ByOffset.getFuncInst(), Func);
 }

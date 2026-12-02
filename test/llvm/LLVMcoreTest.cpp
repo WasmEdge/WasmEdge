@@ -1046,7 +1046,7 @@ TEST(AOTCrossModule, HostFunctionSeesCalleeMemory) {
 // modules number types differently: callee $S is at index 1, while caller index
 // 1 is a differently-shaped struct ($Collide), so a wrongly-bound context reads
 // a valid but wrong type instead of crashing. $S's second field is a concrete
-// (ref null $T), the only default-init field kind that reaches toBottomType.
+// (ref null $T), whose default is the null reference.
 //   callee: (type $T (struct (field i32)))
 //           (type $S (struct (field $tag (mut i32)) (field $next (ref null
 //           $T)))) (func (export "make") (result (ref $S)) (struct.new_default
@@ -1122,13 +1122,18 @@ TEST(AOTCrossModule, CrossModuleStructNewOwnedByCallee) {
   uint32_t Tag;
   std::memcpy(&Tag, TagBytes, sizeof(Tag));
   EXPECT_EQ(Tag, 0u);
-  const auto *NextBytes = View->getSpan(FieldBase + 16u, sizeof(RefVariant));
+  const auto *Header = Runtime::Matcher::getDataHeader(Ref);
+  ASSERT_NE(Header, nullptr);
+  const auto Layout =
+      Runtime::CanonicalTypeTable::getGlobal().getStructLayout(Header->TypeId);
+  ASSERT_EQ(Layout.FieldPositions.size(), 2u);
+  const auto *NextBytes =
+      View->getSpan(FieldBase + Layout.FieldPositions[1], sizeof(RefVariant));
   ASSERT_NE(NextBytes, nullptr);
   RefVariant Next;
   std::memcpy(&Next, NextBytes, sizeof(Next));
   EXPECT_TRUE(Next.isNull())
-      << "the default-initialized concrete reference field did not resolve "
-         "to a null bottom type through the callee's own type section";
+      << "the default-initialized concrete reference field is not null";
 
   CallerInst.reset();
   EXPECT_TRUE(Heap->getDataView(Off, Runtime::HeapKind::Struct))
@@ -3169,11 +3174,8 @@ private:
   const Runtime::Instance::ModuleInstance &Mod;
 };
 
-static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
-  const auto Raw = Ref.getRawData();
-  std::array<uint64_t, 2> Words;
-  std::memcpy(Words.data(), &Raw, sizeof(Words));
-  return Words[1];
+static uint32_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
+  return Ref.getOffset();
 }
 
 TEST(I31Encoding, JIT) {
@@ -3191,11 +3193,11 @@ TEST(I31Encoding, JIT) {
   ASSERT_TRUE(MkFn->isCompiledFunction());
   I31Calls Jit(ExecEngine, *Inst);
 
-  // The 31-bit payload sits above a set low bit, and the upper half is zero.
-  EXPECT_EQ(refWord(Jit.mk(0U)), UINT64_C(1));
+  // The 31-bit payload sits above a set low bit.
+  EXPECT_EQ(refWord(Jit.mk(0U)), UINT32_C(1));
   EXPECT_FALSE(Jit.mk(0U).isNull());
-  EXPECT_EQ(refWord(Jit.mk(0x40000000U)), UINT64_C(0x80000001));
-  EXPECT_EQ(refWord(Jit.mk(0xFFFFFFFFU)), UINT64_C(0xFFFFFFFF));
+  EXPECT_EQ(refWord(Jit.mk(0x40000000U)), UINT32_C(0x80000001));
+  EXPECT_EQ(refWord(Jit.mk(0xFFFFFFFFU)), UINT32_C(0xFFFFFFFF));
 
   EXPECT_EQ(Jit.get("get_s"sv, Jit.mk(0x40000000U)), 0xC0000000U);
   EXPECT_EQ(Jit.get("get_u"sv, Jit.mk(0x40000000U)), 0x40000000U);

@@ -158,11 +158,8 @@ private:
   const Runtime::Instance::ModuleInstance &Mod;
 };
 
-static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
-  const auto Raw = Ref.getRawData();
-  std::array<uint64_t, 2> Words;
-  std::memcpy(Words.data(), &Raw, sizeof(Words));
-  return Words[1];
+static uint32_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
+  return Ref.getOffset();
 }
 
 TEST(LLVMReferenceTest, GCFieldAccess) {
@@ -537,11 +534,11 @@ TEST(LLVMReferenceTest, I31Encoding) {
     ASSERT_TRUE(MkFn->isCompiledFunction());
     I31Calls Jit(ExecEngine, *Inst);
 
-    // The 31-bit payload sits above a set low bit, and the upper half is zero.
-    EXPECT_EQ(refWord(Jit.mk(0U)), UINT64_C(1));
+    // The 31-bit payload sits above a set low bit.
+    EXPECT_EQ(refWord(Jit.mk(0U)), UINT32_C(1));
     EXPECT_FALSE(Jit.mk(0U).isNull());
-    EXPECT_EQ(refWord(Jit.mk(0x40000000U)), UINT64_C(0x80000001));
-    EXPECT_EQ(refWord(Jit.mk(0xFFFFFFFFU)), UINT64_C(0xFFFFFFFF));
+    EXPECT_EQ(refWord(Jit.mk(0x40000000U)), UINT32_C(0x80000001));
+    EXPECT_EQ(refWord(Jit.mk(0xFFFFFFFFU)), UINT32_C(0xFFFFFFFF));
 
     EXPECT_EQ(Jit.get("get_s"sv, Jit.mk(0x40000000U)), 0xC0000000U);
     EXPECT_EQ(Jit.get("get_u"sv, Jit.mk(0x40000000U)), 0x40000000U);

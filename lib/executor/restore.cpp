@@ -170,12 +170,12 @@ private:
   std::unordered_map<T *, uint32_t> Indices;
 };
 
-Expect<TypeCode> bottomType(const ValType &Type, const ModuleInstance &Owner) {
+Expect<void> checkRefType(const ValType &Type, const ModuleInstance &Owner) {
   if (Type.getHeapTypeCode() == TypeCode::TypeIndex &&
       !Owner.getType(Type.getTypeIndex())) {
     return Unexpect(Mismatch);
   }
-  return AST::TypeMatcher::getBottomHeapType(Owner.getTypeList(), Type);
+  return {};
 }
 
 Expect<RefVariant> readRef(Reader &R, const ValType &Type,
@@ -187,8 +187,8 @@ Expect<RefVariant> readRef(Reader &R, const ValType &Type,
     if (!Type.isNullableRefType()) {
       return Unexpect(Mismatch);
     }
-    EXPECTED_TRY(auto Bottom, bottomType(Type, Owner));
-    return RefVariant(ValType(TypeCode::RefNull, Bottom));
+    EXPECTED_TRY(checkRefType(Type, Owner));
+    return RefVariant();
   }
   case kRefFunction: {
     EXPECTED_TRY(auto Inst, R.u32());
@@ -200,9 +200,7 @@ Expect<RefVariant> readRef(Reader &R, const ValType &Type,
     if (FuncIdx >= Functions.size() || Functions[FuncIdx] == nullptr) {
       return Unexpect(Malformed);
     }
-    const auto Ref =
-        RefVariant::makeFunc(ValType(TypeCode::Ref, TypeCode::FuncRef),
-                             Functions[FuncIdx]->getHeapOffset());
+    const auto Ref = RefVariant::makeFunc(Functions[FuncIdx]->getHeapOffset());
     if (!Runtime::Matcher::matchRef(&Owner, Type, Ref)) {
       return Unexpect(Mismatch);
     }

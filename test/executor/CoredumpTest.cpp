@@ -1427,13 +1427,13 @@ TEST(CoredumpTest, References) {
     Runtime::Instance::ModuleInstance Host("hierarchies"sv);
     for (size_t I = 0; I < Types.size(); ++I) {
       ASSERT_TRUE(Host.addHostTable(
-          std::to_string(I), std::make_unique<Runtime::Instance::TableInstance>(
-                                 AST::TableType(Types[I], AST::Limit(130)),
-                                 RefVariant(Types[I]))));
+          std::to_string(I),
+          std::make_unique<Runtime::Instance::TableInstance>(
+              AST::TableType(Types[I], AST::Limit(130)), RefVariant())));
       ASSERT_TRUE(Host.addHostGlobal(
           std::to_string(I),
           std::make_unique<Runtime::Instance::GlobalInstance>(
-              AST::GlobalType(Types[I], ValMut::Var), RefVariant(Types[I]))));
+              AST::GlobalType(Types[I], ValMut::Var), RefVariant())));
     }
     const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{
         &Host};
@@ -1532,9 +1532,9 @@ TEST(CoredumpTest, References) {
     CoredumpState State;
     Runtime::Instance::ModuleInstance Host("host"sv);
     ASSERT_TRUE(Host.addHostGlobal(
-        "ref"sv, std::make_unique<Runtime::Instance::GlobalInstance>(
-                     AST::GlobalType(TypeCode::StructRef, ValMut::Var),
-                     RefVariant(TypeCode::StructRef))));
+        "ref"sv,
+        std::make_unique<Runtime::Instance::GlobalInstance>(
+            AST::GlobalType(TypeCode::StructRef, ValMut::Var), RefVariant())));
     const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{
         &Host};
     Coredump::Request Req;
@@ -1787,9 +1787,8 @@ TEST(CoredumpTest, Restore) {
         ASSERT_TRUE(Table.shrinkTable(3));
       }
       ASSERT_TRUE(Mem.fillBytes(0xA5, 0, Mem.getSize()));
-      ASSERT_TRUE(
-          Table.fillRefs(RefVariant(TypeCode::FuncRef), 0, Table.getSize()));
-      Active->getGlobalInstances()[0]->setValue(RefVariant(TypeCode::FuncRef));
+      ASSERT_TRUE(Table.fillRefs(RefVariant(), 0, Table.getSize()));
+      Active->getGlobalInstances()[0]->setValue(RefVariant());
       Active->getGlobalInstances()[1]->setValue(uint32_t(99));
       ASSERT_TRUE(Coredump::restore({Modules, SavedPath}));
       ASSERT_NO_FATAL_FAILURE(State.generate(Req, Dump));
@@ -2104,9 +2103,9 @@ TEST(CoredumpTest, Restore) {
         "table", std::make_unique<Runtime::Instance::TableInstance>(
                      AST::TableType(TypeCode::ExternRef, 1, 2))));
     ASSERT_TRUE(Host.addHostGlobal(
-        "global", std::make_unique<Runtime::Instance::GlobalInstance>(
-                      AST::GlobalType(TypeCode::ExternRef, ValMut::Var),
-                      RefVariant(TypeCode::ExternRef))));
+        "global",
+        std::make_unique<Runtime::Instance::GlobalInstance>(
+            AST::GlobalType(TypeCode::ExternRef, ValMut::Var), RefVariant())));
     const std::array Modules{&Host};
     const std::array<const Runtime::Instance::ModuleInstance *, 1> Sources{
         &Host};
@@ -2126,7 +2125,7 @@ TEST(CoredumpTest, Restore) {
       if (Table) {
         ASSERT_TRUE(Host.getTableInstances()[0]->setRefAddr(
             0, RefVariant::makeExtern(&Value)));
-        Host.getGlobalInstances()[0]->setValue(RefVariant(TypeCode::ExternRef));
+        Host.getGlobalInstances()[0]->setValue(RefVariant());
       } else {
         Host.getGlobalInstances()[0]->setValue(RefVariant::makeExtern(&Value));
       }

@@ -17,7 +17,9 @@
 #include "common/spdlog.h"
 #include "executor/executor.h"
 #include "loader/loader.h"
+#include "runtime/matcher.h"
 #include "runtime/refheap.h"
+#include "runtime/typetable.h"
 #include "system/stacktrace.h"
 #include "validator/validator.h"
 #include "vm/vm.h"
@@ -984,13 +986,19 @@ TEST(LLVMRegressionTest, CrossModuleCalls) {
     uint32_t Tag;
     std::memcpy(&Tag, TagBytes, sizeof(Tag));
     EXPECT_EQ(Tag, 0u);
-    const auto *NextBytes = View->getSpan(FieldBase + 16u, sizeof(RefVariant));
+    const auto *Header = Runtime::Matcher::getDataHeader(Ref);
+    ASSERT_NE(Header, nullptr);
+    const auto Layout =
+        Runtime::CanonicalTypeTable::getGlobal().getStructLayout(
+            Header->TypeId);
+    ASSERT_EQ(Layout.FieldPositions.size(), 2u);
+    const auto *NextBytes =
+        View->getSpan(FieldBase + Layout.FieldPositions[1], sizeof(RefVariant));
     ASSERT_NE(NextBytes, nullptr);
     RefVariant Next;
     std::memcpy(&Next, NextBytes, sizeof(Next));
     EXPECT_TRUE(Next.isNull())
-        << "the default-initialized concrete reference field did not resolve "
-           "to a null bottom type through the callee's own type section";
+        << "the default-initialized concrete reference field is not null";
 
     CallerInst.reset();
     EXPECT_TRUE(Heap->getDataView(Off, Runtime::HeapKind::Struct))
@@ -2184,8 +2192,8 @@ TEST(LLVMRegressionTest, MultiValueTailCall) {
 }
 
 TEST(LLVMRegressionTest, ReferenceInstruction) {
-  // The compiled code keeps the type of a reference in its value: a host
-  // reference, an externalized struct, and a function reference.
+  // Compiled code passes references to the runtime that keep their types: a
+  // host reference, an externalized struct, and a function reference.
   // (module
   //   (type $s (struct (field i32)))
   //   (table (export "tab") 2 externref)

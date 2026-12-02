@@ -382,8 +382,7 @@ TEST(ExecutorRegressionTest, Function) {
       EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
       // A null reference fails for a non-null parameter type.
-      Res = VM.execute("take_non_null",
-                       {ValVariant(RefVariant(ValType(TypeCode::ExternRef)))},
+      Res = VM.execute("take_non_null", {ValVariant(RefVariant())},
                        {ValType(TypeCode::ExternRef)});
       ASSERT_FALSE(Res);
       EXPECT_EQ(Res.error(), ErrCode::Value::NonNullRequired);
@@ -1253,8 +1252,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     // extern reference, so it matches both targets.
     {
       int DummyObj = 42;
-      RefVariant AnyRefVal(ValType(TypeCode::RefNull, TypeCode::AnyRef),
-                           RefVariant::makeExtern(&DummyObj));
+      RefVariant AnyRefVal = RefVariant::makeExtern(&DummyObj);
 
       std::vector<ValVariant> Params = {ValVariant(AnyRefVal)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -1278,10 +1276,10 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       }
     }
 
-    // Null anyref: externalized to (ref null noextern), so it matches only the
-    // nullable target.
+    // Null anyref: externalized, it stays the null reference, so it matches
+    // only the nullable target.
     {
-      RefVariant NullAnyRef(ValType(TypeCode::RefNull, TypeCode::NullRef));
+      RefVariant NullAnyRef;
 
       std::vector<ValVariant> Params = {ValVariant(NullAnyRef)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -1334,10 +1332,9 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       }
     }
 
-    // Null externref round-trip: (ref null none), then (ref null noextern).
+    // Null externref round-trip: it stays the null reference.
     {
-      RefVariant NullExternRef(
-          ValType(TypeCode::RefNull, TypeCode::NullExternRef));
+      RefVariant NullExternRef;
 
       std::vector<ValVariant> Params = {ValVariant(NullExternRef)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::ExternRef)};
@@ -1456,8 +1453,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
-    // The null in exported table "t" must have an abstract heap type, which
-    // catches issue #4757 without running wasm that would segfault.
+    // The exported table "t" holds a null (issue #4757).
     const auto *ModInst = VM.getActiveModule();
     ASSERT_NE(ModInst, nullptr);
     auto *TabInst = ModInst->findTableExports("t");
@@ -1465,9 +1461,6 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     auto RefRes = TabInst->getRefAddr(0);
     ASSERT_TRUE(RefRes);
     ASSERT_TRUE(RefRes->isNull());
-    ASSERT_TRUE(RefRes->getType().isAbsHeapType())
-        << "Null reference in concrete-typed table must be normalized to an "
-           "abstract heap type (issue #4757)";
 
     // The null matches eqref but not (ref $s), also when returned by a call.
     ASSERT_TRUE(VM.execute("ref_test"));
@@ -1709,8 +1702,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       auto *TabInst = VM.getActiveModule()->findTableExports("tab");
       ASSERT_NE(TabInst, nullptr);
       ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
-      ASSERT_TRUE(
-          TabInst->setRefAddr(1, RefVariant(ValType(TypeCode::ExternRef))));
+      ASSERT_TRUE(TabInst->setRefAddr(1, RefVariant()));
 
       const auto Run = [&VM](std::string_view Name,
                              uint32_t Index) -> uint32_t {

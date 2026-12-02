@@ -224,7 +224,7 @@ TEST(TypeTableTest, FieldLayout) {
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::I64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::F64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::V128)), 16U);
-  EXPECT_EQ(Table::getFieldSize(AnyRef), 16U);
+  EXPECT_EQ(Table::getFieldSize(AnyRef), 8U);
 
   Table Types;
   auto MixId = registerLone(
@@ -385,11 +385,11 @@ TEST(TypeTableTest, FunctionReference) {
     const auto *Nop = Host.findFuncExports("nop"sv);
     ASSERT_NE(Nop, nullptr);
     ASSERT_EQ(Nop->getTypeIndex(), 1U);
-    const auto Forged = RefVariant::makeFunc(ValType(TypeCode::Ref, 0U), Nop);
+    const auto Ref = RefVariant::makeFunc(Nop);
     EXPECT_FALSE(
-        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 0U), Forged));
+        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 0U), Ref));
     EXPECT_TRUE(
-        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 1U), Forged));
+        Runtime::Matcher::matchRef(&Host, ValType(TypeCode::Ref, 1U), Ref));
   }
 
   // A standalone host function has its canonical id.

@@ -726,21 +726,19 @@ const RefHeap::Part *RefHeap::findPart(uint64_t Off) const noexcept {
 } // namespace Runtime
 
 Expect<RefVariant> RefVariant::tryMakeExtern(const void *P) noexcept {
-  RefVariant Ref(ValType(TypeCode::RefNull, TypeCode::ExternRef));
   if (P == nullptr) {
-    return Ref;
+    return RefVariant();
   }
   EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal());
   EXPECTED_TRY(const uint64_t Box, Heap->boxExtern(P));
-  Ref.setWord(Box);
-  return Ref;
+  return make(Box);
 }
 
 RefVariant RefVariant::makeExtern(const void *P) noexcept {
   if (auto Ref = tryMakeExtern(P)) {
     return *Ref;
   }
-  return RefVariant(ValType(TypeCode::RefNull, TypeCode::ExternRef));
+  return RefVariant();
 }
 
 namespace {

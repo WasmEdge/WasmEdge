@@ -163,7 +163,8 @@ Expect<void> Compiler::createTargetMachine(LLVM::Module &LLModule,
   } else {
     CPUName = "generic"s;
 #if defined(__s390x__) && defined(__VX__)
-    // The runtime passes references in vector registers.
+    // Compiled modules call each other directly, so every module passes v128
+    // values in vector registers.
     CPUFeatures = "+vector"s;
 #else
     CPUFeatures = getARMTargetFeatures(getHostARMRuntimeLibcallProfile());

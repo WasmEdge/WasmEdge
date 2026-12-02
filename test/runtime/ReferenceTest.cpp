@@ -37,10 +37,7 @@ public:
 };
 
 static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
-  const auto Raw = Ref.getRawData();
-  std::array<uint64_t, 2> Words;
-  std::memcpy(Words.data(), &Raw, sizeof(Words));
-  return Words[1];
+  return Ref.getOffset();
 }
 class StaleSevenHost : public Runtime::HostFunction<StaleSevenHost> {
 public:
@@ -57,7 +54,6 @@ TEST(ReferenceTest, Factories) {
   using Runtime::HeapKind;
   alignas(16) static std::array<std::byte, 64> Storage{};
   auto *Addr = Storage.data();
-  const ValType Def(TypeCode::Ref, 3);
   auto *Heap = Runtime::RefHeap::getGlobal();
   ASSERT_NE(Heap, nullptr);
   auto Word = [](const RefVariant &Ref) { return refWord(Ref); };
@@ -66,28 +62,24 @@ TEST(ReferenceTest, Factories) {
   ASSERT_TRUE(FuncObj);
   const auto *FuncPtr = FuncObj->get();
   const auto Func = RefVariant::makeFunc(FuncPtr);
-  EXPECT_EQ(Func.getType(), ValType(TypeCode::RefNull, TypeCode::FuncRef));
   EXPECT_EQ(Word(Func), Heap->getOffset(FuncPtr));
   EXPECT_EQ(Func.getOffset(), FuncObj->getOffset());
   EXPECT_EQ(Func.getFuncInst(), FuncPtr);
   EXPECT_FALSE(Heap->getDataView(Func.getOffset(), HeapKind::Struct));
   EXPECT_EQ(Func.getExceptionInst(), nullptr);
-  const auto TypedFunc = RefVariant::makeFunc(Def, FuncPtr);
-  EXPECT_EQ(TypedFunc.getType(), Def);
-  EXPECT_EQ(TypedFunc.getFuncInst(), FuncPtr);
+  const auto FuncByOffset = RefVariant::makeFunc(FuncObj->getOffset());
+  EXPECT_EQ(FuncByOffset.getFuncInst(), FuncPtr);
 
   auto StructObj = Heap->makeData(HeapKind::Struct, 0U, 0U, 16U);
   ASSERT_TRUE(StructObj);
-  const auto Struct = RefVariant::makeStruct(Def, StructObj->Slot.getOffset());
-  EXPECT_EQ(Struct.getType(), Def);
+  const auto Struct = RefVariant::makeStruct(StructObj->Slot.getOffset());
   EXPECT_EQ(Word(Struct), StructObj->Slot.getOffset());
   EXPECT_TRUE(Heap->getDataView(Struct.getOffset(), HeapKind::Struct));
   EXPECT_FALSE(Heap->getDataView(Struct.getOffset(), HeapKind::Array));
   EXPECT_EQ(Struct.getFuncInst(), nullptr);
   auto ArrayObj = Heap->makeData(HeapKind::Array, 0U, 1U, 16U);
   ASSERT_TRUE(ArrayObj);
-  const auto Array = RefVariant::makeArray(Def, ArrayObj->Slot.getOffset());
-  EXPECT_EQ(Array.getType(), Def);
+  const auto Array = RefVariant::makeArray(ArrayObj->Slot.getOffset());
   EXPECT_EQ(Word(Array), ArrayObj->Slot.getOffset());
   EXPECT_TRUE(Heap->getDataView(Array.getOffset(), HeapKind::Array));
   EXPECT_FALSE(Heap->getDataView(Array.getOffset(), HeapKind::Struct));
@@ -96,7 +88,6 @@ TEST(ReferenceTest, Factories) {
       reinterpret_cast<Inst::TagInstance *>(Addr), {});
   ASSERT_TRUE(ExnObj);
   const auto Exn = RefVariant::makeException(ExnObj->get());
-  EXPECT_EQ(Exn.getType(), ValType(TypeCode::Ref, TypeCode::ExnRef));
   EXPECT_EQ(Word(Exn), ExnObj->getOffset());
   EXPECT_EQ(Exn.getExceptionInst(), ExnObj->get());
   EXPECT_EQ(Exn.getFuncInst(), nullptr);
@@ -106,34 +97,18 @@ TEST(ReferenceTest, Factories) {
                   .isNull());
 
   const auto Extern = RefVariant::makeExtern(Addr + 8);
-  EXPECT_EQ(Extern.getType(), ValType(TypeCode::RefNull, TypeCode::ExternRef));
   EXPECT_EQ(Extern.getExternPtr<std::byte>(), Addr + 8);
   EXPECT_EQ(retrieveExternRef<std::byte>(Extern), Addr + 8);
   EXPECT_TRUE(Extern.isSameRef(RefVariant::makeExtern(Addr + 8)));
   EXPECT_FALSE(Extern.isSameRef(RefVariant::makeExtern(Addr + 9)));
   EXPECT_NE(Extern.getOffset() & Runtime::RefHeap::kTagObject, 0U);
-  EXPECT_NE(Runtime::RefHeap::getGeneration(Extern.getOffset()), 0U);
   EXPECT_EQ(
       static_cast<const Runtime::ExternBox *>(
           Heap->decodeObject(Runtime::HeapKind::ExternBox, Extern.getOffset()))
           ->Host,
       Addr + 8);
-  {
-    const ValType ExternVT(TypeCode::RefNull, TypeCode::ExternRef);
-    EXPECT_EQ(RefVariant(ExternVT, Func).getExternPtr<void>(), nullptr);
-    EXPECT_EQ(RefVariant(ExternVT, RefVariant::makeI31(5)).getExternPtr<void>(),
-              nullptr);
-    auto Host = Runtime::Instance::FunctionInstance::create(
-        std::make_unique<NopHost>());
-    ASSERT_TRUE(Host);
-    EXPECT_EQ(RefVariant(ExternVT, RefVariant::makeFunc(Host->get()))
-                  .getExternPtr<void>(),
-              nullptr);
-  }
-
-  for (const auto &Null :
-       {RefVariant::makeExtern(nullptr),
-        RefVariant(ValType(TypeCode::RefNull, 0)), RefVariant()}) {
+  for (const auto &Null : {RefVariant::makeExtern(nullptr),
+                           RefVariant::makeFunc(UINT64_C(0)), RefVariant()}) {
     EXPECT_TRUE(Null.isNull());
     EXPECT_EQ(Null.getFuncInst(), nullptr);
     EXPECT_EQ(Null.getExceptionInst(), nullptr);
@@ -141,12 +116,11 @@ TEST(ReferenceTest, Factories) {
     EXPECT_EQ(retrieveExternRef<void>(Null), nullptr);
   }
 
-  EXPECT_TRUE(Func.isSameRef(TypedFunc));
+  EXPECT_TRUE(Func.isSameRef(FuncByOffset));
   EXPECT_FALSE(Func.isSameRef(Struct));
   EXPECT_TRUE(RefVariant::makeI31(5).isSameRef(RefVariant::makeI31(5)));
   EXPECT_FALSE(RefVariant::makeI31(5).isSameRef(RefVariant::makeI31(6)));
-  EXPECT_TRUE(
-      RefVariant().isSameRef(RefVariant(ValType(TypeCode::RefNull, 0))));
+  EXPECT_TRUE(RefVariant().isSameRef(RefVariant::makeExtern(nullptr)));
 }
 
 TEST(ReferenceTest, StaleReference) {
@@ -297,11 +271,11 @@ TEST(ReferenceTest, I31Encoding) {
     }
     return (*R)[0].first.get<RefVariant>();
   };
-  // The 31-bit payload sits above a set low bit, and the upper half is zero.
-  EXPECT_EQ(refWord(Mk(0U)), UINT64_C(1));
+  // The 31-bit payload sits above a set low bit.
+  EXPECT_EQ(refWord(Mk(0U)), UINT32_C(1));
   EXPECT_FALSE(Mk(0U).isNull());
-  EXPECT_EQ(refWord(Mk(0x40000000U)), UINT64_C(0x80000001));
-  EXPECT_EQ(refWord(Mk(0xFFFFFFFFU)), UINT64_C(0xFFFFFFFF));
+  EXPECT_EQ(refWord(Mk(0x40000000U)), UINT32_C(0x80000001));
+  EXPECT_EQ(refWord(Mk(0xFFFFFFFFU)), UINT32_C(0xFFFFFFFF));
 
   auto Get = [&](std::string_view Name, uint32_t V) -> uint32_t {
     std::vector<ValVariant> Params = {Mk(V)};

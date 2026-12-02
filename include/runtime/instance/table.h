@@ -40,13 +40,9 @@ public:
   TableInstance() = delete;
   TableInstance(const AST::TableType &TType,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
-      : TableInstance(TType, RefVariant(TType.getRefType()), SizeLim) {
+      : TableInstance(TType, RefVariant(), SizeLim) {
     // The reference type should be nullable because there is no initial ref.
-    // This constructor only handles abstract heap types correctly for null
-    // refs. For concrete type indices, the caller should use the two-arg
-    // constructor with a properly initialized RefVariant.
     assuming(TType.getRefType().isNullableRefType());
-    assuming(TType.getRefType().isAbsHeapType());
   }
   /// The table size stays 0 if the allocation of the initial size failed.
   TableInstance(const AST::TableType &TType, const RefVariant &InitVal,

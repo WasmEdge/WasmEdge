@@ -954,8 +954,8 @@ getARMTargetFeatures(const ARMRuntimeLibcallProfile &Profile) noexcept {
   if (!Profile.ARM32 || !Profile.ARMv7) {
     return {};
   }
-  // The hard-float runtime passes references in q registers, and LLVM does that
-  // only with NEON.
+  // Compiled modules call each other directly, so every hard-float module
+  // passes v128 values in q registers, and LLVM does that only with NEON.
   if (Profile.FloatABI == ARMFloatABI::Hard) {
     return "+armv7-a,+neon"s;
   }

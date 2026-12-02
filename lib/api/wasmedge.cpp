@@ -261,8 +261,18 @@ inline WasmEdge_Value genWasmEdge_Value(const T &Val) noexcept {
       /* Value */ to_uint128_t(ValVariant(Val).unwrap()),
       /* Type */ genWasmEdge_ValType(WasmEdge::ValTypeFromType<T>())};
 }
+inline WasmEdge_Value genWasmEdge_Value(const RefVariant &Val,
+                                        const ValType &T) noexcept {
+  decltype(std::declval<const ValVariant &>().unwrap()) Bits{};
+  std::memcpy(static_cast<void *>(&Bits), &Val, sizeof(RefVariant));
+  return WasmEdge_Value{/* Value */ to_uint128_t(Bits),
+                        /* Type */ genWasmEdge_ValType(T)};
+}
 inline WasmEdge_Value genWasmEdge_Value(const ValVariant &Val,
                                         const ValType &T) noexcept {
+  if (T.isRefType()) {
+    return genWasmEdge_Value(Val.get<RefVariant>(), T);
+  }
   return WasmEdge_Value{/* Value */ to_uint128_t(Val.unwrap()),
                         /* Type */ genWasmEdge_ValType(T)};
 }

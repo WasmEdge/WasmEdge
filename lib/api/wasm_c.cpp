@@ -929,10 +929,7 @@ private:
       if (auto res = WasmEdge::Runtime::Instance::FunctionInstance::create(
               std::move(hf))) {
         holder = std::move(*res);
-        funcref = WasmEdge::RefVariant::makeFunc(
-            WasmEdge::ValType(WasmEdge::TypeCode::RefNull,
-                              WasmEdge::TypeCode::FuncRef),
-            holder->getHeapOffset());
+        funcref = WasmEdge::RefVariant::makeFunc(holder->getHeapOffset());
       }
     } catch (const std::bad_alloc &) {
     }
@@ -1096,10 +1093,7 @@ private:
 wasm_func_t::wasm_func_t(
     wasm::Store *s, WasmEdge::Runtime::Instance::FunctionInstance *fi) noexcept
     : wasm_ref_base_t<wasm_func_t>(s),
-      funcref(fi ? WasmEdge::RefVariant::makeFunc(
-                       WasmEdge::ValType(WasmEdge::TypeCode::RefNull,
-                                         WasmEdge::TypeCode::FuncRef),
-                       fi->getHeapOffset())
+      funcref(fi ? WasmEdge::RefVariant::makeFunc(fi->getHeapOffset())
                  : WasmEdge::RefVariant()) {
   if (const auto *mod = fi ? fi->getModule() : nullptr) {
     if (auto it = store->instances.find(mod); it != store->instances.end()) {
@@ -1424,8 +1418,7 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
   if (const auto code = vt.getHeapTypeCode();
       code == WasmEdge::TypeCode::NullFuncRef ||
       code == WasmEdge::TypeCode::NullExternRef) {
-    return WasmEdge::RefVariant(
-        WasmEdge::ValType(WasmEdge::TypeCode::RefNull, code));
+    return WasmEdge::RefVariant();
   }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
@@ -1434,12 +1427,9 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
       inst = nullptr;
     }
     if (inst) {
-      return WasmEdge::RefVariant::makeFunc(
-          WasmEdge::ValType(WasmEdge::TypeCode::RefNull,
-                            WasmEdge::TypeCode::FuncRef),
-          inst->getHeapOffset());
+      return WasmEdge::RefVariant::makeFunc(inst->getHeapOffset());
     }
-    return WasmEdge::RefVariant(WasmEdge::ValType(WasmEdge::TypeCode::FuncRef));
+    return WasmEdge::RefVariant();
   }
   return make_externref(ref);
 }

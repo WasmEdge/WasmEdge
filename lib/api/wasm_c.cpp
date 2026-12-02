@@ -1438,25 +1438,52 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
   return make_externref(ref);
 }
 
-// Make the value of an element of the table `inst` from a wasm::Ref. Gives
-// nothing if the table holds neither funcref nor externref, if `ref` does not
-// fit the table in the module that defines it, if `ref` is null and the table
-// is not nullable, or if `ref` cannot be boxed.
+// Check that a wasm::Ref can be stored as the reference type `vt` of a table
+// or a global in the module `mod`, without boxing or retaining it. The type
+// must be funcref or externref, null needs a nullable type, a bottom type
+// takes only null, and a function must match a typed function reference.
+bool is_storable_ref(const WasmEdge::ValType &vt,
+                     const WasmEdge::Runtime::Instance::ModuleInstance *mod,
+                     const wasm::Ref *ref) {
+  if (!vt.isFuncRefType() && !vt.isExternRefType()) {
+    return false;
+  }
+  if (ref == nullptr) {
+    return vt.isNullableRefType();
+  }
+  const auto code = vt.getHeapTypeCode();
+  if (code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return false;
+  }
+  if (vt.isFuncRefType()) {
+    auto *inst = retrieve_funcinst(ref);
+    return inst != nullptr &&
+           (code != WasmEdge::TypeCode::TypeIndex ||
+            WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst));
+  }
+  return true;
+}
+
+// Make a value of the reference type `vt` from a wasm::Ref to store in a table
+// or a global. Gives nothing if `is_storable_ref` rejects `ref`, or if `ref`
+// cannot be boxed or retained.
+std::optional<WasmEdge::RefVariant>
+make_stored_ref(const WasmEdge::ValType &vt,
+                const WasmEdge::Runtime::Instance::ModuleInstance *mod,
+                const wasm::Ref *ref) {
+  if (!is_storable_ref(vt, mod, ref)) {
+    return std::nullopt;
+  }
+  return make_refvariant(ref, vt, mod);
+}
+
+// Make the value of an element of the table `inst` from a wasm::Ref.
 std::optional<WasmEdge::RefVariant>
 make_table_value(const WasmEdge::Runtime::Instance::TableInstance &inst,
                  const wasm::Ref *ref) {
-  const auto &vt = inst.getTableType().getRefType();
-  if (!vt.isFuncRefType() && !vt.isExternRefType()) {
-    return std::nullopt;
-  }
-  if (ref == nullptr && !vt.isNullableRefType()) {
-    return std::nullopt;
-  }
-  auto val = make_refvariant(ref, vt, inst.getModule());
-  if (val && ref != nullptr && val->isNull()) {
-    return std::nullopt;
-  }
-  return val;
+  return make_stored_ref(inst.getTableType().getRefType(), inst.getModule(),
+                         ref);
 }
 
 // Make the wasm::Val of a reference. The wasm::Val constructors only build
@@ -3300,15 +3327,17 @@ void wasm::Global::set(const wasm::Val &val) {
   if (!vt || !is_valkind_matched(vt->kind(), val.kind())) {
     return;
   }
-  auto conv =
-      conv_cppval_to_wasmedge(val, gt.getValType(), global->inst->getModule());
-  if (!conv) {
+  if (gt.getValType().isRefType()) {
+    auto ref = make_stored_ref(gt.getValType(), global->inst->getModule(),
+                               val.is_ref() ? val.ref() : nullptr);
+    if (!ref) {
+      return;
+    }
+    global->inst->getValue() = WasmEdge::ValVariant(*ref);
     return;
   }
-  if (gt.getValType().isRefType() &&
-      !WasmEdge::Runtime::Matcher::matchRef(
-          global->inst->getModule(), gt.getValType(),
-          conv->get<WasmEdge::RefVariant>())) {
+  auto conv = conv_cppval_to_wasmedge(val, gt.getValType(), nullptr);
+  if (!conv) {
     return;
   }
   global->inst->getValue() = std::move(*conv);
@@ -3383,7 +3412,8 @@ wasm::Table::size_t wasm::Table::size() const {
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
   if (delta == 0) {
-    return true;
+    return is_storable_ref(inst->getTableType().getRefType(), inst->getModule(),
+                           ref);
   }
   if (!inst->canGrow(delta)) {
     return false;

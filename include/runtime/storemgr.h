@@ -98,7 +98,9 @@ public:
     if (unlikely(Iter != NamedMod.cend())) {
       return Unexpect(ErrCode::Value::ModuleNameConflict);
     }
-    NamedMod.emplace(std::string(Name), ModInst);
+    // Make the entry first, so that a failed allocation registers nothing.
+    decltype(NamedMod) Entry;
+    Entry.emplace(std::string(Name), ModInst);
     // Link the module instance to this store manager.
     (const_cast<Instance::ModuleInstance *>(ModInst))
         ->linkStore(this, Name,
@@ -109,6 +111,7 @@ public:
                       std::unique_lock CallbackLock(Key.first->Mutex);
                       (Key.first->NamedMod).erase(Key.second);
                     });
+    NamedMod.merge(Entry);
     return {};
   }
 

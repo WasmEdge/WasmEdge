@@ -18,6 +18,7 @@
 #include "common/config.h"
 #include "runtime/hostfunc.h"
 #include "runtime/instance/module.h"
+#include "runtime/storemgr.h"
 #include "system/allocator.h"
 
 #include <gtest/gtest.h>
@@ -1374,6 +1375,7 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
   //   2.  The module keeps the first add error.
   //   3.  A failed add leaves the module usable.
   //   4.  A struct that the module cannot own reports RefHeapFull.
+  //   5.  A failed registration leaves no name in the store.
 
   if (!newReachesLibrary()) {
     GTEST_SKIP() << "the replaced operator new does not reach the library";
@@ -1454,6 +1456,38 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
     ASSERT_FALSE(Failed);
     EXPECT_EQ(Failed.error(), ErrCode::Value::RefHeapFull);
     ASSERT_TRUE(Mod.newStruct(0, 16));
+  }
+
+  // A failed registration leaves no name in the store.
+  {
+    constexpr auto Name1 = "first module with a name on the heap"sv;
+    constexpr auto Name2 = "second module with a name on the heap"sv;
+    bool Registered = false;
+    for (int N = 0; N < 64 && !Registered; ++N) {
+      Runtime::StoreManager Store;
+      Runtime::Instance::ModuleInstance Mod1(Name1);
+      Runtime::Instance::ModuleInstance Mod2(Name2);
+      bool Done1 = false;
+      AllowedNews = N;
+      try {
+        Done1 = Store.registerModule(&Mod1).has_value();
+        Registered = Store.registerModule(&Mod2).has_value();
+      } catch (const std::bad_alloc &) {
+      }
+      AllowedNews = -1;
+      EXPECT_EQ(Store.findModule(Name1) != nullptr, Done1) << N;
+      EXPECT_EQ(Store.findModule(Name2) != nullptr, Registered) << N;
+      if (Done1) {
+        const uint64_t Before = NewCount;
+        EXPECT_TRUE(Store.unregisterModule(Name1)) << N;
+        EXPECT_EQ(NewCount, Before) << N;
+      }
+      if (!Registered) {
+        EXPECT_TRUE(Store.registerModule(&Mod1)) << N;
+        EXPECT_TRUE(Store.registerModule(&Mod2)) << N;
+      }
+    }
+    EXPECT_TRUE(Registered);
   }
 }
 

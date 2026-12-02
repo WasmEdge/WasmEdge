@@ -914,6 +914,17 @@ protected:
 
   friend class Runtime::StoreManager;
   using LinkedStoreKey = std::pair<StoreManager *, std::string>;
+  /// Compares keys as views, so that a lookup does not build a string.
+  struct LinkedStoreLess {
+    using is_transparent = void;
+    using View = std::pair<StoreManager *, std::string_view>;
+    bool operator()(const View &L, const View &R) const noexcept {
+      if (L.first != R.first) {
+        return std::less<StoreManager *>{}(L.first, R.first);
+      }
+      return L.second < R.second;
+    }
+  };
   using BeforeModuleDestroyCallback = void(const LinkedStoreKey &Key,
                                            const ModuleInstance *Mod);
   void linkStore(StoreManager *Store, std::string_view Name,
@@ -924,15 +935,17 @@ protected:
                                  Callback);
   }
 
-  void unlinkStore(StoreManager *Store, std::string_view Name) {
-    // Unlink a specific (Store, Name) entry.
+  void unlinkStore(StoreManager *Store, std::string_view Name) noexcept {
+    // Unlink a specific (Store, Name) entry without an allocation.
     std::unique_lock Lock(Mutex);
-    LinkedStore.erase(LinkedStoreKey{Store, std::string(Name)});
+    const auto Iter = LinkedStore.find(LinkedStoreLess::View{Store, Name});
+    if (Iter != LinkedStore.end()) {
+      LinkedStore.erase(Iter);
+    }
   }
 
   void unlinkAllStores() noexcept {
-    std::map<LinkedStoreKey, std::function<BeforeModuleDestroyCallback>>
-        Snapshot;
+    decltype(LinkedStore) Snapshot;
     {
       std::unique_lock Lock(Mutex);
       Snapshot.swap(LinkedStore);
@@ -1035,7 +1048,8 @@ protected:
 
   /// Linked store. Key is (StoreManager*, RegisteredName) to support
   /// the same module registered under multiple alias names.
-  std::map<LinkedStoreKey, std::function<BeforeModuleDestroyCallback>>
+  std::map<LinkedStoreKey, std::function<BeforeModuleDestroyCallback>,
+           LinkedStoreLess>
       LinkedStore;
 
   /// External data and its finalizer function pointer.

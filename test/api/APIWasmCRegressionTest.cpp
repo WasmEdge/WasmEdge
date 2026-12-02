@@ -9,8 +9,45 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <initializer_list>
+#include <new>
+#include <string>
 #include <string_view>
 #include <vector>
+
+namespace {
+/// Size of the allocations that the replaced `operator new` counts on this
+/// thread, or 0 for none.
+thread_local std::size_t CountedNewSize = 0;
+/// Counted allocations before one fails.
+thread_local uint32_t NewsBeforeFailure = 0;
+thread_local std::size_t LastNewSize = 0;
+} // namespace
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define WASM_C_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WASM_C_TEST_NOINLINE
+#endif
+WASM_C_TEST_NOINLINE void *operator new(std::size_t Size) {
+  LastNewSize = Size;
+  if (CountedNewSize != 0 && Size == CountedNewSize) {
+    if (NewsBeforeFailure == 0) {
+      CountedNewSize = 0;
+      throw std::bad_alloc();
+    }
+    --NewsBeforeFailure;
+  }
+  if (void *P = std::malloc(Size == 0 ? 1 : Size)) {
+    return P;
+  }
+  throw std::bad_alloc();
+}
+WASM_C_TEST_NOINLINE void operator delete(void *P) noexcept { std::free(P); }
+WASM_C_TEST_NOINLINE void operator delete(void *P, std::size_t) noexcept {
+  std::free(P);
+}
 
 namespace {
 
@@ -1165,6 +1202,97 @@ TEST(APIWasmCRegressionTest, FailedStartKeepsCalledImports) {
 
 wasm_trap_t *dropEnvCallback(void *, const wasm_val_vec_t *, wasm_val_vec_t *) {
   return nullptr;
+}
+
+// Regression test: an instantiation whose allocation fails before the executor
+// runs gives no instance and no trap, and leaves no import module in the store.
+TEST(APIWasmCRegressionTest, InstantiationAllocationFailure) {
+  // Test wasm_instance_new with failed allocations.
+  //
+  //   1.  The copy of the import vector fails.
+  //   2.  Each copy of an import module name fails.
+
+  // (module
+  //   (import "aaa..." "f" (func))    ;; 1000 letters
+  //   (import "bbb..." "f" (func)))   ;; 1000 letters
+  constexpr size_t NameLength = 1000;
+  std::vector<uint8_t> wasm{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00,
+                            0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+                            0x00, 0x00, 0x02, 0xdd, 0x0f, 0x02};
+  for (const uint8_t letter : {uint8_t{'a'}, uint8_t{'b'}}) {
+    wasm.insert(wasm.end(), {0xe8, 0x07});
+    wasm.insert(wasm.end(), NameLength, letter);
+    wasm.insert(wasm.end(), {0x01, 'f', 0x00, 0x00});
+  }
+
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, wasm.size());
+  std::copy(wasm.begin(), wasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+  wasm_functype_t *ftype = wasm_functype_new_0_0();
+  wasm_func_t *func = wasm_func_new(store, ftype, helloCallback);
+  wasm_functype_delete(ftype);
+  wasm_extern_t *externs[] = {wasm_func_as_extern(func),
+                              wasm_func_as_extern(func)};
+  wasm_extern_vec_t imports = {2, externs};
+
+  // Fail an allocation of the given size. Gives whether one failed.
+  const auto failNew = [&](size_t size, uint32_t before) {
+    wasm_trap_t *trap = reinterpret_cast<wasm_trap_t *>(&imports);
+    CountedNewSize = size;
+    NewsBeforeFailure = before;
+    wasm_instance_t *instance =
+        wasm_instance_new(store, module, &imports, &trap);
+    const bool failed = CountedNewSize == 0;
+    CountedNewSize = 0;
+    EXPECT_EQ(nullptr, trap);
+    EXPECT_EQ(failed, instance == nullptr);
+    if (instance) {
+      wasm_instance_delete(instance);
+    }
+    return failed;
+  };
+  // Instantiate without a failure in the same store.
+  const auto retry = [&]() {
+    wasm_trap_t *trap = nullptr;
+    wasm_instance_t *instance =
+        wasm_instance_new(store, module, &imports, &trap);
+    EXPECT_EQ(nullptr, trap);
+    ASSERT_NE(nullptr, instance);
+    wasm_instance_delete(instance);
+  };
+
+  const std::string name(NameLength, 'a');
+  const size_t nameSize = LastNewSize;
+  ASSERT_GT(nameSize, NameLength);
+  const bool reachesLibrary = failNew(nameSize, 0);
+  if (reachesLibrary) {
+    // The copy of the import vector fails.
+    EXPECT_TRUE(failNew(sizeof(externs), 0));
+    retry();
+
+    // Each copy of an import module name fails.
+    uint32_t before = 0;
+    while (before < 100 && failNew(nameSize, before)) {
+      SCOPED_TRACE(before);
+      retry();
+      ++before;
+    }
+    EXPECT_GT(before, 4U);
+    EXPECT_LT(before, 100U);
+  }
+
+  wasm_func_delete(func);
+  wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+  if (!reachesLibrary) {
+    GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
 }
 
 // Regression test: when a later failure replaces the failed module that the

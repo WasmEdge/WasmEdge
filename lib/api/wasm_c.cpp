@@ -514,7 +514,7 @@ template <> struct wasm_category_val<wasm_instance_t> {
 class wasm_import_module_t
     : public WasmEdge::Runtime::Instance::ModuleInstance {
 public:
-  explicit wasm_import_module_t(std::string_view name) noexcept
+  explicit wasm_import_module_t(std::string_view name)
       : WasmEdge::Runtime::Instance::ModuleInstance(name) {}
   ~wasm_import_module_t() noexcept override { unlink_failed(); }
 
@@ -2444,13 +2444,18 @@ wasm_instance_new(wasm_store_t *store, const wasm_module_t *module,
                   const wasm_extern_vec_t *imports, OWN wasm_trap_t **trap) {
   // Copy the C imports vec into a wasm::vec view; the pointed-to externs are
   // borrowed.
-  auto imports_vec = wasm::vec<wasm::Extern *>::make_uninitialized(
-      imports && imports->data ? imports->size : 0);
-  if (imports && imports->data) {
-    for (size_t i = 0; i < imports->size; ++i) {
-      imports_vec[i] = static_cast<wasm::Extern *>(imports->data[i]);
+  const size_t count = imports && imports->data ? imports->size : 0;
+  auto *externs = count ? new (std::nothrow) wasm::Extern *[count] : nullptr;
+  if (count && !externs) {
+    if (trap) {
+      *trap = nullptr;
     }
+    return nullptr;
   }
+  for (size_t i = 0; i < count; ++i) {
+    externs[i] = static_cast<wasm::Extern *>(imports->data[i]);
+  }
+  auto imports_vec = wasm::vec<wasm::Extern *>::adopt(count, externs);
   wasm::own<wasm::Trap> error;
   auto *instance = static_cast<wasm_instance_t *>(
       wasm::Instance::make(store, module, imports_vec, &error).release());
@@ -3558,72 +3563,76 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
 
   // One shim per distinct module-name (executor resolves by name).
   std::unordered_map<std::string, std::unique_ptr<wasm_import_module_t>> modmap;
-  for (size_t i = 0; i < importsec.size(); ++i) {
-    auto *ext = imports[i];
-    if (!ext) {
-      return nullptr;
-    }
-    auto modname = std::string(importsec[i].getModuleName());
-    auto name = std::string(importsec[i].getExternalName());
-    auto it = modmap.find(modname);
-    if (it == modmap.end()) {
-      it =
-          modmap
-              .emplace(modname, std::make_unique<wasm_import_module_t>(modname))
-              .first;
-    }
-    auto *modinst = it->second.get();
-    modinst->imports.push_back(ext->copy());
-    switch (ext->kind()) {
-    case wasm::ExternKind::FUNC: {
-      auto *cfunc = static_cast<wasm_func_t *>(ext->func());
-      auto *cinst = cfunc ? cfunc->inst() : nullptr;
-      if (!cinst) {
+  try {
+    for (size_t i = 0; i < importsec.size(); ++i) {
+      auto *ext = imports[i];
+      if (!ext) {
         return nullptr;
       }
-      if (auto res = modinst->aliasFunc(name, cinst); !res) {
-        if (trap_out) {
-          *trap_out = buildTrap(store, res.error());
+      auto modname = std::string(importsec[i].getModuleName());
+      auto name = std::string(importsec[i].getExternalName());
+      auto it = modmap.find(modname);
+      if (it == modmap.end()) {
+        it = modmap
+                 .emplace(modname,
+                          std::make_unique<wasm_import_module_t>(modname))
+                 .first;
+      }
+      auto *modinst = it->second.get();
+      modinst->imports.push_back(ext->copy());
+      switch (ext->kind()) {
+      case wasm::ExternKind::FUNC: {
+        auto *cfunc = static_cast<wasm_func_t *>(ext->func());
+        auto *cinst = cfunc ? cfunc->inst() : nullptr;
+        if (!cinst) {
+          return nullptr;
         }
+        if (auto res = modinst->aliasFunc(name, cinst); !res) {
+          if (trap_out) {
+            *trap_out = buildTrap(store, res.error());
+          }
+          return nullptr;
+        }
+        break;
+      }
+      case wasm::ExternKind::GLOBAL: {
+        auto *cglob = static_cast<wasm_global_t *>(ext->global());
+        if (!cglob || !cglob->inst) {
+          return nullptr;
+        }
+        modinst->aliasGlobal(name, cglob->inst);
+        break;
+      }
+      case wasm::ExternKind::TABLE: {
+        auto *ctab = static_cast<wasm_table_t *>(ext->table());
+        if (!ctab || !ctab->inst) {
+          return nullptr;
+        }
+        modinst->aliasTable(name, ctab->inst);
+        break;
+      }
+      case wasm::ExternKind::MEMORY: {
+        auto *cmem = static_cast<wasm_memory_t *>(ext->memory());
+        if (!cmem || !cmem->inst) {
+          return nullptr;
+        }
+        modinst->aliasMemory(name, cmem->inst);
+        break;
+      }
+      case wasm::ExternKind::TAG: {
+        auto *ctag = static_cast<const wasm_tag_t *>(ext);
+        if (!ctag->inst) {
+          return nullptr;
+        }
+        modinst->aliasTag(name, ctag->inst);
+        break;
+      }
+      default:
         return nullptr;
       }
-      break;
     }
-    case wasm::ExternKind::GLOBAL: {
-      auto *cglob = static_cast<wasm_global_t *>(ext->global());
-      if (!cglob || !cglob->inst) {
-        return nullptr;
-      }
-      modinst->aliasGlobal(name, cglob->inst);
-      break;
-    }
-    case wasm::ExternKind::TABLE: {
-      auto *ctab = static_cast<wasm_table_t *>(ext->table());
-      if (!ctab || !ctab->inst) {
-        return nullptr;
-      }
-      modinst->aliasTable(name, ctab->inst);
-      break;
-    }
-    case wasm::ExternKind::MEMORY: {
-      auto *cmem = static_cast<wasm_memory_t *>(ext->memory());
-      if (!cmem || !cmem->inst) {
-        return nullptr;
-      }
-      modinst->aliasMemory(name, cmem->inst);
-      break;
-    }
-    case wasm::ExternKind::TAG: {
-      auto *ctag = static_cast<const wasm_tag_t *>(ext);
-      if (!ctag->inst) {
-        return nullptr;
-      }
-      modinst->aliasTag(name, ctag->inst);
-      break;
-    }
-    default:
-      return nullptr;
-    }
+  } catch (const std::bad_alloc &) {
+    return nullptr;
   }
 
   // The nodes of the store's instance map for the new instance: one for each
@@ -3646,28 +3655,46 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
     }
   };
 
-  // Temporarily register each shim so instantiateModule can resolve imports
-  // by name; unregister all after to avoid collisions on later calls.
+  // Capture export order, since ModuleInstance's export maps are alphabetical.
+  // Make every list before the shims are registered, so the undo of a
+  // registration needs no allocation.
+  std::vector<wasm_instance_t::export_entry_t> exportorder;
   std::vector<std::unique_ptr<wasm_import_module_t>> importmods;
-  std::vector<std::string> registered;
-  for (auto &kv : modmap) {
-    if (auto reg =
-            cstore->engine->exec.registerModule(cstore->store, *(kv.second));
-        !reg) {
-      for (const auto &n : registered) {
-        cstore->store.unregisterModule(n);
-      }
-      return nullptr;
+  std::vector<std::string_view> registered;
+  try {
+    for (const auto &exp : cmodule->ast->getExportSection().getContent()) {
+      exportorder.push_back(
+          {std::string(exp.getExternalName()), exp.getExternalType()});
     }
-    registered.push_back(kv.first);
-    importmods.push_back(std::move(kv.second));
+    importmods.reserve(modmap.size());
+    registered.reserve(modmap.size());
+  } catch (const std::bad_alloc &) {
+    return nullptr;
   }
 
-  // Capture export order, since ModuleInstance's export maps are alphabetical.
-  std::vector<wasm_instance_t::export_entry_t> exportorder;
-  for (const auto &exp : cmodule->ast->getExportSection().getContent()) {
-    exportorder.push_back(
-        {std::string(exp.getExternalName()), exp.getExternalType()});
+  // Temporarily register each shim so instantiateModule can resolve imports
+  // by name. The names go away before the shims do, also on a failure.
+  struct unregister_t {
+    wasm_store_t *store;
+    std::vector<std::string_view> &names;
+    void run() noexcept {
+      for (const auto n : names) {
+        store->store.unregisterModule(n);
+      }
+      names.clear();
+    }
+    ~unregister_t() noexcept { run(); }
+  } unregister{cstore, registered};
+  try {
+    for (auto &kv : modmap) {
+      if (!cstore->engine->exec.registerModule(cstore->store, *(kv.second))) {
+        return nullptr;
+      }
+      registered.push_back(kv.first);
+      importmods.push_back(std::move(kv.second));
+    }
+  } catch (const std::bad_alloc &) {
+    return nullptr;
   }
 
   struct instantiating_t {
@@ -3687,9 +3714,7 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
   // Instantiate, then unregister regardless of outcome.
   auto res =
       cstore->engine->exec.instantiateModule(cstore->store, *cmodule->ast);
-  for (const auto &n : registered) {
-    cstore->store.unregisterModule(n);
-  }
+  unregister.run();
   if (!res) {
     if (trap_out) {
       *trap_out =

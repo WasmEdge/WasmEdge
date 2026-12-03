@@ -74,7 +74,14 @@ WasiCryptoExpect<std::vector<uint8_t>> MlKem<Bits>::PublicKey::exportData(
 
 template <int Bits>
 WasiCryptoExpect<void> MlKem<Bits>::PublicKey::verify() const noexcept {
-  return WasiCryptoUnexpect(__WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
+  EvpPkeyCtxPtr CheckCtx{EVP_PKEY_CTX_new(Ctx.get(), nullptr)};
+  ensureOrReturn(CheckCtx, __WASI_CRYPTO_ERRNO_ALGORITHM_FAILURE);
+  int Rc = EVP_PKEY_public_check(CheckCtx.get());
+  ensureOrReturn(Rc >= 0, __WASI_CRYPTO_ERRNO_ALGORITHM_FAILURE);
+  if (Rc == 0) {
+    return WasiCryptoUnexpect(__WASI_CRYPTO_ERRNO_INVALID_KEY);
+  }
+  return {};
 }
 
 template <int Bits>

@@ -405,6 +405,8 @@ TEST_F(WasiCryptoTest, KxMlKemPublickeyImport) {
         ImportedPkHandle,
         publickeyImport(__WASI_ALGORITHM_TYPE_KEY_EXCHANGE, Alg, Raw,
                         __WASI_PUBLICKEY_ENCODING_RAW));
+    WASI_CRYPTO_EXPECT_TRUE(publickeyVerify(PkHandle));
+    WASI_CRYPTO_EXPECT_TRUE(publickeyVerify(ImportedPkHandle));
 
     WASI_CRYPTO_EXPECT_SUCCESS(
         ReexportHandle,
@@ -781,6 +783,8 @@ TEST_F(WasiCryptoTest, KxMlKemKnownAnswerTests) {
     std::vector<uint8_t> Secret(ExpectedSecret.size());
     WASI_CRYPTO_EXPECT_TRUE(arrayOutputPull(SecretHandle, Secret));
     EXPECT_EQ(Secret, ExpectedSecret);
+
+    WASI_CRYPTO_EXPECT_TRUE(publickeyVerify(PkHandle));
 
     WASI_CRYPTO_EXPECT_TRUE(publickeyClose(PkHandle));
     WASI_CRYPTO_EXPECT_TRUE(secretkeyClose(SkHandle));

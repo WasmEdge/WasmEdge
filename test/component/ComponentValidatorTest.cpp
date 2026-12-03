@@ -6,7 +6,6 @@
 #include "loader/loader.h"
 #include "validator/component_value_decode.h"
 #include "validator/validator.h"
-#include "vm/vm.h"
 
 #include <gtest/gtest.h>
 
@@ -2222,7 +2221,7 @@ TEST(ComponentValidatorTest, CanonLower_StringParamRequiresMemory_Fails) {
 //   ;; (canon lift) with a result type that needs memory (tuple of two u32 →
 //   ;; indirect-return) but the lift omits the `(memory ...)` option. The
 //   ;; validator's flatten-derived check in component_validator.cpp must
-//   ;; reject this with InvalidCanonOption.
+//   ;; reject this with ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "g") (result i32) i32.const 16)
@@ -2260,7 +2259,8 @@ static const std::vector<uint8_t> validator_no_memory_wasm = {
 // (component
 //   ;; Symmetric to validator_no_memory.wat — a (canon lift) whose param
 //   ;; type contains a string (forcing the spill to realloc) but omits the
-//   ;; `(realloc ...)` option. Should be rejected with InvalidCanonOption.
+//   ;; `(realloc ...)` option. Should be rejected with
+//   ;; ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "sink") (param i32 i32) (result i32) local.get 1)
@@ -2296,16 +2296,22 @@ static const std::vector<uint8_t> validator_no_realloc_wasm = {
 // canon lift whose result spills into the return area but omits 'memory'.
 // The validator must reject this end-to-end.
 TEST(ComponentValidatorTest, EndToEnd_CanonLift_NoMemoryRejected) {
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(validator_no_memory_wasm));
-  EXPECT_FALSE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(validator_no_memory_wasm);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_FALSE(V.validate(*Comp));
 }
 
 // canon lift whose string param forces a realloc but omits 'realloc'.
 TEST(ComponentValidatorTest, EndToEnd_CanonLift_NoReallocRejected) {
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(validator_no_realloc_wasm));
-  EXPECT_FALSE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(validator_no_realloc_wasm);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_FALSE(V.validate(*Comp));
 }
 
 // A value definition whose type transitively contains a handle is rejected
@@ -2339,11 +2345,14 @@ TEST(ComponentValidatorTest, EndToEnd_ValueHandleTypeRejected) {
         std::make_pair("error-context in option", &ErrorContextInOption),
         std::make_pair("error-context", &ErrorContext)}) {
     SCOPED_TRACE(Name);
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(*Wasm));
-    auto Res = VM.validate();
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueHandleType);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueContainsHandle);
   }
 }
 
@@ -2367,11 +2376,14 @@ TEST(ComponentValidatorTest, EndToEnd_TaskReturnBorrowRejected) {
        {std::make_pair("borrow", &Borrow),
         std::make_pair("borrow in tuple", &BorrowInTuple)}) {
     SCOPED_TRACE(Name);
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(*Wasm));
-    auto Res = VM.validate();
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::CanonTaskReturnBorrow);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentTaskReturnContainsBorrow);
   }
 
   // (component
@@ -2380,9 +2392,12 @@ TEST(ComponentValidatorTest, EndToEnd_TaskReturnBorrowRejected) {
   const std::vector<uint8_t> Own = {
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x06, 0x02, 0x3f,
       0x7f, 0x00, 0x69, 0x00, 0x08, 0x05, 0x01, 0x09, 0x00, 0x01, 0x00};
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(Own));
-  EXPECT_TRUE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(Own);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_TRUE(V.validate(*Comp));
 }
 
 // The table of thread.new-indirect must be exactly `funcref`.
@@ -2400,9 +2415,12 @@ TEST(ComponentValidatorTest, EndToEnd_ThreadNewIndirectTableType) {
       0x01, 0x00, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x07, 0x01, 0x00,
       0x01, 0x01, 0x00, 0x01, 0x74, 0x08, 0x04, 0x01, 0x27, 0x00, 0x00};
   {
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(FuncRef));
-    EXPECT_TRUE(VM.validate());
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(FuncRef);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    EXPECT_TRUE(V.validate(*Comp));
   }
 
   // The same with a table of the non-nullable `(ref func)`:
@@ -2417,11 +2435,14 @@ TEST(ComponentValidatorTest, EndToEnd_ThreadNewIndirectTableType) {
       0x05, 0x01, 0x01, 0x74, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
       0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x07, 0x01, 0x00, 0x01, 0x01,
       0x00, 0x01, 0x74, 0x08, 0x04, 0x01, 0x27, 0x00, 0x00};
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(NonNullFuncRef));
-  auto Res = VM.validate();
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(NonNullFuncRef);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  auto Res = V.validate(*Comp);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::CanonThreadTableType);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentThreadTableType);
 }
 
 // =============================================================================
@@ -2766,7 +2787,8 @@ TEST(ComponentValidatorTest, StartConsumesSameValueTwice) {
 
 TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   // Call a start function whose argument references a value index that does not
-  // exist in the (empty) value index space -> reject with InvalidIndex.
+  // exist in the (empty) value index space -> reject with
+  // ComponentInvalidIndex.
   AST::Component::Component Comp;
 
   // 1. Define a function type (param: u32, result: none).
@@ -2802,7 +2824,7 @@ TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidIndex);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentInvalidIndex);
 }
 
 // =============================================================================
@@ -3073,7 +3095,7 @@ TEST(ComponentValidatorTest, VersionSuffixMustFormSemver) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedCharacter);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedCharacter);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
@@ -3082,7 +3104,7 @@ TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixInvalid);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixNotCanonical);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsInterfaceName) {
@@ -3107,7 +3129,7 @@ TEST(ComponentValidatorTest, CanonVersionNeedsVersionSuffix) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedEnd);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedEnd);
 }
 
 // =============================================================================
@@ -3156,7 +3178,7 @@ TEST(ComponentValidatorTest, FutureOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
@@ -3164,7 +3186,7 @@ TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
@@ -3173,7 +3195,7 @@ TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfOwnPasses) {
@@ -3948,4 +3970,90 @@ TEST(ComponentValidatorTest, BorrowCountsEightBytesTowardsTheSizeLimit) {
   EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueSizeTooLarge);
   EXPECT_TRUE(Validate(BelowLimit));
 }
+
+// A borrow lowered into the component defining the resource is the
+// representation, so a lifted function takes an i64 for a `(rep i64)`
+// resource, while a lowered function keeps the i32 handle.
+TEST(ComponentValidatorTest, BorrowOfRepI64ResourceLiftsAsI64) {
+  // (component
+  //   (type $r (resource (rep i64)))
+  //   (export $r2 "r" (type $r))
+  //   (core module $m (func (export "f") (param i64)))
+  //   (core instance $i (instantiate $m))
+  //   (func (export "f") (param "h" (borrow $r2))
+  //     (canon lift (core func $i "f"))))
+  const std::vector<uint8_t> RepI64 = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x72, 0x03, 0x00, 0x00, 0x01,
+      0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x01, 0x7e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x09, 0x04,
+      0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00,
+      0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x01, 0x40, 0x01, 0x01, 0x68, 0x02,
+      0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x66, 0x08,
+      0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0b, 0x07, 0x01, 0x00, 0x01,
+      0x66, 0x01, 0x00, 0x00, 0x00, 0x2a, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f,
+      0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00,
+      0x11, 0x01, 0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x09, 0x03, 0x02, 0x00, 0x01, 0x72, 0x01, 0x02, 0x72, 0x32,
+  };
+  // The same component with a core function taking an i32 handle.
+  const std::vector<uint8_t> HandleI32 = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x72, 0x03, 0x00, 0x00, 0x01,
+      0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x09, 0x04,
+      0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00,
+      0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x01, 0x40, 0x01, 0x01, 0x68, 0x02,
+      0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x66, 0x08,
+      0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0b, 0x07, 0x01, 0x00, 0x01,
+      0x66, 0x01, 0x00, 0x00, 0x00, 0x2a, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f,
+      0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00,
+      0x11, 0x01, 0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x09, 0x03, 0x02, 0x00, 0x01, 0x72, 0x01, 0x02, 0x72, 0x32,
+  };
+  // (component
+  //   (type $r (resource (rep i64)))
+  //   (core module $m (func (export "f") (param i64)))
+  //   (core instance $i (instantiate $m))
+  //   (func $f (param "h" (borrow $r)) (canon lift (core func $i "f")))
+  //   (core func $g (canon lower (func $f)))
+  //   (core module $n (import "" "g" (func (param i32))))
+  //   (core instance
+  //     (instantiate $n (with "" (instance (export "g" (func $g)))))))
+  const std::vector<uint8_t> Lowered = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x01, 0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07,
+      0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+      0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02,
+      0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x00, 0x40, 0x01,
+      0x01, 0x68, 0x01, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00,
+      0x01, 0x66, 0x08, 0x0a, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00,
+      0x00, 0x00, 0x01, 0x22, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x05, 0x01, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x06, 0x01, 0x00, 0x01,
+      0x67, 0x00, 0x00, 0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02,
+      0x01, 0x6e, 0x02, 0x0d, 0x02, 0x01, 0x01, 0x01, 0x67, 0x00, 0x01, 0x00,
+      0x01, 0x01, 0x00, 0x12, 0x01, 0x00, 0x38, 0x0e, 0x63, 0x6f, 0x6d, 0x70,
+      0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06,
+      0x00, 0x00, 0x01, 0x01, 0x01, 0x67, 0x01, 0x09, 0x00, 0x11, 0x02, 0x00,
+      0x01, 0x6d, 0x01, 0x01, 0x6e, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x05, 0x01, 0x01, 0x00, 0x01, 0x66, 0x01, 0x05, 0x03, 0x01,
+      0x00, 0x01, 0x72,
+  };
+  auto Validate = [](const std::vector<uint8_t> &Wasm) -> Expect<void> {
+    Loader::Loader Loader(Conf);
+    EXPECTED_TRY(auto Unit, Loader.parseWasmUnit(Wasm));
+    Validator::Validator V(Conf);
+    return V.validate(
+        *std::get<std::unique_ptr<AST::Component::Component>>(Unit));
+  };
+  EXPECT_TRUE(Validate(RepI64));
+  auto Res = Validate(HandleI32);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::CanonLoweredParamsMismatch);
+  EXPECT_TRUE(Validate(Lowered));
+}
+
 } // namespace

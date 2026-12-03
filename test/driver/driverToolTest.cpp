@@ -1100,6 +1100,8 @@ TEST(InstantiateSubcommand, LinkerFlags) {
   EXPECT_EQ(callInstantiate({"--memory-page-limit", "256", Path}),
             EXIT_SUCCESS);
   EXPECT_EQ(callInstantiate({"--memory-page-limit", "-1", Path}), EXIT_FAILURE);
+  EXPECT_EQ(callInstantiate({"--table-size-limit", "256", Path}), EXIT_SUCCESS);
+  EXPECT_EQ(callInstantiate({"--table-size-limit", "-1", Path}), EXIT_FAILURE);
   EXPECT_EQ(callInstantiate({"--dir", ".:.", "--env", "HOME=/tmp",
                              "--memory-page-limit", "256", Path}),
             EXIT_SUCCESS);
@@ -1219,6 +1221,12 @@ TEST(RunSubcommand, RunSpecificFlags) {
   EXPECT_EQ(callRun({"--reactor", "--memory-page-limit", "-1", Path, "add", "1",
                      "2"}),
             EXIT_FAILURE);
+  EXPECT_EQ(callRun({"--reactor", "--table-size-limit", "256", Path, "add", "1",
+                     "2"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(
+      callRun({"--reactor", "--table-size-limit", "-1", Path, "add", "1", "2"}),
+      EXIT_FAILURE);
   EXPECT_EQ(callRun({"--reactor", "--stack-size-limit", "1048576", Path, "add",
                      "1", "2"}),
             EXIT_SUCCESS);
@@ -1240,6 +1248,9 @@ TEST(RunSubcommand, LimitFlagRanges) {
             EXIT_SUCCESS);
   EXPECT_NE(
       callRun({"--reactor", "--memory-page-limit=-1", Path, "add", "1", "2"}),
+      EXIT_SUCCESS);
+  EXPECT_NE(
+      callRun({"--reactor", "--table-size-limit=-1", Path, "add", "1", "2"}),
       EXIT_SUCCESS);
   EXPECT_NE(
       callRun({"--reactor", "--stack-size-limit=-1", Path, "add", "1", "2"}),
@@ -1274,6 +1285,17 @@ TEST(RunSubcommand, ArgumentRanges) {
             EXIT_SUCCESS);
   EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1.5x", "1"}), EXIT_SUCCESS);
   EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1e39", "1"}), EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "-1e39", "1"}),
+            EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "1", "1e309"}),
+            EXIT_SUCCESS);
+  EXPECT_NE(callRun({"--reactor", NumPath, "addf", "", "1"}), EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1e-40", "4.9e-324"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1.4e-45", "-1e-310"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1e-50", "1e-400"}),
+            EXIT_SUCCESS);
 }
 
 TEST(RunSubcommand, LinkedModules) {

@@ -31,7 +31,8 @@ TEST_F(WasiCryptoTest, Aeads) {
     WASI_CRYPTO_EXPECT_SUCCESS(TagSize, symmetricStateMaxTagLen(State1Handle));
     EXPECT_EQ(TagSize, MaxTagSize);
 
-    auto Clone = symmetricStateClone(State1Handle);
+    WASI_CRYPTO_EXPECT_SUCCESS(CloneHandle, symmetricStateClone(State1Handle));
+    EXPECT_NE(CloneHandle, State1Handle);
     std::vector<uint8_t> CiphertextWithTag(Msg.size() + MaxTagSize);
 
     WASI_CRYPTO_EXPECT_SUCCESS(
@@ -40,17 +41,12 @@ TEST_F(WasiCryptoTest, Aeads) {
     EXPECT_EQ(OutTagSize, CiphertextWithTag.size());
     WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(State1Handle));
 
-    if (Clone) {
-      EXPECT_NE(*Clone, State1Handle);
-      std::vector<uint8_t> CloneOutput(CiphertextWithTag.size());
-      WASI_CRYPTO_EXPECT_SUCCESS(
-          CloneSize, symmetricStateEncrypt(*Clone, CloneOutput, Msg));
-      EXPECT_EQ(CloneSize, OutTagSize);
-      EXPECT_EQ(CloneOutput, CiphertextWithTag);
-      WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(*Clone));
-    } else {
-      EXPECT_EQ(Clone.error(), __WASI_CRYPTO_ERRNO_NOT_IMPLEMENTED);
-    }
+    std::vector<uint8_t> CloneOutput(CiphertextWithTag.size());
+    WASI_CRYPTO_EXPECT_SUCCESS(
+        CloneSize, symmetricStateEncrypt(CloneHandle, CloneOutput, Msg));
+    EXPECT_EQ(CloneSize, OutTagSize);
+    EXPECT_EQ(CloneOutput, CiphertextWithTag);
+    WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(CloneHandle));
 
     {
       WASI_CRYPTO_EXPECT_SUCCESS(

@@ -218,10 +218,17 @@ jobs:
        && (startsWith(inputs.asset_tag, 'manylinux') || startsWith(inputs.asset_tag, 'ubuntu20.04')) }}
     runs-on: ${{ inputs.runner }}
     strategy:
+      fail-fast: false
       matrix:
-        ubuntu: ['22.04', '24.04']
-    container: ubuntu:${{ matrix.ubuntu }}
-    name: wasi_crypto on Ubuntu ${{ matrix.ubuntu }} (${{ inputs.asset_tag }})
+        include:
+          - image: 'ubuntu:26.04'
+            supported: true
+          - image: 'debian:13'
+            supported: true
+          - image: 'ubuntu:24.04'
+            supported: false
+    container: ${{ matrix.image }}
+    name: wasi_crypto on ${{ matrix.image }} (${{ inputs.asset_tag }})
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -230,13 +237,42 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wasi-crypto-runtime-${{ inputs.asset_tag }}
-      - name: Run the packaged plugin with the distribution's OpenSSL
+      - name: Install the distribution's OpenSSL
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends openssl
+          apt-get install -y --no-install-recommends openssl ${{ !matrix.supported && 'python3' || '' }}
           openssl version
           tar -xzf wasi-crypto-runtime.tar.gz
+      - if: ${{ matrix.supported }}
+        name: Run the packaged plugin with the distribution's OpenSSL 3.5
+        run: |
           export LD_LIBRARY_PATH="$PWD/plugins/wasi_crypto:$PWD/lib/api"
           ldd plugins/wasi_crypto/libwasmedgePluginWasiCrypto.so
           cd test/plugins/wasi_crypto
           ./wasiCryptoTests
+      - if: ${{ !matrix.supported }}
+        name: Check that the packaged plugin disables itself before OpenSSL 3.5
+        shell: bash
+        run: |
+          python3 - <<'EOF' 2>&1 | tee load.log
+          import ctypes
+          import sys
+
+          class String(ctypes.Structure):
+              _fields_ = [("Length", ctypes.c_uint32), ("Buf", ctypes.c_char_p)]
+
+          lib = ctypes.CDLL("lib/api/libwasmedge.so.0")
+          lib.WasmEdge_PluginLoadFromPath.argtypes = [ctypes.c_char_p]
+          lib.WasmEdge_PluginFind.argtypes = [String]
+          lib.WasmEdge_PluginFind.restype = ctypes.c_void_p
+          lib.WasmEdge_PluginListModuleLength.argtypes = [ctypes.c_void_p]
+          lib.WasmEdge_PluginListModuleLength.restype = ctypes.c_uint32
+          lib.WasmEdge_PluginLoadFromPath(
+              b"plugins/wasi_crypto/libwasmedgePluginWasiCrypto.so")
+          name = b"wasi_crypto"
+          plugin = lib.WasmEdge_PluginFind(String(len(name), name))
+          modules = lib.WasmEdge_PluginListModuleLength(plugin) if plugin else None
+          print(f"wasi_crypto: plugin={bool(plugin)} modules={modules}", flush=True)
+          sys.exit(0 if plugin and modules == 0 else 1)
+          EOF
+          grep -q 'OpenSSL 3.5 or later is required' load.log

@@ -5,7 +5,12 @@ set(OPENSSL_USE_STATIC_LIBS OFF)
 if(UNIX)
   list(REMOVE_ITEM CMAKE_FIND_LIBRARY_SUFFIXES "${CMAKE_STATIC_LIBRARY_SUFFIX}")
 endif()
-find_package(OpenSSL MODULE REQUIRED COMPONENTS Crypto)
+find_package(OpenSSL 3.5 MODULE REQUIRED COMPONENTS Crypto)
+if(NOT OPENSSL_VERSION VERSION_LESS 3.6)
+  message(FATAL_ERROR
+    "wasi_crypto requires OpenSSL 3.5, but found ${OPENSSL_VERSION} in ${OPENSSL_INCLUDE_DIR}. "
+    "Set OPENSSL_ROOT_DIR to an OpenSSL 3.5 installation.")
+endif()
 
 if(WIN32)
   function(wasmedge_check_crypto_import config)

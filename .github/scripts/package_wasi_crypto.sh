@@ -35,7 +35,8 @@ case $(uname -s) in
     rpath=$(awk '/\((RUNPATH|RPATH)\)/ {print $NF}' <<< "$dynamic")
     [[ "$rpath" == "[\$ORIGIN]" ]] || fail "unexpected runtime search path: $rpath"
     versions=$(readelf -VW "$output" | awk '/Name: OPENSSL_/ {print $3}' | sort -u)
-    [[ "$versions" == OPENSSL_3.0.0 ]] || fail "unexpected OpenSSL symbol versions: $versions"
+    unexpected=$(grep -Ev '^OPENSSL_3[.][0-5][.][0-9]+$' <<< "$versions" || true)
+    [[ -n "$versions" && -z "$unexpected" ]] || fail "unexpected OpenSSL symbol versions: $versions"
     ;;
   Darwin)
     core=libwasmedge.0.dylib
@@ -85,7 +86,7 @@ if [[ ${4:-} == --test ]]; then
   fi
   cd "$runtime/test/plugins/wasi_crypto"
   ./wasiCryptoTests --gtest_output="xml:$stage/tests.xml"
-  grep -q '<testsuite name="WasiCryptoMlKemTest"' "$stage/tests.xml" || fail "ML-KEM tests were not built"
+  grep -q '<testcase name="KxMlKemRoundTrip"' "$stage/tests.xml" || fail "ML-KEM tests were not built"
   if grep -q '<skipped' "$stage/tests.xml"; then
     fail "tests were skipped with the OpenSSL 3.5 build runtime"
   fi

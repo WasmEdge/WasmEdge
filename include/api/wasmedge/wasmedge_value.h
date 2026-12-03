@@ -26,6 +26,11 @@ typedef struct WasmEdge_ValType {
   uint8_t Data[8];
 } WasmEdge_ValType;
 
+// MSVC warns about the padding that the alignment of the value adds.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 /// WasmEdge WASM value struct.
 typedef struct WasmEdge_Value {
   uint128_t Value;
@@ -35,6 +40,9 @@ typedef struct WasmEdge_Value {
   // retrieve the value from this struct.
   WasmEdge_ValType Type;
 } WasmEdge_Value;
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 #ifdef __cplusplus
 extern "C" {

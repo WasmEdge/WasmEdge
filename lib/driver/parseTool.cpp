@@ -89,6 +89,9 @@ std::string getInitExprStr(const AST::Expression &Expr) {
     return fmt::format("f32={}"sv, Instr.getNum().get<float>());
   case OpCode::F64__const:
     return fmt::format("f64={}"sv, Instr.getNum().get<double>());
+  case OpCode::V128__const:
+    return fmt::format("v128=0x{:032x}"sv,
+                       uint128(Instr.getNum().get<uint128_t>()));
   case OpCode::Global__get:
     return fmt::format("global.get {}"sv, Instr.getTargetIndex());
   case OpCode::Ref__func:

@@ -371,7 +371,7 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
   // The error message should be handled by the caller, or the AOT mode will
   // produce the duplicated messages.
   if (!MemInst.isShared()) {
-    return Unexpect(ErrCode::Value::ExpectSharedMemory);
+    return Unexpect(ErrCode::Value::SharedMemoryExpected);
   }
 
   if (auto *AtomicObj = MemInst.getPointer<std::atomic<T> *>(Address);

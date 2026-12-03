@@ -248,6 +248,14 @@ public:
   /// Parse module from byte code.
   Expect<std::unique_ptr<AST::Module>> parseModule(Span<const uint8_t> Code);
 
+  /// Parse component from file path.
+  Expect<std::unique_ptr<AST::Component::Component>>
+  parseComponent(const std::filesystem::path &FilePath);
+
+  /// Parse component from byte code.
+  Expect<std::unique_ptr<AST::Component::Component>>
+  parseComponent(Span<const uint8_t> Code);
+
   /// Serialize module into byte code.
   Expect<std::vector<Byte>> serializeModule(const AST::Module &Mod);
 
@@ -539,7 +547,7 @@ private:
     case 0x00:
       return std::nullopt;
     default:
-      return logLoadError(ErrCode::Value::MalformedDefType,
+      return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
                           FMgr.getLastOffset(), NodeAttrFromAST<ASTType>());
     }
   }

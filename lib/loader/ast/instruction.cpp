@@ -145,7 +145,7 @@ Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
     auto logIllegalOpCode = [this, &Offset,
                              &SizeBound]() -> Unexpected<ErrCode> {
       if (SizeBound.has_value() && FMgr.getOffset() > SizeBound.value()) {
-        return logLoadError(ErrCode::Value::ENDCodeExpected, Offset,
+        return logLoadError(ErrCode::Value::EndOpCodeExpected, Offset,
                             ASTNodeAttr::Instruction);
       } else {
         return logLoadError(ErrCode::Value::IllegalOpCode, Offset,
@@ -260,7 +260,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     uint8_t C = 0;
     EXPECTED_TRY(readU8(C));
     if (C != UINT8_C(0)) {
-      return logLoadError(ErrCode::Value::ExpectedZeroByte,
+      return logLoadError(ErrCode::Value::ZeroByteExpected,
                           FMgr.getLastOffset(), ASTNodeAttr::Instruction);
     }
     Dst = 0;
@@ -378,7 +378,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     EXPECTED_TRY(readU32(Instr.getSourceIndex()));
     if ((Instr.getSourceIndex() > 0 || FMgr.getOffset() - SrcIdxOffset > 1) &&
         !Conf.hasProposal(Proposal::ReferenceTypes)) {
-      return logNeedProposal(ErrCode::Value::ExpectedZeroByte,
+      return logNeedProposal(ErrCode::Value::ZeroByteExpected,
                              Proposal::ReferenceTypes, FMgr.getLastOffset(),
                              ASTNodeAttr::Instruction);
     }

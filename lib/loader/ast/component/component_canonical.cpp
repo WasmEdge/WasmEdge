@@ -102,7 +102,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
   auto LoadReservedByte = [this, &ReportError]() -> Expect<void> {
     EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportError));
     if (B != 0x00) {
-      return ReportError(ErrCode::Value::NonZeroReservedByte);
+      return ReportError(ErrCode::Value::ComponentNonZeroReservedByte);
     }
     return {};
   };
@@ -115,7 +115,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
     } else if (B == 0x01) {
       C.setFlagImmediate(true);
     } else {
-      return ReportError(ErrCode::Value::MalformedCanonical);
+      return ReportError(ErrCode::Value::ComponentMalformedCanonical);
     }
     return {};
   };
@@ -124,7 +124,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
   auto LoadShared = [this, &ReportError]() -> Expect<void> {
     EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportError));
     if (B > 0x01) {
-      return ReportError(ErrCode::Value::MalformedCanonical);
+      return ReportError(ErrCode::Value::ComponentMalformedCanonical);
     }
     return {};
   };
@@ -148,7 +148,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
   case ComponentCanonOpCode::Lift: {
     EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportError));
     if (unlikely(B != 0x00)) {
-      return ReportError(ErrCode::Value::MalformedCanonical);
+      return ReportError(ErrCode::Value::ComponentMalformedCanonical);
     }
     EXPECTED_TRY(uint32_t Idx, FMgr.readU32().map_error(ReportError));
     C.setIndex(Idx);
@@ -162,7 +162,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
   case ComponentCanonOpCode::Lower: {
     EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportError));
     if (unlikely(B != 0x00)) {
-      return ReportError(ErrCode::Value::MalformedCanonical);
+      return ReportError(ErrCode::Value::ComponentMalformedCanonical);
     }
     EXPECTED_TRY(uint32_t Idx, FMgr.readU32().map_error(ReportError));
     C.setIndex(Idx);
@@ -218,13 +218,13 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
     case 0x01: {
       EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportError));
       if (B != 0x00) {
-        return ReportError(ErrCode::Value::MalformedCanonical);
+        return ReportError(ErrCode::Value::ComponentMalformedCanonical);
       }
       C.setResult(std::nullopt);
       break;
     }
     default:
-      return ReportError(ErrCode::Value::MalformedCanonical);
+      return ReportError(ErrCode::Value::ComponentMalformedCanonical);
     }
     EXPECTED_TRY(LoadOpts());
     break;
@@ -326,7 +326,7 @@ Expect<void> Loader::loadCanonical(AST::Component::Canonical &C) {
     break;
 
   default:
-    return ReportError(ErrCode::Value::MalformedCanonical);
+    return ReportError(ErrCode::Value::ComponentMalformedCanonical);
   }
   C.setOpCode(Code);
   return {};
@@ -362,7 +362,7 @@ Expect<void> Loader::loadCanonicalOption(AST::Component::CanonOpt &Opt) {
     break;
   }
   default:
-    return ReportError(ErrCode::Value::UnknownCanonicalOption);
+    return ReportError(ErrCode::Value::ComponentUnknownCanonOption);
   }
   Opt.setCode(Code);
   return {};

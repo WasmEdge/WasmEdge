@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 // SigmaStar IPU backend for WasmEdge WASI-NN (Phase 1 minimal implementation).
 #include "wasinn_sigmastar_ipu.h"
+#include "wasinnenv.h"
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
 
-#include "wasinnenv.h"
 #include "spdlog/spdlog.h"
 
 #include <algorithm>
@@ -573,6 +574,58 @@ Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
   SC.OutputIds.clear();
   SC.HasOutput = false;
   return ErrNo::Success;
+}
+
+} // namespace WasmEdge::Host::WASINN::SigmaStarIPU
+
+#else // WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
+
+// Disabled-backend stubs. The FOR_EACH_BACKEND dispatch references all eight
+// entry points unconditionally, so symbols must exist even when this backend
+// is not built. See wasinn_bitnet.cpp for the same pattern.
+namespace WasmEdge::Host::WASINN::SigmaStarIPU {
+namespace {
+Expect<ErrNo> reportBackendNotSupported() noexcept {
+  spdlog::error(
+      "[WASI-NN] SigmaStarIPU backend is not built. Please build with "
+      "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU=ON.");
+  return ErrNo::InvalidArgument;
+}
+} // namespace
+
+Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                   Span<const Span<uint8_t>>, WASINN::Device) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                          WASINN::Context &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                       WASINN::Context &, uint32_t, const TensorData &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                        WASINN::Context &, uint32_t, Span<uint8_t>,
+                        uint32_t &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                      WASINN::Context &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                            WASINN::Context &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                              WASINN::Context &, uint32_t, Span<uint8_t>,
+                              uint32_t &) noexcept {
+  return reportBackendNotSupported();
+}
+Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+                         WASINN::Context &) noexcept {
+  return reportBackendNotSupported();
 }
 
 } // namespace WasmEdge::Host::WASINN::SigmaStarIPU

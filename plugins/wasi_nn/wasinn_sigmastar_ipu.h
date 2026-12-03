@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 // SigmaStar IPU backend for WasmEdge WASI-NN (Phase 1 minimal).
 // Adapts WASI-NN ABI to sgsmz::Model (sgs_transformers) on D3 (mhera) MI_IPU.
 #pragma once

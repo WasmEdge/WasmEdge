@@ -175,7 +175,8 @@ Expect<ValMut> Loader::loadMutability(ASTNodeAttr From) {
   case ValMut::Var:
     return static_cast<ValMut>(*B);
   default:
-    return logLoadError(ErrCode::Value::InvalidMut, FMgr.getLastOffset(), From);
+    return logLoadError(ErrCode::Value::MalformedMutability,
+                        FMgr.getLastOffset(), From);
   }
 }
 
@@ -407,7 +408,7 @@ Expect<void> Loader::loadType(AST::TagType &TgType) {
   // The preserved byte for future extension possibility for tag type.
   // Currently, it supports only 0x00, which is for exception handling.
   if (unlikely(B != 0x00)) {
-    return logLoadError(ErrCode::Value::ExpectedZeroByte, FMgr.getLastOffset(),
+    return logLoadError(ErrCode::Value::ZeroByteExpected, FMgr.getLastOffset(),
                         ASTNodeAttr::Type_Tag);
   }
   EXPECTED_TRY(uint32_t Idx, FMgr.readU32().map_error([this](auto E) {

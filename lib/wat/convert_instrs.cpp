@@ -972,7 +972,7 @@ Expect<AST::Instruction> Converter::convertCallOp(Cursor &C, OpCode Code,
     uint32_t TableIdx = 0;
     if (isIndexOrId(C.node())) {
       EXPECTED_TRY(needProposal(Proposal::ReferenceTypes,
-                                ErrCode::Value::ExpectedZeroByte));
+                                ErrCode::Value::ZeroByteExpected));
       EXPECTED_TRY(TableIdx, takeIdx(C, SymbolTable::IndexSpace::Table));
     }
     EXPECTED_TRY(auto TypeIdx, resolveTypeUse(C, *CurMod, ParamIds::None));

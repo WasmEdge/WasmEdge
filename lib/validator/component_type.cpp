@@ -535,10 +535,10 @@ Validator::validate(Span<const AST::Component::CoreModuleDecl> Decls,
       Component::CoreExternInfo Ext;
       EXPECTED_TRY(validate(Exp.getImportDesc(), Ext));
       if (!Out.Exports.emplace(std::string(Exp.getName()), Ext).second) {
-        spdlog::error(ErrCode::Value::DupExportName);
+        spdlog::error(ErrCode::Value::DuplicateExportName);
         spdlog::error("    Module type export '{}' name conflict."sv,
                       Exp.getName());
-        return Unexpect(ErrCode::Value::DupExportName);
+        return Unexpect(ErrCode::Value::DuplicateExportName);
       }
     }
   }

@@ -422,6 +422,22 @@ WasmEdge_CallingFrameGetModuleInstance(const WasmEdge_CallingFrameContext *Cxt)
 /// Developers can use this function to access memory instances that are not at
 /// index 0.
 ///
+/// Lifetime and concurrency:
+/// - `Cxt` (`WasmEdge_CallingFrameContext`) is only valid during the host
+///   function call.
+/// - The returned `WasmEdge_MemoryInstanceContext *` is owned by the module
+///   instance that defines the memory (not by `Cxt`), and remains valid until
+///   that module instance is destroyed (e.g., via `WasmEdge_VMCleanup`,
+///   `WasmEdge_VMDelete`, `WasmEdge_ModuleInstanceDelete`, or instantiating
+///   another module into the same VM).
+/// - Instance contexts are not reference-counted; if a host function hands the
+///   returned context to a worker thread, the caller must ensure all workers
+///   finish before the owning module instance is destroyed.
+/// - Raw pointers obtained from `WasmEdge_MemoryInstanceGetPointer` are
+///   bounds-checked only at the time of that call, are not synchronized with
+///   concurrent guest writes, and are not guaranteed to survive `memory.grow`
+///   across all platforms.
+///
 /// \param Cxt the WasmEdge_CallingFrameContext.
 /// \param Idx the index of the memory instance in the module instance.
 ///

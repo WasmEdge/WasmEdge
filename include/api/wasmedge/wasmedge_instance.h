@@ -359,6 +359,11 @@ WASMEDGE_CAPI_EXPORT extern uint32_t WasmEdge_ModuleInstanceListMemoryLength(
 
 /// List the exported memory names of a module instance.
 ///
+/// Note that this outputs exported memory __names__ (`WasmEdge_String`), not
+/// `WasmEdge_MemoryInstanceContext` pointers. Pass a returned name to
+/// `WasmEdge_ModuleInstanceFindMemory` to retrieve the corresponding memory
+/// instance context.
+///
 /// The returned memory names stored in the `Names` array are linked to the
 /// exported names of memories of the module instance context, and the caller
 /// should __NOT__ call the `WasmEdge_StringDelete`.

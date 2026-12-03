@@ -443,6 +443,7 @@ public:
     } else {
       const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
       addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig));
+      FuncCount++;
     }
   }
   void aliasGlobal(std::string_view name,

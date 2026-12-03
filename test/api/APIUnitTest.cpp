@@ -3041,7 +3041,7 @@ TEST(APICoreTest, Instance) {
   Val = WasmEdge_GlobalInstanceGetValue(GlobVCxt);
   EXPECT_EQ(WasmEdge_ValueGetI64(Val), 88888888888LL);
   Val = WasmEdge_ValueGenF32(12.345f);
-  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_SetValueErrorType,
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_SetValueTypeMismatch,
                          WasmEdge_GlobalInstanceSetValue(GlobVCxt, Val)));
   Val = WasmEdge_GlobalInstanceGetValue(GlobVCxt);
   EXPECT_EQ(WasmEdge_ValueGetI64(Val), 88888888888LL);

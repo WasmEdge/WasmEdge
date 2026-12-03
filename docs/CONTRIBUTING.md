@@ -5,6 +5,20 @@ Please refer to the detailed [Contribution Guide] in the [WasmEdge/docs] repo.
 [Contribution Guide]: https://github.com/WasmEdge/docs/blob/main/docs/contribute/contribute.md
 [WasmEdge/docs]: https://github.com/WasmEdge/docs
 
+## Issues
+
+Open issues from the [issue templates]. Every issue must carry the labels of its template.
+
+GitHub adds those labels when the web form is submitted.
+The API and the GitHub CLI may also create issues, but those issues must carry the same labels.
+
+Issue forms include `s-triage`.
+The [Flag unlabeled issues] workflow checks every newly opened issue.
+If it has no label, the workflow comments with the issue template requirements and closes it, regardless of the author.
+
+[issue templates]: https://github.com/WasmEdge/WasmEdge/issues/new/choose
+[Flag unlabeled issues]: ../.github/workflows/flag-unlabeled-issues.yml
+
 ## Coding Style
 
 You must follow these coding style guidelines:

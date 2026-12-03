@@ -311,6 +311,18 @@ Rules:
 - Do not add the AI agent itself as a `Co-Authored-By:` trailer (human
   co-author trailers stay)
 
+## Issues
+
+- Follow an issue template in `.github/ISSUE_TEMPLATE/`: fill in its fields
+  and set its `labels`. An issue without a label violates this rule
+- The API and `gh issue create` are allowed, but the issue must still follow
+  its template and carry the template's labels. If the issue would not carry
+  them, do not create it; give the user the drafted content and
+  `https://github.com/WasmEdge/WasmEdge/issues/new/choose` instead
+- Issue forms include `s-triage`. When a new issue has no label,
+  `flag-unlabeled-issues.yml` comments with the issue template requirements
+  and closes it, regardless of the author
+
 ## CI Checks
 
 The following checks run on relevant pushes and pull requests; several workflows

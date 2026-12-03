@@ -1,4 +1,4 @@
-name: Assign issue checks
+name: Issue workflow checks
 
 on:
   push:
@@ -6,13 +6,17 @@ on:
       - master
     paths:
       - '.github/scripts/test_assign_issue.mjs'
-      - '.github/workflows/assign-issue-checks.yml'
+      - '.github/scripts/test_flag_unlabeled_issues.mjs'
       - '.github/workflows/assign-issue.yml'
+      - '.github/workflows/flag-unlabeled-issues.yml'
+      - '.github/workflows/issue-workflow-checks.yml'
   pull_request:
     paths:
       - '.github/scripts/test_assign_issue.mjs'
-      - '.github/workflows/assign-issue-checks.yml'
+      - '.github/scripts/test_flag_unlabeled_issues.mjs'
       - '.github/workflows/assign-issue.yml'
+      - '.github/workflows/flag-unlabeled-issues.yml'
+      - '.github/workflows/issue-workflow-checks.yml'
   workflow_dispatch:
 
 concurrency:
@@ -23,8 +27,8 @@ permissions:
   contents: read
 
 jobs:
-  assign-issue-checks:
-    name: assign issue checks
+  issue-workflow-checks:
+    name: issue workflow checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,10 +43,12 @@ jobs:
             release-assets.githubusercontent.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Test issue assignment workflow
+      - name: Test issue workflows
         run: |
-          node --test .github/scripts/test_assign_issue.mjs
-      - name: Lint issue assignment workflows
+          node --test \
+            .github/scripts/test_assign_issue.mjs \
+            .github/scripts/test_flag_unlabeled_issues.mjs
+      - name: Lint issue workflows
         env:
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
@@ -57,4 +63,5 @@ jobs:
           ./actionlint \
             -ignore 'unexpected key "queue" for "concurrency" section' \
             .github/workflows/assign-issue.yml \
-            .github/workflows/assign-issue-checks.yml
+            .github/workflows/flag-unlabeled-issues.yml \
+            .github/workflows/issue-workflow-checks.yml

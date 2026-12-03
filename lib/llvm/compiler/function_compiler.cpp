@@ -607,7 +607,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
       Builder.createCall(
           Context.getIntrinsic(
               Builder, Executable::Intrinsics::kTableFill,
-              LLVM::Type::getFunctionType(Context.Int32Ty,
+              LLVM::Type::getFunctionType(Context.VoidTy,
                                           {Context.Int8PtrTy, Context.Int32Ty,
                                            Context.Int64Ty, Context.RefTy,
                                            Context.Int64Ty},

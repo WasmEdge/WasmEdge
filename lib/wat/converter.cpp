@@ -442,7 +442,7 @@ bool Converter::hasInlineImport(Node N) const {
 Expect<void> Converter::checkMutGlobalImport(const AST::GlobalType &GT) const {
   if (GT.getValMut() == ValMut::Var) {
     return needProposal(Proposal::ImportExportMutGlobals,
-                        ErrCode::Value::InvalidMut);
+                        ErrCode::Value::MalformedMutability);
   }
   return {};
 }
@@ -468,7 +468,7 @@ Expect<void> Converter::checkMemIdxProposal() const {
   // The binary format holds a zero byte for the memory before the Multiple
   // Memories proposal.
   return needProposal(Proposal::MultiMemories,
-                      ErrCode::Value::ExpectedZeroByte);
+                      ErrCode::Value::ZeroByteExpected);
 }
 
 ErrCode::Value Converter::refTypeFailCode() const {

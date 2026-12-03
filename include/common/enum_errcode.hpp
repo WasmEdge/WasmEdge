@@ -82,7 +82,7 @@ public:
   }
   constexpr ErrCode::Value getEnum() const noexcept {
     return getCategory() != ErrCategory::WASM
-               ? ErrCode::Value::UserDefError
+               ? ErrCode::Value::UserDefinedError
                : static_cast<ErrCode::Value>(getCode());
   }
   /// The phase is the low nibble of the second byte of the code, so the

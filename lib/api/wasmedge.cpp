@@ -958,7 +958,8 @@ WasmEdge_ResultGetMessage(const WasmEdge_Result Res) noexcept {
       return Iter->second.data();
     }
   }
-  return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefError].data();
+  return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefinedError]
+      .data();
 }
 
 // <<<<<<<< WasmEdge result functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -3186,13 +3187,13 @@ WasmEdge_GlobalInstanceCreate(const WasmEdge_GlobalTypeContext *GlobType,
         if (!GotType.isRefType() ||
             (!Ref.isNull() && !WasmEdge::Runtime::Matcher::matchRef(
                                   nullptr, ExpType, Ref, GotType))) {
-          spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
+          spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           spdlog::error(WasmEdge::ErrInfo::InfoMismatch(ExpType, GotType));
           return nullptr;
         }
       } else {
         if (ExpType != GotType) {
-          spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
+          spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           return nullptr;
         }
       }
@@ -3275,8 +3276,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceSetValue(
         } else {
           // Number type case.
           if (ExpType != GotType) {
-            spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
-            return Unexpect(WasmEdge::ErrCode::Value::SetValueErrorType);
+            spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
+            return Unexpect(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           }
         }
         fromGlobCxt(Cxt)->setValue(Val);

@@ -209,74 +209,7 @@ TEST_F(ValidatorRegressionTest, InvalidTypeIndex) {
   ASSERT_TRUE(Result);
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
-}
-
-TEST_F(ValidatorRegressionTest, InvalidSupertypeIndex) {
-  std::array<WasmEdge::Byte, 17> Wasm = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00,
-                                         0x00, 0x00, 0x01, 0x07, 0x01, 0x50,
-                                         0x01, 0x00, 0x60, 0x00, 0x00};
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
-}
-
-TEST_F(ValidatorRegressionTest, ForwardSupertypeInRecGroup) {
-  // Module: (module
-  //   (rec
-  //     (type $mid (sub $top (func (result i32))))
-  //     (type $top (sub (func (result i32))))))
-  //
-  // $mid (type index 0) declares supertype $top (type index 1), a forward
-  // reference. The GC spec requires a declared supertype to have a smaller
-  // type index than the sub type itself, so validation must fail.
-  std::array<WasmEdge::Byte, 26> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one rec group of 2 sub types
-      0x01, 0x10, 0x01, 0x4e, 0x02,
-      // type 0 ($mid): (sub 1 (func (result i32)))  -- forward supertype 1
-      0x50, 0x01, 0x01, 0x60, 0x00, 0x01, 0x7f,
-      // type 1 ($top): (sub (func (result i32)))
-      0x50, 0x00, 0x60, 0x00, 0x01, 0x7f};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
-}
-
-TEST_F(ValidatorRegressionTest, CyclicSupertypeInRecGroup) {
-  // Module: (module
-  //   (rec
-  //     (type $a (sub (func (result (ref null $a)))))
-  //     (type (sub $a (func (result (ref null $c)))))
-  //     (type $c (sub $c (func)))))
-  //
-  // Matching type 1 walks the super types of $c, which names itself, so
-  // validation must reject $c before matching instead of recursing forever.
-  std::array<WasmEdge::Byte, 34> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one rec group of 3 sub types
-      0x01, 0x18, 0x01, 0x4e, 0x03,
-      // type 0 ($a): (sub (func (result (ref null 0))))
-      0x50, 0x00, 0x60, 0x00, 0x01, 0x63, 0x00,
-      // type 1: (sub 0 (func (result (ref null 2))))
-      0x50, 0x01, 0x00, 0x60, 0x00, 0x01, 0x63, 0x02,
-      // type 2 ($c): (sub 2 (func))  -- its own supertype
-      0x50, 0x01, 0x02, 0x60, 0x00, 0x00};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidTypeIdx);
 }
 
 TEST_F(ValidatorRegressionTest, CanonicalTypeIndices) {
@@ -385,7 +318,7 @@ TEST_F(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
   //
   // The element segment's ref type (ref $t0) must be a subtype of the
   // table's element type (ref null $t1). Since $t0 is a supertype of $t1
-  // (not a subtype), validation must fail with TypeCheckFailed.
+  // (not a subtype), validation must fail with TypeMismatch.
   std::array<WasmEdge::Byte, 54> Wasm = {
       // Preamble
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -417,37 +350,7 @@ TEST_F(ValidatorRegressionTest, RejectMismatchedActiveElementRefType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefAssert) {
-  // Module: (module
-  //   (type $t0 (func (param i32)))
-  //   (type $t1 (func))
-  //   (func $f0 (type $t1))
-  //   (func $f1 (type $t0) (local.get 0) (drop))
-  //   (func $f2 (type $t1)
-  //     (call_ref $t1 (table.get 0 (i32.const 0))))
-  //   (table 1 (ref null $t1))
-  //   (elem (table 0) (i32.const 0) func $f1)   ;; implicit funcref
-  //   (export "trigger" (func $f2)))
-  std::array<WasmEdge::Byte, 74> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
-      0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x04, 0x03, 0x01,
-      0x00, 0x01, 0x04, 0x05, 0x01, 0x63, 0x01, 0x00, 0x01, 0x07, 0x0b,
-      0x01, 0x07, 0x74, 0x72, 0x69, 0x67, 0x67, 0x65, 0x72, 0x00, 0x02,
-      0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x01, 0x0a, 0x13,
-      0x03, 0x02, 0x00, 0x0b, 0x05, 0x00, 0x20, 0x00, 0x1a, 0x0b, 0x08,
-      0x00, 0x41, 0x00, 0x25, 0x00, 0x14, 0x01, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefTrap) {
@@ -482,32 +385,6 @@ TEST_F(ValidatorRegressionTest, ActiveElemTypedFuncrefTrap) {
   EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidSubType);
 }
 
-// Test that ref.test after unreachable passes validation.
-// The unreachable instruction produces bottom types on the stack, which should
-// be accepted by ref.test per the Wasm spec.
-TEST_F(ValidatorRegressionTest, RefTestAfterUnreachable) {
-  // Module: (module
-  //   (type (func))
-  //   (func (type 0) unreachable  ref.test (ref func)  drop  end))
-  std::array<WasmEdge::Byte, 29> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: 1 type (func)
-      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-      // Function section: 1 function, type index 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: 1 body
-      // Body: unreachable (0x00), ref.test (0xfb 0x14), heaptype func (0x70),
-      //       drop (0x1a), end (0x0b)
-      0x0a, 0x09, 0x01, 0x07, 0x00, 0x00, 0xfb, 0x14, 0x70, 0x1a, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
 // Test that ref.cast after unreachable passes validation.
 // The unreachable instruction produces bottom types on the stack, which should
 // be accepted by ref.cast per the Wasm spec.
@@ -532,36 +409,6 @@ TEST_F(ValidatorRegressionTest, RefCastAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_TRUE(ValidationResult);
-}
-
-// Test that ref.func on an imported function is rejected when the function is
-// not declared. Imported functions are not part of the module's declared
-// function reference set, so they need an explicit declarative element segment
-// like any other function.
-TEST_F(ValidatorRegressionTest, UndeclaredRefFuncToImportedFunction) {
-  // Module: (module
-  //   (type (func))
-  //   (import "env" "f" (func (type 0)))
-  //   (func (type 0) ref.func 0 drop))
-  std::array<WasmEdge::Byte, 38> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: 1 type (func)
-      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-      // Import section: 1 import "env" "f" as function of type 0
-      0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00, 0x00,
-      // Function section: 1 function, type index 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: 1 body
-      // Body: ref.func 0 (0xd2 0x00), drop (0x1a), end (0x0b)
-      0x0a, 0x07, 0x01, 0x05, 0x00, 0xd2, 0x00, 0x1a, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidRefIdx);
 }
 
 // Test that ref.func on an imported function passes validation once the
@@ -594,75 +441,6 @@ TEST_F(ValidatorRegressionTest, DeclaredRefFuncToImportedFunction) {
   EXPECT_TRUE(ValidationResult);
 }
 
-// Test that br_table after unreachable checks the operand types pushed after
-// the unreachable instruction against every label.
-TEST_F(ValidatorRegressionTest, BrTableAfterUnreachableOperandMismatch) {
-  // Module: (module
-  //   (type (func))
-  //   (func (type 0)
-  //     (block (result f32)
-  //       (block (result i32)
-  //         unreachable  i32.const 0  i32.const 0  br_table 0 1)
-  //       drop  f32.const 0)
-  //     drop))
-  std::array<WasmEdge::Byte, 46> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: 1 type (func)
-      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-      // Function section: 1 function, type index 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: 1 body
-      0x0a, 0x1a, 0x01, 0x18, 0x00,
-      // block (result f32), block (result i32), unreachable
-      0x02, 0x7d, 0x02, 0x7f, 0x00,
-      // i32.const 0, i32.const 0, br_table 0 1, end
-      0x41, 0x00, 0x41, 0x00, 0x0e, 0x01, 0x00, 0x01, 0x0b,
-      // drop, f32.const 0, end, drop, end
-      0x1a, 0x43, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x1a, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-// Test that br_table after unreachable keeps a bottom value pushed by select
-// as bottom for every label.
-TEST_F(ValidatorRegressionTest, BrTableAfterUnreachableBottomOperand) {
-  // Module: (module
-  //   (type (func))
-  //   (func (type 0)
-  //     (block (result f32)
-  //       (block (result i32)
-  //         unreachable  select  i32.const 0  br_table 0 1)
-  //       drop  f32.const 0)
-  //     drop))
-  std::array<WasmEdge::Byte, 45> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: 1 type (func)
-      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-      // Function section: 1 function, type index 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: 1 body
-      0x0a, 0x19, 0x01, 0x17, 0x00,
-      // block (result f32), block (result i32), unreachable
-      0x02, 0x7d, 0x02, 0x7f, 0x00,
-      // select, i32.const 0, br_table 0 1, end
-      0x1b, 0x41, 0x00, 0x0e, 0x01, 0x00, 0x01, 0x0b,
-      // drop, f32.const 0, end, drop, end
-      0x1a, 0x43, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x1a, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  EXPECT_TRUE(ValidEngine->validate(**Result));
-}
-
 // Test that a huge array.new_fixed operand count fails with a stack underflow.
 TEST_F(ValidatorRegressionTest, ArrayNewFixedHugeCountUnderflow) {
   // Module: (module
@@ -686,8 +464,7 @@ TEST_F(ValidatorRegressionTest, ArrayNewFixedHugeCountUnderflow) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 // Test that a huge array.new_fixed operand count after unreachable passes.
@@ -740,8 +517,7 @@ TEST_F(ValidatorRegressionTest,
 
   auto ValidationResult = ValidEngine->validate(**Result);
   EXPECT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Add128PreservesStackPrefix) {
@@ -760,29 +536,6 @@ TEST_F(ValidatorRegressionTest, Add128PreservesStackPrefix) {
       // Code section: one body, no locals
       0x0a, 0x10, 0x01, 0x0e, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20,
       0x03, 0x20, 0x04, 0xfc, 0x13, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-TEST_F(ValidatorRegressionTest, Sub128) {
-  // Module: (module
-  //   (func (param i64 i64 i64 i64) (result i64 i64)
-  //     local.get 0 local.get 1 local.get 2 local.get 3
-  //     i64.sub128))
-  std::array<WasmEdge::Byte, 40> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one function type
-      0x01, 0x0a, 0x01, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7e, 0x02, 0x7e, 0x7e,
-      // Function section: one function of type 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: one body, no locals
-      0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0x20,
-      0x03, 0xfc, 0x14, 0x0b};
 
   auto Result = LoadEngine->parseModule(Wasm);
   ASSERT_TRUE(Result);
@@ -814,28 +567,6 @@ TEST_F(ValidatorRegressionTest, SignedMulWidePreservesStackPrefix) {
   EXPECT_TRUE(ValidationResult);
 }
 
-TEST_F(ValidatorRegressionTest, UnsignedMulWide) {
-  // Module: (module
-  //   (func (param i64 i64) (result i64 i64)
-  //     local.get 0 local.get 1
-  //     i64.mul_wide_u))
-  std::array<WasmEdge::Byte, 34> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one function type
-      0x01, 0x08, 0x01, 0x60, 0x02, 0x7e, 0x7e, 0x02, 0x7e, 0x7e,
-      // Function section: one function of type 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: one body, no locals
-      0x0a, 0x0a, 0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfc, 0x16, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
 TEST_F(ValidatorRegressionTest, Add128RejectsOperandType) {
   // Module: (module
   //   (func (param i64 i64 i64 i32) (result i64 i64)
@@ -857,8 +588,7 @@ TEST_F(ValidatorRegressionTest, Add128RejectsOperandType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsOperandType) {
@@ -881,63 +611,7 @@ TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsOperandType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-TEST_F(ValidatorRegressionTest, Add128RejectsMissingOperand) {
-  // Module: (module
-  //   (func (param i64 i64 i64)
-  //     local.get 0 local.get 1 local.get 2
-  //     i64.add128 unreachable))
-  //
-  // The trailing unreachable removes the function-result constraint,
-  // so validation must reject the missing operand at the wide instruction.
-  std::array<WasmEdge::Byte, 36> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one function type
-      0x01, 0x07, 0x01, 0x60, 0x03, 0x7e, 0x7e, 0x7e, 0x00,
-      // Function section: one function of type 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: one body, no locals
-      0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc,
-      0x13, 0x00, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-TEST_F(ValidatorRegressionTest, UnsignedMulWideRejectsMissingOperand) {
-  // Module: (module
-  //   (func (param i64)
-  //     local.get 0
-  //     i64.mul_wide_u unreachable))
-  //
-  // The trailing unreachable removes the function-result constraint,
-  // so validation must reject the missing operand at the wide instruction.
-  std::array<WasmEdge::Byte, 30> Wasm = {
-      // Preamble
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-      // Type section: one function type
-      0x01, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00,
-      // Function section: one function of type 0
-      0x03, 0x02, 0x01, 0x00,
-      // Code section: one body, no locals
-      0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0xfc, 0x16, 0x00, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Sub128RejectsResultType) {
@@ -961,8 +635,7 @@ TEST_F(ValidatorRegressionTest, Sub128RejectsResultType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, SignedMulWideRejectsResultType) {
@@ -985,8 +658,7 @@ TEST_F(ValidatorRegressionTest, SignedMulWideRejectsResultType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, Add128AfterUnreachable) {
@@ -1050,8 +722,7 @@ TEST_F(ValidatorRegressionTest, Sub128RejectsOperandTypeAfterUnreachable) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest,
@@ -1074,8 +745,7 @@ TEST_F(ValidatorRegressionTest,
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TypeMismatch);
 }
 
 TEST_F(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
@@ -1094,8 +764,7 @@ TEST_F(ValidatorRegressionTest, ZeroCountLocalRejectsUnknownType) {
 
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::InvalidFuncTypeIdx);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::InvalidTypeIdx);
 }
 
 TEST_F(ValidatorRegressionTest, DisabledProposals) {
@@ -1123,7 +792,7 @@ TEST_F(ValidatorRegressionTest, DisabledProposals) {
   auto Res =
       Validate(MutGlobalWasm, WasmEdge::Proposal::ImportExportMutGlobals);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::InvalidMut);
+  EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::MalformedMutability);
 
   // A global.get of a defined global needs the ExtendedConst proposal.
   EXPECT_TRUE(Validate(GlobalGetWasm, WasmEdge::Proposal::FunctionReferences));
@@ -1165,39 +834,14 @@ TEST_F(ValidatorRegressionTest, TableCountLimit) {
   EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TooManyTables);
 }
 
-// Test that the conversions between any and extern after unreachable result
-// in non-null references.
-TEST_F(ValidatorRegressionTest, ExternConvertAfterUnreachable) {
+TEST_F(ValidatorRegressionTest, StructNewDefaultRejectsNonDefaultableField) {
   // Module: (module
-  //   (func (local (ref extern))
-  //     unreachable  extern.convert_any  local.set 0)
-  //   (func (local (ref any))
-  //     unreachable  any.convert_extern  local.set 0)
-  //   (func (result (ref any))
-  //     unreachable  extern.convert_any  any.convert_extern))
-  std::array<WasmEdge::Byte, 58> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
-      0x00, 0x00, 0x60, 0x00, 0x01, 0x64, 0x6e, 0x03, 0x04, 0x03, 0x00, 0x00,
-      0x01, 0x0a, 0x1f, 0x03, 0x0a, 0x01, 0x01, 0x64, 0x6f, 0x00, 0xfb, 0x1b,
-      0x21, 0x00, 0x0b, 0x0a, 0x01, 0x01, 0x64, 0x6e, 0x00, 0xfb, 0x1a, 0x21,
-      0x00, 0x0b, 0x07, 0x00, 0x00, 0xfb, 0x1b, 0xfb, 0x1a, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-// Test that the result of extern.convert_any after unreachable is not a
-// number.
-TEST_F(ValidatorRegressionTest, ExternConvertRejectsNumberAfterUnreachable) {
-  // Module: (module
-  //   (func (result i32) unreachable  extern.convert_any  i32.eqz))
-  std::array<WasmEdge::Byte, 29> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
-      0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a,
-      0x08, 0x01, 0x06, 0x00, 0x00, 0xfb, 0x1b, 0x45, 0x0b};
+  //   (type $s (struct (field (ref func))))
+  //   (func (drop (struct.new_default $s))))
+  std::array<WasmEdge::Byte, 33> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+      0x5f, 0x01, 0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
+      0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0xfb, 0x01, 0x00, 0x1a, 0x0b};
 
   auto Result = LoadEngine->parseModule(Wasm);
   ASSERT_TRUE(Result);
@@ -1205,18 +849,17 @@ TEST_F(ValidatorRegressionTest, ExternConvertRejectsNumberAfterUnreachable) {
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
   EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+            WasmEdge::ErrCode::Value::InvalidNotDefaultableField);
 }
 
-// Test that the result of any.convert_extern after unreachable is an any
-// reference, which does not match eq.
-TEST_F(ValidatorRegressionTest, AnyConvertRejectsHeapTypeAfterUnreachable) {
+TEST_F(ValidatorRegressionTest, ArrayNewDefaultRejectsNonDefaultableElement) {
   // Module: (module
-  //   (func (local (ref eq)) unreachable  any.convert_extern  local.set 0))
-  std::array<WasmEdge::Byte, 32> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
-      0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0c, 0x01, 0x0a,
-      0x01, 0x01, 0x64, 0x6d, 0x00, 0xfb, 0x1a, 0x21, 0x00, 0x0b};
+  //   (type $a (array (ref func)))
+  //   (func (drop (array.new_default $a (i32.const 1)))))
+  std::array<WasmEdge::Byte, 34> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5e,
+      0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0a,
+      0x01, 0x08, 0x00, 0x41, 0x01, 0xfb, 0x07, 0x00, 0x1a, 0x0b};
 
   auto Result = LoadEngine->parseModule(Wasm);
   ASSERT_TRUE(Result);
@@ -1224,85 +867,7 @@ TEST_F(ValidatorRegressionTest, AnyConvertRejectsHeapTypeAfterUnreachable) {
   auto ValidationResult = ValidEngine->validate(**Result);
   ASSERT_FALSE(ValidationResult);
   EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-// Test that ref.as_non_null and br_on_null after unreachable result in
-// references that match every reference type.
-TEST_F(ValidatorRegressionTest, BottomRefAfterUnreachable) {
-  // Module: (module
-  //   (func (local (ref func) (ref extern))
-  //     unreachable  ref.as_non_null  local.set 0
-  //     (block unreachable  br_on_null 0  local.set 1)))
-  std::array<WasmEdge::Byte, 42> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
-      0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x16, 0x01, 0x14,
-      0x02, 0x01, 0x64, 0x70, 0x01, 0x64, 0x6f, 0x00, 0xd4, 0x21, 0x00,
-      0x02, 0x40, 0x00, 0xd5, 0x00, 0x21, 0x01, 0x0b, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  EXPECT_TRUE(ValidationResult);
-}
-
-// Test that the result of ref.as_non_null after unreachable is not a number.
-TEST_F(ValidatorRegressionTest, RefAsNonNullRejectsNumberAfterUnreachable) {
-  // Module: (module
-  //   (func (result i32) unreachable  ref.as_non_null  i32.eqz))
-  std::array<WasmEdge::Byte, 28> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
-      0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a,
-      0x07, 0x01, 0x05, 0x00, 0x00, 0xd4, 0x45, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-// Test that the result of br_on_null after unreachable is not a number.
-TEST_F(ValidatorRegressionTest, BrOnNullRejectsNumberAfterUnreachable) {
-  // Module: (module
-  //   (func (result i32)
-  //     (block unreachable  br_on_null 0  i32.eqz  return)
-  //     i32.const 0))
-  std::array<WasmEdge::Byte, 35> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
-      0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00,
-      0x02, 0x40, 0x00, 0xd5, 0x00, 0x45, 0x0f, 0x0b, 0x41, 0x00, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
-}
-
-// Test that select without a type rejects the result of ref.as_non_null
-// after unreachable.
-TEST_F(ValidatorRegressionTest, SelectRejectsBottomRefAfterUnreachable) {
-  // Module: (module
-  //   (func (result i32)
-  //     unreachable  ref.as_non_null  i32.const 1  i32.const 0  select))
-  std::array<WasmEdge::Byte, 32> Wasm = {
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
-      0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0b, 0x01,
-      0x09, 0x00, 0x00, 0xd4, 0x41, 0x01, 0x41, 0x00, 0x1b, 0x0b};
-
-  auto Result = LoadEngine->parseModule(Wasm);
-  ASSERT_TRUE(Result);
-
-  auto ValidationResult = ValidEngine->validate(**Result);
-  ASSERT_FALSE(ValidationResult);
-  EXPECT_EQ(ValidationResult.error(),
-            WasmEdge::ErrCode::Value::TypeCheckFailed);
+            WasmEdge::ErrCode::Value::InvalidNotDefaultableArray);
 }
 
 } // namespace

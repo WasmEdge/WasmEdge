@@ -441,9 +441,9 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
       return Unexpect(ErrCode::Value::InvalidTypeReference);
     }
     if (!Result->Exports.emplace(std::string(Exp.getName()), Ext).second) {
-      spdlog::error(ErrCode::Value::DupExportName);
+      spdlog::error(ErrCode::Value::DuplicateExportName);
       spdlog::error("    Duplicate inline export name '{}'."sv, Exp.getName());
-      return Unexpect(ErrCode::Value::DupExportName);
+      return Unexpect(ErrCode::Value::DuplicateExportName);
     }
   }
   S.addCoreInstance(Result);

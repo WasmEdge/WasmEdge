@@ -1,0 +1,84 @@
+name: WASI-Crypto OpenSSL 3.5
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/wasi-crypto-openssl.yml"
+      - "flake.nix"
+      - "utils/wasi-crypto/install-openssl-3.5.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the pinned OpenSSL 3.5 release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compare the pins with the upstream releases
+        id: pin
+        shell: bash
+        run: |
+          script=utils/wasi-crypto/install-openssl-3.5.sh
+          version=$(sed -n 's/^ *version=\(3[.]5[.][0-9]*\)$/\1/p' "$script")
+          sha256=$(sed -n 's/^ *sha256=\([0-9a-f]\{64\}\)$/\1/p' "$script")
+          nix_version=$(sed -n 's/^ *version = "\(3[.]5[.][0-9]*\)";$/\1/p' flake.nix)
+          nix_sha256=$(sed -n 's/^ *sha256 = "\([0-9a-f]\{64\}\)";$/\1/p' flake.nix)
+          if [[ -z $version || $version != "$nix_version" || $sha256 != "$nix_sha256" ]]; then
+            echo "::error::$script ($version) and flake.nix ($nix_version) must pin the same OpenSSL release"
+            exit 1
+          fi
+
+          url=https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz.sha256
+          upstream=$(curl -fsSL --retry 3 "$url" | awk '{print $1}')
+          if [[ $upstream != "$sha256" ]]; then
+            echo "::error::the pinned sha256 of OpenSSL $version does not match $url"
+            exit 1
+          fi
+
+          latest=$(git ls-remote --tags --refs https://github.com/openssl/openssl 'openssl-3.5.*' |
+            sed -n 's|.*refs/tags/openssl-\(3[.]5[.][0-9]*\)$|\1|p' | sort -V | tail -n 1)
+          echo "pinned=$version latest=$latest"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [[ -z $latest ]]; then
+            echo "::error::cannot list the OpenSSL 3.5 releases"
+            exit 1
+          fi
+          if [[ $latest != "$version" ]]; then
+            echo "::warning::OpenSSL $latest is available; $script and flake.nix pin $version"
+          fi
+
+      - if: ${{ github.event_name != 'pull_request' && github.repository == 'WasmEdge/WasmEdge' && steps.pin.outputs.latest != steps.pin.outputs.version }}
+        name: Report the new OpenSSL 3.5 release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LATEST: ${{ steps.pin.outputs.latest }}
+          PINNED: ${{ steps.pin.outputs.version }}
+        run: |
+          title="wasi_crypto: update OpenSSL to $LATEST"
+          found=$(gh issue list --state open --search "\"$title\" in:title" --json title \
+            --jq "map(select(.title == \"$title\")) | length")
+          if [[ $found == 0 ]]; then
+            gh issue create --title "$title" --body "OpenSSL $LATEST is available, but the wasi_crypto build environments pin $PINNED.
+
+          Update \`version\` and \`sha256\` in \`utils/wasi-crypto/install-openssl-3.5.sh\` and \`flake.nix\`. The checksum is published at https://github.com/openssl/openssl/releases/tag/openssl-$LATEST."
+          fi
+          exit 1

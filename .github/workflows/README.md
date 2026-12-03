@@ -184,6 +184,7 @@ image files are included in `build.yml`'s path filter.
 | **docker** (`docker.yml`) | Builds the base / CI container images affected by the change (all images on `push` or `schedule`); the scheduled run fires on days 1, 8, 15, 22, and 29 of each month (roughly weekly). | Fix the Dockerfile or bake configuration. |
 | **Core** (`build.yml`) | Also runs for `utils/docker/*static*` changes because those files affect static build images. | Fix any core build or test failure caused by the static image change. |
 | **Extensions** (`build-extensions.yml`) | Also runs for `utils/wasi-crypto/` changes because those scripts install the OpenSSL that `wasi_crypto` builds with. | Fix the `wasi_crypto` build or packaging failure caused by the script change. |
+| **WASI-Crypto OpenSSL 3.5** (`wasi-crypto-openssl.yml`) | Also runs for `utils/wasi-crypto/install-openssl-3.5.sh` and `flake.nix` changes; checks that both pin the same OpenSSL 3.5 release with its upstream checksum, and warns when a newer 3.5 release exists. A weekly run opens an issue when the pin is out of date. | Make both files pin the same release and checksum; to follow a new release, update both. |
 
 ### Release automation
 
@@ -216,6 +217,7 @@ workflows are called by the entries below and are not listed here; see
 | Build and Test WasmEdge on riscv64 arch | `build_for_riscv.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: core engine paths (not `test/plugins/`) | emulated build/test |
 | Build and Test WasmEdge on s390x arch | `build_for_s390x.yml` | `workflow_dispatch` only | emulated build/test; run manually from the Actions tab |
 | Test WasmEdge on OpenWrt | `build_for_openwrt.yml` | `workflow_dispatch` only | build/test on OpenWrt; run manually from the Actions tab |
+| WASI-Crypto OpenSSL 3.5 | `wasi-crypto-openssl.yml` | weekly `schedule`, `workflow_dispatch`, `pull_request` (`master`); paths: workflow, `utils/wasi-crypto/install-openssl-3.5.sh`, `flake.nix` | checks the pinned OpenSSL 3.5 release against upstream; the scheduled run opens an issue for a newer release |
 | Build WasmEdge on Nix | `build_for_nix.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: workflow, `flake.nix`, `flake.lock`, `include/`, `lib/`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | `nix build` + `nix flake check` |
 | Pull Request Labeler | `labeler.yml` | `pull_request_target` (opened/synchronize/reopened/closed); no path filter | auto-labels by path; runs in base-repo context |
 | Cleanup PR caches | `cleanup-pr-caches.yml` | `pull_request_target` (closed); no path filter | deletes the closed PR's Actions caches to free the repository cache quota; runs in base-repo context |

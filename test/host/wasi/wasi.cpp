@@ -3955,6 +3955,41 @@ TEST(WasiTest, Random) {
   Env.fini();
 }
 
+TEST(WasiTest, PathOpenDotWithTrailingSlash) {
+  namespace fs = std::filesystem;
+
+  const auto Root = fs::path(
+      "wasmedge-wasi-dot-slash-" +
+      std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct RootCleanup {
+    fs::path Path;
+    ~RootCleanup() {
+      std::error_code Error;
+      fs::remove_all(Path, Error);
+    }
+  } Cleanup{Root};
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directories(Root / "sub" / "inner", Error));
+  ASSERT_FALSE(Error);
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.string()}, "test"s, {}, {});
+
+  constexpr __wasi_fd_t RootFd = 3;
+  for (const auto *Path :
+       {"sub/.", "sub/./", "sub/..", "sub/../", "sub/inner/..", "sub/inner/../",
+        "sub/./inner/../"}) {
+    SCOPED_TRACE(Path);
+    auto Result = Env.pathOpen(
+        RootFd, Path, static_cast<__wasi_lookupflags_t>(0),
+        __WASI_OFLAGS_DIRECTORY, __WASI_RIGHTS_FD_READDIR,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(Result);
+    EXPECT_TRUE(Env.fdClose(*Result));
+  }
+}
+
 TEST(WasiTest, ReadOnlyPreopenReducesChildRights) {
   namespace fs = std::filesystem;
 

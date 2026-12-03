@@ -407,6 +407,13 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
             return Buffer;
           }
           Path = Remain;
+          if (Path.empty()) {
+            Path = "."sv;
+            if (ResolvedDepth) {
+              *ResolvedDepth = static_cast<uint32_t>(PartFds.size());
+            }
+            return Buffer;
+          }
           continue;
         }
         if (Part.size() == 2 && Part[1] == '.') {
@@ -416,7 +423,7 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
           Fd = std::move(PartFds.back());
           PartFds.pop_back();
           Path = Remain;
-          if (LastPart) {
+          if (LastPart || Path.empty()) {
             Path = "."sv;
             if (ResolvedDepth) {
               *ResolvedDepth = static_cast<uint32_t>(PartFds.size());

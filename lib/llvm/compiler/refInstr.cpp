@@ -93,8 +93,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
         CompType->getFieldTypes()[Instr.getSourceIndex()].getStorageType();
     auto Ref = stackPop();
     auto IsSigned = (Instr.getOpCode() == OpCode::Struct__get_s)
-                        ? LLContext.getInt8(1)
-                        : LLContext.getInt8(0);
+                        ? LLContext.getInt32(1)
+                        : LLContext.getInt32(0);
     LLVM::Value Ret = getTmpValues(1);
     Builder.createCall(
         Context.getIntrinsic(
@@ -102,7 +102,7 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
             LLVM::Type::getFunctionType(Context.VoidTy,
                                         {Context.Int8PtrTy, Context.RefTy,
                                          Context.Int32Ty, Context.Int32Ty,
-                                         Context.Int8Ty, Context.Int8PtrTy},
+                                         Context.Int32Ty, Context.Int8PtrTy},
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), Ref,
          LLContext.getInt32(Instr.getTargetIndex()),
@@ -223,8 +223,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     auto Idx = stackPop();
     auto Ref = stackPop();
     auto IsSigned = (Instr.getOpCode() == OpCode::Array__get_s)
-                        ? LLContext.getInt8(1)
-                        : LLContext.getInt8(0);
+                        ? LLContext.getInt32(1)
+                        : LLContext.getInt32(0);
     LLVM::Value Ret = getTmpValues(1);
     Builder.createCall(
         Context.getIntrinsic(
@@ -232,7 +232,7 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
             LLVM::Type::getFunctionType(Context.VoidTy,
                                         {Context.Int8PtrTy, Context.RefTy,
                                          Context.Int32Ty, Context.Int32Ty,
-                                         Context.Int8Ty, Context.Int8PtrTy},
+                                         Context.Int32Ty, Context.Int8PtrTy},
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), Ref,
          LLContext.getInt32(Instr.getTargetIndex()), Idx, IsSigned, Ret});

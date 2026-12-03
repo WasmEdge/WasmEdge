@@ -9,7 +9,7 @@ message(STATUS "Downloading the WASM spec test suite")
 FetchContent_Declare(
   wasmedge_unit_test
   GIT_REPOSITORY https://github.com/WasmEdge/wasmedge-spectest
-  GIT_TAG        0cb703e9402f0886449fc9a822b64b89ed4b87a4  # wasm-core-20261123
+  GIT_TAG        ff63b5a3a419a505c38a0a88e538d2e4372f59f7  # wasm-core-20261202
 )
 FetchContent_MakeAvailable(wasmedge_unit_test)
 message(STATUS "Downloading the WASM spec test suite -- done")

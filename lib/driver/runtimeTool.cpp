@@ -208,6 +208,19 @@ bool isComponentFile(const std::filesystem::path &Path) noexcept {
          Header[1] == 'a' && Header[2] == 's' && Header[3] == 'm' &&
          (Header[6] != 0 || Header[7] != 0);
 }
+
+// Helper to get the exit code of a module execution that did not return.
+int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
+  if (Err == ErrCode::Value::Terminated) {
+    // The module exited with `proc_exit`.
+    if (const auto *WasiMod = dynamic_cast<const Host::WasiModule *>(
+            VM.getImportModule(HostRegistration::Wasi))) {
+      return static_cast<int>(WasiMod->getExitCode());
+    }
+  }
+  // It indicates that the execution of wasm has been aborted.
+  return 128 + SIGABRT;
+}
 } // namespace
 
 static int
@@ -314,8 +327,7 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
     }
     return EXIT_SUCCESS;
   } else {
-    // It indicates that the execution of wasm has been aborted.
-    return 128 + SIGABRT;
+    return getFailedExitCode(VM, Result.error());
   }
 }
 
@@ -629,12 +641,11 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   if (EnterCommandMode) {
     // command mode
-    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout);
-        Result || Result.error() == ErrCode::Value::Terminated) {
+    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout)) {
       return static_cast<int>(WasiMod->getExitCode());
+    } else {
+      return getFailedExitCode(VM, Result.error());
     }
-    // It indicates that the execution of wasm has been aborted.
-    return 128 + SIGABRT;
   }
 
   // reactor mode
@@ -672,8 +683,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   if (HasInit && FuncName != InitFunc) {
     if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
         unlikely(!Result)) {
-      // It indicates that the execution of wasm has been aborted.
-      return 128 + SIGABRT;
+      return getFailedExitCode(VM, Result.error());
     }
   }
   return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);

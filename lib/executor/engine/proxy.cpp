@@ -5,6 +5,8 @@
 #include "system/fault.h"
 
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace WasmEdge {
 namespace Executor {
@@ -37,6 +39,30 @@ Expect<void> callFromCompiled(Runtime::StackManager &StackMgr,
   return {};
 }
 
+template <typename T> struct ProxyWire {
+  using type = T;
+  static T decode(T Value) noexcept { return Value; }
+};
+
+template <typename T, typename WireT> struct ProxyWordWire {
+  static_assert(sizeof(T) == sizeof(WireT));
+  static_assert(std::is_trivially_copyable_v<T>);
+  using type = WireT;
+  static T decode(WireT Value) noexcept {
+    T Result;
+    std::memcpy(static_cast<void *>(&Result), &Value, sizeof(Result));
+    return Result;
+  }
+};
+
+template <>
+struct ProxyWire<RefVariant> : ProxyWordWire<RefVariant, uint32_t> {};
+template <> struct ProxyWire<ValType> : ProxyWordWire<ValType, uint64_t> {};
+template <> struct ProxyWire<bool> {
+  using type = uint32_t;
+  static bool decode(uint32_t Value) noexcept { return Value != 0; }
+};
+
 } // namespace
 
 template <typename RetT, typename... ArgsT>
@@ -44,7 +70,7 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
                                                         ArgsT...) noexcept> {
   template <Expect<RetT> (Executor::*Func)(Runtime::StackManager &,
                                            ArgsT...) noexcept>
-  static auto proxy(ArgsT... Args) {
+  static auto proxy(typename ProxyWire<ArgsT>::type... Args) {
 #if defined(__s390x__)
     // Required on s390x: materializing args prevents runtime failures in
     // release builds.
@@ -57,9 +83,11 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
         return std::forward<decltype(A)>(A);
       }
     };
-    Expect<RetT> Res = (This->*Func)(*CurrentStack, Materialize(Args)...);
+    Expect<RetT> Res = (This->*Func)(
+        *CurrentStack, ProxyWire<ArgsT>::decode(Materialize(Args))...);
 #else
-    Expect<RetT> Res = (This->*Func)(*CurrentStack, Args...);
+    Expect<RetT> Res =
+        (This->*Func)(*CurrentStack, ProxyWire<ArgsT>::decode(Args)...);
 #endif
     if (unlikely(!Res)) {
       Fault::emitFault(Res.error());

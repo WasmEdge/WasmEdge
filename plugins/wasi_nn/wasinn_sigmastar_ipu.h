@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 // sgs_transformers C++ API
@@ -40,7 +41,17 @@ struct Graph {
   // Phase 4 text-input path: lazy-created tokenizer (only when a text tensor
   // or textual output is used), so token-id-only callers pay no cost.
   std::unique_ptr<sgsmz::AutoTokenizer> Tokenizer;
-  ~Graph();                               // removes ModelDir on destruction
+
+  // Defined inline so every translation unit that instantiates the
+  // WASINN::Graph variant (notably wasiNNTests) can destroy the payload
+  // without an out-of-line symbol from the plugin library. The SDK setup
+  // helper supplies the headers and libraries needed by ~sgsmz::Model.
+  ~Graph() noexcept {
+    if (!ModelDir.empty()) {
+      std::error_code EC;
+      std::filesystem::remove_all(ModelDir, EC);
+    }
+  }
 };
 
 // BaseStreamer that collects generated tokens into a vector.

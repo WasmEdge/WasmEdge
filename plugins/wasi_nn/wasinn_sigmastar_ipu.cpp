@@ -4,11 +4,12 @@
 #include "wasinn_sigmastar_ipu.h"
 #include "wasinnenv.h"
 
-#ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
-
 #include "spdlog/spdlog.h"
 
+#ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
+
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -44,9 +45,82 @@ bool octalToSize(const char *Field, size_t &Out) noexcept {
 }
 
 bool safeRelativePath(const std::string &Name) noexcept {
-  if (Name.empty() || Name[0] == '/' || Name.find("..") != std::string::npos)
+  // Tar names are interpreted by std::filesystem, so both separator styles,
+  // parent traversal and drive prefixes must be rejected.
+  if (Name.empty() || Name[0] == '/' || Name[0] == '\\')
+    return false;
+  if (Name.find("..") != std::string::npos || Name.find('\\') != std::string::npos ||
+      Name.find(':') != std::string::npos)
     return false;
   return true;
+}
+
+// Create every directory component of Target, refusing symlinks at any level.
+// The fetch-and-create sequence is deliberately atomic at the final component
+// so a planted directory cannot be adopted.
+bool prepareTargetDir(const std::filesystem::path &Dest,
+                      const std::filesystem::path &Target) noexcept {
+  const auto Rel = Target.lexically_relative(Dest);
+  if (Rel.empty() || Rel.is_absolute())
+    return false;
+  for (const auto &Part : Rel) {
+    if (Part == ".." || Part == "." || Part == "/")
+      return false;
+  }
+  std::error_code EC;
+  std::filesystem::path Cur = Dest;
+  for (const auto &Part : Rel.parent_path()) {
+    Cur /= Part;
+    auto St = std::filesystem::symlink_status(Cur, EC);
+    if (EC)
+      return false;
+    if (std::filesystem::is_symlink(St))
+      return false;
+    if (!std::filesystem::exists(St)) {
+      std::filesystem::create_directory(Cur, EC);
+      if (EC)
+        return false;
+      std::filesystem::permissions(Cur, std::filesystem::perms::owner_all,
+                                   std::filesystem::perm_options::replace, EC);
+      if (EC)
+        return false;
+    } else if (!std::filesystem::is_directory(St)) {
+      return false;
+    }
+  }
+  std::error_code StEC;
+  auto St = std::filesystem::symlink_status(Target, StEC);
+  if (StEC)
+    return StEC == std::errc::no_such_file_or_directory;
+  return !std::filesystem::is_symlink(St);
+}
+
+// Create a fresh, owner-only directory. create_directory() fails if the name
+// already exists, so collisions are retried rather than adopting a directory
+// created by another process.
+std::filesystem::path createPrivateTempDir(const std::filesystem::path &Base,
+                                           const void *GraphId) noexcept {
+  static std::atomic<uint64_t> Counter{0};
+  const auto Stamp =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  for (int Attempt = 0; Attempt < 64; ++Attempt) {
+    const std::string Name =
+        "wasinn_sigs_ipu_" +
+        std::to_string(reinterpret_cast<uintptr_t>(GraphId)) + "_" +
+        std::to_string(Stamp) + "_" +
+        std::to_string(Counter.fetch_add(1, std::memory_order_relaxed));
+    const std::filesystem::path Candidate = Base / Name;
+    std::error_code EC;
+    if (!std::filesystem::create_directory(Candidate, EC) || EC)
+      continue;
+    std::filesystem::permissions(Candidate, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, EC);
+    if (!EC)
+      return Candidate;
+    std::error_code CleanupEC;
+    std::filesystem::remove(Candidate, CleanupEC);
+  }
+  return {};
 }
 
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
@@ -87,10 +161,8 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     const bool IsFile = (TypeFlag == '0' || TypeFlag == '\0');
     if (IsFile && safeRelativePath(Name)) {
       std::filesystem::path Target = Dest / Name;
-      std::error_code EC;
-      std::filesystem::create_directories(Target.parent_path(), EC);
-      if (EC) {
-        spdlog::error("{}mkdir failed for '{}': {}", TAG, Name, EC.message());
+      if (!prepareTargetDir(Dest, Target)) {
+        spdlog::error("{}unsafe tar path '{}'", TAG, Name);
         return false;
       }
       std::ofstream Out(Target, std::ios::binary | std::ios::trunc);
@@ -123,7 +195,10 @@ int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
   if (Pos == std::string::npos)
     return 32;
   ++Pos;
-  while (Pos < S.size() && (S[Pos] == ' ' || S[Pos] == '\t')) ++Pos;
+  // JSON whitespace is space, tab, CR and LF.
+  while (Pos < S.size() &&
+         (S[Pos] == ' ' || S[Pos] == '\t' || S[Pos] == '\n' || S[Pos] == '\r'))
+    ++Pos;
   int Value = 0;
   auto [Ptr, Ec] = std::from_chars(S.data() + Pos, S.data() + S.size(), Value);
   if (Ec != std::errc{})
@@ -132,22 +207,20 @@ int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
 }
 
 bool hasRequiredModelFiles(const std::filesystem::path &Dir) noexcept {
-  return std::filesystem::exists(Dir / "config.json") &&
-         std::filesystem::exists(Dir / "decoder_model_fixed.sim_sgsimg.img");
+  std::error_code EC;
+  const bool HasConfig = std::filesystem::exists(Dir / "config.json", EC);
+  if (EC || !HasConfig)
+    return false;
+  const bool HasModel = std::filesystem::exists(
+      Dir / "decoder_model_fixed.sim_sgsimg.img", EC);
+  return !EC && HasModel;
 }
 
 } // namespace
 
 namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 
-Graph::~Graph() {
-  if (!ModelDir.empty()) {
-    std::error_code EC;
-    std::filesystem::remove_all(ModelDir, EC);
-  }
-}
-
-Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
+Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
                    WasmEdge::Span<const WasmEdge::Span<uint8_t>> Builders,
                    WASINN::Device) noexcept {
   if (Builders.empty()) {
@@ -180,31 +253,42 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   // ---- Mode A: path mode (Phase 1 for large models) -------------------------
   // Builders[0] = "file://<absolute model dir>" (direct), or
   //               "preload:<absolute model dir>" (via --nn-preload).
-  // Avoids pushing a ~200MB tar into wasm linear memory. Trusted-app only.
+  // Both markers name a HOST path and must never be honoured for a guest
+  // builder: only a builder registered by --nn-preload is authorised.
+  // Builders[1], when present, is the optional load_by_name_with_config
+  // metadata JSON (see WasiNNEnvironment::mdBuild).
   std::string B0(Builders[0].begin(), Builders[0].end());
   const std::string Prefix = "file://";
   const std::string PreloadPrefix = "preload:";
+  const bool IsPathMode = B0.rfind(Prefix, 0) == 0 ||
+                          B0.rfind(PreloadPrefix, 0) == 0;
+  if (IsPathMode && !Env.isPreloaded(Builders[0])) {
+    spdlog::error("{}host path builder is not authorised by --nn-preload", TAG);
+    return ErrNo::InvalidArgument;
+  }
   if (B0.rfind(Prefix, 0) == 0) {
     ModelPath = B0.substr(Prefix.size());
-    if (!std::filesystem::exists(ModelPath / "config.json")) {
+    std::error_code PathEC;
+    if (!std::filesystem::exists(ModelPath / "config.json", PathEC) || PathEC) {
       spdlog::error("{}path-mode model invalid: {}", TAG, ModelPath.string());
       return ErrNo::ModelNotFound;
     }
-    SG.MaxNewTokens = 32;
+    SG.MaxNewTokens =
+        Builders.size() > 1 ? parseMaxNewTokens(Builders[1]) : 32;
     SG.ModelDir.clear();
   } else if (B0.rfind(PreloadPrefix, 0) == 0) {
     // --nn-preload default:SIGMASTAR_IPU:CPU:<model path> passes the path as
     // "preload:<path>" (see wasinnenv.cpp). Treat it like file:// mode.
     ModelPath = B0.substr(PreloadPrefix.size());
-    if (!std::filesystem::exists(ModelPath / "config.json")) {
+    std::error_code PathEC;
+    if (!std::filesystem::exists(ModelPath / "config.json", PathEC) || PathEC) {
       spdlog::error("{}path-mode model invalid: {}", TAG, ModelPath.string());
       return ErrNo::ModelNotFound;
     }
-    // max_new_tokens is not present in model config files (the caller sets
-    // it via Model::set_max_new_tokens); keep the Phase 1 default. Sampling
-    // params are read internally by Sampler::init(model_dir) and have no
-    // public setter. See docs for the Phase 2 metadata-scope limitation.
-    SG.MaxNewTokens = 32;
+    // max_new_tokens is not present in the model config files; a caller that
+    // uses load_by_name_with_config supplies it in the metadata builder.
+    SG.MaxNewTokens =
+        Builders.size() > 1 ? parseMaxNewTokens(Builders[1]) : 32;
     SG.ModelDir.clear(); // borrowed path: do not delete on destruction
   } else {
     // ---- Mode B: metadata + tar package -------------------------------------
@@ -219,19 +303,19 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       spdlog::error("{}temp_directory_path failed: {}", TAG, EC.message());
       return ErrNo::RuntimeError;
     }
-    ModelPath = Base / ("wasinn_sigs_ipu_" + std::to_string(reinterpret_cast<uintptr_t>(&G)));
-    std::filesystem::remove_all(ModelPath, EC);
-    std::filesystem::create_directories(ModelPath, EC);
-    if (EC) {
-      spdlog::error("{}create temp dir failed: {}", TAG, EC.message());
+    ModelPath = createPrivateTempDir(Base, &G);
+    if (ModelPath.empty()) {
+      spdlog::error("{}cannot create a private temp dir under {}", TAG,
+                    Base.string());
       return ErrNo::RuntimeError;
     }
+    SG.ModelDir = ModelPath; // owned temp dir: removed on destruction/failure
     if (!extractTar(Builders[1], ModelPath)) {
       spdlog::error("{}tar extraction failed", TAG);
-      std::filesystem::remove_all(ModelPath, EC);
+      std::filesystem::remove_all(SG.ModelDir, EC);
+      SG.ModelDir.clear();
       return ErrNo::InvalidArgument;
     }
-    SG.ModelDir = ModelPath; // owned temp dir: removed on destruction
   }
 
   if (!hasRequiredModelFiles(ModelPath)) {
@@ -382,9 +466,17 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
   SC.InputIds.clear();
-  const int32_t *P = reinterpret_cast<const int32_t *>(Tensor.Tensor.data());
-  size_t Count = Tensor.Tensor.size() / sizeof(int32_t);
-  SC.InputIds.assign(P, P + Count);
+  // The dispatcher supplies a span at a guest-controlled address, which need
+  // not be aligned for int32_t. Copy element by element through memcpy to
+  // avoid undefined behaviour on unaligned tensors.
+  const uint8_t *Bytes = Tensor.Tensor.data();
+  const size_t Count = Tensor.Tensor.size() / sizeof(int32_t);
+  SC.InputIds.reserve(Count);
+  for (size_t I = 0; I < Count; ++I) {
+    int32_t Value = 0;
+    std::memcpy(&Value, Bytes + I * sizeof(int32_t), sizeof(Value));
+    SC.InputIds.push_back(Value);
+  }
   SC.InputIsText = false;
   SC.HasInput = !SC.InputIds.empty();
   SC.HasOutput = false;
@@ -425,17 +517,10 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     const double Tps = DecodeMs > 0.0 && Count > 1
                            ? (static_cast<double>(Count - 1) / DecodeMs) * 1000.0
                            : 0.0;
-    spdlog::info("{}perf: tokens={} ttft={:.1f}ms total={:.1f}ms decode={:.2f} tok/s",
-                 TAG, Count, Ttft, Total, Tps);
-    // Emit generated token ids as text for T7 parity checking against native demo.
-    {
-      std::string Ids;
-      for (size_t I = 0; I < Count && I < 32; ++I) {
-        if (I) Ids += ",";
-        Ids += std::to_string(SC.OutputIds[I]);
-      }
-      spdlog::info("{}output_ids=[{}] (count={})", TAG, Ids, Count);
-    }
+    // Timing summary only. Generated token ids encode response content and
+    // must not be written to normal (info-level) logs.
+    spdlog::debug("{}perf: tokens={} ttft={:.1f}ms total={:.1f}ms decode={:.2f} tok/s",
+                  TAG, Count, Ttft, Total, Tps);
   } catch (const std::exception &E) {
     // Phase 3 error handling: invalidate output state on failure so a later
     // getOutput cannot return stale tokens from a previous successful run.
@@ -468,13 +553,16 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
             std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
       }
       const std::string Text = SG.Tokenizer->decode(SC.OutputIds);
+      // Report the required size even on TooLarge so a size probe can tell
+      // the guest how much memory to allocate. Leave the buffer and token
+      // cursor untouched on failure.
+      BytesWritten = static_cast<uint32_t>(Text.size());
       if (OutBuffer.size() < Text.size()) {
         spdlog::error("{}text output buffer too small: {} < {}", TAG,
                       OutBuffer.size(), Text.size());
         return ErrNo::TooLarge;
       }
       std::memcpy(OutBuffer.data(), Text.data(), Text.size());
-      BytesWritten = static_cast<uint32_t>(Text.size());
       spdlog::info("{}get_output: decoded {} tokens -> {} bytes", TAG,
                    SC.OutputIds.size(), Text.size());
       return ErrNo::Success;
@@ -489,13 +577,13 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                   Index);
     return ErrNo::InvalidArgument;
   }
-  size_t Need = SC.OutputIds.size() * sizeof(int32_t);
+  const size_t Need = SC.OutputIds.size() * sizeof(int32_t);
+  BytesWritten = static_cast<uint32_t>(Need);
   if (OutBuffer.size() < Need) {
     spdlog::error("{}output buffer too small: {} < {}", TAG, OutBuffer.size(), Need);
     return ErrNo::TooLarge;
   }
   std::memcpy(OutBuffer.data(), SC.OutputIds.data(), Need);
-  BytesWritten = static_cast<uint32_t>(Need);
   return ErrNo::Success;
 }
 
@@ -536,6 +624,12 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     SC.HasOutput = true;
     spdlog::info("{}compute_single: staged {} tokens", TAG, SC.OutputIds.size());
   }
+  // Once the staged tokens are consumed, signal the end of the stream instead
+  // of returning Success forever with zero-byte get_output_single results.
+  // This also covers a generation that produced no tokens at all.
+  if (SC.NextTokenIndex >= SC.OutputIds.size()) {
+    return ErrNo::EndOfSequence;
+  }
   return ErrNo::Success;
 }
 
@@ -552,17 +646,18 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
     spdlog::error("{}get_output_single: compute_single not called", TAG);
     return ErrNo::InvalidArgument;
   }
+  constexpr size_t Need = sizeof(int32_t);
+  BytesWritten = static_cast<uint32_t>(Need);
   if (SC.NextTokenIndex >= SC.OutputIds.size()) {
     BytesWritten = 0; // no more tokens; guest can call fini_single
     return ErrNo::Success;
   }
-  constexpr size_t Need = sizeof(int32_t);
   if (OutBuffer.size() < Need) {
     return ErrNo::TooLarge;
   }
-  int32_t Token = static_cast<int32_t>(SC.OutputIds[SC.NextTokenIndex++]);
+  int32_t Token = static_cast<int32_t>(SC.OutputIds[SC.NextTokenIndex]);
   std::memcpy(OutBuffer.data(), &Token, Need);
-  BytesWritten = static_cast<uint32_t>(Need);
+  ++SC.NextTokenIndex;
   return ErrNo::Success;
 }
 

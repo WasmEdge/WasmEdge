@@ -108,22 +108,10 @@ foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
   # vendors, or redistributes any SigmaStar material, and the upstream CI
   # does not build or test this backend.
   #
-  # Expected layout under WASINN_SIGMASTAR_SDK:
-  #   include/                 public sgs_transformers headers (model.h,
-  #                            auto_tokenizer.h, streamer.h, ...)
-  #   lib/                     prebuilt static libraries
-  #   mi_libs/                 MI runtime shared libraries (mi_ipu, mi_sys, ...)
+  # SDK include/link setup lives in wasmedge_setup_sigmastar_ipu_target() so
+  # that wasiNNTests, which also constructs WASINN::Graph values, gets the
+  # same dependencies as the plugin library.
   if(BACKEND STREQUAL "sigmastar_ipu")
-    if(NOT DEFINED WASINN_SIGMASTAR_SDK OR WASINN_SIGMASTAR_SDK STREQUAL "")
-      message(FATAL_ERROR
-        "The sigmastar_ipu backend requires an external, licensed SigmaStar SDK. "
-        "Set -DWASINN_SIGMASTAR_SDK=<path> to your own SDK installation root. "
-        "No vendor code is included in this repository.")
-    endif()
-    set(SGS_INCLUDE_DIR "${WASINN_SIGMASTAR_SDK}/include")
-    set(SGS_LIB_DIR "${WASINN_SIGMASTAR_SDK}/lib")
-    set(SIGMASTAR_MI_LIB_DIR "${WASINN_SIGMASTAR_SDK}/mi_libs")
-
     # Model architectures (e.g. Qwen2ForCausalLM) register themselves through
     # REGISTER_ARCHITECTURE() in SDK example sources. Those files are vendor
     # code and are NOT shipped here. Builders may pass their own licensed
@@ -132,24 +120,6 @@ foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
     if(DEFINED WASINN_SIGMASTAR_ARCH_SOURCES AND NOT WASINN_SIGMASTAR_ARCH_SOURCES STREQUAL "")
       target_sources(wasmedgePluginWasiNN PRIVATE ${WASINN_SIGMASTAR_ARCH_SOURCES})
     endif()
-
-    # Vendor headers are compiled as SYSTEM: they must not be promoted to
-    # errors by this plugin's -Werror flags.
-    target_include_directories(wasmedgePluginWasiNN SYSTEM PRIVATE
-      ${SGS_INCLUDE_DIR}
-    )
-    target_link_libraries(wasmedgePluginWasiNN PRIVATE
-      ${SGS_LIB_DIR}/libsgs_transformers.a
-      ${SGS_LIB_DIR}/libutils_npy.a
-      ${SGS_LIB_DIR}/libutils_buffer.a
-      ${SGS_LIB_DIR}/libutils_common.a
-      ${SGS_LIB_DIR}/libsgsalgo_sampler.a
-      ${SGS_LIB_DIR}/libsgsalgo_processor.a
-    )
-    target_link_directories(wasmedgePluginWasiNN PRIVATE ${SIGMASTAR_MI_LIB_DIR})
-    target_link_libraries(wasmedgePluginWasiNN PRIVATE
-      mi_ipu mi_sys mi_common cam_os_wrapper cam_fs_wrapper stdc++fs pthread
-    )
   endif()
 endforeach()
 

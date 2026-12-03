@@ -39,6 +39,7 @@ case $(uname -s) in
     [[ -n "$versions" && -z "$unexpected" ]] || fail "unexpected OpenSSL symbol versions: $versions"
     ;;
   Darwin)
+    [[ $(uname -m) == arm64 ]] || fail "unsupported release architecture: $(uname -m)"
     core=libwasmedge.0.dylib
     dependencies() {
       otool -L "$output" | awk 'NR > 1 && $1 ~ /\/lib(crypto|ssl)[.]/ {print $1}'
@@ -46,17 +47,13 @@ case $(uname -s) in
     crypto=$(dependencies)
     [[ "$crypto" == */libcrypto.3.dylib && "$crypto" != *$'\n'* ]] ||
       fail "unexpected OpenSSL dependencies: $crypto"
-    paths=(/opt/homebrew/opt/openssl@3/lib /usr/local/opt/openssl@3/lib)
-    if [[ $(uname -m) == x86_64 ]]; then
-      paths=("${paths[1]}" "${paths[0]}")
-    fi
-    install_name_tool -change "$crypto" @rpath/libcrypto.3.dylib \
-      -add_rpath "${paths[0]}" -add_rpath "${paths[1]}" "$output"
+    rpath=/opt/homebrew/opt/openssl@3/lib
+    install_name_tool -change "$crypto" @rpath/libcrypto.3.dylib -add_rpath "$rpath" "$output"
     codesign --force --sign - "$output"
     codesign --verify "$output"
     [[ $(dependencies) == @rpath/libcrypto.3.dylib ]] || fail "invalid libcrypto install name"
     rpaths=$(otool -l "$output" | awk '$1 == "cmd" {rp = ($2 == "LC_RPATH")} rp && $1 == "path" {print $2}')
-    [[ "$rpaths" == "$(printf '%s\n' "${paths[@]}")" ]] || fail "unexpected LC_RPATH: $rpaths"
+    [[ "$rpaths" == "$rpath" ]] || fail "unexpected LC_RPATH: $rpaths"
     otool -L "$output"
     ;;
   *) fail "unsupported release platform: $(uname -s)" ;;

@@ -224,6 +224,13 @@ static const std::array<uint8_t, 25> MemNoMaxWasm{
     0x0f, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65,
     0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x01};
 
+// v128_init_test.wasm: compiled from v128_init_test.wat.
+// Defines a v128 global initialized by v128.const i32x4 1 2 3 4.
+static const std::array<uint8_t, 32> V128InitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x16, 0x01,
+    0x7b, 0x00, 0xfd, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00,
+    0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0b};
+
 // sections_test.wasm: compiled from sections_test.wat.
 // Defines its own table (funcref, min=2 max=3), memory (min=1 max=2), a
 // nullary start function, an active and a passive element segment (both
@@ -682,6 +689,17 @@ TEST(ParseSubcommand, MinimalModuleEmptyCounts) {
                                       "Global[", "Export[", "Code[", "Table[",
                                       "Memory[", "Start:", "Element[",
                                       "DataCount section", "Data[", "Tag["}));
+}
+
+TEST(ParseSubcommand, OutputV128InitExpression) {
+  std::string Path = writeWasmToFile(V128InitWasm.data(), V128InitWasm.size(),
+                                     "v128_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(R.Stdout,
+                          {" - global[0] v128 mutable=0"
+                           " - init v128=0x00000004000000030000000200000001"}));
 }
 
 TEST(ParseSubcommand, OutputTableMemoryStartElementData) {

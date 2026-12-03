@@ -247,9 +247,17 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
 
   static constexpr bool uses_sse2_rounding_fallback = !CXX26_SIMD_M128I_SSE4_1;
 
+  template <std::float_round_style R>
+  static constexpr bool supports_round =
+      (is_float || is_double) &&
+      (R == std::round_to_nearest || R == std::round_toward_zero ||
+       R == std::round_toward_infinity || R == std::round_toward_neg_infinity);
+
 #if CXX26_SIMD_M128I_SSE4_1
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
+    static_assert(supports_round<R>,
+                  "round takes float or double lanes and an IEEE direction");
     constexpr int Mode =
         (R == std::round_to_nearest            ? _MM_FROUND_TO_NEAREST_INT
          : R == std::round_toward_infinity     ? _MM_FROUND_TO_POS_INF
@@ -264,7 +272,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
   }
 #else
   // Ignores MXCSR and raises no floating-point exception.
-  using int_type = integer_from_t<sizeof(T)>;
+  using int_type = typename signed_backend::value_type;
   static constexpr int mantissa_bits = std::numeric_limits<T>::digits - 1;
   static constexpr int_type exponent_bias =
       std::numeric_limits<T>::max_exponent - 1;
@@ -321,15 +329,19 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
 
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
-    using ib = signed_backend;
-    using ub = unsigned_backend;
-    const auto Splat = [](int_type Value) { return ib::broadcast(Value); };
+    static_assert(supports_round<R> && std::numeric_limits<T>::is_iec559,
+                  "round takes IEEE float or double lanes and an IEEE "
+                  "direction");
+    const auto Splat = [](int_type Value) {
+      return signed_backend::broadcast(Value);
+    };
     const storage_type Zero = _mm_setzero_si128();
     const storage_type SignMask = Splat(std::numeric_limits<int_type>::min());
     const storage_type OneBits = Splat(exponent_bias << mantissa_bits);
     const storage_type Sign = bit_and(A, SignMask);
     const storage_type Abs = _mm_andnot_si128(SignMask, A);
-    [[maybe_unused]] const storage_type Positive = ib::eq(Sign, Zero);
+    [[maybe_unused]] const storage_type Positive =
+        signed_backend::eq(Sign, Zero);
     [[maybe_unused]] const storage_type NonZero = less_nonnegative(Zero, Abs);
 
     // |A| < 1 rounds to zero or to one with the sign of A.
@@ -347,7 +359,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     // 1 <= |A| < 2^mantissa_bits clears the fraction bits, then adds one unit
     // when the rounding goes away from zero.
     const storage_type Unit = integer_unit(Abs);
-    const storage_type FractionMask = ib::sub(Unit, Splat(1));
+    const storage_type FractionMask = signed_backend::sub(Unit, Splat(1));
     // Fraction and Half are nonnegative, even in discarded lanes.
     const storage_type Fraction = bit_and(Abs, FractionMask);
     const storage_type Truncated = _mm_andnot_si128(FractionMask, A);
@@ -359,12 +371,14 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     } else if constexpr (R == std::round_toward_neg_infinity) {
       Up = _mm_andnot_si128(Positive, HasFraction);
     } else if constexpr (R == std::round_to_nearest) {
-      const storage_type Half = ub::shr(Unit, 1);
-      const storage_type Odd = bit_not(ib::eq(bit_and(Truncated, Unit), Zero));
+      const storage_type Half = unsigned_backend::shr(Unit, 1);
+      const storage_type Odd =
+          bit_not(signed_backend::eq(bit_and(Truncated, Unit), Zero));
       Up = bit_or(less_nonnegative(Half, Fraction),
-                  bit_and(ib::eq(Fraction, Half), Odd));
+                  bit_and(signed_backend::eq(Fraction, Half), Odd));
     }
-    const storage_type Middle = ib::add(Truncated, bit_and(Up, Unit));
+    const storage_type Middle =
+        signed_backend::add(Truncated, bit_and(Up, Unit));
 
     // |A| >= 2^mantissa_bits is already integral, infinite or NaN. A NaN gets
     // its quiet bit set.

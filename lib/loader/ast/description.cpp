@@ -50,7 +50,7 @@ Expect<void> Loader::loadDesc(AST::ImportDesc &ImpDesc) {
     // Mutable global imports are for the ImportExportMutGlobals proposal.
     if (ImpDesc.getExternalGlobalType().getValMut() == ValMut::Var &&
         unlikely(!Conf.hasProposal(Proposal::ImportExportMutGlobals))) {
-      return logNeedProposal(ErrCode::Value::InvalidMut,
+      return logNeedProposal(ErrCode::Value::MalformedMutability,
                              Proposal::ImportExportMutGlobals,
                              FMgr.getLastOffset(), ASTNodeAttr::Desc_Import);
     }

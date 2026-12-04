@@ -29,7 +29,7 @@ Expect<void> Loader::loadInstance(AST::Component::CoreInstance &Instance) {
     EXPECTED_TRY(Arg.getName(), FMgr.readName().map_error(ReportArgError));
     EXPECTED_TRY(uint8_t B, FMgr.readByte().map_error(ReportArgError));
     if (B != 0x12U) {
-      return ReportArgError(ErrCode::Value::MalformedCoreInstance);
+      return ReportArgError(ErrCode::Value::ComponentMalformedCoreInstance);
     }
     EXPECTED_TRY(Arg.getIndex(), FMgr.readU32().map_error(ReportArgError));
     return {};
@@ -64,7 +64,7 @@ Expect<void> Loader::loadInstance(AST::Component::CoreInstance &Instance) {
     return {};
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedCoreInstance,
+    return logLoadError(ErrCode::Value::ComponentMalformedCoreInstance,
                         FMgr.getLastOffset(), ASTNodeAttr::Comp_CoreInstance);
   }
 }
@@ -126,8 +126,8 @@ Expect<void> Loader::loadInstance(AST::Component::Instance &Instance) {
     return {};
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedInstance, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_Instance);
+    return logLoadError(ErrCode::Value::ComponentMalformedInstance,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_Instance);
   }
 }
 

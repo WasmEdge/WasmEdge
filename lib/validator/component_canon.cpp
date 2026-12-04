@@ -238,8 +238,8 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
     EXPECTED_TRY(CompCtx.checkOptions(Canon, false));
     const bool AsyncOpt = Canon.hasOption(ComponentCanonOptCode::Async);
     if (FI->FT == nullptr) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (AsyncOpt && !FI->FT->isAsync()) {
       spdlog::error(ErrCode::Value::CanonAsyncRequiresAsyncType);
@@ -300,8 +300,8 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
   case ComponentCanonOpCode::Task__return: {
     if (const auto &R = Canon.getResult();
         R.has_value() && CompCtx.hasBorrow({*R, &S, nullptr})) {
-      spdlog::error(ErrCode::Value::CanonTaskReturnBorrow);
-      return Unexpect(ErrCode::Value::CanonTaskReturnBorrow);
+      spdlog::error(ErrCode::Value::ComponentTaskReturnContainsBorrow);
+      return Unexpect(ErrCode::Value::ComponentTaskReturnContainsBorrow);
     }
     // The results lower as the core parameters; task.return never reallocates.
     EXPECTED_TRY(CompCtx.checkOptions(Canon, false));
@@ -316,8 +316,8 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
     if (const auto &R = Canon.getResult(); R.has_value()) {
       const Component::QualValType Q{*R, &S, nullptr};
       if (!CompCtx.flattenValType(Q, Params, Ptr, false)) {
-        spdlog::error(ErrCode::Value::InvalidTypeReference);
-        return Unexpect(ErrCode::Value::InvalidTypeReference);
+        spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+        return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
       }
       ParamsNeedMemory = ParamsNeedMemory || CompCtx.needsMemory(Q);
     }
@@ -464,22 +464,22 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
             std::vector<ValType>{I32V} &&
         CT->Func->getCompositeType().getFuncType().getReturnTypes().empty();
     if (!TypeOk) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error(
           "    thread.new-indirect start type must be (func (param i32))."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (Canon.getTargetIndex() >= S.CoreTables.size()) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    thread.new-indirect table index {} out of bounds."sv,
                     Canon.getTargetIndex());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     // The table element type must be exactly `funcref`, not a subtype.
     const auto *Tab = S.CoreTables[Canon.getTargetIndex()];
     if (Tab != nullptr && Tab->getRefType() != ValType(TypeCode::FuncRef)) {
-      spdlog::error(ErrCode::Value::CanonThreadTableType);
-      return Unexpect(ErrCode::Value::CanonThreadTableType);
+      spdlog::error(ErrCode::Value::ComponentThreadTableType);
+      return Unexpect(ErrCode::Value::ComponentThreadTableType);
     }
     // The thread index carries the address type of the table.
     return PushBuiltin(ValType(Tab != nullptr && Tab->getLimit().is64()

@@ -82,7 +82,7 @@ public:
   }
   constexpr ErrCode::Value getEnum() const noexcept {
     return getCategory() != ErrCategory::WASM
-               ? ErrCode::Value::UserDefError
+               ? ErrCode::Value::UserDefinedError
                : static_cast<ErrCode::Value>(getCode());
   }
   /// The phase is the low nibble of the second byte of the code, so the
@@ -158,7 +158,11 @@ struct fmt::formatter<WasmEdge::WasmPhase> : fmt::formatter<std::string_view> {
   template <typename FmtCtx>
   auto format(const WasmEdge::WasmPhase &Phase,
               FmtCtx &Ctx) WASMEDGE_FMT_CONST noexcept -> decltype(Ctx.out()) {
-    return formatter<std::string_view>::format(WasmEdge::WasmPhaseStr[Phase],
-                                               Ctx);
+    using namespace std::literals;
+    if (auto Iter = WasmEdge::WasmPhaseStr.find(Phase);
+        Iter != WasmEdge::WasmPhaseStr.end()) {
+      return formatter<std::string_view>::format(Iter->second, Ctx);
+    }
+    return formatter<std::string_view>::format("unknown"sv, Ctx);
   }
 };

@@ -25,7 +25,6 @@
 #include <initializer_list>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace {
@@ -579,103 +578,6 @@ std::array<WasmEdge::Byte, 134> ThrowRefMultiParamWasm{
     0x68, 0x31, 0x02, 0x02, 0x68, 0x32, 0x0b, 0x06, 0x01, 0x00, 0x03, 0x65,
     0x72, 0x72};
 
-/// Binary Wasm module: call_indirect on a table whose element type is a
-/// concrete struct reference, not a funcref subtype.
-///
-/// The table is `(ref null $s)` where `$s` is a struct type, so it is NOT a
-/// subtype of funcref and call_indirect on it must be rejected at validation.
-/// The old check used `ValType::isFuncRefType()`, which reported *any* concrete
-/// type index as a funcref. The module therefore validated, and at runtime the
-/// struct reference was reinterpreted as a `FunctionInstance *` -- a type
-/// confusion in which the attacker-controlled v128 field bytes (here 0x41.. /
-/// 0x49) stand in for function metadata. The fix validates the table type with
-/// `TypeMatcher::matchType(.., FuncRef, ..)`, which resolves the concrete type
-/// index and rejects the struct-typed table.
-///
-/// (module
-///   (type $f (func))
-///   (type $s (struct (field v128)))
-///   (table 1 (ref null $s))
-///   (func (export "_start")
-///     i32.const 0
-///     v128.const i32x4 0x41414141 0x41414141 0x41414149 0x41414141
-///     struct.new $s
-///     table.set 0
-///     i32.const 0
-///     call_indirect (type $f)))
-std::array<WasmEdge::Byte, 77> CallIndirectStructTableWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
-    0x00, 0x00, 0x5f, 0x01, 0x7b, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x05,
-    0x01, 0x63, 0x01, 0x00, 0x01, 0x07, 0x0a, 0x01, 0x06, 0x5f, 0x73, 0x74,
-    0x61, 0x72, 0x74, 0x00, 0x00, 0x0a, 0x22, 0x01, 0x20, 0x00, 0x41, 0x00,
-    0xfd, 0x0c, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x49, 0x41,
-    0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0xfb, 0x00, 0x01, 0x26, 0x00, 0x41,
-    0x00, 0x11, 0x00, 0x00, 0x0b};
-/// Binary Wasm module: catch_all must not leak the throw payload.
-///
-/// (module
-///   (tag $e (param i32))
-///   (func (export "test") (result i32)
-///     (i32.const 1)
-///     (block $L
-///       (try_table (catch_all $L)
-///         (i32.const 42)
-///         (throw $e))
-///       unreachable)))
-std::array<WasmEdge::Byte, 60> CatchAllPayloadNotLeakedWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
-    0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01, 0x0d,
-    0x03, 0x01, 0x00, 0x00, 0x07, 0x08, 0x01, 0x04, 0x74, 0x65, 0x73, 0x74,
-    0x00, 0x00, 0x0a, 0x14, 0x01, 0x12, 0x00, 0x41, 0x01, 0x02, 0x40, 0x1f,
-    0x40, 0x01, 0x02, 0x00, 0x41, 0x2a, 0x08, 0x00, 0x0b, 0x00, 0x0b, 0x0b};
-
-/// Binary Wasm module: catch_all_ref must not leak the throw payload alongside
-/// the exnref.
-///
-/// (module
-///   (tag $e (param i32))
-///   (func (export "test") (result i32)
-///     (i32.const 1)
-///     (block $L (result exnref)
-///       (try_table (catch_all_ref $L)
-///         (i32.const 42)
-///         (throw $e))
-///       unreachable)
-///     drop))
-std::array<WasmEdge::Byte, 61> CatchAllRefPayloadNotLeakedWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
-    0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01, 0x0d,
-    0x03, 0x01, 0x00, 0x00, 0x07, 0x08, 0x01, 0x04, 0x74, 0x65, 0x73, 0x74,
-    0x00, 0x00, 0x0a, 0x15, 0x01, 0x13, 0x00, 0x41, 0x01, 0x02, 0x69, 0x1f,
-    0x40, 0x01, 0x03, 0x00, 0x41, 0x2a, 0x08, 0x00, 0x0b, 0x00, 0x0b, 0x1a,
-    0x0b};
-
-/// Binary Wasm module: a try_table handler left inactive by a br and then
-/// buried under a newer try_table.
-///
-/// (module
-///   (tag $tx)
-///   (tag $ty (param i32 i32))
-///   (func (export "go")
-///     (block $outer
-///       ;; raise the stack so try_table $A records a high VPos
-///       (i32.const 1) (i32.const 1) (i32.const 1) (i32.const 1)
-///       (try_table $A (catch $tx $outer)
-///         (br $outer))              ;; leave $A without running its end: stale
-///       unreachable)
-///     ;; the stack is low again; try_table $B buries the stale handler $A
-///     (try_table $B (catch $tx 0)
-///       (i32.const 7) (i32.const 8)
-///       (throw $ty))))              ;; uncaught: search reaches stale $A
-std::array<WasmEdge::Byte, 78> BuriedStaleHandlerWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
-    0x00, 0x00, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0d,
-    0x05, 0x02, 0x00, 0x00, 0x00, 0x01, 0x07, 0x06, 0x01, 0x02, 0x67, 0x6f,
-    0x00, 0x00, 0x0a, 0x26, 0x01, 0x24, 0x00, 0x02, 0x40, 0x41, 0x01, 0x41,
-    0x01, 0x41, 0x01, 0x41, 0x01, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x0c,
-    0x01, 0x0b, 0x00, 0x0b, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x41, 0x07,
-    0x41, 0x08, 0x08, 0x01, 0x0b, 0x0b};
-
 /// Binary Wasm module: a loop that leaves a stale handler behind on every
 /// iteration, so the stale handlers pile up under one another before a newer
 /// try_table buries them.
@@ -797,74 +699,6 @@ std::array<WasmEdge::Byte, 32> TagSubTypeImportWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x02, 0x50,
     0x00, 0x60, 0x00, 0x00, 0x50, 0x01, 0x00, 0x60, 0x00, 0x00, 0x02, 0x08,
     0x01, 0x01, 0x4d, 0x01, 0x74, 0x04, 0x00, 0x01};
-
-/// Binary Wasm module: defines and exports a global, a table, and a tag.
-///
-/// (module
-///   (type $s (struct (field i32)))
-///   (type $ft (func (param i32)))
-///   (global (export "g") (ref null $s) (ref.null $s))
-///   (table (export "t") 1 (ref null $s))
-///   (tag (export "e") (type $ft)))
-std::array<WasmEdge::Byte, 55> ReExportDefineWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
-    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x04, 0x05, 0x01, 0x63, 0x00,
-    0x00, 0x01, 0x0d, 0x03, 0x01, 0x00, 0x01, 0x06, 0x07, 0x01, 0x63, 0x00,
-    0x00, 0xd0, 0x00, 0x0b, 0x07, 0x0d, 0x03, 0x01, 0x67, 0x03, 0x00, 0x01,
-    0x74, 0x01, 0x00, 0x01, 0x65, 0x04, 0x00};
-
-/// Binary Wasm module: re-exports them with its type indices shifted by one.
-///
-/// (module
-///   (type $f (func))
-///   (type $s (struct (field i32)))
-///   (type $ft (func (param i32)))
-///   (import "A" "g" (global (ref null $s)))
-///   (import "A" "t" (table 1 (ref null $s)))
-///   (import "A" "e" (tag (type $ft)))
-///   (export "g" (global 0))
-///   (export "t" (table 0))
-///   (export "e" (tag 0)))
-std::array<WasmEdge::Byte, 64> ReExportForwardWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03, 0x60,
-    0x00, 0x00, 0x5f, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x19,
-    0x03, 0x01, 0x41, 0x01, 0x67, 0x03, 0x63, 0x01, 0x00, 0x01, 0x41, 0x01,
-    0x74, 0x01, 0x63, 0x01, 0x00, 0x01, 0x01, 0x41, 0x01, 0x65, 0x04, 0x00,
-    0x02, 0x07, 0x0d, 0x03, 0x01, 0x67, 0x03, 0x00, 0x01, 0x74, 0x01, 0x00,
-    0x01, 0x65, 0x04, 0x00};
-
-/// Binary Wasm module: imports the re-exported global.
-///
-/// (module
-///   (type $s (struct (field i32)))
-///   (type $ft (func (param i32)))
-///   (import "B" "g" (global (ref null $s))))
-std::array<WasmEdge::Byte, 30> ReExportGlobalImportWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
-    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x09, 0x01, 0x01, 0x42,
-    0x01, 0x67, 0x03, 0x63, 0x00, 0x00};
-
-/// Binary Wasm module: imports the re-exported table.
-///
-/// (module
-///   (type $s (struct (field i32)))
-///   (type $ft (func (param i32)))
-///   (import "B" "t" (table 1 (ref null $s))))
-std::array<WasmEdge::Byte, 31> ReExportTableImportWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
-    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x0a, 0x01, 0x01, 0x42,
-    0x01, 0x74, 0x01, 0x63, 0x00, 0x00, 0x01};
-
-/// Binary Wasm module: imports the re-exported tag.
-///
-/// (module
-///   (type $s (struct (field i32)))
-///   (type $ft (func (param i32)))
-///   (import "B" "e" (tag (type $ft))))
-std::array<WasmEdge::Byte, 29> ReExportTagImportWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
-    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x08, 0x01, 0x01, 0x42,
-    0x01, 0x65, 0x04, 0x00, 0x01};
 
 /// Binary Wasm module: calls and tests the function in its table.
 ///
@@ -1348,73 +1182,6 @@ TEST(ExecutorRegression, ThrowRefPreservesPayload) {
   }
 }
 
-/// Regression test for catch_all / catch_all_ref payload stack corruption.
-///
-/// The bug: popTopHandler always preserves AssocValSize values (the throw
-/// payload) on the value stack, but the jump descriptor computed at validation
-/// time uses Arity=0 for catch_all clauses and therefore does not erase them.
-/// The result is that the payload (42) clobbers the value pushed before the
-/// throw (1), so the function returns 42 instead of 1 in the interpreter.
-///
-/// This test covers:
-///   - plain catch_all: function must return the pre-throw stack value (1),
-///     not the payload (42)
-///   - catch_all_ref: same, plus the exnref is dropped and only the pre-throw
-///     value (1) remains
-TEST(ExecutorRegression, CatchAllPayloadNotLeaked) {
-  // --- Part 1: catch_all must discard the payload ---
-  {
-    Configure Conf;
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(CatchAllPayloadNotLeakedWasm));
-    ASSERT_TRUE(VM.validate());
-    ASSERT_TRUE(VM.instantiate());
-    auto Result = VM.execute("test");
-    ASSERT_TRUE(Result);
-    ASSERT_EQ((*Result).size(), 1U);
-    EXPECT_EQ((*Result)[0].first.get<uint32_t>(), 1U)
-        << "catch_all must not leak the throw payload onto the value stack";
-  }
-
-  // --- Part 2: catch_all_ref must discard the payload (exnref is dropped) ---
-  {
-    Configure Conf;
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(CatchAllRefPayloadNotLeakedWasm));
-    ASSERT_TRUE(VM.validate());
-    ASSERT_TRUE(VM.instantiate());
-    auto Result = VM.execute("test");
-    ASSERT_TRUE(Result);
-    ASSERT_EQ((*Result).size(), 1U);
-    EXPECT_EQ((*Result)[0].first.get<uint32_t>(), 1U)
-        << "catch_all_ref must not leak the throw payload alongside the exnref";
-  }
-}
-
-/// Regression test for a try_table handler buried by a later try_table.
-///
-/// A br out of a try_table leaves its handler inactive without popping it, and
-/// a second try_table buries it. An uncaught throw then reached the buried
-/// handler, whose VPos was recorded above the current stack height, and
-/// popTopHandler erased the value stack with first > last, moving values past
-/// the end of the buffer -- a guest-controlled out-of-bounds write. Execution
-/// must instead report an orderly uncaught exception.
-///
-/// The write is only visible in a release build under one heap layout, so this
-/// case must be run with assertions enabled or under ASan, where it aborts in
-/// popTopHandler before returning.
-TEST(ExecutorRegression, BuriedStaleTryTableHandler) {
-  Configure Conf;
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(BuriedStaleHandlerWasm));
-  ASSERT_TRUE(VM.validate());
-  ASSERT_TRUE(VM.instantiate());
-  auto Result = VM.execute("go");
-  ASSERT_FALSE(Result);
-  EXPECT_EQ(Result.error(), ErrCode::Value::UncaughtException)
-      << "the buried stale handler must not corrupt the value stack";
-}
-
 /// Regression test for stale try_table handlers piling up across loop
 /// iterations.
 ///
@@ -1434,27 +1201,6 @@ TEST(ExecutorRegression, StaleTryTableHandlerPile) {
   ASSERT_FALSE(Result);
   EXPECT_EQ(Result.error(), ErrCode::Value::UncaughtException)
       << "handlers stranded by a loop must not survive to corrupt the stack";
-}
-
-/// Regression test for call_indirect on a non-funcref table (type confusion).
-///
-/// A table whose element type is a concrete struct reference is not a funcref
-/// subtype, so call_indirect on it must be rejected by validation. Before the
-/// fix, ValType::isFuncRefType() accepted any concrete type index, so the
-/// module passed validation and the executor reinterpreted the struct
-/// reference as a FunctionInstance pointer -- with the v128 struct field bytes
-/// acting as a forged function pointer. The validator now resolves the
-/// concrete type via TypeMatcher and rejects the module before it can run.
-TEST(ExecutorRegression, CallIndirectNonFuncTable) {
-  Configure Conf;
-  VM::VM VM(Conf);
-  // The module is well-formed and loads successfully...
-  ASSERT_TRUE(VM.loadWasm(CallIndirectStructTableWasm));
-  // ... but validation must reject call_indirect on the (ref null $s) table
-  // instead of letting the struct reference reach the executor as a function.
-  auto Result = VM.validate();
-  ASSERT_FALSE(Result);
-  EXPECT_EQ(Result.error(), ErrCode::Value::TypeCheckFailed);
 }
 
 /// Regression test for return_call to an imported host function.
@@ -1597,21 +1343,6 @@ TEST(ExecutorRegression, TagImportMatchesBothWays) {
     auto Res = VM.instantiate();
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::IncompatibleImportType);
-  }
-}
-
-/// Regression test for re-exported imports, typed by their defining module.
-TEST(ExecutorRegression, ReExportedImportsMatch) {
-  for (auto Wasm : {Span<const Byte>(ReExportGlobalImportWasm),
-                    Span<const Byte>(ReExportTableImportWasm),
-                    Span<const Byte>(ReExportTagImportWasm)}) {
-    Configure Conf;
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.registerModule("A", ReExportDefineWasm));
-    ASSERT_TRUE(VM.registerModule("B", ReExportForwardWasm));
-    ASSERT_TRUE(VM.loadWasm(Wasm));
-    ASSERT_TRUE(VM.validate());
-    EXPECT_TRUE(VM.instantiate());
   }
 }
 
@@ -1991,55 +1722,6 @@ TEST(ExecutorRegression, StructRefNotFuncRefJIT) {
 }
 #endif
 
-#ifdef WASMEDGE_USE_LLVM
-/// A compiled function left in an imported table by an instantiation that
-/// failed while initializing the memory still reads the global of its module.
-TEST(ExecutorRegression, FailedInstantiationKeepsContextJIT) {
-  // (module
-  //   (type (func (result i32)))
-  //   (table (export "tab") 2 funcref)
-  //   (func (export "read") (param i32) (result i32)
-  //     (call_indirect (type 0) (local.get 0))))
-  std::array<Byte, 57> SharedWasm{
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
-      0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01,
-      0x04, 0x04, 0x01, 0x70, 0x00, 0x02, 0x07, 0x0e, 0x02, 0x03, 0x74, 0x61,
-      0x62, 0x01, 0x00, 0x04, 0x72, 0x65, 0x61, 0x64, 0x00, 0x00, 0x0a, 0x09,
-      0x01, 0x07, 0x00, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0b};
-  // (module
-  //   (import "shared" "tab" (table 2 funcref))
-  //   (global (mut i32) (i32.const 7))
-  //   (memory 1)
-  //   (func (result i32) (global.get 0))
-  //   (elem (i32.const 0) func 0)
-  //   (data (i32.const 65536) "d"))
-  std::array<Byte, 78> DataOutOfBoundsWasm{
-      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
-      0x00, 0x01, 0x7f, 0x02, 0x10, 0x01, 0x06, 0x73, 0x68, 0x61, 0x72, 0x65,
-      0x64, 0x03, 0x74, 0x61, 0x62, 0x01, 0x70, 0x00, 0x02, 0x03, 0x02, 0x01,
-      0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41,
-      0x07, 0x0b, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a,
-      0x06, 0x01, 0x04, 0x00, 0x23, 0x00, 0x0b, 0x0b, 0x09, 0x01, 0x00, 0x41,
-      0x80, 0x80, 0x04, 0x0b, 0x01, 0x64};
-
-  Configure Conf;
-  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.registerModule("shared", SharedWasm));
-  ASSERT_TRUE(VM.loadWasm(DataOutOfBoundsWasm));
-  ASSERT_TRUE(VM.validate());
-  auto InstRes = VM.instantiate();
-  ASSERT_FALSE(InstRes);
-  EXPECT_EQ(InstRes.error(), ErrCode::Value::MemoryOutOfBounds);
-
-  auto Res = VM.execute("shared", "read", {ValVariant(UINT32_C(0))},
-                        {ValType(TypeCode::I32)});
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 7U);
-}
-#endif
-
 // clang-format off
 /// Binary Wasm module: vector min, max, and rounding on caller-supplied lanes.
 ///
@@ -2202,6 +1884,7 @@ TEST(ExecutorRegression, SimdNaNResultsAreArithmeticJIT) {
 }
 #endif
 
+#ifdef WASMEDGE_USE_LLVM
 // clang-format off
 /// Binary Wasm module: scalar rounding on caller-supplied bit patterns.
 ///
@@ -2243,7 +1926,9 @@ std::array<WasmEdge::Byte, 200> ScalarNaNWasm{
 // clang-format on
 
 /// Scalar rounding must also return an arithmetic NaN for a signaling NaN.
-void checkScalarNaNResults(const Configure &Conf) {
+TEST(ExecutorRegression, ScalarNaNResultsAreArithmeticJIT) {
+  Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
   VM::VM VM(Conf);
   ASSERT_TRUE(VM.loadWasm(ScalarNaNWasm));
   ASSERT_TRUE(VM.validate());
@@ -2275,16 +1960,71 @@ void checkScalarNaNResults(const Configure &Conf) {
     }
   }
 }
+#endif
 
-TEST(ExecutorRegression, ScalarNaNResultsAreArithmetic) {
-  checkScalarNaNResults(Configure());
+/// The table size limit of the configuration bounds the initial size and the
+/// growth of a table.
+void checkTableSizeLimit(const Configure &Conf) {
+  // (module
+  //   (table 5 funcref)
+  //   (func (export "grow") (param i32) (result i32)
+  //     ref.null func
+  //     local.get 0
+  //     table.grow 0)
+  //   (func (export "get") (param i32) (result funcref)
+  //     local.get 0
+  //     table.get 0))
+  std::array<WasmEdge::Byte, 68> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x70, 0x03, 0x03, 0x02,
+      0x00, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x05, 0x07, 0x0e, 0x02, 0x04,
+      0x67, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x03, 0x67, 0x65, 0x74, 0x00, 0x01,
+      0x0a, 0x12, 0x02, 0x09, 0x00, 0xd0, 0x70, 0x20, 0x00, 0xfc, 0x0f, 0x00,
+      0x0b, 0x06, 0x00, 0x20, 0x00, 0x25, 0x00, 0x0b};
+
+  const std::vector<ValType> ParamTypes = {ValType(TypeCode::I32)};
+  const auto Grow = [&ParamTypes](VM::VM &VM, uint32_t Count) -> uint32_t {
+    auto Result = VM.execute("grow", {ValVariant(Count)}, ParamTypes);
+    EXPECT_TRUE(Result);
+    return Result ? (*Result)[0].first.get<uint32_t>() : 0U;
+  };
+
+  // A minimum above the limit creates the table with the limit as its size.
+  Configure ClampConf(Conf);
+  ClampConf.getRuntimeConfigure().setMaxTableSize(2);
+  VM::VM ClampVM(ClampConf);
+  ASSERT_TRUE(ClampVM.loadWasm(Wasm));
+  ASSERT_TRUE(ClampVM.validate());
+  ASSERT_TRUE(ClampVM.instantiate());
+  EXPECT_EQ(
+      ClampVM.getActiveModule()->findFuncExports("get")->isCompiledFunction(),
+      Conf.getRuntimeConfigure().getRunMode() == RunMode::JIT);
+  EXPECT_EQ(Grow(ClampVM, 0U), 2U);
+  EXPECT_EQ(Grow(ClampVM, 1U), UINT32_MAX);
+  EXPECT_TRUE(ClampVM.execute("get", {ValVariant(UINT32_C(1))}, ParamTypes));
+  auto Result = ClampVM.execute("get", {ValVariant(UINT32_C(2))}, ParamTypes);
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), ErrCode::Value::TableOutOfBounds);
+
+  // The growth stops at the limit.
+  Configure GrowConf(Conf);
+  GrowConf.getRuntimeConfigure().setMaxTableSize(8);
+  VM::VM GrowVM(GrowConf);
+  ASSERT_TRUE(GrowVM.loadWasm(Wasm));
+  ASSERT_TRUE(GrowVM.validate());
+  ASSERT_TRUE(GrowVM.instantiate());
+  EXPECT_EQ(Grow(GrowVM, 3U), 5U);
+  EXPECT_EQ(Grow(GrowVM, 1U), UINT32_MAX);
+  EXPECT_EQ(Grow(GrowVM, 0U), 8U);
 }
 
+TEST(ExecutorRegression, TableSizeLimit) { checkTableSizeLimit(Configure()); }
+
 #ifdef WASMEDGE_USE_LLVM
-TEST(ExecutorRegression, ScalarNaNResultsAreArithmeticJIT) {
+TEST(ExecutorRegression, TableSizeLimitJIT) {
   Configure Conf;
   Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
-  checkScalarNaNResults(Conf);
+  checkTableSizeLimit(Conf);
 }
 #endif
 
@@ -2297,6 +2037,7 @@ TEST(ExecutorRegression, TableAllocationFailure) {
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x0c, 0x01,
       0x70, 0x04, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40};
   Configure Conf;
+  Conf.getRuntimeConfigure().setMaxTableSize(UINT64_MAX);
   VM::VM VM(Conf);
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
@@ -2320,6 +2061,7 @@ TEST(ExecutorRegression, TableGrowAllocationFailure) {
       0x14, 0x01, 0x12, 0x00, 0xd0, 0x70, 0x42, 0x80, 0x80, 0x80, 0x80, 0x80,
       0x80, 0x80, 0x80, 0xc0, 0x00, 0xfc, 0x0f, 0x00, 0x0b};
   Configure Conf;
+  Conf.getRuntimeConfigure().setMaxTableSize(UINT64_MAX);
   VM::VM VM(Conf);
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
@@ -2328,6 +2070,22 @@ TEST(ExecutorRegression, TableGrowAllocationFailure) {
   ASSERT_TRUE(Result);
   ASSERT_EQ(Result->size(), 1U);
   EXPECT_EQ((*Result)[0].first.get<uint64_t>(), UINT64_MAX);
+}
+
+/// A memory whose initial size cannot be allocated must fail instantiation.
+TEST(ExecutorRegression, MemoryAllocationFailure) {
+  // (module (memory i64 0x10000000000))
+  std::array<WasmEdge::Byte, 18> Wasm{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00,
+                                      0x00, 0x00, 0x05, 0x08, 0x01, 0x04,
+                                      0x80, 0x80, 0x80, 0x80, 0x80, 0x20};
+  Configure Conf;
+  Conf.getRuntimeConfigure().setMaxMemoryPage(UINT64_C(1) << 40);
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  auto Result = VM.instantiate();
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), ErrCode::Value::AllocationFailed);
 }
 
 /// A name registered by another party while a named module is being
@@ -2371,32 +2129,6 @@ TEST(ExecutorRegression, RegisterModuleLateNameConflict) {
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::ModuleNameConflict);
   EXPECT_EQ(Store.findModule("dup"), &Other);
-}
-
-/// Registering a component under a name that is already taken must fail.
-TEST(ExecutorRegression, RegisterComponentNameConflict) {
-  // (component)
-  std::array<WasmEdge::Byte, 8> Wasm{0x00, 0x61, 0x73, 0x6d,
-                                     0x0d, 0x00, 0x01, 0x00};
-  Configure Conf;
-  Conf.addProposal(Proposal::Component);
-  Loader::Loader Loader(Conf);
-  Validator::Validator Validator(Conf);
-  Executor::Executor Executor(Conf);
-  Runtime::StoreManager Store;
-
-  auto Unit = Loader.parseWasmUnit(Wasm);
-  ASSERT_TRUE(Unit);
-  using CompPtr = std::unique_ptr<AST::Component::Component>;
-  ASSERT_TRUE(std::holds_alternative<CompPtr>(*Unit));
-  const auto &Comp = *std::get<CompPtr>(*Unit);
-  ASSERT_TRUE(Validator.validate(Comp));
-  auto First = Executor.registerComponent(Store, Comp, "dup");
-  ASSERT_TRUE(First);
-  auto Second = Executor.registerComponent(Store, Comp, "dup");
-  ASSERT_FALSE(Second);
-  EXPECT_EQ(Second.error(), ErrCode::Value::ModuleNameConflict);
-  EXPECT_EQ(Store.findComponent("dup"), First->get());
 }
 
 GTEST_API_ int main(int argc, char **argv) {

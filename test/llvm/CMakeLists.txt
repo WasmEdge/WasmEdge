@@ -142,8 +142,17 @@ if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
 endif()
 
 find_package(Python3 3.7 COMPONENTS Interpreter)
-if(Python3_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+if(Python3_FOUND)
+  add_test(NAME wasmedgeDebugInfoProbeTests
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo/probe_test.py)
+endif()
+if(Python3_FOUND AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$"
    AND TARGET wasmedge AND TARGET wasmedgec)
+  set(WASMEDGE_DEBUGGERS lldb)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(PREPEND WASMEDGE_DEBUGGERS gdb)
+  endif()
   function(wasmedge_add_debugger_test DEBUGGER MODE OPT)
     string(TOUPPER "${DEBUGGER}_${MODE}" SUFFIX)
     if(NOT OPT STREQUAL "default")
@@ -159,13 +168,19 @@ if(Python3_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
         --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo
         --helpers ${PROJECT_SOURCE_DIR}/utils/debug
     )
-    set_tests_properties(${TEST_NAME} PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(${TEST_NAME} PROPERTIES SKIP_RETURN_CODE 77
+      TIMEOUT 1800)
   endfunction()
-  if(WASMEDGE_USE_LLD)
-    wasmedge_add_debugger_test(gdb aot default)
-    wasmedge_add_debugger_test(gdb aot g)
-  endif()
-  wasmedge_add_debugger_test(gdb jit default)
-  wasmedge_add_debugger_test(gdb lazyjit default)
-  wasmedge_add_debugger_test(gdb jit 0)
+  foreach(DEBUGGER ${WASMEDGE_DEBUGGERS})
+    if(WASMEDGE_USE_LLD)
+      wasmedge_add_debugger_test(${DEBUGGER} aot default)
+      wasmedge_add_debugger_test(${DEBUGGER} aot g)
+    endif()
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
+       NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND LLVM_VERSION_MAJOR LESS 15))
+      wasmedge_add_debugger_test(${DEBUGGER} jit default)
+      wasmedge_add_debugger_test(${DEBUGGER} lazyjit default)
+      wasmedge_add_debugger_test(${DEBUGGER} jit 0)
+    endif()
+  endforeach()
 endif()

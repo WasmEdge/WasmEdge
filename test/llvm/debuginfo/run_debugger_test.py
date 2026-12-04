@@ -14,13 +14,24 @@ sys.dont_write_bytecode = True
 import hex_tool  # noqa: E402
 
 SKIP = 77
+# The Windows exit status of an lldb that finds no Python library.
+DLL_NOT_FOUND = 0xC0000135
 # Debuggers whose tests must not skip.
 REQUIRED = os.environ.get("WASMEDGE_REQUIRE_DEBUGGER", "").split(",")
 # gdb runs only on Linux.
 ENTRY = "main"
 LIB_SUFFIX = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 
-FRAME = {"gdb": r"#\d+\s+.*"}
+# What a debugger without Python prints.
+NO_PYTHON = (r"Python scripting is not supported|scripting not available"
+             r"|no embedded script interpreter|No module named '_?lldb"
+             r"|unable to find .*python")
+# What a debugger prints when the system does not let it start a process.
+NO_LAUNCH = (r"(ptrace|personality).*Operation not permitted"
+             r"|Not allowed to attach to process"
+             r"|unable to locate (lldb-server|debugserver)")
+
+FRAME = {"gdb": r"#\d+\s+.*", "lldb": r"frame #\d+: .*"}
 
 
 def frame(debugger, function, args=""):
@@ -36,6 +47,8 @@ COMMON_CHECKS = {
     ]
     for debugger in FRAME
 }
+COMMON_CHECKS["lldb"].append(
+    ("REIMPORT", r"^Category: wasmedge-deref \(disabled\)$"))
 VARIABLE_CHECKS = {
     "gdb": [
         ("LOCALS", r"^Total = 0$"),
@@ -55,7 +68,26 @@ VARIABLE_CHECKS = {
         ("BT2", frame("gdb", "fact", r"\bN=1\b.*")),
         ("FACT_N", r"^\$\d+ = 1$"),
     ],
+    "lldb": [
+        ("LOCALS", r"^\(int\) Total = 0$"),
+        ("HEAD_RAW", r"^\s+__addr = \d+$"),
+        ("HEAD", r"Head = \(wasm\) 0x[0-9a-f]+ \{\n\s+\* = \{\n\s+Value = 1$"),
+        ("HEAD", r"^\s+Next = \(wasm\) 0x[0-9a-f]+ \{\}$"),
+        ("WASM_VALUE", r"^N->Value = 1$"),
+        ("COUNTER", r"^\(int\) Counter = 7$"),
+        ("NODE1", r"^\(int\) Nodes\[1\]\.Value = 2$"),
+        ("GLOBAL", r"^Counter = 7$"),
+        ("OTHER_PLAIN", r"^\(int\) Counter = 1$"),
+        ("OTHER_GLOBAL", r"^Counter = 7$"),
+        ("RESTORED", r"^\(int\) Counter = 7$"),
+        ("CONSTANT", r"^NodeCount = 3$"),
+        ("NULL", r"Nodes\[2\]\.Next = \(wasm\) 0x0 \{\}$"),
+        ("UNREADABLE", r"^\(wasm\) <unavailable>$"),
+        ("BT2", frame("lldb", "fact", r"\bN=1\b.*")),
+        ("FACT_N", r"^\(int\) N = 1$"),
+    ],
 }
+FORBIDDEN = {"gdb": [], "lldb": [r"cannot add command"]}
 
 
 # Big-endian targets get only functions and lines.
@@ -81,7 +113,55 @@ OG_CHECKS = {
         "BT2": frame("gdb", "fact", r"\bN=[14]\b.*"),
         "FACT_N": r"^\$\d+ = [14]$",
     },
+    "lldb": {
+        "BT2": frame("lldb", "fact", r"\bN=[14]\b.*"),
+        "FACT_N": r"^\(int\) N = [14]$",
+    },
 }
+
+
+# The helper must keep commands that it did not add. LLDB 14 lacks
+# interpreter.require-overwrite, so set it where an error does not stop.
+LLDB_COLLISION_SCRIPT = """\
+script lldb.debugger.GetCommandInterpreter().HandleCommand("settings set interpreter.require-overwrite false", lldb.SBCommandReturnObject())
+command alias wasm-global frame variable
+command script import @HELPER@
+script print("@@ALIAS_FIRST", flush=True)
+help wasm
+script print(lldb.debugger.GetCommandInterpreter().AliasExists("wasm-global"))
+script wide = lldb.SBCommandReturnObject(); lldb.debugger.GetCommandInterpreter().HandleCommand("help wasm", wide)
+script width = lldb.SBCommandReturnObject(); lldb.debugger.GetCommandInterpreter().HandleCommand("settings set term-width 40", width)
+script narrow = lldb.SBCommandReturnObject(); lldb.debugger.GetCommandInterpreter().HandleCommand("help wasm", narrow)
+script print("@@NARROW", flush=True)
+script print(width.Succeeded(), lldb.debugger.GetTerminalWidth(), len(narrow.GetOutput().splitlines()) > len(wide.GetOutput().splitlines()))
+command script import @HELPER@
+script lldb.debugger.GetCommandInterpreter().HandleCommand("settings set term-width 80", lldb.SBCommandReturnObject())
+command script delete wasm
+command alias wasm frame variable
+command script import @HELPER@
+script print("@@ALIAS_LATER", flush=True)
+script print(lldb.debugger.GetCommandInterpreter().AliasExists("wasm"))
+command unalias wasm
+command script import @HELPER@
+command script delete wasm
+command script add -h "Another command." -f wasmedge_lldb.wasm_command wasm
+command script import @HELPER@
+script print("@@SCRIPT_LATER", flush=True)
+help wasm
+quit
+"""
+LLDB_COLLISION_CHECKS = [
+    ("ALIAS_FIRST", r"Shows the value of a wasm pointer expression"),
+    ("ALIAS_FIRST", r"^True$"),
+    ("NARROW", r"^True 40 True$"),
+    ("ALIAS_LATER", r"^True$"),
+    ("SCRIPT_LATER", r"^Another command\. "),
+]
+# (regex, count)
+LLDB_COLLISION_MESSAGES = [
+    (r"(?m)^wasmedge: cannot add command wasm-global: the name is in use$", 5),
+    (r"(?m)^wasmedge: cannot add command wasm: the name is in use$", 2),
+]
 
 # C++ and Rust types that crashed gdb.
 GDB_LANGUAGE_SCRIPT = """set pagination off
@@ -130,6 +210,10 @@ def gdb_quote(path):
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def lldb_quote(path):
+    return gdb_quote(path.replace(os.sep, "/"))
+
+
 def print_partial(e):
     for out in (e.stdout, e.stderr):
         if isinstance(out, bytes):
@@ -138,18 +222,51 @@ def print_partial(e):
             print(out)
 
 
-def gdb_version(exe):
+def too_old(debugger, out):
+    """Return why the version in the --version output is too old, or None.
+
+    Only Xcode writes the lldb version as lldb-<number>.
+    """
+    pattern, oldest = {"gdb": (r".*?(\d+)\.\d+", 10),
+                       "lldb": (r"lldb-(\d+)\.", 1700)}[debugger]
+    m = re.match(pattern, out)
+    if m and int(m.group(1)) < oldest:
+        return f"{debugger} {m.group(1)} is older than {oldest}"
+    return None
+
+
+def version_output(exe):
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True,
-                             text=True, timeout=60).stdout
+        return subprocess.run([exe, "--version"], capture_output=True,
+                              text=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r"(\d+)\.\d+", out.splitlines()[0] if out else "")
-    return int(m.group(1)) if m else None
+        return ""
+
+
+def classify(debugger, status, out):
+    """Return None, or (reason, whether to fail instead of skip)."""
+    if not re.search(r"^@@PYTHON$", out, re.M):
+        if status in (0, DLL_NOT_FOUND) or re.search(NO_PYTHON, out):
+            return "no Python support", False
+        return f"exit status {status} at startup", True
+    if debugger == "gdb":
+        if not re.search(r"^@@RESOLVED True$", out, re.M):
+            return f"the breakpoint on {ENTRY} does not resolve", True
+        stopped = re.search(rf"^@@STOPPED {ENTRY}$", out, re.M)
+    else:
+        stopped = re.search(r"^@@STOPPED True$", out, re.M)
+    if not stopped and (status == 0 or re.search(NO_LAUNCH, out)):
+        return "cannot stop a process at its entry", False
+    if status != 0:
+        return f"exit status {status}", True
+    return None
 
 
 def probe(debugger, exe, program, env):
-    """Return None, or (reason, whether to fail instead of skip)."""
+    """Run the debugger and classify the result.
+
+    lldb uses the entry address, because the tool can lack symbols.
+    """
     if debugger == "gdb":
         cmd = [exe, "-nx", "-batch",
                "-ex", "python print('@@PYTHON')",
@@ -160,6 +277,14 @@ def probe(debugger, exe, program, env):
                "-ex", "python print('@@STOPPED', gdb.selected_frame().name())",
                "-ex", "kill",
                "--args", program, "--version"]
+    else:
+        cmd = [exe, "-b", "--no-lldbinit",
+               "-o", "script print('@@PYTHON')",
+               "-o", "process launch --stop-at-entry",
+               "-o", "script print('@@STOPPED', lldb.process.GetState() == "
+                     "lldb.eStateStopped)",
+               "-o", "process kill",
+               "--", program, "--version"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=120, env=env)
@@ -169,14 +294,7 @@ def probe(debugger, exe, program, env):
     out = proc.stdout + proc.stderr
     print(out)
     print(f"probe exit status: {proc.returncode}")
-    if "@@PYTHON" not in out:
-        return "no Python support", False
-    if debugger == "gdb":
-        if "@@RESOLVED True" not in out:
-            return f"the breakpoint on {ENTRY} does not resolve", True
-        if not re.search(rf"@@STOPPED \S*{ENTRY}", out):
-            return f"cannot stop a process at {ENTRY}", False
-    return None
+    return classify(debugger, proc.returncode, out)
 
 
 def marker(src, name):
@@ -202,7 +320,7 @@ def sections(out):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--debugger", choices=["gdb"], required=True)
+    p.add_argument("--debugger", choices=["gdb", "lldb"], required=True)
     p.add_argument("--mode", choices=["aot", "jit", "lazyjit"],
                    required=True)
     p.add_argument("--wasmedge", required=True)
@@ -228,11 +346,10 @@ def main():
         print(f"{a.debugger} not found, {action}")
         return skip
 
-    if a.debugger == "gdb":
-        version = gdb_version(exe)
-        if version is not None and version < 10:
-            print(f"gdb {version} is older than 10, {action}")
-            return skip
+    reason = too_old(a.debugger, version_output(exe))
+    if reason:
+        print(f"{reason}, {action}")
+        return skip
     env = dict(os.environ, DEBUGINFOD_URLS="")
     if a.debugger == "gdb":
         env.update(SHELL="/bin/sh", LC_ALL="C")
@@ -252,6 +369,36 @@ def main():
         return run(a, exe, env, work)
     with tempfile.TemporaryDirectory(prefix=prefix) as work:
         return run(a, exe, env, work)
+
+
+def check_lldb_collisions(exe, env, helper, work):
+    name = "staged dir" if os.name == "nt" else 'quote"d dir'
+    staged = os.path.join(work, name)
+    os.mkdir(staged)
+    helper = shutil.copy(helper, staged)
+    script_path = os.path.join(work, "collision.lldb")
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(LLDB_COLLISION_SCRIPT.replace("@HELPER@", lldb_quote(helper)))
+    try:
+        proc = subprocess.run([exe, "-b", "--no-lldbinit", "-s", script_path],
+                              capture_output=True, text=True, timeout=120,
+                              env=env)
+    except subprocess.TimeoutExpired as e:
+        print_partial(e)
+        return [f"lldb collision check did not finish in {e.timeout} seconds"]
+    out = proc.stdout + proc.stderr
+    print(out)
+    found = sections(proc.stdout)
+    failures = [f"missing in @@{name}: {pattern}"
+                for name, pattern in LLDB_COLLISION_CHECKS
+                if not re.search(pattern, found.get(name, ""), re.M)]
+    failures += [f"expected {count} of: {pattern}"
+                 for pattern, count in LLDB_COLLISION_MESSAGES
+                 if len(re.findall(pattern, out)) != count]
+    if proc.returncode != 0:
+        failures.append(f"lldb collision check exited with status "
+                        f"{proc.returncode}")
+    return failures
 
 
 def check_gdb_languages(a, exe, env, work):
@@ -305,9 +452,17 @@ def run(a, exe, env, work):
     hex_tool.from_hex(os.path.join(a.fixtures, "dwarf_basic_O0.wasm.hex"),
                       wasm)
     if a.mode == "aot":
-        target = os.path.join(work, "dwarf_basic.so")
-        subprocess.run([a.wasmedgec, "--debug-info", "--optimize", a.opt,
-                        wasm, target], check=True)
+        target = os.path.join(work, "dwarf_basic" + LIB_SUFFIX)
+        try:
+            subprocess.run([a.wasmedgec, "--debug-info", "--optimize", a.opt,
+                            wasm, target], check=True, timeout=300)
+        except subprocess.TimeoutExpired as e:
+            print(f"wasmedgec ({a.mode}) did not finish in {e.timeout} "
+                  "seconds")
+            return 1
+        except subprocess.CalledProcessError as e:
+            print(f"wasmedgec ({a.mode}) failed with status {e.returncode}")
+            return 1
         run_args = ["--run-mode=aot", "--reactor", target, "run"]
     else:
         run_args = [f"--run-mode={a.mode}", "--debug-info", *a.opt_flag,
@@ -315,9 +470,13 @@ def run(a, exe, env, work):
 
     with open(template, encoding="utf-8") as f:
         script = f.read()
-    script = (script.replace("@HELPER@", helper)
+    script = (script.replace("@HELPER@", lldb_quote(helper)
+                             if a.debugger == "lldb" else helper)
               .replace("@BREAK_SUMLIST@", str(marker(src, "BREAK_SUMLIST")))
               .replace("@BREAK_FACT@", str(marker(src, "BREAK_FACT"))))
+    # Without DIL, frame variable sees only the globals of its own object.
+    script = script.replace("@GLOBALS@", "target variable"
+                            if a.mode == "lazyjit" else "frame variable")
     if LINES_ONLY:
         script = lines_only(script)
     script_path = os.path.join(work, f"basic.{ext}")
@@ -326,6 +485,9 @@ def run(a, exe, env, work):
 
     if a.debugger == "gdb":
         cmd = [exe, "-nx", "-batch", "-x", script_path, "--args",
+               a.wasmedge] + run_args
+    else:
+        cmd = [exe, "-b", "--no-lldbinit", "-s", script_path, "--",
                a.wasmedge] + run_args
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -352,15 +514,26 @@ def run(a, exe, env, work):
                if not re.search(pattern, found.get(name, ""), re.M)]
     for name, pattern in missing:
         print(f"missing in @@{name}: {pattern}")
+    forbidden = [pattern for pattern in FORBIDDEN[a.debugger]
+                 if re.search(pattern, out + proc.stderr)]
+    for pattern in forbidden:
+        print(f"forbidden output: {pattern}")
     if proc.returncode != 0:
         print(f"{a.debugger} exited with status {proc.returncode}")
+    collisions = []
+    if a.debugger == "lldb" and a.mode == "aot" and a.opt == "0":
+        collisions = check_lldb_collisions(exe, env, helper, work)
+        for failure in collisions:
+            print(failure)
     languages = []
     if (a.debugger == "gdb" and a.mode == "aot" and a.opt == "0"
             and not LINES_ONLY):
         languages = check_gdb_languages(a, exe, env, work)
         for failure in languages:
             print(failure)
-    return 1 if missing or languages or proc.returncode != 0 else 0
+    failed = (missing or forbidden or collisions or languages
+              or proc.returncode != 0)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

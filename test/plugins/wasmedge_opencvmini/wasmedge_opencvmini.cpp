@@ -130,6 +130,24 @@ TEST(WasmEdgeOpenCVMiniTest, ExecuteHostFunction) {
   EXPECT_TRUE(std::equal(PngMagic.begin(), PngMagic.end(), OutSpan.begin()));
 }
 
+TEST(WasmEdgeOpenCVMiniTest, ImencodeWithoutMemory) {
+  auto ImgMod = createModule();
+  ASSERT_TRUE(ImgMod);
+
+  // The calling module has no memory.
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+  auto *EncodeInst = ImgMod->findFuncExports("wasmedge_opencvmini_imencode");
+  ASSERT_NE(EncodeInst, nullptr);
+  ASSERT_TRUE(EncodeInst->isHostFunction());
+  EXPECT_FALSE(EncodeInst->getHostFunc().run(
+      CallFrame,
+      std::initializer_list<WasmEdge::ValVariant>{
+          UINT32_C(0), UINT32_C(4), UINT32_C(0), UINT32_C(1024), UINT32_C(8)},
+      {}));
+}
+
 GTEST_API_ int main(int argc, char **argv) {
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

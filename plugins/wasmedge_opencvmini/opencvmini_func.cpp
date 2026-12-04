@@ -199,6 +199,9 @@ Expect<void> WasmEdgeOpenCVMiniImencode::body(
   std::string Ext;
 
   auto *MemInst = Frame.getMemoryByIndex(0);
+  if (MemInst == nullptr) {
+    return Unexpect(ErrCode::Value::HostFuncError);
+  }
 
   auto Buf = MemInst->getSpan<char>(ExtPtr, ExtLen);
   if (unlikely(Buf.size() != ExtLen)) {

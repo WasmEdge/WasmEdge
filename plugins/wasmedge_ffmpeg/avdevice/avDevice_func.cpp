@@ -24,7 +24,7 @@ Expect<uint32_t> AVDeviceVersion::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVDeviceListDevices::body(const Runtime::CallingFrame &Frame,
                                           uint32_t AVFormatCtxId,
                                           uint32_t AVDeviceInfoListPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVDeviceInfoListId, MemInst, uint32_t, AVDeviceInfoListPtr, "")
   *AVDeviceInfoListId = 0;
 
@@ -116,7 +116,7 @@ AVDeviceConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVDeviceConfiguration::body(const Runtime::CallingFrame &Frame,
                                             uint32_t ConfigPtr,
                                             uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = avdevice_configuration();
@@ -132,7 +132,7 @@ Expect<int32_t> AVDeviceLicenseLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVDeviceLicense::body(const Runtime::CallingFrame &Frame,
                                       uint32_t LicensePtr,
                                       uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = avdevice_license();

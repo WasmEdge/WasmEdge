@@ -149,10 +149,20 @@ jobs:
           cmake --build build
       - name: Test WasmEdge
         if: ${{ matrix.tests }}
+        env:
+          WASMEDGE_REQUIRE_DEBUGGER: ${{ matrix.debugger }}
         run: |
           export DYLD_LIBRARY_PATH="$(pwd)/build/lib/api:$DYLD_LIBRARY_PATH"
           cd build
-          ctest
+          if [[ -n "$WASMEDGE_REQUIRE_DEBUGGER" ]]; then
+            DEBUGGER_PREFIX="^wasmedgeDebugInfo$(echo "$WASMEDGE_REQUIRE_DEBUGGER" | tr '[:lower:]' '[:upper:]')_"
+            for MODE in AOT JIT LAZYJIT AOT_OG JIT_O0; do
+              ctest --no-tests=error --output-on-failure -R "${DEBUGGER_PREFIX}${MODE}$"
+            done
+            ctest -E "$DEBUGGER_PREFIX"
+          else
+            ctest
+          fi
       - name: Create package tarball
         run: |
           cmake --build build --target package

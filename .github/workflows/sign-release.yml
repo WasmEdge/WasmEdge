@@ -1,0 +1,65 @@
+name: sign-release
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to sign (e.g. 0.18.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: Generate and sign SHA256SUM
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download release assets
+        run: |
+          mkdir assets
+          gh release download "$VERSION" --dir assets
+          rm -f assets/SHA256SUM assets/SHA256SUM.sigstore.json
+          if [ -z "$(ls -A assets)" ]; then
+            echo "Error: release $VERSION has no assets"
+            exit 1
+          fi
+
+      - name: Generate SHA256SUM
+        working-directory: assets
+        run: |
+          LC_ALL=C sha256sum -- * > ../SHA256SUM
+          cat ../SHA256SUM
+
+      - name: Sign SHA256SUM
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUM.sigstore.json SHA256SUM
+          cosign verify-blob \
+            --bundle SHA256SUM.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/sign-release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUM
+
+      - name: Upload SHA256SUM and signature
+        run: |
+          gh release upload "$VERSION" SHA256SUM SHA256SUM.sigstore.json --clobber

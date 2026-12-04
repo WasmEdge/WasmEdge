@@ -118,7 +118,7 @@ Expect<int32_t> AVGetChannelLayoutName::body(const Runtime::CallingFrame &Frame,
                                              uint64_t ChannelLayoutId,
                                              uint32_t NamePtr,
                                              uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
 
   uint64_t const ChannelLayout =
@@ -161,7 +161,7 @@ Expect<int32_t> AVUtilConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVUtilConfiguration::body(const Runtime::CallingFrame &Frame,
                                           uint32_t ConfigPtr,
                                           uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = avutil_configuration();
@@ -176,7 +176,7 @@ Expect<int32_t> AVUtilLicenseLength::body(const Runtime::CallingFrame &) {
 
 Expect<int32_t> AVUtilLicense::body(const Runtime::CallingFrame &Frame,
                                     uint32_t LicensePtr, uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = avutil_license();

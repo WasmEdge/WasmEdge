@@ -27,7 +27,11 @@ TEST(WasiNNTest, TFLiteBackend) {
   ASSERT_TRUE(NNMod);
 
   // Create the calling frame with memory instance.
+  // Memory index 0 is another memory, so the plug-in must use the export.
   WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                   WasmEdge::AST::MemoryType(1)));
   Mod.addHostMemory(
       "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
                     WasmEdge::AST::MemoryType(400)));

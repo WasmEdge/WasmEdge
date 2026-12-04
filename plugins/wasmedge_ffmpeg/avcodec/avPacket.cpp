@@ -23,7 +23,7 @@ constexpr int32_t GuestPacketFlags = AV_PKT_FLAG_KEY | AV_PKT_FLAG_CORRUPT |
 
 Expect<int32_t> AVPacketAlloc::body(const Runtime::CallingFrame &Frame,
                                     uint32_t AvPacketPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvPacketId, MemInst, uint32_t, AvPacketPtr,
                 "Failed when accessing the return AVCodecContext Memory"sv);
 
@@ -207,7 +207,7 @@ Expect<int32_t> AVPacketIsDataNull::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVPacketData::body(const Runtime::CallingFrame &Frame,
                                    uint32_t AvPacketId, uint32_t DataPtr,
                                    uint32_t DataLen) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   MEM_SPAN_CHECK(Buffer, MemInst, uint8_t, DataPtr, DataLen, "");
 
   FFMPEG_PTR_FETCH(AvPacket, AvPacketId, AVPacket);

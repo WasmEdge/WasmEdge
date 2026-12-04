@@ -62,6 +62,16 @@ public:
     return nullptr;
   }
 
+  /// Get the memory that the module on this frame exports as "memory", which a
+  /// host function resolves the pointers of the guest in. Null when the module
+  /// has no such export.
+  Instance::MemoryInstance *getExportedMemory() const noexcept {
+    if (Module) {
+      return Module->findMemoryExports("memory");
+    }
+    return nullptr;
+  }
+
 private:
   Executor::Executor *Exec;
   const Instance::ModuleInstance *Module;

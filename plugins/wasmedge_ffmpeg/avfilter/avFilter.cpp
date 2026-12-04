@@ -24,7 +24,7 @@ Expect<int32_t> AVFilterNameLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFilterName::body(const Runtime::CallingFrame &Frame,
                                    uint32_t FilterId, uint32_t NamePtr,
                                    uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
 
   FFMPEG_PTR_FETCH(Filter, FilterId, struct AVFilter);
@@ -47,7 +47,7 @@ Expect<int32_t> AVFilterDescriptionLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFilterDescription::body(const Runtime::CallingFrame &Frame,
                                           uint32_t FilterId, uint32_t DescPtr,
                                           uint32_t DescLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(DescBuf, MemInst, char, DescPtr, DescLen, "");
 
   FFMPEG_PTR_FETCH(Filter, FilterId, struct AVFilter);
@@ -81,7 +81,7 @@ Expect<int32_t> AVFilterFlags::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFilterInOutSetName::body(const Runtime::CallingFrame &Frame,
                                            uint32_t InOutId, uint32_t NamePtr,
                                            uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
 
   FFMPEG_PTR_FETCH(InOut, InOutId, AVFilterInOut);
@@ -176,7 +176,7 @@ int32_t storePadView(WasmEdgeFFmpegEnv &Env, const AVFilterPad *Pads,
 Expect<int32_t>
 AVFilterGetInputsFilterPad::body(const Runtime::CallingFrame &Frame,
                                  uint32_t FilterId, uint32_t FilterPadPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterPadId, MemInst, uint32_t, FilterPadPtr, "")
   *FilterPadId = 0;
 
@@ -189,7 +189,7 @@ AVFilterGetInputsFilterPad::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t>
 AVFilterGetOutputsFilterPad::body(const Runtime::CallingFrame &Frame,
                                   uint32_t FilterId, uint32_t FilterPadPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterPadId, MemInst, uint32_t, FilterPadPtr, "")
   *FilterPadId = 0;
 

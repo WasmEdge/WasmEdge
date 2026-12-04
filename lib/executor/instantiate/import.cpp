@@ -260,8 +260,8 @@ Expect<void> Executor::instantiate(
       if (!AST::TypeMatcher::matchType(
               ModInst.getTypeList(), TagType.getTypeIdx(),
               ImpModInst->getTypeList(), ImpInst->getTagType().getTypeIdx())) {
-        const auto &ExpFuncType =
-            TagType.getDefType().getCompositeType().getFuncType();
+        const auto &ExpDefType = **ModInst.getType(TagType.getTypeIdx());
+        const auto &ExpFuncType = ExpDefType.getCompositeType().getFuncType();
         const auto &ImpFuncType =
             ImpInst->getTagType().getDefType().getCompositeType().getFuncType();
         return logMatchError(

@@ -161,6 +161,13 @@ if(WIN32)
       -Wno-error=cast-function-type-strict
       -Wno-error=c++-keyword
     )
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23.0.0)
+      list(APPEND WASMEDGE_CFLAGS
+        -Wno-error=lifetime-safety-dangling-field-moved
+        -Wno-error=lifetime-safety-invalidation
+        -Wno-error=lifetime-safety-suggestions
+      )
+    endif()
   endif()
 endif()
 
@@ -340,6 +347,11 @@ if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLV
     ${LLD_LIBRARY_DIR}/liblldELF.a
     ${LLD_LIBRARY_DIR}/liblldCommon.a
   )
+  if(EXISTS "${LLVM_LIBRARY_DIR}/libLLVMDTLTO.a")
+    list(APPEND WASMEDGE_LLVM_LINK_STATIC_COMPONENTS
+      ${LLVM_LIBRARY_DIR}/libLLVMDTLTO.a
+    )
+  endif()
   foreach(LIB_NAME IN LISTS WASMEDGE_LLVM_LINK_LIBS_NAME)
     list(APPEND WASMEDGE_LLVM_LINK_STATIC_COMPONENTS
       ${LLVM_LIBRARY_DIR}/lib${LIB_NAME}.a

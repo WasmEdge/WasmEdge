@@ -31,6 +31,7 @@ jobs:
     env:
       BUILD_TESTS: OFF
       SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_IDLE_TIMEOUT: "0"
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     container: wasmedge/wasmedge:${{ matrix.docker_tag }}
@@ -45,6 +46,12 @@ jobs:
         run: |
           apt-get update
           apt-get install -y pkg-config
+      # CTest 4.5.0 runs the tests with megabytes of output about 10 times slower (#5598).
+      # Remove this step once the CMake issue is fixed.
+      - name: Downgrade CMake to 4.4.5
+        if: ${{ matrix.tests && startsWith(matrix.docker_tag, 'ubuntu-20.04') }}
+        run: |
+          apt-get install -y --allow-downgrades 'cmake=4.4.5-*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -52,18 +59,18 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.10.0"
-      - name: Warm up sccache server
+      - name: Start sccache server
         run: |
           for i in 1 2 3 4 5; do
-            if sccache --show-stats >/dev/null 2>&1; then
-              sccache --show-stats
+            if sccache --start-server; then
               exit 0
             fi
-            echo "sccache server not ready (attempt ${i}/5); retrying..." >&2
+            echo "sccache server failed to start (attempt ${i}/5); retrying..." >&2
             sleep $((i * 3))
           done
-          echo "sccache server did not become ready; aborting before the long build" >&2
-          exit 1
+          echo "::warning::sccache server did not start; building without the compiler cache"
+          echo "CMAKE_C_COMPILER_LAUNCHER=" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=" >> "$GITHUB_ENV"
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)

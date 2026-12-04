@@ -17,6 +17,7 @@
 #include "ast/expression.h"
 #include "ast/type.h"
 
+#include <optional>
 #include <vector>
 
 namespace WasmEdge {
@@ -58,6 +59,12 @@ public:
   ElemMode getMode() const noexcept { return Mode; }
   void setMode(ElemMode EMode) noexcept { Mode = EMode; }
 
+  /// Getter and setter for the binary element segment flags.
+  std::optional<uint32_t> getBinaryFlags() const noexcept {
+    return BinaryFlags;
+  }
+  void setBinaryFlags(uint32_t Flags) noexcept { BinaryFlags = Flags; }
+
   /// Getter for reference type.
   const ValType &getRefType() const noexcept { return Type; }
   void setRefType(const ValType &RType) noexcept {
@@ -77,6 +84,7 @@ private:
   /// \name Data of ElementSegment node.
   /// @{
   ElemMode Mode = ElemMode::Active;
+  std::optional<uint32_t> BinaryFlags;
   ValType Type = TypeCode::FuncRef;
   uint32_t TableIdx = 0;
   std::vector<Expression> InitExprs;

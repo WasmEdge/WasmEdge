@@ -18,6 +18,10 @@ RUN apt-get install -y \
         libgrpc-dev \
         protobuf-compiler-grpc
 
+ENV WASMEDGE_OPENSSL_35_PREFIX="/opt/wasmedge-openssl-3.5"
+COPY wasi-crypto/install-openssl-3.5.sh /tmp/
+RUN bash /tmp/install-openssl-3.5.sh "$WASMEDGE_OPENSSL_35_PREFIX"
+
 # FFmpeg 6.1 (ubuntu 24.04)
 FROM base AS deps-24
 

@@ -66,10 +66,12 @@ jobs:
       run: |
         apt-get update
         apt-get upgrade -y
-        apt-get install -y libssl-dev
+        bash utils/wasi-crypto/install-openssl-3.5.sh /opt/wasmedge-openssl-3.5
         curl -sSL "https://github.com/facebook/infer/releases/download/v1.2.0/infer-linux-x86_64-v1.2.0.tar.xz" | tar -C /opt -xJ && ln -s "/opt/infer-linux-x86_64-v1.2.0/bin/infer" /usr/local/bin/infer
 
     - name: Generate compilation database
+      env:
+        OPENSSL_ROOT_DIR: /opt/wasmedge-openssl-3.5
       run: |
         mkdir build
         cd build

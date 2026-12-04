@@ -79,6 +79,9 @@ jobs:
       run: |
         git config --global --add safe.directory $(pwd)
 
+    - name: Install shared OpenSSL for wasi_crypto
+      run: bash utils/wasi-crypto/install-openssl-3.5.sh /opt/wasmedge-openssl-3.5
+
     # Initializes the CodeQL tools for scanning.
     - name: Initialize CodeQL
       uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -86,9 +89,9 @@ jobs:
         languages: ${{ matrix.language }}
 
     - name: Build
+      env:
+        OPENSSL_ROOT_DIR: /opt/wasmedge-openssl-3.5
       run: |
-        apt update
-        apt install -y libssl-dev
         cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DWASMEDGE_PLUGIN_WASI_CRYPTO=ON .
         cmake --build build
 

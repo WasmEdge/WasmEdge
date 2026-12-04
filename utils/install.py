@@ -917,7 +917,7 @@ def get_darwin_release_package_variants(compat):
     # releases keep the darwin_{arch} naming. The kernel-tagged assets start
     # from darwin_22, so probe from the local kernel version down to 22
     variants = ["darwin_{0}".format(compat.arch)]
-    kernel = 24
+    kernel = 25
     if platform.system() == "Darwin":
         try:
             kernel = int(platform.release().split(".")[0])

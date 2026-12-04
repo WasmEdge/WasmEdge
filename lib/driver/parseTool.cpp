@@ -2,10 +2,13 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "ast/module.h"
+#include "ast/type.h"
 #include "common/configure.h"
 #include "common/errcode.h"
 #include "common/filesystem.h"
+#include "common/span.h"
 #include "common/spdlog.h"
+#include "common/types.h"
 #include "driver/tool.h"
 #include "loader/filemgr.h"
 #include "loader/loader.h"
@@ -117,6 +120,65 @@ std::string getElemEntryStr(const AST::Expression &Expr) {
   }
 }
 
+void printFieldType(const AST::FieldType &FT) {
+  if (FT.getValMut() == ValMut::Var) {
+    fmt::print("mut {}"sv, FT.getStorageType());
+  } else {
+    fmt::print("{}"sv, FT.getStorageType());
+  }
+}
+
+void printTypeList(Span<const ValType> Types) {
+  for (size_t I = 0; I < Types.size(); ++I) {
+    if (I > 0) {
+      fmt::print(", "sv);
+    }
+    fmt::print("{}"sv, Types[I]);
+  }
+}
+
+void printCompositeType(uint32_t Idx, const AST::CompositeType &CompType) {
+  switch (CompType.getContentTypeCode()) {
+  case TypeCode::Func: {
+    const auto &FuncType = CompType.getFuncType();
+    fmt::print(" - type[{}] ("sv, Idx);
+    printTypeList(FuncType.getParamTypes());
+    fmt::print(") -> "sv);
+    const auto &Returns = FuncType.getReturnTypes();
+    if (Returns.empty()) {
+      fmt::print("nil"sv);
+    } else {
+      printTypeList(Returns);
+    }
+    fmt::print("\n"sv);
+    break;
+  }
+  case TypeCode::Struct: {
+    const auto &Fields = CompType.getFieldTypes();
+    fmt::print(" - type[{}] struct ("sv, Idx);
+    for (size_t J = 0; J < Fields.size(); ++J) {
+      if (J > 0) {
+        fmt::print(", "sv);
+      }
+      printFieldType(Fields[J]);
+    }
+    fmt::print(")\n"sv);
+    break;
+  }
+  case TypeCode::Array: {
+    const auto &Fields = CompType.getFieldTypes();
+    fmt::print(" - type[{}] array ("sv, Idx);
+    if (!Fields.empty()) {
+      printFieldType(Fields[0]);
+    }
+    fmt::print(")\n"sv);
+    break;
+  }
+  default:
+    break;
+  }
+}
+
 } // namespace
 
 int ParseTool(struct DriverToolOptions &Opt) noexcept {
@@ -186,26 +248,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
   if (!Types.empty()) {
     fmt::print("Type[{}]:\n", Types.size());
     for (uint32_t I = 0; I < Types.size(); I++) {
-      const auto &FuncType = Types[I].getCompositeType().getFuncType();
-      fmt::print(" - type[{}] (", I);
-      const auto &Params = FuncType.getParamTypes();
-      for (uint32_t J = 0; J < Params.size(); J++) {
-        if (J > 0)
-          fmt::print(", ");
-        fmt::print("{}", Params[J]);
-      }
-      fmt::print(") -> ");
-      const auto &Returns = FuncType.getReturnTypes();
-      if (Returns.empty()) {
-        fmt::print("nil");
-      } else {
-        for (uint32_t J = 0; J < Returns.size(); J++) {
-          if (J > 0)
-            fmt::print(", ");
-          fmt::print("{}", Returns[J]);
-        }
-      }
-      fmt::print("\n");
+      printCompositeType(I, Types[I].getCompositeType());
     }
   }
 

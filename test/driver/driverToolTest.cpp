@@ -279,6 +279,15 @@ static const std::array<uint8_t, 50> Add128Wasm{
     0x64, 0x65, 0x00, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
     0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x13, 0x0b};
 
+// Valid GC module containing an empty struct, a struct with const/mut and
+// packed i8 fields, an array of mut i16, a sub array referencing type 0, and a
+// function taking (ref null 1) -> i32.
+static const std::array<uint8_t, 38> GCTypesWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1c,
+    0x05, 0x5f, 0x00, 0x5f, 0x04, 0x7f, 0x00, 0x7e, 0x01, 0x78,
+    0x01, 0x7d, 0x00, 0x5e, 0x77, 0x01, 0x50, 0x00, 0x5e, 0x64,
+    0x00, 0x01, 0x60, 0x01, 0x63, 0x01, 0x01, 0x7f};
+
 std::string simplePath() {
   static std::string Path;
   if (Path.empty()) {
@@ -653,6 +662,23 @@ TEST(ParseSubcommand, OutputTagSection) {
                                       "DataCount section", "Data["}));
 }
 #endif
+
+TEST(ParseSubcommand, OutputGCCompositeTypes) {
+  std::string Path =
+      writeWasmToFile(GCTypesWasm.data(), GCTypesWasm.size(), "gc_types.wasm");
+  EXPECT_EQ(callParse({Path.c_str()}), EXIT_SUCCESS);
+#if !WASMEDGE_OS_WINDOWS
+  auto R = callParseCaptureStdout({Path.c_str()});
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(
+      containsAll(R.Stdout, {"Type[5]:", " - type[0] struct ()",
+                             " - type[1] struct (i32, mut i64, mut i8, f32)",
+                             " - type[2] array (mut i16)",
+                             " - type[3] array (mut ref type_index[0])",
+                             " - type[4] (ref_null type_index[1]) -> i32"}));
+#endif
+  std::filesystem::remove(Path);
+}
 
 // ---------------------------------------------------------------------------
 // ValidateSubcommand tests

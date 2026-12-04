@@ -1523,6 +1523,105 @@ TEST(APIWasmCTest, Instance) {
   EXPECT_TRUE(true);
 }
 
+TEST(APIWasmCTest, InstanceExportsTag) {
+  // (module
+  //   (func (export "f") (result i32) (i32.const 42))
+  //   (table (export "tbl") 1 funcref)
+  //   (memory (export "mem") 1)
+  //   (tag (export "t") (param i32))
+  //   (global (export "g") i32 (i32.const 9)))
+  const uint8_t wasm[] = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04,
+      0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x03,
+      0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x00, 0x41, 0x09, 0x0b, 0x07,
+      0x19, 0x05, 0x01, 0x66, 0x00, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x00,
+      0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01, 0x74, 0x04, 0x00, 0x01, 0x67,
+      0x03, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_byte_vec_t bin;
+  wasm_byte_vec_new(&bin, sizeof(wasm),
+                    reinterpret_cast<const wasm_byte_t *>(wasm));
+  wasm_module_t *module = wasm_module_new(store, &bin);
+  wasm_byte_vec_delete(&bin);
+  ASSERT_NE(nullptr, module);
+
+  wasm_extern_vec_t no_imports = WASM_EMPTY_VEC;
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &no_imports, nullptr);
+  ASSERT_NE(nullptr, instance);
+
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(5U, exports.size);
+  ASSERT_NE(nullptr, exports.data);
+
+  EXPECT_EQ(WASM_EXTERN_FUNC, wasm_extern_kind(exports.data[0]));
+  EXPECT_EQ(WASM_EXTERN_TABLE, wasm_extern_kind(exports.data[1]));
+  EXPECT_EQ(WASM_EXTERN_MEMORY, wasm_extern_kind(exports.data[2]));
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(exports.data[3]));
+  EXPECT_EQ(WASM_EXTERN_GLOBAL, wasm_extern_kind(exports.data[4]));
+
+  wasm_func_t *func = wasm_extern_as_func(exports.data[0]);
+  ASSERT_NE(nullptr, func);
+  wasm_val_t func_res = i32Val(0);
+  wasm_val_vec_t no_args = WASM_EMPTY_VEC;
+  wasm_val_vec_t results = {1, &func_res};
+  EXPECT_EQ(nullptr, wasm_func_call(func, &no_args, &results));
+  EXPECT_EQ(42, func_res.of.i32);
+
+  EXPECT_NE(nullptr, wasm_extern_as_table(exports.data[1]));
+  EXPECT_NE(nullptr, wasm_extern_as_memory(exports.data[2]));
+
+  wasm_extern_t *tag_ext = exports.data[3];
+  const wasm_extern_t *ctag_ext = tag_ext;
+  EXPECT_EQ(nullptr, wasm_extern_as_func(tag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_global(tag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_table(tag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_memory(tag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_func_const(ctag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_global_const(ctag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_table_const(ctag_ext));
+  EXPECT_EQ(nullptr, wasm_extern_as_memory_const(ctag_ext));
+
+  wasm_externtype_t *tag_ext_type = wasm_extern_type(tag_ext);
+  ASSERT_NE(nullptr, tag_ext_type);
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_externtype_kind(tag_ext_type));
+  const wasm_tagtype_t *tag_type =
+      wasm_externtype_as_tagtype_const(tag_ext_type);
+  ASSERT_NE(nullptr, tag_type);
+  const wasm_functype_t *tag_ftype = wasm_tagtype_functype(tag_type);
+  ASSERT_NE(nullptr, tag_ftype);
+  ASSERT_EQ(1U, wasm_functype_params(tag_ftype)->size);
+  EXPECT_EQ(WASM_I32,
+            wasm_valtype_kind(wasm_functype_params(tag_ftype)->data[0]));
+  EXPECT_EQ(0U, wasm_functype_results(tag_ftype)->size);
+  wasm_externtype_delete(tag_ext_type);
+
+  wasm_extern_t *tag_copy = wasm_extern_copy(tag_ext);
+  ASSERT_NE(nullptr, tag_copy);
+  EXPECT_TRUE(wasm_extern_same(tag_ext, tag_copy));
+  wasm_ref_t *tag_ref = wasm_extern_as_ref(tag_ext);
+  ASSERT_NE(nullptr, tag_ref);
+  EXPECT_EQ(tag_ext, wasm_ref_as_extern(tag_ref));
+  wasm_extern_delete(tag_copy);
+
+  wasm_global_t *global = wasm_extern_as_global(exports.data[4]);
+  ASSERT_NE(nullptr, global);
+  wasm_val_t glob_val = i32Val(0);
+  wasm_global_get(global, &glob_val);
+  EXPECT_EQ(WASM_I32, glob_val.kind);
+  EXPECT_EQ(9, glob_val.of.i32);
+
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(instance);
+  wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 TEST(APIWasmCTest, Extern) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
@@ -1575,6 +1674,14 @@ TEST(APIWasmCTest, Extern) {
   EXPECT_EQ(g, wasm_extern_as_global_const(ceg));
   EXPECT_EQ(t, wasm_extern_as_table_const(cet));
   EXPECT_EQ(m, wasm_extern_as_memory_const(cem));
+  EXPECT_EQ(nullptr, wasm_extern_as_func(eg));
+  EXPECT_EQ(nullptr, wasm_extern_as_global(ef));
+  EXPECT_EQ(nullptr, wasm_extern_as_table(em));
+  EXPECT_EQ(nullptr, wasm_extern_as_memory(et));
+  EXPECT_EQ(nullptr, wasm_extern_as_func_const(ceg));
+  EXPECT_EQ(nullptr, wasm_extern_as_global_const(cef));
+  EXPECT_EQ(nullptr, wasm_extern_as_table_const(cem));
+  EXPECT_EQ(nullptr, wasm_extern_as_memory_const(cet));
 
   // Null guards on every cast.
   EXPECT_EQ(nullptr, wasm_func_as_extern(nullptr));
@@ -1757,6 +1864,53 @@ TEST(APIWasmCTest, UnsupportedType) {
   EXPECT_EQ(nullptr, wasm_table_type(table));
   EXPECT_EQ(nullptr, wasm_table_get(table, 0));
   EXPECT_FALSE(wasm_table_set(table, 0, nullptr));
+
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(instance);
+  wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+TEST(APIWasmCTest, UnsupportedTagType) {
+  // (module
+  //   (tag (export "t_v128") (param v128))
+  //   (func (export "ok") (result i32) (i32.const 7)))
+  const uint8_t wasm[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+                          0x09, 0x02, 0x60, 0x01, 0x7b, 0x00, 0x60, 0x00, 0x01,
+                          0x7f, 0x03, 0x02, 0x01, 0x01, 0x0d, 0x03, 0x01, 0x00,
+                          0x00, 0x07, 0x0f, 0x02, 0x06, 0x74, 0x5f, 0x76, 0x31,
+                          0x32, 0x38, 0x04, 0x00, 0x02, 0x6f, 0x6b, 0x00, 0x00,
+                          0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
+
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_byte_vec_t bin;
+  wasm_byte_vec_new(&bin, sizeof(wasm),
+                    reinterpret_cast<const wasm_byte_t *>(wasm));
+  wasm_module_t *module = wasm_module_new(store, &bin);
+  wasm_byte_vec_delete(&bin);
+  ASSERT_NE(nullptr, module);
+
+  wasm_extern_vec_t no_imports = WASM_EMPTY_VEC;
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &no_imports, nullptr);
+  ASSERT_NE(nullptr, instance);
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(2U, exports.size);
+
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(exports.data[0]));
+  EXPECT_EQ(nullptr, wasm_extern_type(exports.data[0]));
+  EXPECT_EQ(nullptr, wasm_extern_as_func(exports.data[0]));
+
+  wasm_func_t *func_ok = wasm_extern_as_func(exports.data[1]);
+  ASSERT_NE(nullptr, func_ok);
+  wasm_val_t res = i32Val(0);
+  wasm_val_vec_t no_args = WASM_EMPTY_VEC;
+  wasm_val_vec_t results = {1, &res};
+  EXPECT_EQ(nullptr, wasm_func_call(func_ok, &no_args, &results));
+  EXPECT_EQ(7, res.of.i32);
 
   wasm_extern_vec_delete(&exports);
   wasm_instance_delete(instance);

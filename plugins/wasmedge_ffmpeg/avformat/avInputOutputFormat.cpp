@@ -36,7 +36,7 @@ Expect<int32_t> AVIOFormatNameLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVInputFormatName::body(const Runtime::CallingFrame &Frame,
                                         uint32_t AVInputFormatId,
                                         uint32_t NamePtr, uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
   FFMPEG_PTR_FETCH(AvInputFormat, AVInputFormatId, AVInputFormat);
   FFMPEG_PTR_CHECK(AvInputFormat, static_cast<int32_t>(ErrNo::InternalError));
@@ -49,7 +49,7 @@ Expect<int32_t> AVInputFormatName::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> AVOutputFormatName::body(const Runtime::CallingFrame &Frame,
                                          uint32_t AVOutputFormatId,
                                          uint32_t NamePtr, uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
   FFMPEG_PTR_FETCH(AvOutputFormat, AVOutputFormatId, AVOutputFormat);
   FFMPEG_PTR_CHECK(AvOutputFormat, static_cast<int32_t>(ErrNo::InternalError));
@@ -84,7 +84,7 @@ Expect<int32_t> AVInputFormatLongName::body(const Runtime::CallingFrame &Frame,
                                             uint32_t AVInputFormatId,
                                             uint32_t LongNamePtr,
                                             uint32_t LongNameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LongNameBuf, MemInst, char, LongNamePtr, LongNameLen, "");
   FFMPEG_PTR_FETCH(AvInputFormat, AVInputFormatId, AVInputFormat);
   FFMPEG_PTR_CHECK(AvInputFormat, static_cast<int32_t>(ErrNo::InternalError));
@@ -98,7 +98,7 @@ Expect<int32_t> AVOutputFormatLongName::body(const Runtime::CallingFrame &Frame,
                                              uint32_t AVOutputFormatId,
                                              uint32_t LongNamePtr,
                                              uint32_t LongNameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LongNameBuf, MemInst, char, LongNamePtr, LongNameLen, "");
   FFMPEG_PTR_FETCH(AvOutputFormat, AVOutputFormatId, AVOutputFormat);
   FFMPEG_PTR_CHECK(AvOutputFormat, static_cast<int32_t>(ErrNo::InternalError));
@@ -133,7 +133,7 @@ Expect<int32_t>
 AVInputFormatExtensions::body(const Runtime::CallingFrame &Frame,
                               uint32_t AVInputFormatId, uint32_t ExtensionsPtr,
                               uint32_t ExtensionsLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ExtensionsBuf, MemInst, char, ExtensionsPtr, ExtensionsLen,
                  "");
   FFMPEG_PTR_FETCH(AvInputFormat, AVInputFormatId, AVInputFormat);
@@ -148,7 +148,7 @@ Expect<int32_t>
 AVOutputFormatExtensions::body(const Runtime::CallingFrame &Frame,
                                uint32_t AVOutputFormatId,
                                uint32_t ExtensionsPtr, uint32_t ExtensionsLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ExtensionsBuf, MemInst, char, ExtensionsPtr, ExtensionsLen,
                  "");
   FFMPEG_PTR_FETCH(AvOutputFormat, AVOutputFormatId, AVOutputFormat);
@@ -184,7 +184,7 @@ Expect<int32_t> AVInputFormatMimeType::body(const Runtime::CallingFrame &Frame,
                                             uint32_t AVInputFormatId,
                                             uint32_t MimeTypePtr,
                                             uint32_t MimeTypeLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(MimeTypeBuf, MemInst, char, MimeTypePtr, MimeTypeLen, "");
   FFMPEG_PTR_FETCH(AvInputFormat, AVInputFormatId, AVInputFormat);
   FFMPEG_PTR_CHECK(AvInputFormat, static_cast<int32_t>(ErrNo::InternalError));
@@ -198,7 +198,7 @@ Expect<int32_t> AVOutputFormatMimeType::body(const Runtime::CallingFrame &Frame,
                                              uint32_t AVOutputFormatId,
                                              uint32_t MimeTypePtr,
                                              uint32_t MimeTypeLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(MimeTypeBuf, MemInst, char, MimeTypePtr, MimeTypeLen, "");
   FFMPEG_PTR_FETCH(AvOutputFormat, AVOutputFormatId, AVOutputFormat);
   FFMPEG_PTR_CHECK(AvOutputFormat, static_cast<int32_t>(ErrNo::InternalError));

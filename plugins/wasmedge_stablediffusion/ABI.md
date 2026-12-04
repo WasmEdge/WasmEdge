@@ -9,7 +9,8 @@ The plug-in generates images with stable-diffusion.cpp ("the library").
 
 - The host module name is `wasmedge_stablediffusion`. It has six functions.
 - Every parameter and result is an `i32`, read as an unsigned 32-bit number.
-- A pointer is an offset into memory 0 of the calling module.
+- A pointer is an offset into the memory that the calling module exports as
+  `memory`.
 - Every multi-byte value in that memory is little-endian.
 - Every call is synchronous. `generate` returns when the images are complete.
 
@@ -46,8 +47,8 @@ other functions return 1 (`InvalidArgument`) and do nothing. If
 - No alignment is necessary.
 - A failed call writes nothing. The only exception: `result_read` with
   `BufferTooSmall` writes the necessary size at `written_ptr`.
-- If the calling module has no memory, every function that uses memory
-  returns `MissingMemory`.
+- If the calling module does not export that memory, every function that uses
+  memory returns `MissingMemory`.
 
 ### 2.2 Session ids
 
@@ -214,7 +215,7 @@ sessions.
 | 0 | `Success` | The call completed. |
 | 1 | `InvalidArgument` | A text above 65,536 bytes, or more than 8 blobs. A JSON value that breaks section 4. A request that the session cannot serve (section 4.3). An input image above the limits of section 7.1. A prompt that breaks section 4.4. A `format` other than 0 or 1. A value that the library refuses. |
 | 2 | `InvalidEncoding` | The text is not UTF-8 or not a JSON object, or the JSON parser refuses it (section 4.1). An input image is not a PNG or JPEG, or does not decode. |
-| 3 | `MissingMemory` | The calling module has no memory, or a range is outside it (section 2.1). |
+| 3 | `MissingMemory` | The calling module does not export the memory, or a range is outside it (section 2.1). |
 | 4 | `Busy` | `session_open` only: the module instance already has 4 sessions (section 2.3). |
 | 5 | `RuntimeError` | The library failed. The session is poisoned (section 2.9). A PNG encoding failed. The module instance has no more session ids. The plug-in could not create its backend, or its names do not agree with the library (a build defect of the host). |
 | 6 | `BufferTooSmall` | `result_read` only: the buffer is smaller than the result. The necessary size is at `written_ptr`. |

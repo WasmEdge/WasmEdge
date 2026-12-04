@@ -43,7 +43,7 @@ SWRAllocSetOpts::body(const Runtime::CallingFrame &Frame, uint32_t SwrCtxPtr,
                       uint32_t OutSampleFmtId, int32_t OutSampleRate,
                       uint64_t InChLayoutId, uint32_t InSampleFmtId,
                       int32_t InSampleRate, int32_t LogOffset) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwrCtxId, MemInst, uint32_t, SwrCtxPtr, "")
   *SwrCtxId = SWRContextId;
   FFMPEG_PTR_FETCH(ExistSWRContext, SWRContextId, SwrContext);
@@ -166,7 +166,7 @@ SWResampleConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t>
 SWResampleConfiguration::body(const Runtime::CallingFrame &Frame,
                               uint32_t ConfigPtr, uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = swresample_configuration();
@@ -182,7 +182,7 @@ Expect<int32_t> SWResampleLicenseLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> SWResampleLicense::body(const Runtime::CallingFrame &Frame,
                                         uint32_t LicensePtr,
                                         uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = swresample_license();

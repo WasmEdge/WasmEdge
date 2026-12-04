@@ -53,6 +53,10 @@ namespace StableDiffusion {
 class Guest {
 public:
   Guest() {
+    // Memory index 0 is another memory, so the plug-in must use the export.
+    Caller.addHostMemory("other",
+                         std::make_unique<Runtime::Instance::MemoryInstance>(
+                             AST::MemoryType(1)));
     Caller.addHostMemory("memory",
                          std::make_unique<Runtime::Instance::MemoryInstance>(
                              AST::MemoryType(kPages)));

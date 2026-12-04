@@ -114,6 +114,10 @@ wavRiffAndFileSize(const std::string &Path) {
 class FFmpegTest : public ::testing::Test {
 public:
   FFmpegTest() : Mod(""), CallFrame(nullptr, &Mod) {
+    // Memory index 0 is another memory, so the plug-in must use the export.
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
     Mod.addHostMemory(
         "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
                       WasmEdge::AST::MemoryType(1)));

@@ -68,7 +68,6 @@ plugins/wasi_crypto/                    @sonder-joker
 plugins/wasi_logging/                   @michael1017 @q82419
 plugins/wasi_nn/                        @dm4 @hydai
 plugins/wasmedge_image/                 @q82419
-plugins/wasmedge_opencvmini/            @dannypsnl
 plugins/wasmedge_tensorflow/            @q82419
 plugins/wasmedge_tensorflowlite/        @q82419
 
@@ -97,7 +96,6 @@ test/plugins/wasi_nn/                   @dm4 @hydai
 test/plugins/wasm_bpf/                  @hydai
 test/plugins/wasmedge_ffmpeg/           @hydai
 test/plugins/wasmedge_image/            @q82419
-test/plugins/wasmedge_opencvmini/       @dannypsnl
 test/plugins/wasmedge_tensorflow/       @q82419
 test/plugins/wasmedge_tensorflowlite/   @q82419
 test/plugins/wasmedge_zlib/             @hydai

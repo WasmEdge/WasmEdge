@@ -115,7 +115,7 @@ option(WASMEDGE_PLUGIN_LLMC "Removed (deprecated option kept for compatibility):
 #   WasmEdge plug-in: OCR.
 option(WASMEDGE_PLUGIN_OCR "Enable and build WasmEdge OCR plugin." OFF)
 #   WasmEdge plug-in: OpenCV-mini.
-option(WASMEDGE_PLUGIN_OPENCVMINI "Enable and build WasmEdge opencvmini plugin." OFF)
+option(WASMEDGE_PLUGIN_OPENCVMINI "Removed (deprecated option kept for compatibility): WasmEdge opencvmini plugin." OFF)
 #   WasmEdge plug-in: Process.
 option(WASMEDGE_PLUGIN_PROCESS "Removed (deprecated option kept for compatibility): WasmEdge process plugin." OFF)
 #   WasmEdge plug-in: Stable-diffusion.

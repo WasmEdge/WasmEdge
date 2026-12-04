@@ -303,6 +303,13 @@ static const std::array<uint8_t, 97> InitializeExitWasm{
     0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a, 0x0b, 0x02, 0x06,
     0x00, 0x41, 0x03, 0x10, 0x00, 0x0b, 0x02, 0x00, 0x0b};
 
+// component.wasm: a component that instantiates a core module of its own.
+static const std::array<uint8_t, 47> ComponentWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+    0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+    0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+
 std::string simplePath() {
   static std::string Path;
   if (Path.empty()) {
@@ -443,6 +450,15 @@ std::string initializeExitPath() {
   if (Path.empty()) {
     Path = writeWasmToFile(InitializeExitWasm.data(), InitializeExitWasm.size(),
                            "initialize_exit.wasm");
+  }
+  return Path;
+}
+
+std::string componentPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(ComponentWasm.data(), ComponentWasm.size(),
+                           "component.wasm");
   }
   return Path;
 }
@@ -730,6 +746,27 @@ TEST(ValidateSubcommand, ValidAndInvalidModules) {
   std::filesystem::remove(MinPath.c_str());
 
   EXPECT_EQ(callValidate({parseTestPath().c_str()}), EXIT_SUCCESS);
+}
+
+TEST(ValidateSubcommand, Components) {
+  // (component (core instance (instantiate 0)))
+  const std::array<uint8_t, 14> InvalidComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+
+  std::string PathStr = componentPath();
+  const char *Path = PathStr.c_str();
+
+  EXPECT_EQ(callValidate({"--enable-component", Path}), EXIT_SUCCESS);
+  EXPECT_EQ(callValidate({"--enable-all", Path}), EXIT_SUCCESS);
+  EXPECT_NE(callValidate({Path}), EXIT_SUCCESS);
+
+  std::string InvalidPath =
+      writeWasmToFile(InvalidComponentWasm.data(), InvalidComponentWasm.size(),
+                      "invalid_component.wasm");
+  EXPECT_EQ(callValidate({"--enable-component", InvalidPath.c_str()}),
+            EXIT_FAILURE);
+  std::filesystem::remove(InvalidPath.c_str());
 }
 
 TEST(ValidateSubcommand, DisableProposalFlags) {
@@ -1166,6 +1203,54 @@ TEST(InstantiateSubcommand, LinkedModules) {
       callInstantiate({"--module", "provider:nonexist.wasm", ConsPath.c_str()}),
       EXIT_FAILURE);
   EXPECT_NE(callInstantiate({ConsPath.c_str()}), EXIT_SUCCESS);
+}
+
+TEST(InstantiateSubcommand, Components) {
+  // (component
+  //   (core module (func (export "f")))
+  //   (core instance (instantiate 0))
+  //   (func (export "f") (canon lift (core func 0 "f"))))
+  const std::array<uint8_t, 80> ProviderComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+      0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
+      0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+      0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
+  // (component (import "provider" (instance (export "f" (func)))))
+  const std::array<uint8_t, 39> ConsumerComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0e,
+      0x01, 0x42, 0x02, 0x01, 0x40, 0x00, 0x01, 0x00, 0x04, 0x00,
+      0x01, 0x66, 0x01, 0x00, 0x0a, 0x0d, 0x01, 0x00, 0x08, 0x70,
+      0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x05, 0x00};
+
+  std::string PathStr = componentPath();
+  const char *Path = PathStr.c_str();
+
+  EXPECT_EQ(callInstantiate({"--enable-component", Path}), EXIT_SUCCESS);
+  EXPECT_NE(callInstantiate({Path}), EXIT_SUCCESS);
+
+  std::string ProvPath =
+      writeWasmToFile(ProviderComponentWasm.data(),
+                      ProviderComponentWasm.size(), "provider_component.wasm");
+  std::string ConsPath =
+      writeWasmToFile(ConsumerComponentWasm.data(),
+                      ConsumerComponentWasm.size(), "consumer_component.wasm");
+  std::string ModArg = "provider:" + ProvPath;
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module", ModArg.c_str(),
+                             ConsPath.c_str()}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callInstantiate({"--enable-component", ConsPath.c_str()}),
+            EXIT_FAILURE);
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module", "badformat",
+                             ConsPath.c_str()}),
+            EXIT_FAILURE);
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module",
+                             "provider:", ConsPath.c_str()}),
+            EXIT_FAILURE);
+  std::filesystem::remove(ProvPath.c_str());
+  std::filesystem::remove(ConsPath.c_str());
 }
 
 TEST(InstantiateSubcommand, ForbiddenPluginFlag) {

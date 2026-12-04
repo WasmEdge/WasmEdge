@@ -46,7 +46,7 @@ Expect<int32_t> AVGetBytesPerSample::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> AVGetSampleFmt::body(const Runtime::CallingFrame &Frame,
                                      uint32_t Str, uint32_t StrLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(StrId, MemInst, char, Str, StrLen, "");
 
   std::string TargetUrl(StrId.data(), StrLen);
@@ -72,7 +72,7 @@ AVSamplesAllocArrayAndSamples::body(const Runtime::CallingFrame &Frame,
                                     uint32_t BufferPtr, uint32_t LinesizePtr,
                                     int32_t NbChannels, int32_t NbSamples,
                                     uint32_t SampleFmtId, int32_t Align) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(BufId, MemInst, uint32_t, BufferPtr, "");
   MEM_PTR_CHECK(LineSize, MemInst, int32_t, LinesizePtr, "");
 
@@ -105,7 +105,7 @@ Expect<int32_t> AVGetSampleFmtName::body(const Runtime::CallingFrame &Frame,
                                          uint32_t SampleFmtNamePtr,
                                          uint32_t SampleFmtNameLen) {
 
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(SampleFmtBuf, MemInst, char, SampleFmtNamePtr,
                  SampleFmtNameLen, "");
   AVSampleFormat const SampleFmt =

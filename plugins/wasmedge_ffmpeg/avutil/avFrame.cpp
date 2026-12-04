@@ -31,7 +31,7 @@ void zeroFrameBuffers(AVFrame *Frame) {
 
 Expect<int32_t> AVFrameAlloc::body(const Runtime::CallingFrame &Frame,
                                    uint32_t FramePtr) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   MEM_PTR_CHECK(FrameId, MemInst, uint32_t, FramePtr,
                 "Failed to access Memory for AVFrame"sv)
 
@@ -133,7 +133,7 @@ Expect<int32_t> AVFrameLinesize::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFrameData::body(const Runtime::CallingFrame &Frame,
                                   uint32_t FrameId, uint32_t FrameBufPtr,
                                   uint32_t FrameBufLen, uint32_t Index) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   MEM_SPAN_CHECK(Buffer, MemInst, uint8_t, FrameBufPtr, FrameBufLen, "");
   FFMPEG_PTR_FETCH(AvFrame, FrameId, AVFrame);
 
@@ -451,7 +451,7 @@ Expect<int32_t> AVFrameQuality::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> AVFrameMetadata::body(const Runtime::CallingFrame &Frame,
                                       uint32_t FrameId, uint32_t DictPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(DictId, MemInst, uint32_t, DictPtr,
                 "Failed when accessing the return AVDictionary memory"sv);
   *DictId = 0;
@@ -537,7 +537,7 @@ Expect<int32_t>
 AVFrameSampleAspectRatio::body(const Runtime::CallingFrame &Frame,
                                uint32_t FrameId, uint32_t NumPtr,
                                uint32_t DenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   FFMPEG_PTR_FETCH(AvFrame, FrameId, AVFrame);
   FFMPEG_PTR_CHECK(AvFrame, static_cast<int32_t>(ErrNo::InternalError));
 

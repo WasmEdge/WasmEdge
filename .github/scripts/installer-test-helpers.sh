@@ -54,3 +54,27 @@ verify_shell_config() {
     echo "✓ --no-modify-shell-profile works"
   fi
 }
+
+verify_spaced_install_prefix() {
+  local python_cmd="$1"
+  local test_dir prefix old_file install_output
+  test_dir=$(mktemp -d) || return 1
+  prefix="$test_dir/WasmEdge with spaces"
+  old_file="$prefix/old-install-marker"
+  mkdir -p "$prefix" && touch "$old_file" || return 1
+  printf '# Please keep the installed file list\n#%s\n' "$old_file" > "$prefix/env" || return 1
+
+  if ! install_output=$("$python_cmd" utils/install.py --no-modify-shell-profile -p "$prefix" 2>&1); then
+    printf '%s\n' "$install_output"
+    return 1
+  fi
+  printf '%s\n' "$install_output"
+  printf '%s\n' "$install_output" | grep -F 'WasmEdge Successfully installed' > /dev/null || return 1
+  printf '%s\n' "$install_output" | grep -Fx "source '$prefix/env'" > /dev/null || return 1
+  if [ -e "$old_file" ]; then
+    echo "Previous installation was not removed: $old_file"
+    return 1
+  fi
+  verify_shell_config "$prefix" 0
+  bash utils/uninstall.sh -q -V -p "$prefix"
+}

@@ -36,6 +36,7 @@ download_url = None
 
 # Define version specific things
 if sys.version_info[0] == 3:
+    from shlex import quote as shell_quote
     import urllib.request
     import urllib.error
 
@@ -57,6 +58,8 @@ if sys.version_info[0] == 3:
         raise value
 
 else:
+    from pipes import quote as shell_quote
+
     exec("def reraise(tp, value=None, tb=None):\n    raise tp, value, tb\n")
 
     import urllib
@@ -711,12 +714,13 @@ def check_libcudart(platform):
 def ldconfig(args, compat):
     if geteuid() == 0:
         # Only run ldconfig or update_dyld_shared_cache when user is root/sudoer
+        lib_path = shell_quote(join(args.path, CONST_lib_dir))
         if compat.platform == "Linux":
-            cmd = "ldconfig {0}".format(join(args.path, CONST_lib_dir))
+            cmd = "ldconfig {0}".format(lib_path)
             output = run_shell_command(cmd)
             logging.debug("%s: %s", cmd, output)
         elif compat.platform == "Darwin":
-            cmd = "update_dyld_shared_cache {0}".format(join(args.path, CONST_lib_dir))
+            cmd = "update_dyld_shared_cache {0}".format(lib_path)
             output = run_shell_command(cmd)
             logging.debug("%s: %s", cmd, output)
         else:
@@ -1379,7 +1383,11 @@ def main(args):
         logging.info("Running Uninstaller")
 
         logging.debug(
-            run_shell_command("bash {0}  -p {1} -q".format(uninstaller_path, args.path))
+            run_shell_command(
+                "bash {0} -p {1} -q".format(
+                    shell_quote(uninstaller_path), shell_quote(args.path)
+                )
+            )
         )
         remove(uninstaller_path)
 
@@ -1467,7 +1475,10 @@ def main(args):
 
         # Check if wasmedge binary works
         wasmedge_output = run_shell_command(
-            ". {0}/env && {0}/bin/wasmedge --version".format(args.path)
+            ". {0} && {1} --version".format(
+                shell_quote(CONST_env_path),
+                shell_quote(join(args.path, "bin", "wasmedge")),
+            )
         )
 
         if args.version in wasmedge_output:
@@ -1498,7 +1509,7 @@ def main(args):
             elif exists(CONST_shell_profile):
                 to_source = CONST_shell_profile
 
-        logging.info("Run:\nsource {0}".format(to_source))
+        logging.info("Run:\nsource %s", shell_quote(to_source))
 
     else:
         reraise(Exception("Incompatible with your machine\n{0}".format(compat)))

@@ -1680,13 +1680,14 @@ TEST(WasiSockTest, GetAddrinfo) {
   }
   // MemInst is nullptr
   {
-    EXPECT_TRUE(
+    auto Res =
         WasiGetAddrinfo.run(WasmEdge::Runtime::CallingFrame(nullptr, nullptr),
                             std::initializer_list<WasmEdge::ValVariant>{
                                 NodePtr, NodeLen, ServicePtr, ServiceLen,
                                 HintsPtr, ResultPtr, MaxLength, ResLengthPtr},
-                            Errno));
-    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_FAULT);
+                            Errno);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::HostFuncError);
   }
   // Node and Service are all nullptr
   {

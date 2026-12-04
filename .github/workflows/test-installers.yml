@@ -201,9 +201,9 @@ jobs:
       matrix:
         include:
           - name: macOS x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
           - name: macOS arm64
-            runner: macos-15
+            runner: macos-26
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
@@ -445,9 +445,9 @@ jobs:
       matrix:
         include:
           - name: macOS Intel
-            runner: macos-15-intel
+            runner: macos-26-intel
           - name: macOS Apple Silicon
-            runner: macos-15
+            runner: macos-26
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
@@ -715,9 +715,9 @@ jobs:
       matrix:
         include:
           - name: macOS Intel
-            runner: macos-15-intel
+            runner: macos-26-intel
           - name: macOS Apple Silicon
-            runner: macos-15
+            runner: macos-26
 
     name: install.py on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}

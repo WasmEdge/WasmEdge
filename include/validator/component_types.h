@@ -77,6 +77,8 @@ struct CoreShape {
 struct CoreTypeEntry {
   const AST::SubType *Func = nullptr;
   const CoreShape *Mod = nullptr;
+  // Registry id of the sub type, which an alias keeps; unset for a moduletype.
+  uint32_t SubTypeId = 0;
 };
 
 // ===========================================================================

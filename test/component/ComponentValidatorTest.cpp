@@ -3578,6 +3578,104 @@ TEST(ComponentValidatorTest, CoreTypeSubTypeRefToModuleTypeRejected) {
   ASSERT_FALSE(V.validate(Comp));
 }
 
+TEST(ComponentValidatorTest, CoreTypeSubTypeAfterModuleType) {
+  // (core type (module))         ;; core type 0
+  // (core type (sub (func)))     ;; core type 1, non-final
+  // (core type (sub 1 (func)))   ;; core type 2 -- PASS
+  // (core type (sub 0 (func)))   ;; FAIL: core type 0 is a module type
+  AST::Component::Component Comp;
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::CoreTypeSection>();
+  auto &CoreTypeSec =
+      std::get<AST::Component::CoreTypeSection>(Comp.getSections().back());
+
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setModuleType(
+      std::vector<AST::Component::CoreModuleDecl>{});
+
+  std::vector<AST::SubType> ST1;
+  ST1.emplace_back();
+  ST1.back().setFinal(false);
+  ST1.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST1));
+
+  std::vector<AST::SubType> ST2;
+  ST2.emplace_back();
+  ST2.back().getSuperTypeIndices().push_back(1);
+  ST2.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST2));
+
+  Validator::Validator V(Conf);
+  ASSERT_TRUE(V.validate(Comp));
+
+  std::vector<AST::SubType> ST3;
+  ST3.emplace_back();
+  ST3.back().getSuperTypeIndices().push_back(0);
+  ST3.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST3));
+
+  auto Res = V.validate(Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentUnknownModule);
+}
+
+TEST(ComponentValidatorTest, CoreTypeSubTypeDepthLimit) {
+  // (core type (sub (func)))        ;; core type 0
+  // (core type (sub 0 (func)))      ;; core type 1
+  // ...                             ;; each type extends the one before it
+  // (core type (sub 62 (func)))     ;; core type 63 -- PASS: 63 super types
+  // (component
+  //   (core type (sub (func)))      ;; core types 0 to 62 without a super type
+  //   ...
+  //   (core type (sub 62 (func)))   ;; core type 63
+  //   (core type (sub 63 (func))))  ;; PASS: the depth counts per component
+  // (core type (sub 63 (func)))     ;; FAIL: 64 super types
+  auto AddSubType = [](AST::Component::Component &C,
+                       std::optional<uint32_t> Super) {
+    C.getSections().emplace_back();
+    C.getSections().back().emplace<AST::Component::CoreTypeSection>();
+    auto &CoreTypeSec =
+        std::get<AST::Component::CoreTypeSection>(C.getSections().back());
+    std::vector<AST::SubType> STs;
+    STs.emplace_back();
+    STs.back().setFinal(false);
+    if (Super) {
+      STs.back().getSuperTypeIndices().push_back(*Super);
+    }
+    STs.back().getCompositeType().setFunctionType(AST::FunctionType());
+    CoreTypeSec.getContent().emplace_back();
+    CoreTypeSec.getContent().back().setSubTypes(std::move(STs));
+  };
+
+  AST::Component::Component Comp;
+  AddSubType(Comp, std::nullopt);
+  for (uint32_t I = 1; I <= 63; I++) {
+    AddSubType(Comp, I - 1);
+  }
+
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::ComponentSection>();
+  auto &CompSec =
+      std::get<AST::Component::ComponentSection>(Comp.getSections().back());
+  CompSec.getContent() = std::make_unique<AST::Component::Component>();
+  for (uint32_t I = 0; I <= 62; I++) {
+    AddSubType(*CompSec.getContent(), std::nullopt);
+  }
+  AddSubType(*CompSec.getContent(), 62);
+  AddSubType(*CompSec.getContent(), 63);
+
+  Validator::Validator V(Conf);
+  ASSERT_TRUE(V.validate(Comp));
+
+  AddSubType(Comp, 63);
+  auto Res = V.validate(Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidSubType);
+}
+
 // =============================================================================
 // Resource identities carried by stream/future payloads
 // =============================================================================

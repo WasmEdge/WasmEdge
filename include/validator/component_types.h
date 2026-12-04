@@ -211,6 +211,11 @@ struct Scope {
   std::vector<const AST::GlobalType *> CoreGlobals;
   std::vector<const AST::SubType *> CoreTags;
 
+  // The core:type space as sub types, null where a module type holds the index.
+  std::vector<const AST::SubType *> CoreSubTypes;
+  // Depth of each checked core:type index in the sub type hierarchy.
+  std::vector<uint32_t> CoreSubTypeDepths;
+
   // Component index spaces.
   std::vector<TypeEntry> Types;
   std::vector<FuncInfo> Funcs;
@@ -279,6 +284,7 @@ struct Scope {
   }
   void addCoreType(const CoreTypeEntry &Entry) noexcept {
     CoreTypes.push_back(Entry);
+    CoreSubTypes.push_back(Entry.Func);
   }
   void addCoreFunc(const AST::SubType *Func) noexcept {
     CoreFuncs.push_back(Func);

@@ -18,8 +18,9 @@ SKIP = 77
 REQUIRED = os.environ.get("WASMEDGE_REQUIRE_DEBUGGER", "").split(",")
 # gdb runs only on Linux, where the tool defines main.
 ENTRY = "main"
+LIB_SUFFIX = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 
-FRAME = {"gdb": r"#\d+\s+.*"}
+FRAME = {"gdb": r"#\d+\s+.*", "lldb": r"frame #\d+: .*"}
 
 
 def frame(debugger, function, args=""):
@@ -40,6 +41,8 @@ COMMON_CHECKS = {
     ]
     for debugger in FRAME
 }
+COMMON_CHECKS["lldb"].append(
+    ("REIMPORT", r"^Category: wasmedge-deref \(disabled\)$"))
 VARIABLE_CHECKS = {
     "gdb": [
         ("LOCALS", r"^Total = 0$"),
@@ -56,7 +59,24 @@ VARIABLE_CHECKS = {
         ("BT2", frame("gdb", "fact", r"\bN=1\b.*")),
         ("FACT_N", r"^\$\d+ = 1$"),
     ],
+    "lldb": [
+        ("LOCALS", r"^\(int\) Total = 0$"),
+        ("HEAD_RAW", r"^\s+__addr = \d+$"),
+        ("HEAD", r"Head = \(wasm\) 0x[0-9a-f]+ \{\n\s+\* = \{\n\s+Value = 1$"),
+        ("HEAD", r"^\s+Next = \(wasm\) 0x[0-9a-f]+ \{\}$"),
+        ("WASM_VALUE", r"^N->Value = 1$"),
+        ("COUNTER", r"^\(int\) Counter = 7$"),
+        ("NODE1", r"^\(int\) Nodes\[1\]\.Value = 2$"),
+        ("GLOBAL", r"^Counter = 7$"),
+        ("CONSTANT", r"^NodeCount = 3$"),
+        ("NULL", r"Nodes\[2\]\.Next = \(wasm\) 0x0 \{\}$"),
+        ("UNREADABLE", r"^\(wasm\) <unavailable>$"),
+        ("BT2", frame("lldb", "fact", r"\bN=1\b.*")),
+        ("FACT_N", r"^\(int\) N = 1$"),
+    ],
 }
+# Output that fails the test wherever it occurs.
+FORBIDDEN = {"gdb": [], "lldb": [r"cannot add command"]}
 
 
 # On a big-endian target, the compiler emits only functions and lines. The
@@ -87,6 +107,10 @@ OG_CHECKS = {
         "BT2": frame("gdb", "fact", r"\bN=[14]\b.*"),
         "FACT_N": r"^\$\d+ = [14]$",
     },
+    "lldb": {
+        "BT2": frame("lldb", "fact", r"\bN=[14]\b.*"),
+        "FACT_N": r"^\(int\) N = [14]$",
+    },
 }
 
 
@@ -105,7 +129,9 @@ def probe(debugger, exe, program, env):
 
     Return None if it can. Return the reason and whether the test fails or
     is skipped if it cannot. For gdb, a breakpoint on main that does not
-    resolve is a failure, because the tool has that symbol.
+    resolve is a failure, because the tool has that symbol. lldb stops at
+    the entry address of the executable, so the probe needs no symbol of
+    the tool, which a release build on Windows can lack.
     """
     if debugger == "gdb":
         cmd = [exe, "-nx", "-batch",
@@ -117,6 +143,14 @@ def probe(debugger, exe, program, env):
                "-ex", "python print('@@STOPPED', gdb.selected_frame().name())",
                "-ex", "kill",
                "--args", program, "--version"]
+    else:
+        cmd = [exe, "-b", "--no-lldbinit",
+               "-o", "script print('@@PYTHON')",
+               "-o", "process launch --stop-at-entry",
+               "-o", "script print('@@STOPPED', lldb.process.GetState() == "
+                     "lldb.eStateStopped)",
+               "-o", "process kill",
+               "--", program, "--version"]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=120, env=env)
@@ -130,6 +164,8 @@ def probe(debugger, exe, program, env):
             return f"the breakpoint on {ENTRY} does not resolve", True
         if not re.search(rf"@@STOPPED \S*{ENTRY}", out):
             return f"cannot stop a process at {ENTRY}", False
+    elif "@@STOPPED True" not in out:
+        return "cannot stop a process at its entry", False
     return None
 
 
@@ -156,7 +192,7 @@ def sections(out):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--debugger", choices=["gdb"], required=True)
+    p.add_argument("--debugger", choices=["gdb", "lldb"], required=True)
     p.add_argument("--mode", choices=["aot", "jit", "lazyjit"],
                    required=True)
     p.add_argument("--wasmedge", required=True)
@@ -207,9 +243,17 @@ def run(a, exe, env, work):
     hex_tool.from_hex(os.path.join(a.fixtures, "dwarf_basic_O0.wasm.hex"),
                       wasm)
     if a.mode == "aot":
-        target = os.path.join(work, "dwarf_basic.so")
-        subprocess.run([a.wasmedgec, "--debug-info", "--optimize", a.opt,
-                        wasm, target], check=True)
+        target = os.path.join(work, "dwarf_basic" + LIB_SUFFIX)
+        try:
+            subprocess.run([a.wasmedgec, "--debug-info", "--optimize", a.opt,
+                            wasm, target], check=True, timeout=300)
+        except subprocess.TimeoutExpired as e:
+            print(f"wasmedgec ({a.mode}) did not finish in {e.timeout} "
+                  "seconds")
+            return 1
+        except subprocess.CalledProcessError as e:
+            print(f"wasmedgec ({a.mode}) failed with status {e.returncode}")
+            return 1
         run_args = ["--run-mode=aot", "--reactor", target, "run"]
     else:
         run_args = [f"--run-mode={a.mode}", "--debug-info", "--reactor",
@@ -217,7 +261,7 @@ def run(a, exe, env, work):
 
     with open(template, encoding="utf-8") as f:
         script = f.read()
-    script = (script.replace("@HELPER@", helper)
+    script = (script.replace("@HELPER@", helper.replace(os.sep, "/"))
               .replace("@BREAK_SUMLIST@", str(marker(src, "BREAK_SUMLIST")))
               .replace("@BREAK_FACT@", str(marker(src, "BREAK_FACT"))))
     if LINES_ONLY:
@@ -228,6 +272,9 @@ def run(a, exe, env, work):
 
     if a.debugger == "gdb":
         cmd = [exe, "-nx", "-batch", "-x", script_path, "--args",
+               a.wasmedge] + run_args
+    else:
+        cmd = [exe, "-b", "--no-lldbinit", "-s", script_path, "--",
                a.wasmedge] + run_args
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
@@ -252,9 +299,13 @@ def run(a, exe, env, work):
                if not re.search(pattern, found.get(name, ""), re.M)]
     for name, pattern in missing:
         print(f"missing in @@{name}: {pattern}")
+    forbidden = [pattern for pattern in FORBIDDEN[a.debugger]
+                 if re.search(pattern, out + proc.stderr)]
+    for pattern in forbidden:
+        print(f"forbidden output: {pattern}")
     if proc.returncode != 0:
         print(f"{a.debugger} exited with status {proc.returncode}")
-    return 1 if missing or proc.returncode != 0 else 0
+    return 1 if missing or forbidden or proc.returncode != 0 else 0
 
 
 if __name__ == "__main__":

@@ -242,6 +242,35 @@ private:
   /// @}
 };
 
+/// AST BranchHintSection node, decoded from the `metadata.code.branch_hint`
+/// custom section.
+class BranchHintSection {
+public:
+  /// Hint of a `br_if` or `if` instruction.
+  struct Hint {
+    /// Byte offset of the instruction from the start of the function body.
+    uint32_t Offset;
+    /// Whether the branch condition is likely true.
+    bool Likely;
+  };
+
+  /// Hints of one function.
+  struct FunctionHints {
+    uint32_t FuncIdx;
+    std::vector<Hint> Hints;
+  };
+
+  /// Getter for content vector.
+  Span<const FunctionHints> getContent() const noexcept { return Content; }
+  std::vector<FunctionHints> &getContent() noexcept { return Content; }
+
+private:
+  /// \name Data of BranchHintSection.
+  /// @{
+  std::vector<FunctionHints> Content;
+  /// @}
+};
+
 /// AST AOTSection node. For AOT/JIT using.
 class AOTSection {
 public:

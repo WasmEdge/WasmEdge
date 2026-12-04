@@ -649,10 +649,11 @@ TEST(ParseSubcommand, OutputImportsAndExports) {
   auto R = callParseCaptureStdout({parseTestPath().c_str()});
   ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
   EXPECT_TRUE(containsAll(
-      R.Stdout, {"<- env.log", "<- env.memory", "<- env.table", "<- env.g_mut",
-                 "<- env.g_const", "-> \"nop_func\"", "-> \"add_func\"",
-                 "-> \"swap_func\"", "-> \"call_import\"", "-> \"memory\"",
-                 "-> \"table\"", "-> \"g_i32\""}));
+      R.Stdout, {"<- env.log", "<- env.memory",
+                 " - table[0] type=ref_null func initial=1 <- env.table",
+                 "<- env.g_mut", "<- env.g_const", "-> \"nop_func\"",
+                 "-> \"add_func\"", "-> \"swap_func\"", "-> \"call_import\"",
+                 "-> \"memory\"", "-> \"table\"", "-> \"g_i32\""}));
 }
 
 TEST(ParseSubcommand, OutputGlobalInitExpressions) {
@@ -700,6 +701,22 @@ TEST(ParseSubcommand, OutputImportedTagType) {
   ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
   EXPECT_TRUE(
       containsAll(R.Stdout, {"Import[1]:", " - tag[0] sig=0 <- env.tag"}));
+}
+
+TEST(ParseSubcommand, OutputImportedTableType) {
+  std::array<uint8_t, 34> TableImportWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x18, 0x02, 0x03,
+      0x65, 0x6e, 0x76, 0x02, 0x74, 0x30, 0x01, 0x70, 0x01, 0x01, 0x04, 0x03,
+      0x65, 0x6e, 0x76, 0x02, 0x74, 0x31, 0x01, 0x6f, 0x00, 0x02};
+  std::string Path = writeWasmToFile(TableImportWasm.data(),
+                                     TableImportWasm.size(), "table_imp.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path);
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(
+      R.Stdout,
+      {"Import[2]:", " - table[0] type=ref_null func initial=1 max=4 <- env.t0",
+       " - table[1] type=ref_null extern initial=2 <- env.t1"}));
 }
 
 TEST(ParseSubcommand, OutputTagSection) {

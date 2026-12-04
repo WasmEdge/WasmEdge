@@ -93,8 +93,13 @@ std::string getInitExprStr(const AST::Expression &Expr) {
     return fmt::format("global.get {}"sv, Instr.getTargetIndex());
   case OpCode::Ref__func:
     return fmt::format("ref.func {}"sv, Instr.getTargetIndex());
-  case OpCode::Ref__null:
-    return fmt::format("ref.null {}"sv, Instr.getValType());
+  case OpCode::Ref__null: {
+    const auto &Type = Instr.getValType();
+    if (Type.isAbsHeapType())
+      return fmt::format("ref.null {}"sv, TypeCodeStr[Type.getHeapTypeCode()]);
+    return fmt::format("ref.null {}[{}]"sv, TypeCodeStr[Type.getHeapTypeCode()],
+                       Type.getTypeIndex());
+  }
   default:
     return {};
   }

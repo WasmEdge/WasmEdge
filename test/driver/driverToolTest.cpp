@@ -249,6 +249,14 @@ static const std::array<uint8_t, 20> TagSectionTestWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
     0x01, 0x60, 0x01, 0x7f, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00};
 
+// ref_null_init_test.wasm: hand-assembled from ref_null_init_test.wat.
+// Defines a funcref, an externref and a (ref null 0) global, where type[0] is
+// (func), all initialized by ref.null.
+static const std::array<uint8_t, 33> RefNullInitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+    0x60, 0x00, 0x00, 0x06, 0x11, 0x03, 0x70, 0x00, 0xd0, 0x70, 0x0b,
+    0x6f, 0x00, 0xd0, 0x6f, 0x0b, 0x63, 0x00, 0x00, 0xd0, 0x00, 0x0b};
+
 // provider.wasm: exports function "add" (i32, i32) -> i32.
 static const std::array<uint8_t, 41> ProviderWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
@@ -708,6 +716,21 @@ TEST(ParseSubcommand, OutputTagSection) {
   EXPECT_TRUE(containsAll(R.Stdout, {"Tag[1]:", " - tag[0] sig=0"}));
   EXPECT_TRUE(containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
                                       "DataCount section", "Data["}));
+}
+
+TEST(ParseSubcommand, OutputRefNullInitExpression) {
+  std::string Path = writeWasmToFile(
+      RefNullInitWasm.data(), RefNullInitWasm.size(), "ref_null_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(
+      containsAll(R.Stdout, {" - global[0] ref_null func mutable=0"
+                             " - init ref.null func",
+                             " - global[1] ref_null extern mutable=0"
+                             " - init ref.null extern",
+                             " - global[2] ref_null type_index[0] mutable=0"
+                             " - init ref.null type_index[0]"}));
 }
 #endif
 

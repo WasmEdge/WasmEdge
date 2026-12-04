@@ -321,16 +321,11 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
   if (DType.isRecType()) {
     auto &S = CompCtx.getTop();
     const auto STypes = DType.getSubTypes();
-    const uint32_t BaseIdx = static_cast<uint32_t>(S.CoreTypes.size());
+    const uint32_t BaseId =
+        static_cast<uint32_t>(CompCtx.getCoreSubTypes().size());
     // The whole group is added first so its members may reference each other.
-    for (const auto &ST : STypes) {
-      S.addCoreType({&ST, nullptr});
-    }
-    // A module type occupies a core:type index but is a null subtype entry.
-    std::vector<const AST::SubType *> TypeVec;
-    TypeVec.reserve(S.CoreTypes.size());
-    for (const auto &Entry : S.CoreTypes) {
-      TypeVec.push_back(Entry.Func);
+    for (uint32_t I = 0; I < STypes.size(); ++I) {
+      S.addCoreType({&STypes[I], nullptr, BaseId + I});
     }
     // Concrete indices resolve against the component core:type space.
     auto CheckIdx = [&S](uint32_t Idx) -> Expect<void> {
@@ -353,8 +348,6 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
       }
       return {};
     };
-    // Depth memoization for the core subtype hierarchy checks.
-    std::vector<uint32_t> SubTypeDepthMap;
     for (uint32_t I = 0; I < STypes.size(); ++I) {
       const auto &CT = STypes[I].getCompositeType();
       if (CT.isFunc()) {
@@ -373,7 +366,10 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
         EXPECTED_TRY(CheckIdx(Idx));
       }
     }
-    return validate(STypes, BaseIdx, SubTypeDepthMap, TypeVec);
+    // The core validation reads the sub types by their registry ids.
+    const auto RecType = CompCtx.addCoreRecType(STypes);
+    return validate(RecType, BaseId, CompCtx.getCoreSubTypeDepths(),
+                    CompCtx.getCoreSubTypes());
   }
   auto *Shape = CompCtx.addCoreShape();
   EXPECTED_TRY(validate(DType.getModuleType(), *Shape));

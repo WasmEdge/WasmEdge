@@ -105,7 +105,7 @@ jobs:
     uses: ./.github/workflows/reusable-build-on-macos.yml
     with:
       version: ${{ needs.get_version.outputs.version }}
-      matrix: "[{'name':'MacOS 15 (arm64)','runner':'macos-15','darwin_version':24,'arch':'arm64','tests':true}]"
+      matrix: "[{'name':'MacOS 15 (arm64)','runner':'macos-15','darwin_version':24,'arch':'arm64','tests':true,'debugger':'lldb'}]"
 
   build_on_macos_static:
     if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'macos-static')

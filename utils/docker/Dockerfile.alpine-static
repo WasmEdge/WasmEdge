@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.5-labs
 
-ARG XX_VERSION=1.2.1
+ARG XX_VERSION=1.10.0
 # The base stage's digest selects the image; this value only names the archive, so change both together.
 ARG ALPINE_VERSION=3.23
 
@@ -13,7 +13,7 @@ FROM wasmedge/wasmedge:alpine-base-3.23@sha256:0baab063733084962fcf688900c819ed5
 # ----------------------------------------------------
 # STAGE 2: Main WasmEdge Build
 # ----------------------------------------------------
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION}@sha256:8879a398dedf0aadaacfbd332b29ff2f84bc39ae6d4e9c0a1109db27ac5ba012 AS xx
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION}@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION}@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS base
 COPY --from=xx / /
 

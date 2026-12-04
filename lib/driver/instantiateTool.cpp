@@ -4,10 +4,13 @@
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "driver/tool.h"
+#include "vm/component_vm.h"
 #include "vm/vm.h"
 
 #include <cstdlib>
+#include <memory>
 #include <string_view>
+#include <variant>
 
 using namespace std::literals;
 
@@ -29,20 +32,42 @@ int InstantiateTool(struct DriverToolOptions &Opt) noexcept {
     return EXIT_FAILURE;
   }
 
+  // Create VM and parse the WASM module or component.
   VM::VM VM(Conf);
-
-  if (!registerLinkedModules(Opt, VM)) {
+  auto Unit = VM.getLoader().parseWasmUnit(*InputPath);
+  if (!Unit) {
     return EXIT_FAILURE;
   }
 
-  if (auto Result = VM.loadWasm(u8string(*InputPath)); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (auto *CompAST =
+          std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
+    VM::ComponentVM CompVM(Conf);
+    if (!registerLinkedModules(Opt, CompVM)) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = CompVM.loadWasm(std::move(*CompAST)); !Result) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = CompVM.validate(); !Result) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = CompVM.instantiate(); !Result) {
+      return EXIT_FAILURE;
+    }
+  } else {
+    const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+    if (!registerLinkedModules(Opt, VM)) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = VM.loadWasm(*ModAST); !Result) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = VM.validate(); !Result) {
+      return EXIT_FAILURE;
+    }
+    if (auto Result = VM.instantiate(); !Result) {
+      return EXIT_FAILURE;
+    }
   }
 
   spdlog::info("Instantiation succeeded."sv);

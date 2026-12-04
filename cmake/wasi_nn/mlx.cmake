@@ -29,7 +29,15 @@ function(wasmedge_setup_mlx_target target)
       set(MLX_BUILD_TESTS OFF)
       set(MLX_BUILD_EXAMPLES OFF)
       set(BUILD_SHARED_LIBS OFF)
+      # Let MLX find the fmt package that spdlog is built against, if fmt
+      # comes from a package, instead of fetching fmt 10.2.1 for itself.
+      FetchContent_GetProperties(fmt)
+      if(NOT fmt_POPULATED AND fmt_DIR)
+        find_package(fmt CONFIG REQUIRED)
+        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE ALWAYS)
+      endif()
       FetchContent_MakeAvailable(mlx)
+      unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
       message(STATUS "Downloading MLX source -- done")
       set_property(TARGET mlx PROPERTY POSITION_INDEPENDENT_CODE ON)
       set_target_properties(mlx PROPERTIES

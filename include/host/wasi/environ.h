@@ -1196,6 +1196,15 @@ public:
     return Node->getNativeHandler();
   }
 
+  /// The node behind a file descriptor, or null when it is not open.
+  std::shared_ptr<VINode> getNodeOrNull(__wasi_fd_t Fd) const {
+    std::shared_lock Lock(FdMutex);
+    if (auto It = FdMap.find(Fd); It != FdMap.end()) {
+      return It->second;
+    }
+    return {};
+  }
+
   /// Test whether a file descriptor has the requested rights.
   bool canFd(__wasi_fd_t Fd, __wasi_rights_t Rights) const noexcept {
     auto Node = getNodeOrNull(Fd);
@@ -1232,14 +1241,6 @@ private:
   mutable std::shared_mutex FdMutex; ///< Protect FdMap
   std::unordered_map<__wasi_fd_t, std::shared_ptr<VINode>> FdMap;
   std::vector<InitialDescriptor> InitialDescriptors;
-
-  std::shared_ptr<VINode> getNodeOrNull(__wasi_fd_t Fd) const {
-    std::shared_lock Lock(FdMutex);
-    if (auto It = FdMap.find(Fd); It != FdMap.end()) {
-      return It->second;
-    }
-    return {};
-  }
 
   /// Find the preopened directory that contains the guest path. On return, the
   /// path is relative to that directory. The longest name wins. Among equal

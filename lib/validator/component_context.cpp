@@ -797,6 +797,48 @@ const Shape *Context::copyInstanceExports(const Shape &CI,
 }
 
 // ---------------------------------------------------------------------------
+// Core sub type registry: index is the identity, which an alias keeps.
+// ---------------------------------------------------------------------------
+
+Span<const AST::SubType>
+Context::addCoreRecType(Span<const AST::SubType> RecType) noexcept {
+  const auto &S = getTop();
+  auto CopyValType = [&S](const ValType &VT) -> ValType {
+    if (VT.isRefType() && !VT.isAbsHeapType()) {
+      return ValType(VT.getCode(), S.getCoreType(VT.getTypeIndex())->SubTypeId);
+    }
+    return VT;
+  };
+  auto &Copies = OwnedCoreRecTypes.emplace_back(RecType.begin(), RecType.end());
+  for (auto &ST : Copies) {
+    for (auto &Idx : ST.getSuperTypeIndices()) {
+      Idx = S.getCoreType(Idx)->SubTypeId;
+    }
+    auto &CT = ST.getCompositeType();
+    if (CT.isFunc()) {
+      for (auto &VT : CT.getFuncType().getParamTypes()) {
+        VT = CopyValType(VT);
+      }
+      for (auto &VT : CT.getFuncType().getReturnTypes()) {
+        VT = CopyValType(VT);
+      }
+    } else {
+      std::vector<AST::FieldType> Fields = CT.getFieldTypes();
+      for (auto &FT : Fields) {
+        FT.setStorageType(CopyValType(FT.getStorageType()));
+      }
+      if (CT.getContentTypeCode() == TypeCode::Array) {
+        CT.setArrayType(std::move(Fields[0]));
+      } else {
+        CT.setStructType(std::move(Fields));
+      }
+    }
+    CoreSubTypes.push_back(&ST);
+  }
+  return Copies;
+}
+
+// ---------------------------------------------------------------------------
 // Resolution: the shared substrate of every walk below.
 // ---------------------------------------------------------------------------
 

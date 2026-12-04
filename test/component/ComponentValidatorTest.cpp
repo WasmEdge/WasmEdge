@@ -3632,6 +3632,9 @@ TEST(ComponentValidatorTest, CoreTypeSubTypeDepthLimit) {
   //   ...
   //   (core type (sub 62 (func)))   ;; core type 63
   //   (core type (sub 63 (func))))  ;; PASS: the depth counts per component
+  // (component
+  //   (alias outer 1 62 (core type))
+  //   (core type (sub 0 (func))))   ;; PASS: 63 super types through the alias
   // (core type (sub 63 (func)))     ;; FAIL: 64 super types
   auto AddSubType = [](AST::Component::Component &C,
                        std::optional<uint32_t> Super) {
@@ -3666,6 +3669,23 @@ TEST(ComponentValidatorTest, CoreTypeSubTypeDepthLimit) {
   }
   AddSubType(*CompSec.getContent(), 62);
   AddSubType(*CompSec.getContent(), 63);
+
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::ComponentSection>();
+  auto &AliasCompSec =
+      std::get<AST::Component::ComponentSection>(Comp.getSections().back());
+  AliasCompSec.getContent() = std::make_unique<AST::Component::Component>();
+  auto &Inner = AliasCompSec.getContent()->getSections();
+  Inner.emplace_back();
+  Inner.back().emplace<AST::Component::AliasSection>();
+  auto &AliasSec = std::get<AST::Component::AliasSection>(Inner.back());
+  AliasSec.getContent().emplace_back();
+  auto &A = AliasSec.getContent().back();
+  A.setTargetType(AST::Component::Alias::TargetType::Outer);
+  A.getSort().setIsCore(true);
+  A.getSort().setCoreSortType(AST::Component::Sort::CoreSortType::Type);
+  A.setOuter(1U, 62U);
+  AddSubType(*AliasCompSec.getContent(), 0);
 
   Validator::Validator V(Conf);
   ASSERT_TRUE(V.validate(Comp));
@@ -3768,12 +3788,12 @@ TEST(ComponentValidatorTest, OuterAliasStreamOwnResourceLeakRejected) {
   EXPECT_EQ(Res.error(), ErrCode::Value::ComponentAliasResourceLeak);
 }
 
-TEST(ComponentValidatorTest, CoreTypeAliasedSuperTypeIndexRejected) {
+TEST(ComponentValidatorTest, CoreTypeAliasedSuperType) {
   // Outer: (core type (sub (func)))        ;; core type 0, non-final
   //        (core type (sub 0 (func)))      ;; core type 1, non-final
   // Inner: (core type (module))            ;; core type 0 -- not a sub type
   //        (alias outer 1 1 (core type))   ;; core type 1, super type index 0
-  //        (core type (sub 1 (func)))      ;; walks into the module-type slot
+  //        (core type (sub 1 (func)))      ;; PASS: 0 names the outer type
   AST::Component::Component Comp;
   Comp.getSections().emplace_back();
   Comp.getSections().back().emplace<AST::Component::CoreTypeSection>();
@@ -3829,7 +3849,73 @@ TEST(ComponentValidatorTest, CoreTypeAliasedSuperTypeIndexRejected) {
   InnerTypes2.getContent().back().setSubTypes(std::move(InnerST));
 
   Validator::Validator V(Conf);
-  ASSERT_FALSE(V.validate(Comp));
+  ASSERT_TRUE(V.validate(Comp));
+}
+
+TEST(ComponentValidatorTest, CoreTypeAliasKeepsIdentity) {
+  // The aliased type has a super type in the outer component.
+  // (component
+  //   (core type (struct))
+  //   (core type (sub (struct)))
+  //   (core type (sub 1 (struct)))
+  //   (component
+  //     (alias outer 1 2 (core type))
+  //     (core type (sub 0 (struct)))))
+  const std::vector<uint8_t> Super = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x03,
+      0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x01, 0x01,
+      0x5f, 0x00, 0x04, 0x19, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x06, 0x06, 0x01, 0x00, 0x10, 0x02, 0x01, 0x02, 0x03, 0x07,
+      0x01, 0x00, 0x50, 0x01, 0x00, 0x5f, 0x00};
+  // The field of an aliased type names the other aliased type.
+  // (component
+  //   (core type (sub (struct)))
+  //   (core type (sub (struct (field (ref null 0)))))
+  //   (component
+  //     (core type (struct))
+  //     (alias outer 1 0 (core type))
+  //     (alias outer 1 1 (core type))
+  //     (core type (sub 2 (struct (field (ref null 1)))))))
+  const std::vector<uint8_t> Field = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x02,
+      0x00, 0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x01, 0x63,
+      0x00, 0x00, 0x04, 0x26, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x03, 0x03, 0x01, 0x5f, 0x00, 0x06, 0x0b, 0x02, 0x00, 0x10,
+      0x02, 0x01, 0x00, 0x00, 0x10, 0x02, 0x01, 0x01, 0x03, 0x0a, 0x01,
+      0x00, 0x50, 0x01, 0x02, 0x5f, 0x01, 0x63, 0x01, 0x00};
+  for (const auto &[Name, Wasm] : {std::make_pair("super type", &Super),
+                                   std::make_pair("field type", &Field)}) {
+    SCOPED_TRACE(Name);
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    EXPECT_TRUE(V.validate(*Comp));
+  }
+
+  // The field names a type of the inner component, no sub type of the outer.
+  // (component
+  //   (core type (sub (struct)))
+  //   (core type (sub (struct (field (ref null 0)))))
+  //   (component
+  //     (core type (struct))
+  //     (alias outer 1 1 (core type))
+  //     (core type (sub 1 (struct (field (ref null 0)))))))
+  const std::vector<uint8_t> Other = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x02, 0x00,
+      0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x01, 0x63, 0x00, 0x00,
+      0x04, 0x21, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x03,
+      0x01, 0x5f, 0x00, 0x06, 0x06, 0x01, 0x00, 0x10, 0x02, 0x01, 0x01, 0x03,
+      0x0a, 0x01, 0x00, 0x50, 0x01, 0x01, 0x5f, 0x01, 0x63, 0x00, 0x00};
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(Other);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  auto Res = V.validate(*Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidSubType);
 }
 
 // =============================================================================

@@ -321,10 +321,11 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
   if (DType.isRecType()) {
     auto &S = CompCtx.getTop();
     const auto STypes = DType.getSubTypes();
-    const uint32_t BaseIdx = static_cast<uint32_t>(S.CoreTypes.size());
+    const uint32_t BaseId =
+        static_cast<uint32_t>(CompCtx.getCoreSubTypes().size());
     // The whole group is added first so its members may reference each other.
-    for (const auto &ST : STypes) {
-      S.addCoreType({&ST, nullptr});
+    for (uint32_t I = 0; I < STypes.size(); ++I) {
+      S.addCoreType({&STypes[I], nullptr, BaseId + I});
     }
     // Concrete indices resolve against the component core:type space.
     auto CheckIdx = [&S](uint32_t Idx) -> Expect<void> {
@@ -365,7 +366,10 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
         EXPECTED_TRY(CheckIdx(Idx));
       }
     }
-    return validate(STypes, BaseIdx, S.CoreSubTypeDepths, S.CoreSubTypes);
+    // The core validation reads the sub types by their registry ids.
+    const auto RecType = CompCtx.addCoreRecType(STypes);
+    return validate(RecType, BaseId, CompCtx.getCoreSubTypeDepths(),
+                    CompCtx.getCoreSubTypes());
   }
   auto *Shape = CompCtx.addCoreShape();
   EXPECTED_TRY(validate(DType.getModuleType(), *Shape));

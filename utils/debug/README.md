@@ -1,4 +1,4 @@
-# Debugging WasmEdge AOT and JIT code with gdb
+# Debugging WasmEdge AOT and JIT code with gdb and lldb
 
 Compile the wasm module with DWARF debug info. For example, with the clang
 of the WASI SDK, or another clang with the WASI sysroot of the WASI SDK.
@@ -38,7 +38,19 @@ recorded directory to the local one:
 
 ```text
 (gdb) set substitute-path /recorded/dir /local/dir
+(lldb) settings set target.source-map /recorded/dir /local/dir
 ```
+
+On macOS, lldb reads JIT debug info only when its JIT loader is on. Run this
+command in lldb before you start the process:
+
+```text
+settings set plugin.jit-loader.gdb.enable on
+```
+
+On macOS, use the lldb of Xcode 16.4 or newer, or lldb 22 or newer. The lldb
+of Xcode 16.0 (`lldb-1600`) does not find C globals in JIT code. In a
+backtrace, it also shows an inlined function with the name of its caller.
 
 ## Optimization levels
 
@@ -77,28 +89,47 @@ the level for both steps.
 
 ## Helpers
 
-Load the helper in gdb: `source utils/debug/wasmedge_gdb.py`
+Load the helper for your debugger.
 
-| Helper | gdb |
-|--------|-----|
-| Follow a wasm pointer | `print *$wasm(p)` |
-| Read a C global for the current instance | `print $wasm_global("name")` |
-| Pretty-print wasm pointers | automatic |
+gdb: `source utils/debug/wasmedge_gdb.py`
 
-The pretty-printer shows a wasm pointer as `(wasm) 0x<address> -> <value>`.
-It shows the target one level deep. To see the raw fields, use
-`print -raw-values -- p`. This option needs gdb 10 or newer. To show only
-the address, which reads no target memory, run `set wasm-deref off`. To
-turn the printer off, run `disable pretty-printer global wasmedge`.
+lldb: `command script import utils/debug/wasmedge_lldb.py`
 
-The global helper looks for the name first in the compile unit of the
+| Helper | gdb | lldb |
+|--------|-----|------|
+| Follow a wasm pointer | `print *$wasm(p)` | `wasm p` |
+| Read a C global for the current instance | `print $wasm_global("name")` | `wasm-global name` |
+| Pretty-print wasm pointers | automatic | automatic |
+
+In gdb, the pretty-printer shows a wasm pointer as
+`(wasm) 0x<address> -> <value>`. It shows the target one level deep. To see
+the raw fields, use `print -raw-values -- p`. This option needs gdb 10 or
+newer. To show only the address, without reading the target that it points
+to, run `set wasm-deref off`. Loading the helper again keeps this setting.
+To turn the printer off, run `disable pretty-printer global wasmedge`.
+
+In lldb, the summary shows a wasm pointer as `(wasm) 0x<address>`, or
+`(wasm) <unavailable>` if lldb cannot read it. The child `*` holds the
+target. lldb expands only the first wasm pointer, so a cyclic list does not
+expand without end. To follow a nested pointer, use `wasm p->next`. To see
+the raw fields, use `frame variable --raw-output p`. To show only the
+address, run `type category disable wasmedge-deref`. To turn both off, also
+run `type category disable wasmedge`. Importing the helper again keeps these
+settings and the `wasm` and `wasm-global` commands. The helper never
+replaces a command or an alias. If one that the helper did not add already
+has one of these names, the helper keeps it and prints a message. The
+helper finds its own commands by their help text. If a replacement command
+has a help text that starts with the same description, the helper keeps the
+replacement but does not print the message.
+
+The global helpers look for the name first in the compile unit of the
 selected frame, and then in the whole module. If more than one compile unit
 of the module defines a file-scope variable with that name, select a frame
 in the unit that you want.
 
-The helper finds `__wasm_memory` in the selected frame. If the selected
-frame is an inlined function, it also looks in the function that it is
-inlined into. It does not look in callers, because a caller can belong to
+Both helpers find `__wasm_memory` in the selected frame. If the selected
+frame is an inlined function, they also look in the function that it is
+inlined into. They do not look in callers, because a caller can belong to
 another instance with another memory. If no frame has a value, select the
 frame of a wasm function, for example with `up`.
 
@@ -111,9 +142,11 @@ frame of a wasm function, for example with `up`.
   meaningful.
 - In a C++ method, `this` appears as the parameter `__this`, and the
   method appears as static. gdb reads `this` only as a native pointer. To
-  read a member, use `print $wasm(__this)->Value`.
-- In a Rust slice or `&str`, the field `data_ptr` appears as `__data_ptr`.
-  gdb reads `data_ptr` only as a native pointer.
+  read a member, use `print $wasm(__this)->Value` in gdb or
+  `wasm __this->Value` in lldb.
+- In a Rust struct that has only a pointer `data_ptr` and a `length`, the
+  field `data_ptr` appears as `__data_ptr`. Slices and `&str` are such
+  structs. gdb reads `data_ptr` only as a native pointer.
 - `__wasm_memory` in each function is the host address of memory 0.
 - Variables on the wasm shadow stack and in linear memory show their real
   values.
@@ -121,8 +154,38 @@ frame of a wasm function, for example with `up`.
 
 ## Limits
 
-- Linux only. The helpers work with AOT shared libraries and with JIT.
-  Universal wasm output gets no native debug info. The file still holds
+- The gdb helper works on Linux. The lldb helper works on Linux, macOS, and
+  Windows. Both helpers work with AOT shared libraries. On Linux and macOS,
+  they also work with JIT.
+- On Windows, the JIT gives the debugger no debug info. Use AOT to debug
+  on Windows.
+- On macOS, the JIT gives the debugger debug info only with LLVM 15 or
+  newer.
+- Where the JIT gives the debugger no debug info, `--debug-info` prints a
+  warning and has no effect on JIT code. Without debug info, `--optimize
+  g` gives the same code as `--optimize 1`.
+- On macOS, the AOT compiler keeps the debug info in an object file next to
+  the library, named `<name>.<random>.o`, where `<name>` is the library file
+  name without its extension. The compiler never deletes these object files,
+  so a process that still uses a replaced library keeps its debug info. Each
+  successful build with debug info adds one object file. If a build fails,
+  for example because `codesign` fails on arm64, the earlier library and object file stay. The library records the absolute
+  path of its object file. `dsymutil --dump-debug-map <library>` shows that
+  path.
+  Before you move a library or delete its object file, run
+  `dsymutil <library>`, and keep the `.dSYM` bundle next to the library.
+  You can delete an object file when each library that names it, and that
+  you will debug, has its own `.dSYM` bundle. This includes a replaced
+  library that a process still uses.
+- On macOS, lldb without a `.dSYM` bundle can miss file and line breakpoints
+  in all source files of a library except the first. If a module has more
+  than one source file, run `dsymutil <library>`.
+- If the library name is too long for the file system, the object file name
+  has only the first part of `<name>`.
+- AOT debug info needs lld. With `--enable-native-linker`, or in a build with
+  `-DWASMEDGE_USE_LLD=OFF`, `wasmedgec --debug-info` prints a warning and
+  writes a library without debug info. JIT debug info does not need lld.
+- Universal wasm output gets no native debug info. The file still holds
   the wasm DWARF sections of the input module, because it keeps the
   original wasm bytes.
 - Debug info sends the DWARF sections of the module to the LLVM DWARF
@@ -140,7 +203,8 @@ frame of a wasm function, for example with `up`.
 - C globals read the memory base of the last function that ran in that
   compiled module. If two instances of one module run together, or two
   threads run together, a global can show the value of another instance.
-  Use `$wasm_global("name")` to read the value through the selected frame.
+  Use `$wasm_global("name")` (gdb) or `wasm-global name` (lldb) to read the
+  value through the selected frame.
 - On LLVM 17 and older, code without optimization, such as AOT code from
   `--optimize 0`, shows each variable in a wasm local as
   `<optimized out>`. The instruction selector of LLVM for such code drops
@@ -184,4 +248,7 @@ frame of a wasm function, for example with `up`.
   function have no debug info. Globals at file scope work, but the global
   helpers cannot tell apart two file-scope variables with the same name in
   two compile units, because lazy JIT keeps the globals in a separate
-  object. Use AOT or JIT to read such variables.
+  object. Use AOT or JIT to read such variables. For the same reason,
+  `frame variable` in lldb finds these globals only if lldb uses DIL
+  (`target.experimental.use-DIL`), as lldb 21 does by default. The lldb of
+  Xcode does not. Use `target variable` or `wasm-global` there.

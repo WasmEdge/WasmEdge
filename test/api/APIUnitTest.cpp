@@ -724,6 +724,20 @@ TEST(APICoreTest, String) {
   // Boundary check for empty string
   WasmEdge_String EmptyStr = WasmEdge_StringCreateByCString("");
   EXPECT_TRUE(WasmEdge_StringIsEqual(EmptyStr, WasmEdge_StringWrap("", 0)));
+  EXPECT_TRUE(
+      WasmEdge_StringIsEqual(EmptyStr, WasmEdge_StringWrap(nullptr, 0)));
+
+  // Boundary check for string with null buffer and non-zero length
+  WasmEdge_String NullLenStr = WasmEdge_StringWrap(nullptr, 5);
+  EXPECT_FALSE(
+      WasmEdge_StringIsEqual(NullLenStr, WasmEdge_StringWrap("hello", 5)));
+  EXPECT_FALSE(
+      WasmEdge_StringIsEqual(WasmEdge_StringWrap("hello", 5), NullLenStr));
+  EXPECT_FALSE(WasmEdge_StringIsEqual(NullLenStr, NullLenStr));
+  std::memset(Buf, 'x', 10);
+  EXPECT_EQ(WasmEdge_StringCopy(NullLenStr, Buf, 10), 0U);
+  EXPECT_EQ(Buf[0], '\0');
+
   WasmEdge_StringDelete(EmptyStr);
 }
 
@@ -1000,6 +1014,7 @@ TEST(APICoreTest, FunctionType) {
   for (uint32_t I = 0; I < 2; I++) {
     EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Param[I], Buf2[I]));
   }
+  EXPECT_EQ(WasmEdge_FunctionTypeGetParameters(FType, nullptr, 6), 6U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetParameters(nullptr, Buf1, 6), 0U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetReturns(FType, Buf1, 6), 3U);
   for (uint32_t I = 0; I < 3; I++) {
@@ -1009,6 +1024,7 @@ TEST(APICoreTest, FunctionType) {
   for (uint32_t I = 0; I < 2; I++) {
     EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Result[I], Buf2[I]));
   }
+  EXPECT_EQ(WasmEdge_FunctionTypeGetReturns(FType, nullptr, 3), 3U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetReturns(nullptr, Buf1, 6), 0U);
   WasmEdge_FunctionTypeDelete(FType);
   WasmEdge_FunctionTypeDelete(nullptr);
@@ -1017,6 +1033,9 @@ TEST(APICoreTest, FunctionType) {
   EXPECT_EQ(WasmEdge_FunctionTypeGetParameters(FType, Buf1, 6), 0U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetReturns(FType, Buf1, 6), 0U);
   WasmEdge_FunctionTypeDelete(FType);
+
+  EXPECT_EQ(WasmEdge_FunctionTypeCreate(nullptr, 2, nullptr, 0), nullptr);
+  EXPECT_EQ(WasmEdge_FunctionTypeCreate(&Param[0], 2, nullptr, 1), nullptr);
 
   // Function type with a type out of the value types
   Param[0] = WasmEdge_ValType{};
@@ -3382,12 +3401,14 @@ TEST(APICoreTest, ModuleInstance) {
     EXPECT_EQ(NativeHandler, StdErr);
   }
   {
-    // non-existed fd
+    // non-existed fd and null output pointer
     uint64_t NativeHandler = 100;
     auto RetStatus = WasmEdge_ModuleInstanceWASIGetNativeHandler(
         HostMod, 9527, &NativeHandler);
     EXPECT_EQ(RetStatus, 2);
     EXPECT_EQ(NativeHandler, 100);
+    EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetNativeHandler(HostMod, 0, nullptr),
+              1U);
   }
   // Get WASI exit code.
   EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(HostMod), EXIT_SUCCESS);
@@ -3405,6 +3426,13 @@ TEST(APICoreTest, ModuleInstance) {
   WasmEdge_ModuleInstanceInitWASI(nullptr, Args, 2, Envs, 3, Preopens, 5);
   EXPECT_TRUE(true);
   WasmEdge_ModuleInstanceInitWASI(HostMod, Args, 2, Envs, 3, Preopens, 5);
+  EXPECT_TRUE(true);
+  const char *ArgsWithNull[] = {nullptr, "arg1"};
+  const char *EnvsWithNull[] = {nullptr, "ENV=1"};
+  const char *PreopensWithNull[] = {nullptr, "."};
+  WasmEdge_ModuleInstanceInitWASI(HostMod, ArgsWithNull, 2, EnvsWithNull, 2,
+                                  PreopensWithNull, 2);
+  WasmEdge_ModuleInstanceInitWASI(HostMod, nullptr, 2, nullptr, 3, nullptr, 5);
   EXPECT_TRUE(true);
   // Get WASI exit code.
   EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(HostMod), EXIT_SUCCESS);
@@ -5625,6 +5653,7 @@ TEST(APICoreTest, Plugin) {
   EXPECT_EQ(ModCxt, nullptr);
   ModCxt = WasmEdge_PluginCreateModule(PluginCxt, Names[0]);
   EXPECT_NE(ModCxt, nullptr);
+  WasmEdge_PluginInitWASINN(nullptr, 2);
   EXPECT_EQ(WasmEdge_ModuleInstanceListFunction(ModCxt, Names, 15), 5U);
   WasmEdge_ModuleInstanceDelete(ModCxt);
 }

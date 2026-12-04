@@ -313,7 +313,33 @@ inline constexpr Span<const T> genSpan(const T *Buf,
 
 // Helper functions for converting WasmEdge_String to std::String.
 inline std::string_view genStrView(const WasmEdge_String S) noexcept {
-  return std::string_view(S.Buf, S.Length);
+  return S.Buf ? std::string_view(S.Buf, S.Length) : std::string_view();
+}
+
+// Helper function for converting a C string array to std::vector<std::string>.
+inline std::vector<std::string> genStringVec(const char *const *Arr,
+                                             const uint32_t Len) {
+  std::vector<std::string> Vec;
+  if (Arr) {
+    Vec.reserve(Len);
+    for (uint32_t I = 0; I < Len; I++) {
+      if (Arr[I]) {
+        Vec.emplace_back(Arr[I]);
+      }
+    }
+  }
+  return Vec;
+}
+
+inline void genWASIArgs(const char *const *Args, const uint32_t ArgLen,
+                        std::string &ProgName,
+                        std::vector<std::string> &ArgVec) {
+  if (Args && ArgLen > 0) {
+    if (Args[0]) {
+      ProgName = Args[0];
+    }
+    ArgVec = genStringVec(Args + 1, ArgLen - 1);
+  }
 }
 
 // Helper functions for converting a ValVariant vector to a WasmEdge_Value
@@ -865,13 +891,19 @@ WasmEdge_StringIsEqual(const WasmEdge_String Str1,
   if (Str1.Length != Str2.Length) {
     return false;
   }
+  if (Str1.Length == 0) {
+    return true;
+  }
+  if (!Str1.Buf || !Str2.Buf) {
+    return false;
+  }
   return std::equal(Str1.Buf, Str1.Buf + Str1.Length, Str2.Buf);
 }
 
 WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_StringCopy(const WasmEdge_String Str,
                                                   char *Buf,
                                                   const uint32_t Len) noexcept {
-  uint32_t RealLength = std::min(Len, Str.Length);
+  uint32_t RealLength = Str.Buf ? std::min(Len, Str.Length) : 0;
   if (Buf) {
     std::memset(Buf, 0, Len);
     if (RealLength > 0) {
@@ -1533,8 +1565,12 @@ WASMEDGE_CAPI_EXPORT WasmEdge_FunctionTypeContext *WasmEdge_FunctionTypeCreate(
     const WasmEdge_ValType *ParamList, const uint32_t ParamLen,
     const WasmEdge_ValType *ReturnList, const uint32_t ReturnLen) noexcept {
   try {
-    if (!std::all_of(ParamList, ParamList + ParamLen, isValType) ||
-        !std::all_of(ReturnList, ReturnList + ReturnLen, isValType)) {
+    if ((ParamLen > 0 &&
+         (!ParamList ||
+          !std::all_of(ParamList, ParamList + ParamLen, isValType))) ||
+        (ReturnLen > 0 &&
+         (!ReturnList ||
+          !std::all_of(ReturnList, ReturnList + ReturnLen, isValType)))) {
       return nullptr;
     }
     auto *Cxt = new WasmEdge::AST::FunctionType;
@@ -1569,11 +1605,13 @@ WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_FunctionTypeGetParameters(
     const WasmEdge_FunctionTypeContext *Cxt, WasmEdge_ValType *List,
     const uint32_t Len) noexcept {
   if (Cxt) {
-    for (uint32_t I = 0;
-         I < fromFuncTypeCxt(Cxt)->getParamTypes().size() && I < Len; I++) {
-      List[I] = genWasmEdge_ValType(fromFuncTypeCxt(Cxt)->getParamTypes()[I]);
+    const auto &Params = fromFuncTypeCxt(Cxt)->getParamTypes();
+    if (List) {
+      for (uint32_t I = 0; I < Params.size() && I < Len; I++) {
+        List[I] = genWasmEdge_ValType(Params[I]);
+      }
     }
-    return static_cast<uint32_t>(fromFuncTypeCxt(Cxt)->getParamTypes().size());
+    return static_cast<uint32_t>(Params.size());
   }
   return 0;
 }
@@ -1590,11 +1628,13 @@ WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_FunctionTypeGetReturns(
     const WasmEdge_FunctionTypeContext *Cxt, WasmEdge_ValType *List,
     const uint32_t Len) noexcept {
   if (Cxt) {
-    for (uint32_t I = 0;
-         I < fromFuncTypeCxt(Cxt)->getReturnTypes().size() && I < Len; I++) {
-      List[I] = genWasmEdge_ValType(fromFuncTypeCxt(Cxt)->getReturnTypes()[I]);
+    const auto &Returns = fromFuncTypeCxt(Cxt)->getReturnTypes();
+    if (List) {
+      for (uint32_t I = 0; I < Returns.size() && I < Len; I++) {
+        List[I] = genWasmEdge_ValType(Returns[I]);
+      }
     }
-    return static_cast<uint32_t>(fromFuncTypeCxt(Cxt)->getReturnTypes().size());
+    return static_cast<uint32_t>(Returns.size());
   }
   return 0;
 }
@@ -2461,24 +2501,9 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ModuleInstanceInitWASI(
   try {
     std::vector<std::string> ArgVec, EnvVec, DirVec;
     std::string ProgName;
-    if (Args) {
-      if (ArgLen > 0) {
-        ProgName = Args[0];
-      }
-      for (uint32_t I = 1; I < ArgLen; I++) {
-        ArgVec.emplace_back(Args[I]);
-      }
-    }
-    if (Envs) {
-      for (uint32_t I = 0; I < EnvLen; I++) {
-        EnvVec.emplace_back(Envs[I]);
-      }
-    }
-    if (Preopens) {
-      for (uint32_t I = 0; I < PreopenLen; I++) {
-        DirVec.emplace_back(Preopens[I]);
-      }
-    }
+    genWASIArgs(Args, ArgLen, ProgName, ArgVec);
+    EnvVec = genStringVec(Envs, EnvLen);
+    DirVec = genStringVec(Preopens, PreopenLen);
     WasiMod->init(DirVec, ProgName, ArgVec, EnvVec);
   } catch (...) {
     handleCAPIError();
@@ -2501,24 +2526,9 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ModuleInstanceInitWASIWithFds(
   try {
     std::vector<std::string> ArgVec, EnvVec, DirVec;
     std::string ProgName;
-    if (Args) {
-      if (ArgLen > 0) {
-        ProgName = Args[0];
-      }
-      for (uint32_t I = 1; I < ArgLen; I++) {
-        ArgVec.emplace_back(Args[I]);
-      }
-    }
-    if (Envs) {
-      for (uint32_t I = 0; I < EnvLen; I++) {
-        EnvVec.emplace_back(Envs[I]);
-      }
-    }
-    if (Preopens) {
-      for (uint32_t I = 0; I < PreopenLen; I++) {
-        DirVec.emplace_back(Preopens[I]);
-      }
-    }
+    genWASIArgs(Args, ArgLen, ProgName, ArgVec);
+    EnvVec = genStringVec(Envs, EnvLen);
+    DirVec = genStringVec(Preopens, PreopenLen);
     auto Result = WasiMod->initWithFds(DirVec, ProgName, ArgVec, EnvVec,
                                        StdInFd, StdOutFd, StdErrFd);
     if (!Result) {
@@ -2534,7 +2544,7 @@ WASMEDGE_CAPI_EXPORT extern uint32_t
 WasmEdge_ModuleInstanceWASIGetNativeHandler(
     const WasmEdge_ModuleInstanceContext *Cxt, int32_t Fd,
     uint64_t *NativeHandler) noexcept {
-  if (!Cxt) {
+  if (!Cxt || !NativeHandler) {
     return 1;
   }
   auto *WasiMod =
@@ -2573,8 +2583,7 @@ WasmEdge_ModuleInstanceInitWasmEdgeProcess(const char *const *AllowedCmds,
     PO::ArgumentParser Parser;
     Plugin->registerOptions(Parser);
     Parser.set_raw_value<std::vector<std::string>>(
-        "allow-command"sv,
-        std::vector<std::string>(AllowedCmds, AllowedCmds + CmdsLen));
+        "allow-command"sv, genStringVec(AllowedCmds, CmdsLen));
     if (AllowAll) {
       Parser.set_raw_value("allow-command-all"sv);
     }
@@ -4118,8 +4127,7 @@ WasmEdge_PluginInitWASINN(const char *const *NNPreloads,
       PO::ArgumentParser Parser;
       Plugin->registerOptions(Parser);
       Parser.set_raw_value<std::vector<std::string>>(
-          "nn-preload"sv,
-          std::vector<std::string>(NNPreloads, NNPreloads + PreloadsLen));
+          "nn-preload"sv, genStringVec(NNPreloads, PreloadsLen));
     }
   } catch (...) {
     handleCAPIError();

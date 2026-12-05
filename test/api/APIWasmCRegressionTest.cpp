@@ -685,6 +685,113 @@ TEST(APIWasmCRegressionTest, TypedTableUpdate) {
   wasm_engine_delete(engine);
 }
 
+// Test fixture for TypedGlobalUpdate: mutable globals of a concrete function
+// type, one nullable and one not, and a function of that type and one of
+// another.
+//
+// (module
+//   (type $t (func (result i32)))
+//   (type $u (func (param i32)))
+//   (func $f (export "f") (type $t) (i32.const 7))
+//   (func $g (export "g") (type $u))
+//   (global (export "nullable") (mut (ref null $t)) (ref.func $f))
+//   (global (export "nonnull") (mut (ref $t)) (ref.func $f))
+// )
+const std::array<uint8_t, 82> TypedGlobalWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
+    0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00, 0x01,
+    0x06, 0x0d, 0x02, 0x63, 0x00, 0x01, 0xd2, 0x00, 0x0b, 0x64, 0x00, 0x01,
+    0xd2, 0x00, 0x0b, 0x07, 0x1e, 0x04, 0x01, 0x66, 0x00, 0x00, 0x01, 0x67,
+    0x00, 0x01, 0x08, 0x6e, 0x75, 0x6c, 0x6c, 0x61, 0x62, 0x6c, 0x65, 0x03,
+    0x00, 0x07, 0x6e, 0x6f, 0x6e, 0x6e, 0x75, 0x6c, 0x6c, 0x03, 0x01, 0x0a,
+    0x09, 0x02, 0x04, 0x00, 0x41, 0x07, 0x0b, 0x02, 0x00, 0x0b};
+
+// Whether the funcref global `global` holds null.
+bool isGlobalNull(wasm_global_t *global) {
+  wasm_val_t val;
+  wasm_global_get(global, &val);
+  const bool null = val.of.ref == nullptr;
+  wasm_val_delete(&val);
+  return null;
+}
+
+// Call the function in the funcref global `global` and give its i32 result.
+// Adds a failure and gives -1 if the global holds null or the call traps.
+int32_t callGlobalFunc(wasm_global_t *global) {
+  wasm_val_t val;
+  wasm_global_get(global, &val);
+  wasm_func_t *func = val.of.ref ? wasm_ref_as_func(val.of.ref) : nullptr;
+  int32_t result = -1;
+  EXPECT_NE(nullptr, func);
+  if (func) {
+    wasm_val_t res[1] = {WASM_INIT_VAL};
+    wasm_val_vec_t args = WASM_EMPTY_VEC;
+    wasm_val_vec_t rets = WASM_ARRAY_VEC(res);
+    wasm_trap_t *trap = wasm_func_call(func, &args, &rets);
+    EXPECT_EQ(nullptr, trap);
+    if (trap) {
+      wasm_trap_delete(trap);
+    } else {
+      result = res[0].of.i32;
+    }
+  }
+  wasm_val_delete(&val);
+  return result;
+}
+
+// Regression test: a mutable global of a concrete function type keeps its
+// value when it is set to a function of another type, or to null when it is
+// not nullable, and takes a function of its type.
+TEST(APIWasmCRegressionTest, TypedGlobalUpdate) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, TypedGlobalWasm.size());
+  std::copy(TypedGlobalWasm.begin(), TypedGlobalWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+
+  wasm_extern_vec_t imports_vec = {0, nullptr};
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports_vec, &trap);
+  ASSERT_NE(nullptr, instance);
+
+  wasm_extern_vec_t exports;
+  wasm_instance_exports(instance, &exports);
+  ASSERT_EQ(4U, exports.size);
+  wasm_ref_t *f = wasm_func_as_ref(wasm_extern_as_func(exports.data[0]));
+  wasm_ref_t *g = wasm_func_as_ref(wasm_extern_as_func(exports.data[1]));
+  wasm_global_t *nullable = wasm_extern_as_global(exports.data[2]);
+  wasm_global_t *nonnull = wasm_extern_as_global(exports.data[3]);
+  ASSERT_NE(nullptr, nullable);
+  ASSERT_NE(nullptr, nonnull);
+
+  wasm_val_t other = WASM_REF_VAL(g);
+  other.kind = WASM_FUNCREF;
+  wasm_global_set(nullable, &other);
+  EXPECT_EQ(7, callGlobalFunc(nullable));
+  wasm_val_t null = WASM_REF_VAL(nullptr);
+  null.kind = WASM_FUNCREF;
+  wasm_global_set(nonnull, &null);
+  EXPECT_EQ(7, callGlobalFunc(nonnull));
+
+  wasm_global_set(nullable, &null);
+  EXPECT_TRUE(isGlobalNull(nullable));
+  wasm_val_t same = WASM_REF_VAL(f);
+  same.kind = WASM_FUNCREF;
+  wasm_global_set(nullable, &same);
+  EXPECT_EQ(7, callGlobalFunc(nullable));
+
+  wasm_extern_vec_delete(&exports);
+  wasm_instance_delete(instance);
+  wasm_module_delete(module);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 int FirstCallCount = 0;
 int SecondCallCount = 0;
 wasm_trap_t *firstCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {

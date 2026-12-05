@@ -70,13 +70,8 @@ if(WASMEDGE_PLUGIN_TENSORFLOW)
 endif()
 
 # WasmEdge plug-in: TensorFlow-Lite.
-if(WASMEDGE_PLUGIN_TENSORFLOWLITE)
-  # wasmedge_tensorflowlite is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
-    add_subdirectory(wasmedge_tensorflowlite)
-  else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_TensorflowLite plug-in now.")
-  endif()
+if(TARGET wasmedgePluginWasmEdgeTensorflowLite)
+  add_subdirectory(wasmedge_tensorflowlite)
 endif()
 
 # WasmEdge plug-in: zlib.

@@ -1460,6 +1460,33 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
   return make_externref(ref);
 }
 
+// Check that a wasm::Ref can be stored as the reference type `vt` of a table
+// or a global in the module `mod`, without boxing or retaining it. The type
+// must be funcref or externref, null needs a nullable type, a bottom type
+// takes only null, and a function must match a typed function reference.
+bool is_storable_ref(const WasmEdge::ValType &vt,
+                     const WasmEdge::Runtime::Instance::ModuleInstance *mod,
+                     const wasm::Ref *ref) {
+  if (!vt.isFuncRefType() && !vt.isExternRefType()) {
+    return false;
+  }
+  if (ref == nullptr) {
+    return vt.isNullableRefType();
+  }
+  const auto code = vt.getHeapTypeCode();
+  if (code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return false;
+  }
+  if (vt.isFuncRefType()) {
+    auto *inst = retrieve_funcinst(ref);
+    return inst != nullptr &&
+           (code != WasmEdge::TypeCode::TypeIndex ||
+            WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst));
+  }
+  return true;
+}
+
 // Make the value of an element of the table `inst` from a wasm::Ref. Gives
 // nothing if the table holds neither funcref nor externref, if `ref` does not
 // fit the table in the module that defines it, if `ref` is null and the table
@@ -3405,7 +3432,8 @@ wasm::Table::size_t wasm::Table::size() const {
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
   if (delta == 0) {
-    return true;
+    return is_storable_ref(inst->getTableType().getRefType(), inst->getModule(),
+                           ref);
   }
   if (!inst->canGrow(delta)) {
     return false;

@@ -1348,6 +1348,8 @@ TEST(APIWasmCRegressionTest, BottomTableTakesOnlyNull) {
     EXPECT_EQ(nullptr, wasm_table_get(table, 0)) << i;
     EXPECT_TRUE(wasm_table_set(table, 0, nullptr)) << i;
     EXPECT_FALSE(wasm_table_grow(table, 1, wasm_func_as_ref(func))) << i;
+    EXPECT_FALSE(wasm_table_grow(table, 0, wasm_func_as_ref(func))) << i;
+    EXPECT_TRUE(wasm_table_grow(table, 0, nullptr)) << i;
     EXPECT_EQ(1U, wasm_table_size(table)) << i;
   }
 

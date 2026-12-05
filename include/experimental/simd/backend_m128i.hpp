@@ -327,6 +327,20 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 
+  // A < Threshold for nonnegative lanes. High words decide for double.
+  template <int_type Threshold>
+  static mask_storage below_threshold(const storage_type &A) noexcept {
+    static_assert(Threshold > 0 && (is_float || (Threshold & 0xFFFFFFFF) == 0),
+                  "below_threshold takes a positive threshold whose double "
+                  "lanes have a zero low word");
+    const storage_type B = signed_backend::broadcast(Threshold);
+    if constexpr (is_float) {
+      return signed_backend::lt(A, B);
+    } else {
+      return _mm_shuffle_epi32(_mm_cmplt_epi32(A, B), _MM_SHUFFLE(3, 3, 1, 1));
+    }
+  }
+
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
     static_assert(supports_round<R> && std::numeric_limits<T>::is_iec559,
@@ -337,7 +351,8 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     };
     const storage_type Zero = _mm_setzero_si128();
     const storage_type SignMask = Splat(std::numeric_limits<int_type>::min());
-    const storage_type OneBits = Splat(exponent_bias << mantissa_bits);
+    constexpr int_type OneBits = exponent_bias << mantissa_bits;
+    const storage_type One = Splat(OneBits);
     const storage_type Sign = bit_and(A, SignMask);
     const storage_type Abs = _mm_andnot_si128(SignMask, A);
     constexpr bool Directed =
@@ -350,10 +365,10 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     storage_type Small = Sign;
     if constexpr (Directed) {
       const storage_type NonZero = less_nonnegative(Zero, Abs);
-      Small = bit_or(Small, bit_and(bit_and(Away, NonZero), OneBits));
+      Small = bit_or(Small, bit_and(bit_and(Away, NonZero), One));
     } else if constexpr (R == std::round_to_nearest) {
       const storage_type HalfBits = Splat((exponent_bias - 1) << mantissa_bits);
-      Small = bit_or(Small, bit_and(less_nonnegative(HalfBits, Abs), OneBits));
+      Small = bit_or(Small, bit_and(less_nonnegative(HalfBits, Abs), One));
     }
 
     // 1 <= |A| < 2^mantissa_bits adds a bias below one unit, then clears the
@@ -379,10 +394,10 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     const storage_type Large =
         bit_or(A, bit_and(less_nonnegative(InfBits, Abs), QuietBit));
 
-    const storage_type IntegralBits =
-        Splat((exponent_bias + mantissa_bits) << mantissa_bits);
-    return select(less_nonnegative(Abs, OneBits), Small,
-                  select(less_nonnegative(Abs, IntegralBits), Middle, Large));
+    constexpr int_type IntegralBits = (exponent_bias + mantissa_bits)
+                                      << mantissa_bits;
+    return select(below_threshold<OneBits>(Abs), Small,
+                  select(below_threshold<IntegralBits>(Abs), Middle, Large));
   }
 #endif
   static storage_type ceil(const storage_type &A) noexcept {

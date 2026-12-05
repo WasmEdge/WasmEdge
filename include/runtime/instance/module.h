@@ -705,6 +705,10 @@ protected:
     ModCtx.Tags = reinterpret_cast<void *const *>(TagInsts.data());
   }
 
+  /// Whether buildContext() ran, so that the segments and the start function
+  /// can publish references to the instances of this module.
+  bool isContextBuilt() const noexcept { return ModCtx.ModuleInst != nullptr; }
+
   friend class Runtime::StoreManager;
   using LinkedStoreKey = std::pair<StoreManager *, std::string>;
   using BeforeModuleDestroyCallback = void(const LinkedStoreKey &Key,

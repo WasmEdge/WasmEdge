@@ -165,10 +165,13 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
         });
   };
 
-  // The instances of a failed instantiation remain referenceable.
+  // The instances of a failed instantiation remain referenceable once it can
+  // publish references to them.
   EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod)
                    .map_error([&StoreMgr, &ModInst](auto E) {
-                     StoreMgr.recycleModule(std::move(ModInst));
+                     if (ModInst->isContextBuilt()) {
+                       StoreMgr.recycleModule(std::move(ModInst));
+                     }
                      return E;
                    }));
 

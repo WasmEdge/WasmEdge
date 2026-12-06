@@ -100,6 +100,53 @@ std::string getInitExprStr(const AST::Expression &Expr) {
   }
 }
 
+// A single i32.const or i64.const. Any other initializer is address 0.
+uint64_t constDataOffset(const AST::Expression &Expr) {
+  const auto Instrs = Expr.getInstrs();
+  if (Instrs.size() != 2 || Instrs[1].getOpCode() != OpCode::End) {
+    return 0;
+  }
+  const auto &Instr = Instrs[0];
+  switch (Instr.getOpCode()) {
+  case OpCode::I32__const:
+    return static_cast<uint32_t>(Instr.getNum().get<int32_t>());
+  case OpCode::I64__const:
+    return static_cast<uint64_t>(Instr.getNum().get<int64_t>());
+  default:
+    return 0;
+  }
+}
+
+// Data bytes in the wasm-objdump -x layout: 16 bytes a row.
+void printDataBytes(Span<const Byte> Bytes, uint64_t Address) {
+  constexpr size_t BytesPerLine = 16;
+  constexpr size_t BytesPerGroup = 2;
+  for (size_t Offset = 0; Offset < Bytes.size(); Offset += BytesPerLine) {
+    const size_t Remain = Bytes.size() - Offset;
+    const size_t Count = Remain < BytesPerLine ? Remain : BytesPerLine;
+    fmt::print("  - {:07x}:"sv, Address + Offset);
+    for (size_t Group = 0; Group < BytesPerLine; Group += BytesPerGroup) {
+      fmt::print(" "sv);
+      for (size_t I = 0; I < BytesPerGroup; ++I) {
+        const size_t Index = Group + I;
+        if (Index < Count) {
+          fmt::print("{:02x}"sv, static_cast<unsigned>(Bytes[Offset + Index]));
+        } else {
+          fmt::print("  "sv);
+        }
+      }
+    }
+    fmt::print("  "sv);
+    for (size_t I = 0; I < Count; ++I) {
+      const Byte Value = Bytes[Offset + I];
+      fmt::print("{}"sv, (Value >= 0x20 && Value <= 0x7E)
+                             ? static_cast<char>(Value)
+                             : '.');
+    }
+    fmt::print("\n"sv);
+  }
+}
+
 // Renders a single element segment entry, i.e. one of the init expressions
 // in an element segment's `getInitExprs()` list.
 std::string getElemEntryStr(const AST::Expression &Expr) {
@@ -413,6 +460,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
     fmt::print("Data[{}]:\n", Datas.size());
     for (uint32_t I = 0; I < Datas.size(); I++) {
       const auto &Data = Datas[I];
+      uint64_t Address = 0;
       switch (Data.getMode()) {
       case AST::DataSegment::DataMode::Active: {
         fmt::print(" - segment[{}] memory={} size={}", I, Data.getIdx(),
@@ -421,6 +469,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
         if (!OffsetStr.empty())
           fmt::print(" - init {}", OffsetStr);
         fmt::print("\n");
+        Address = constDataOffset(Data.getExpr());
         break;
       }
       case AST::DataSegment::DataMode::Passive:
@@ -428,6 +477,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
                    Data.getData().size());
         break;
       }
+      printDataBytes(Data.getData(), Address);
     }
   }
 

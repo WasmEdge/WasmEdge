@@ -243,6 +243,18 @@ static const std::array<uint8_t, 29> TagImportTestWasm{
     0x01, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x0c, 0x01, 0x03, 0x65,
     0x6e, 0x76, 0x03, 0x74, 0x61, 0x67, 0x04, 0x00, 0x00};
 
+// data_bytes_test.wasm: compiled from data_bytes_test.wat.
+// An active segment of 20 bytes at i32.const 16, a passive segment, an empty
+// active segment, an empty passive segment, and an active segment whose
+// offset is an imported global.
+static const std::array<uint8_t, 72> DataBytesTestWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x0a, 0x01, 0x03,
+    0x65, 0x6e, 0x76, 0x01, 0x67, 0x03, 0x7f, 0x00, 0x05, 0x03, 0x01, 0x00,
+    0x01, 0x0b, 0x2d, 0x05, 0x00, 0x41, 0x10, 0x0b, 0x14, 0x48, 0x65, 0x6c,
+    0x6c, 0x6f, 0x2c, 0x20, 0x77, 0x6f, 0x72, 0x6c, 0x64, 0x21, 0x00, 0x01,
+    0x1f, 0x7f, 0xff, 0x0a, 0x09, 0x01, 0x04, 0x00, 0x6f, 0x6b, 0x7f, 0x00,
+    0x41, 0x08, 0x0b, 0x00, 0x01, 0x00, 0x00, 0x23, 0x00, 0x0b, 0x01, 0x5a};
+
 // tag_section_test.wasm: compiled from tag_section_test.wat.
 // Defines a tag whose signature is type[0] (func (param i32)).
 static const std::array<uint8_t, 20> TagSectionTestWasm{
@@ -428,6 +440,15 @@ std::string tagSectionTestPath() {
   return Path;
 }
 
+std::string dataBytesTestPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(DataBytesTestWasm.data(), DataBytesTestWasm.size(),
+                           "data_bytes_test.wasm");
+  }
+  return Path;
+}
+
 std::string add128Path() {
   static std::string Path;
   if (Path.empty()) {
@@ -586,6 +607,7 @@ TEST(ParseSubcommand, ExtraSectionModules) {
   EXPECT_EQ(callParse({sectionsTestPath().c_str()}), EXIT_SUCCESS);
   EXPECT_EQ(callParse({tagImportTestPath().c_str()}), EXIT_SUCCESS);
   EXPECT_EQ(callParse({tagSectionTestPath().c_str()}), EXIT_SUCCESS);
+  EXPECT_EQ(callParse({dataBytesTestPath().c_str()}), EXIT_SUCCESS);
 }
 
 TEST(ParseSubcommand, MalformedNameSection) {
@@ -692,7 +714,25 @@ TEST(ParseSubcommand, OutputTableMemoryStartElementData) {
                  "DataCount section: 2"}));
   EXPECT_TRUE(containsAll(
       R.Stdout, {"Data[2]:", " - segment[0] memory=0 size=2 - init i32=0",
-                 " - segment[1] passive size=2"}));
+                 "  - 0000000: 6162                                     ab",
+                 " - segment[1] passive size=2",
+                 "  - 0000000: 6364                                     cd"}));
+}
+
+TEST(ParseSubcommand, OutputDataSegmentBytes) {
+  auto R = callParseCaptureStdout({dataBytesTestPath().c_str()});
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(
+      R.Stdout,
+      {"Data[5]:", " - segment[0] memory=0 size=20 - init i32=16",
+       "  - 0000010: 4865 6c6c 6f2c 2077 6f72 6c64 2100 011f  Hello, world!...",
+       "  - 0000020: 7fff 0a09                                ....",
+       " - segment[1] passive size=4",
+       "  - 0000000: 006f 6b7f                                .ok.",
+       " - segment[2] memory=0 size=0 - init i32=8\n"
+       " - segment[3] passive size=0\n"
+       " - segment[4] memory=0 size=1 - init global.get 0\n",
+       "  - 0000000: 5a                                       Z"}));
 }
 
 TEST(ParseSubcommand, OutputImportedTagType) {

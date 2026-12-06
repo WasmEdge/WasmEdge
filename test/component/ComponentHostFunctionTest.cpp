@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -4438,6 +4439,62 @@ TEST(ComponentHostFunctionTest, StopEndsWholeInstantiation) {
       EXPECT_EQ(Stop.Calls, 2u);
     }
   }
+}
+
+// A host function with no parameters and no results. It reports its first
+// call through Entered, and waits until Opened is ready.
+class WaitGate : public Runtime::Component::HostFunction<WaitGate> {
+public:
+  Expect<void> body(Runtime::Component::CallingFrame &) {
+    if (!EnteredSet) {
+      EnteredSet = true;
+      Entered.set_value();
+    }
+    Opened.wait();
+    return {};
+  }
+  std::promise<void> Entered;
+  bool EnteredSet = false;
+  std::shared_future<void> Opened;
+};
+
+// A registration holds the VM lock while a start function waits at the gate.
+// A stop reaches a synchronous call that waits for that lock.
+TEST(ComponentHostFunctionTest, StopReachesCallWaitingForLock) {
+  Runtime::Instance::ComponentInstance Host("host");
+  auto GateFunc = std::make_unique<WaitGate>();
+  auto &Gate = *GateFunc;
+  std::promise<void> Open;
+  Gate.Opened = Open.get_future().share();
+  auto Entered = Gate.Entered.get_future();
+  Host.addHostFunc("stop", std::move(GateFunc));
+  VM::ComponentVM VM(componentConf());
+  VM.getStoreManager().registerInstance(&Host);
+  ASSERT_TRUE(VM.registerComponent("spin", SpinWasm));
+
+  auto Registration = std::async(std::launch::async, [&VM]() {
+    return VM.registerComponent("gate", StopInStartWasm);
+  });
+  const bool Held = Entered.wait_for(10s) == std::future_status::ready;
+  auto Call = std::async(std::launch::async,
+                         [&VM]() { return VM.execute("spin", "spin"); });
+  const auto Until = std::chrono::steady_clock::now() + 200ms;
+  while (std::chrono::steady_clock::now() < Until) {
+    VM.stop();
+    std::this_thread::sleep_for(1ms);
+  }
+  Open.set_value();
+  auto Registered = Registration.get();
+  EXPECT_TRUE(Held);
+  EXPECT_TRUE(Registered || Registered.error() == ErrCode::Value::Interrupted);
+  const bool Ended = Call.wait_for(10s) == std::future_status::ready;
+  if (!Ended) {
+    VM.stop();
+  }
+  auto Res = Call.get();
+  EXPECT_TRUE(Ended);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::Interrupted);
 }
 
 } // namespace

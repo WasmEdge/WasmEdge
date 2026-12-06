@@ -54,19 +54,19 @@ public:
   /// Register components and host components.
   Expect<void> registerComponent(std::string_view Name,
                                  const std::filesystem::path &Path) {
-    std::unique_lock Lock(Mutex);
+    RunLock<std::unique_lock> Lock(*this);
     return unsafeRegisterComponent(Name, Path);
   }
 
   Expect<void> registerComponent(std::string_view Name, Span<const Byte> Code) {
-    std::unique_lock Lock(Mutex);
+    RunLock<std::unique_lock> Lock(*this);
     return unsafeRegisterComponent(Name, Code);
   }
 
   /// Register a loaded component.
   Expect<void> registerComponent(std::string_view Name,
                                  const AST::Component::Component &CompAST) {
-    std::unique_lock Lock(Mutex);
+    RunLock<std::unique_lock> Lock(*this);
     return unsafeRegisterComponent(Name, CompAST);
   }
 
@@ -108,7 +108,7 @@ public:
   /// Instantiate validated component. The active instance stays callable
   /// until the new one replaces it, so it survives a failed instantiation.
   Expect<void> instantiate() {
-    std::unique_lock Lock(Mutex);
+    RunLock<std::unique_lock> Lock(*this);
     return unsafeInstantiate();
   }
 
@@ -117,7 +117,7 @@ public:
   Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
   execute(std::string_view Func, Span<const ComponentValVariant> Params = {},
           Span<const ComponentValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
+    RunLock<std::shared_lock> Lock(*this);
     return unsafeExecute(Func, Params, ParamTypes);
   }
 
@@ -126,7 +126,7 @@ public:
   execute(std::string_view CompName, std::string_view Func,
           Span<const ComponentValVariant> Params = {},
           Span<const ComponentValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
+    RunLock<std::shared_lock> Lock(*this);
     return unsafeExecute(CompName, Func, Params, ParamTypes);
   }
 
@@ -142,7 +142,8 @@ public:
                Span<const ComponentValVariant> Params = {},
                Span<const ComponentValType> ParamTypes = {});
 
-  /// Stop execution.
+  /// Stop every run that is active on the VM. See VM::VM::stop(). A stop also
+  /// reaches a synchronous call that waits for the VM lock.
   void stop() noexcept { CoreExecutorEngine.stop(); }
 
   /// ======= Functions which are stageless. =======
@@ -194,6 +195,18 @@ private:
   std::shared_ptr<Executor::Executor::StopState> startRun() {
     return CoreExecutorEngine.startRun();
   }
+
+  /// Start a run, and then lock the VM. The run ends after the lock is
+  /// released, so a stop request reaches a call that waits for the lock.
+  template <template <typename> class LockT> class RunLock {
+  public:
+    explicit RunLock(ComponentVM &V)
+        : Run(V.CoreExecutorEngine), Lock(V.Mutex) {}
+
+  private:
+    Executor::Executor::RunScope Run;
+    LockT<std::shared_mutex> Lock;
+  };
 
   /// Release and terminate the component instances of a container, then clear
   /// it.

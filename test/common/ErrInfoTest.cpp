@@ -127,6 +127,18 @@ TEST(ErrInfoTest, InfoMismatch) {
   EXPECT_TRUE(true);
 }
 
+TEST(ErrInfoTest, MismatchCountIsNotVersion) {
+  WasmEdge::ErrInfo::InfoMismatch Count(WasmEdge::ErrInfo::MismatchCountTag{},
+                                        size_t(2), size_t(3));
+  EXPECT_EQ(Count.Category, WasmEdge::ErrInfo::MismatchCategory::Count);
+  EXPECT_EQ(Count.ExpCount, 2U);
+  EXPECT_EQ(Count.GotCount, 3U);
+  WasmEdge::ErrInfo::InfoMismatch Version(uint32_t(4), uint32_t(5));
+  EXPECT_EQ(Version.Category, WasmEdge::ErrInfo::MismatchCategory::Version);
+  EXPECT_EQ(fmt::format("{}"sv, Count),
+            "    Mismatched count. Expected: 2 , Got: 3"sv);
+}
+
 TEST(ErrInfoTest, InfoInstruction) {
   std::vector<WasmEdge::ValVariant> Args = {
       0, 1000,

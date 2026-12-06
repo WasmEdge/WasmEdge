@@ -139,6 +139,9 @@ struct InfoExecuting {
   std::string FuncName;
 };
 
+/// Selects the constructor of an unexpected number of values.
+struct MismatchCountTag {};
+
 struct InfoMismatch {
   InfoMismatch() = delete;
 
@@ -223,7 +226,7 @@ struct InfoMismatch {
         GotCompTypes(GotV) {}
 
   /// Case 12: unexpected number of values
-  InfoMismatch(const size_t ExpC, const size_t GotC) noexcept
+  InfoMismatch(MismatchCountTag, const size_t ExpC, const size_t GotC) noexcept
       : Category(MismatchCategory::Count), ExpCount(ExpC), GotCount(GotC) {}
 
   /// Mismatched category

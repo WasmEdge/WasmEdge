@@ -118,11 +118,6 @@ documentation:
     - any-glob-to-any-file:
       - 'plugins/wasi_crypto/**'
 
-'WASI-HTTP':
-  - changed-files:
-    - any-glob-to-any-file:
-      - 'plugins/wasi_http/**'
-
 'WASI-NN':
   - changed-files:
     - any-glob-to-any-file:

@@ -87,7 +87,7 @@ option(WASMEDGE_DISABLE_LIBTINFO "Disable linking against libtinfo when linking 
 #   WASI plug-in: WASI-Crypto proposal.
 option(WASMEDGE_PLUGIN_WASI_CRYPTO "Enable and build WasmEdge wasi-crypto plugin." OFF)
 #   WASI plug-in: WASI-Http proposal.
-option(WASMEDGE_PLUGIN_WASI_HTTP "Enable and build WasmEdge wasi-http plugin." OFF)
+option(WASMEDGE_PLUGIN_WASI_HTTP "Removed (deprecated option kept for compatibility): WasmEdge wasi-http plugin." OFF)
 #   WASI plug-in: WASI-Logging proposal.
 #     Note: WASMEDGE_PLUGIN_WASI_LOGGING is not used until the new plug-in mechanism is ready in 0.15.0.
 option(WASMEDGE_PLUGIN_WASI_LOGGING "Enable and build WasmEdge wasi-logging plugin." ON)

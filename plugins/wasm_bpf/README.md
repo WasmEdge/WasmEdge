@@ -36,9 +36,10 @@ See the <https://wasmedge.org/book/en/contribute/build_from_src/linux.html> for 
 
 #### libbpf
 
-This plugin requires `libbpf >= 1.2`
-
-Follow [https://github.com/libbpf/libbpf#building-libbpf](https://github.com/libbpf/libbpf#building-libbpf) to build and install `libbpf`.
+CMake uses a system libbpf 1.2.0 or newer when pkg-config finds it.
+Otherwise, CMake builds libbpf from `LIBBPF_SOURCE_DIR` if supplied, or
+downloads libbpf v1.8.0. Both source builds link libbpf statically into the
+plugin and require the libelf and zlib development packages.
 
 ### Build `wasm_bpf` plug-in
 

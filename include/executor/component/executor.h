@@ -37,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -730,9 +731,26 @@ private:
   newRootThread(Runtime::Instance::ComponentInstance &Store,
                 Runtime::Component::Task &T,
                 std::function<void(Runtime::Component::Thread &)> Body);
-  /// Call the core function Func with Args on the current stack.
+  /// Call Func on the current thread as a part of the run of the entry that
+  /// Inst runs under, if any. A core call in Func joins that run, and keeps it
+  /// while it is parked, also after the entry ends.
+  template <typename FuncT>
+  std::invoke_result_t<FuncT>
+  callInEntryRun(const Runtime::Instance::ComponentInstance &Inst,
+                 FuncT &&Func) {
+    const std::shared_ptr<void> Run = Inst.getEntryRoot()->EntryRun;
+    if (!Run) {
+      return std::forward<FuncT>(Func)();
+    }
+    Executor::StopState::Scope Entered(
+        *static_cast<Executor::StopState *>(Run.get()));
+    return std::forward<FuncT>(Func)();
+  }
+  /// Call the core function Func with Args on the current stack, as a part of
+  /// the run of the entry that Inst runs under.
   Expect<std::vector<ValVariant>>
-  invokeCore(const Runtime::Instance::FunctionInstance *Func,
+  invokeCore(const Runtime::Instance::ComponentInstance &Inst,
+             const Runtime::Instance::FunctionInstance *Func,
              Span<const ValVariant> Args);
 
   /// The innermost thread on the stack the store of Inst runs; null on the

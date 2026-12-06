@@ -228,7 +228,7 @@ ComponentExecutor::invokeRealloc(const Runtime::Component::CanonOptions &Opts,
     }
   }
   Opts.Inst->setMayLeave(false);
-  auto Res = invokeCore(Opts.Realloc, Args);
+  auto Res = invokeCore(*Opts.Inst, Opts.Realloc, Args);
   Opts.Inst->setMayLeave(true);
   if (Cur != nullptr) {
     for (uint32_t Slot = 0; Slot < 2; ++Slot) {

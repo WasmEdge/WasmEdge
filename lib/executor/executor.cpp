@@ -280,6 +280,17 @@ void Executor::StopState::requestStop() noexcept {
     Waiter->wake(
         Runtime::Instance::MemoryInstance::Waiter::WaitState::Interrupted);
   }
+  if (Forward) {
+    Forward->requestStop();
+  }
+}
+
+void Executor::StopState::forwardTo(StopState *Inner) noexcept {
+  std::unique_lock<std::mutex> Lock(Mutex);
+  Forward = Inner;
+  if (Forward && StopToken.load(std::memory_order_relaxed) != 0) {
+    Forward->requestStop();
+  }
 }
 
 void Executor::StopState::unregister() noexcept {

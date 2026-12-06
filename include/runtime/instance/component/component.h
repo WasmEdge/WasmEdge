@@ -1247,6 +1247,10 @@ private:
   Runtime::Component::Thread *Current = nullptr;
   /// On the entry root, the stores its entry runs; empty outside an entry.
   std::vector<ComponentInstance *> EntryStores;
+  /// On the entry root, the run of the core executor that its entry is; null
+  /// outside an entry. Opaque to the runtime. A core call holds a reference
+  /// while it runs, so a call that is parked when the entry ends keeps it.
+  std::shared_ptr<void> EntryRun;
   /// On the entry root, whether the entry instantiates it.
   bool Instantiating = false;
   /// Held by an entry over every store it runs. An instance is never

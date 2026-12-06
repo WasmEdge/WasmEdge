@@ -235,8 +235,9 @@ public:
   /// run when it calls the start function. A stop that comes before that does
   /// not reach them.
   ///
-  /// A call of a component function is one run, from its first core call to
-  /// its last. A stop is a trap for the component: it poisons the instance
+  /// A call of a component function and an instantiation of a component are
+  /// each one run, from the first core call to the last, start functions
+  /// included. A stop is a trap for the component: it poisons the instance
   /// tree, so a post-return function that has not started does not run, and
   /// later calls into the tree fail.
   void stop() noexcept;

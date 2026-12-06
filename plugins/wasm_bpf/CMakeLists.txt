@@ -89,12 +89,10 @@ endif()
 if(NOT ${LIBBPF_FOUND})
   message(STATUS "Downloading libbpf source")
   include(FetchContent)
-  set(LIBBPF_GIT_TAG 85c0d575a447651bbeb8e2376eacd64c30dce9a6) # v1.8.0
   FetchContent_Declare(
     libbpf
     GIT_REPOSITORY https://github.com/libbpf/libbpf
-    GIT_TAG ${LIBBPF_GIT_TAG}
-    SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/libbpf-${LIBBPF_GIT_TAG}-src"
+    GIT_TAG 85c0d575a447651bbeb8e2376eacd64c30dce9a6 # v1.8.0
   )
   FetchContent_MakeAvailable(libbpf)
   message(STATUS "Downloading libbpf source - done")

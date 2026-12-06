@@ -5017,6 +5017,68 @@ TEST(WasiTest, FdSyncDirectory) {
   }
 }
 
+TEST(WasiTest, FdReaddirResumesAfterEachEntry) {
+  namespace fs = std::filesystem;
+
+  const auto Root = fs::path(
+      "wasmedge-wasi-readdir-" +
+      std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct RootCleanup {
+    fs::path Path;
+    ~RootCleanup() {
+      std::error_code Error;
+      fs::remove_all(Path, Error);
+    }
+  } Cleanup{Root};
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directories(Root, Error));
+  ASSERT_FALSE(Error);
+  for (const auto Name : {"a"sv, "b"sv, "c"sv}) {
+    std::ofstream File(Root / Name, std::ios::binary);
+    ASSERT_TRUE(File);
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto ReadEntries = [&Env](__wasi_dircookie_t Cookie) {
+    std::vector<std::pair<std::string, __wasi_dircookie_t>> Entries;
+    std::array<uint8_t, 4096> Buffer{};
+    __wasi_size_t Size = 0;
+    EXPECT_TRUE(Env.fdReaddir(RootFd, Buffer, Cookie, Size));
+    std::size_t Offset = 0;
+    while (Offset + sizeof(__wasi_dirent_t) <= Size) {
+      __wasi_dirent_t Dirent;
+      std::memcpy(&Dirent, Buffer.data() + Offset, sizeof(Dirent));
+      Offset += sizeof(Dirent);
+      const auto NameLen = WasmEdge::EndianValue(Dirent.d_namlen).le();
+      if (Offset + NameLen > Size) {
+        break;
+      }
+      Entries.emplace_back(
+          std::string(reinterpret_cast<const char *>(Buffer.data() + Offset),
+                      NameLen),
+          WasmEdge::EndianValue(Dirent.d_next).le());
+      Offset += NameLen;
+    }
+    return Entries;
+  };
+
+  // The cookie 0 starts the listing over, so no entry may have it as the
+  // cookie of the entry after it.
+  const auto All = ReadEntries(0);
+  ASSERT_GE(All.size(), 3U);
+  for (std::size_t I = 0; I + 1 < All.size(); ++I) {
+    EXPECT_NE(All[I].second, UINT64_C(0)) << All[I].first;
+    const auto Rest = ReadEntries(All[I].second);
+    ASSERT_FALSE(Rest.empty()) << All[I].first;
+    EXPECT_EQ(Rest.front().first, All[I + 1].first) << All[I].first;
+  }
+  Env.fini();
+}
+
 #if !WASMEDGE_OS_WINDOWS
 TEST(WasiTest, SymbolicLink) {
   WasmEdge::Host::WASI::Environ Env;

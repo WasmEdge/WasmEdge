@@ -41,6 +41,11 @@ Otherwise, CMake builds libbpf from `LIBBPF_SOURCE_DIR` if supplied, or
 downloads libbpf v1.8.0. Both source builds link libbpf statically into the
 plugin and require the libelf and zlib development packages.
 
+When installing libbpf yourself on a system with older Linux headers, such as
+Ubuntu 20.04, also run `make -C src install_uapi_headers` in the libbpf source
+tree with the same installation prefix. This supplies the BPF types used by
+the plugin.
+
 ### Build `wasm_bpf` plug-in
 
 Run the following commands at the root of the `WasmEdge` project:

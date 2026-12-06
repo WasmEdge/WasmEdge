@@ -145,7 +145,7 @@ add_dependencies(wasmedgePluginWasmBpf ${LIBBPF_TARGET_NAME})
 
 if("${LIBBPF_SOURCE}" STREQUAL "pkgconf")
   message(STATUS "Link libbpf dynamically")
-  target_link_libraries(wasmedgePluginWasmBpf PUBLIC ${LIBBPF_LIBRARIES} ${LIBBPF_DEP_LIBRARIES})
+  target_link_libraries(wasmedgePluginWasmBpf PUBLIC PkgConfig::LIBBPF ${LIBBPF_DEP_LIBRARIES})
 else()
   # Link libbpf statically if we don't use pkgconf, because in this case libbpf is
   # not installed systemwide.

@@ -200,12 +200,15 @@ ComponentExecutor::instantiateModule(
     }
     return nullptr;
   };
-  // A start function of the module may suspend, so it runs as a task.
+  // A start function of the module may suspend, so it runs as a task, and it
+  // joins the run of the entry.
   if (Mod.getStartSection().getContent().has_value()) {
     EXPECTED_TRY(runImplicitTask(
         &CompInst, getCurrentThread(CompInst),
-        [this, &ModuleFinder, &ModInst, &Mod]() -> Expect<void> {
-          return Core.instantiateModule(ModuleFinder, *ModInst, Mod);
+        [this, &CompInst, &ModuleFinder, &ModInst, &Mod]() -> Expect<void> {
+          return callInEntryRun(CompInst, [&]() {
+            return Core.instantiateModule(ModuleFinder, *ModInst, Mod);
+          });
         }));
   } else {
     EXPECTED_TRY(Core.instantiateModule(ModuleFinder, *ModInst, Mod));

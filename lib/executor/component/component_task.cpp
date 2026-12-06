@@ -91,14 +91,14 @@ Expect<void> ComponentExecutor::runGuestTask(Runtime::Component::Task &T,
 
     if (!Opts.Async) {
       // A synchronous lift returns flat results; post-return frees them.
-      EXPECTED_TRY(auto FlatRets, invokeCore(T.getCoreFunction(), Flat));
+      EXPECTED_TRY(auto FlatRets, invokeCore(*Inst, T.getCoreFunction(), Flat));
       EXPECTED_TRY(auto Rets, liftFlatValues(Opts, *TypeInst,
                                              FuncType->getResultValTypes(),
                                              FlatRets, MaxFlatResults));
       EXPECTED_TRY(T.onReturn(std::move(Rets)));
       if (Opts.PostReturn != nullptr) {
         Inst->setMayLeave(false);
-        auto Post = invokeCore(Opts.PostReturn, FlatRets);
+        auto Post = invokeCore(*Inst, Opts.PostReturn, FlatRets);
         Inst->setMayLeave(true);
         EXPECTED_TRY(Post);
       }
@@ -106,11 +106,11 @@ Expect<void> ComponentExecutor::runGuestTask(Runtime::Component::Task &T,
     }
     if (Opts.Callback == nullptr) {
       // An async stackful lift: the core function calls task.return itself.
-      EXPECTED_TRY(invokeCore(T.getCoreFunction(), Flat));
+      EXPECTED_TRY(invokeCore(*Inst, T.getCoreFunction(), Flat));
       return {};
     }
     // An async callback lift runs its callback until it asks to exit.
-    EXPECTED_TRY(auto Packed, invokeCore(T.getCoreFunction(), Flat));
+    EXPECTED_TRY(auto Packed, invokeCore(*Inst, T.getCoreFunction(), Flat));
     return runCallbackLoop(T, Cur, Packed[0].get<uint32_t>());
   };
   // After an abort the instance may be gone, and after a trap its tree is
@@ -154,7 +154,7 @@ Expect<void> ComponentExecutor::runCallbackLoop(Runtime::Component::Task &T,
     }
     EXPECTED_TRY(
         auto Next,
-        invokeCore(Opts.Callback,
+        invokeCore(*Inst, Opts.Callback,
                    std::vector<ValVariant>{
                        ValVariant(static_cast<uint32_t>(Pending.Code)),
                        ValVariant(Pending.Idx), ValVariant(Pending.Payload)}));
@@ -212,13 +212,13 @@ Expect<void> ComponentExecutor::runSpawnedTask(
 Expect<void> ComponentExecutor::runResourceDtor(
     Runtime::Instance::ComponentInstance *Impl, Runtime::Component::Thread *Cur,
     Runtime::Instance::FunctionInstance *Dtor, uint64_t Rep) {
-  return runImplicitTask(Impl, Cur, [this, Dtor, Rep]() -> Expect<void> {
+  return runImplicitTask(Impl, Cur, [this, Impl, Dtor, Rep]() -> Expect<void> {
     const auto &Params = Dtor->getFuncType().getParamTypes();
     const ValVariant Slot =
         !Params.empty() && Params[0].getCode() == TypeCode::I64
             ? ValVariant(Rep)
             : ValVariant(static_cast<uint32_t>(Rep));
-    EXPECTED_TRY(invokeCore(Dtor, std::vector<ValVariant>{Slot}));
+    EXPECTED_TRY(invokeCore(*Impl, Dtor, std::vector<ValVariant>{Slot}));
     return {};
   });
 }

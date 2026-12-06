@@ -234,11 +234,17 @@ public:
   /// after it checks its arguments, and a core module instantiation starts its
   /// run when it calls the start function. A stop that comes before that does
   /// not reach them.
+  ///
+  /// A call of a component function is one run, from its first core call to
+  /// its last. A stop is a trap for the component: it poisons the instance
+  /// tree, so a post-return function that has not started does not run, and
+  /// later calls into the tree fail.
   void stop() noexcept;
 
 private:
   friend class ::WasmEdge::VM::VM;
   friend class ::WasmEdge::VM::ComponentVM;
+  friend class ComponentExecutor;
   template <typename> friend class WasmEdge::Async;
 
   class StopState;
@@ -255,8 +261,8 @@ private:
   /// Stop state of one run. A run is one operation from the host, together
   /// with the nested invocations of the same executor on the same thread, also
   /// through another executor. Executor::stop() reaches every registered run,
-  /// and StopState::requestStop() reaches only this run. The executor must
-  /// outlive its runs.
+  /// and StopState::requestStop() reaches only this run and the run that it
+  /// forwards to. The executor must outlive its runs.
   class StopState {
   public:
     explicit StopState(Executor &Target) noexcept;
@@ -269,6 +275,7 @@ private:
 
   private:
     friend class Executor;
+    friend class ComponentExecutor;
     template <typename> friend class WasmEdge::Async;
 
     /// Makes a run the current run of this thread, and restores the previous
@@ -301,6 +308,10 @@ private:
     /// Attach W to this run, or detach the waiter if W is null. If the run is
     /// already stopped, mark W as interrupted, so that no notify takes it.
     void setWaiter(Runtime::Instance::MemoryInstance::Waiter *W) noexcept;
+    /// Forward the stop requests of this run to Inner, or stop forwarding if
+    /// Inner is null. If this run is already stopped, stop Inner too. Inner
+    /// must stay alive until the forwarding stops.
+    void forwardTo(StopState *Inner) noexcept;
 
     Executor &Ex;
     /// List of registered runs that holds this run.
@@ -313,10 +324,12 @@ private:
     /// alignment, and the lock-free property, but these checks do not prove
     /// the representation.
     std::atomic_uint32_t StopToken = 0;
-    /// Guards Waiter and the stores to StopToken.
+    /// Guards Waiter, Forward, and the stores to StopToken.
     std::mutex Mutex;
     /// Waiter of the memory.atomic.wait that this run waits in, if any.
     Runtime::Instance::MemoryInstance::Waiter *Waiter = nullptr;
+    /// Run that the stop requests of this run also stop, if any.
+    StopState *Forward = nullptr;
     /// Links in List. The mutex of List guards them.
     StopState *Prev = nullptr;
     StopState *Next = nullptr;

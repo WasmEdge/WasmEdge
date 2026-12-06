@@ -754,8 +754,8 @@ Expect<void> ComponentExecutor::runCanonThreadNewIndirect(
   Runtime::Component::Thread *Cur = newRootThread(
       *Inst->getRoot(), *T,
       [this, T, Inst, Func, Context](Runtime::Component::Thread &Thread) {
-        auto Res =
-            invokeCore(Func, std::vector<ValVariant>{ValVariant(Context)});
+        auto Res = invokeCore(*Inst, Func,
+                              std::vector<ValVariant>{ValVariant(Context)});
         if (Res) {
           T->removeThread(Thread);
           return;

@@ -173,6 +173,14 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
   }
   Root.EntryStores = std::move(Stores);
   Root.Instantiating = IsInstantiate;
+  // The entry is one run of the core executor, and a stop of the run that
+  // encloses the entry on this thread reaches it.
+  std::shared_ptr<Executor::StopState> Run = Core.startRun();
+  Executor::StopState *Outer = Core.enclosingRun();
+  if (Outer != nullptr) {
+    Outer->forwardTo(Run.get());
+  }
+  Root.EntryRun = Run;
   InEntry = true;
   auto Res = Body();
   Root.Instantiating = false;
@@ -201,6 +209,10 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
     Store->EntryRoot = nullptr;
   }
   InEntry = false;
+  Root.EntryRun.reset();
+  if (Outer != nullptr) {
+    Outer->forwardTo(nullptr);
+  }
   Root.EntryStores.clear();
   if (Trap.has_value() && Res) {
     return Unexpect(*Trap);
@@ -226,7 +238,8 @@ Runtime::Component::Thread *ComponentExecutor::newRootThread(
 // Call a core function on the current stack. See
 // "include/executor/component/executor.h".
 Expect<std::vector<ValVariant>>
-ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
+ComponentExecutor::invokeCore(const Runtime::Instance::ComponentInstance &Inst,
+                              const Runtime::Instance::FunctionInstance *Func,
                               Span<const ValVariant> Args) {
   // A nested call adds frames to the native stack of its caller: the last
   // quarter of it, and at least StackMargin, stays free for the trap.
@@ -248,8 +261,10 @@ ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
     spdlog::error(ErrCode::Value::CallStackExhausted);
     return Unexpect(ErrCode::Value::CallStackExhausted);
   }
-  EXPECTED_TRY(auto Rets,
-               Core.invoke(Func, Args, Func->getFuncType().getParamTypes()));
+  EXPECTED_TRY(auto Rets, callInEntryRun(Inst, [&]() {
+                 return Core.invoke(Func, Args,
+                                    Func->getFuncType().getParamTypes());
+               }));
   std::vector<ValVariant> Vals;
   Vals.reserve(Rets.size());
   for (auto &[Val, Type] : Rets) {

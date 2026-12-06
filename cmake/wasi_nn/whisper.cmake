@@ -11,11 +11,14 @@ function(wasmedge_setup_whisper_target target)
     # setup whisper
     FetchContent_Declare(
       whisper
-      GIT_REPOSITORY https://github.com/ggerganov/whisper.cpp.git
-      GIT_TAG        69339af2d104802f3f201fd419163defba52890e
+      GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
+      GIT_TAG        96ec4d9823e9d0211944172da35f9f29134af990  # v1.9.6
       GIT_SHALLOW    FALSE
     )
-    set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "Whisper not build shared")
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(WHISPER_BUILD_IS_DEV OFF)
     set(GGML_OPENMP OFF)
     set(GGML_ACCELERATE OFF)
     set(GGML_BLAS OFF)
@@ -35,15 +38,17 @@ function(wasmedge_setup_whisper_target target)
       set(GGML_CUDA OFF)
     endif()
     FetchContent_MakeAvailable(whisper)
-    set_property(TARGET whisper PROPERTY POSITION_INDEPENDENT_CODE ON)
-    set_property(TARGET ggml PROPERTY POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(whisper
-      PUBLIC
-      ${whisper_SOURCE_DIR}
-    )
   endif()
   # Only the plugin library needs to fully link the dependency.
   if(WASMEDGE_WASINNDEPS_${target}_PLUGINLIB)
+    FetchContent_Declare(
+      dr_wav
+      URL https://raw.githubusercontent.com/mackron/dr_libs/35b5c392cc15456736c440a68dbe073178bbffe0/dr_wav.h  # wav-0.14.6
+      URL_HASH SHA256=fad60f1e360d6de726efc1b9a7985610c89c551719e3f110e8b992f0e1f308cd
+      DOWNLOAD_NO_EXTRACT TRUE
+    )
+    FetchContent_MakeAvailable(dr_wav)
+    target_include_directories(${target} SYSTEM PRIVATE ${dr_wav_SOURCE_DIR})
     wasmedge_setup_simdjson()
     target_link_libraries(${target}
       PRIVATE

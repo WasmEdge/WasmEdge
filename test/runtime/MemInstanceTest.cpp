@@ -24,11 +24,16 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -92,11 +97,24 @@ TEST(MemInstanceTest, ShrinkAndRegrow) {
     (defined(HAVE_MMAP) &&                                                     \
      (defined(__x86_64__) || defined(__aarch64__) ||                           \
       (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)))
+#if defined(__linux__)
+// Returns the virtual size of the process in OS pages, or 0 on failure.
+uint64_t readVirtualPages() {
+  std::ifstream Statm("/proc/self/statm");
+  uint64_t Pages = 0;
+  if (!(Statm >> Pages)) {
+    return 0;
+  }
+  return Pages;
+}
+#endif
+
 TEST(MemInstanceTest, ReservedRegion) {
   // Test growth beyond the reserved region.
   //
   //   1.  Through the allocator.
   //   2.  Through the memory instance.
+  //   3.  Release of the region after a failed allocation, on Linux.
 
   // Through the allocator.
   {
@@ -119,6 +137,24 @@ TEST(MemInstanceTest, ReservedRegion) {
     ASSERT_TRUE(Mem.growPage(1));
     EXPECT_EQ(Mem.getPageSize(), 2U);
   }
+
+#if defined(__linux__)
+  // Release of the region after a failed allocation.
+  {
+    constexpr uint64_t RegionSize = UINT64_C(0x300000000);
+    constexpr uint64_t MaxPageCount =
+        UINT64_C(0x200000000) / Runtime::Instance::MemoryInstance::kPageSize;
+    const long OSPageSize = sysconf(_SC_PAGESIZE);
+    ASSERT_GT(OSPageSize, 0);
+    const uint64_t Before = readVirtualPages();
+    ASSERT_NE(Before, 0U);
+    ASSERT_EQ(Allocator::allocate(MaxPageCount + 1), nullptr);
+    const uint64_t After = readVirtualPages();
+    ASSERT_NE(After, 0U);
+    EXPECT_LT(After,
+              Before + RegionSize / 2 / static_cast<uint64_t>(OSPageSize));
+  }
+#endif
 }
 #endif
 

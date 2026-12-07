@@ -466,7 +466,7 @@ TEST(ComponentLoaderTest, MalformedResultList) {
   WasmEdge::Loader::Loader Loader(Conf);
 
   // Same payload as func.10.wasm: resultlist flag 0x01 followed by 0x01
-  // (must be 0x00 per current spec) — expect MalformedDefType.
+  // (must be 0x00 per current spec) — expect ComponentMalformedDefinedType.
   std::vector<uint8_t> Vec = {
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, // preamble
       0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x01,       // type section
@@ -474,7 +474,8 @@ TEST(ComponentLoaderTest, MalformedResultList) {
 
   auto Res = Loader.parseWasmUnit(Vec);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error().getEnum(), WasmEdge::ErrCode::Value::MalformedDefType);
+  EXPECT_EQ(Res.error().getEnum(),
+            WasmEdge::ErrCode::Value::ComponentMalformedDefinedType);
 }
 
 TEST(ComponentLoaderTest, MalformedTaskReturnResultList) {
@@ -491,7 +492,24 @@ TEST(ComponentLoaderTest, MalformedTaskReturnResultList) {
   auto Res = Loader.parseWasmUnit(Vec);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error().getEnum(),
-            WasmEdge::ErrCode::Value::MalformedCanonical);
+            WasmEdge::ErrCode::Value::ComponentMalformedCanonical);
+}
+
+TEST(ComponentLoaderTest, OuterAliasOfCoreFuncRejected) {
+  WasmEdge::Configure Conf;
+  Conf.addProposal(WasmEdge::Proposal::Component);
+  WasmEdge::Loader::Loader Loader(Conf);
+
+  // (alias outer 0 0 (core func)): a core sort that no outer alias takes.
+  std::vector<uint8_t> Vec = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, // preamble
+      0x06, 0x06, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, // alias section
+  };
+
+  auto Res = Loader.parseWasmUnit(Vec);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error().getEnum(),
+            WasmEdge::ErrCode::Value::ComponentMalformedSort);
 }
 
 TEST(ComponentLoaderTest, ContextTypeIsACoreValType) {
@@ -543,15 +561,15 @@ TEST(ComponentLoaderTest, NameAttributesRejectDuplicateKinds) {
   auto Res = Load(0x00);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(),
-            WasmEdge::ErrCode::Value::ComponentImplementsDuplicate);
+            WasmEdge::ErrCode::Value::ComponentDuplicateImplements);
   Res = Load(0x01);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(),
-            WasmEdge::ErrCode::Value::ComponentVersionSuffixDuplicate);
+            WasmEdge::ErrCode::Value::ComponentDuplicateVersionSuffix);
   Res = Load(0x02);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(),
-            WasmEdge::ErrCode::Value::ComponentExternalIdDuplicate);
+            WasmEdge::ErrCode::Value::ComponentDuplicateExternalId);
 }
 
 TEST(ComponentLoaderTest, I64ResourceRepNeedsMemory64) {
@@ -571,7 +589,8 @@ TEST(ComponentLoaderTest, I64ResourceRepNeedsMemory64) {
 
   auto Res = Loader.parseWasmUnit(Vec);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error().getEnum(), WasmEdge::ErrCode::Value::MalformedDefType);
+  EXPECT_EQ(Res.error().getEnum(),
+            WasmEdge::ErrCode::Value::ComponentMalformedDefinedType);
 }
 
 TEST(ComponentLoaderTest, I64ResourceRepWithMemory64) {
@@ -615,7 +634,8 @@ TEST(ComponentLoaderTest, UnallocatedResourceTypeOpcodeRejected) {
 
   auto Res = Loader.parseWasmUnit(Vec);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error().getEnum(), WasmEdge::ErrCode::Value::MalformedDefType);
+  EXPECT_EQ(Res.error().getEnum(),
+            WasmEdge::ErrCode::Value::ComponentMalformedDefinedType);
 }
 
 TEST(ComponentLoaderTest, DeeplyNestedComponentTypeRejected) {

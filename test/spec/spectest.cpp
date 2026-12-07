@@ -23,6 +23,7 @@
 #include "common/spdlog.h"
 #include "json_parser.h"
 #include "loader/loader.h"
+#include "runtime/instance/component/component.h"
 #include "runtime/instance/composite.h"
 #include "runtime/instance/module.h"
 #ifdef WASMEDGE_BUILD_WAT
@@ -50,10 +51,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
-
-namespace WasmEdge {
-thread_local bool SpecTest::SkipComponentValidation = false;
-}
 
 namespace {
 
@@ -278,15 +275,6 @@ static const TestsuiteProposal TestsuiteProposals[] = {
      WasmEdge::SpecTest::TestMode::Interpreter},
 };
 
-// This structure gives the component model support of each test folder.
-// Delete this structure after the component model is complete.
-struct ComponentModelSupport {
-  bool Load;
-  bool Validate;
-  bool Instantiate;
-  bool Execute;
-};
-
 // The folder-name prefix of the component-model suites.
 constexpr std::string_view ComponentModelPrefix = "component-model-"sv;
 
@@ -296,119 +284,240 @@ bool isComponentModel(std::string_view Proposal) {
          ComponentModelPrefix;
 }
 
-// clang-format off
-// This map gives the component model support of each test suite.
-// Delete this map after the component model is complete.
-std::unordered_map<std::string, ComponentModelSupport, Hash::Hash>
-    ComponentModelFolders = {
-    // | Suite | Test table: {load, validate, instantiate, execute} |
-    // ---------------------------------------------------------------
-    // Suite: the folder name without the `component-model-` prefix, then the
-    //        directory name of the test.
-    // Test table: the testing status of load, validate, instantiate, and execute.
-    {"async/async-calls-sync",                                   {true, true, false, false}},
-    {"async/big-interleaving-test",                              {true, true, false, false}},
-    {"async/builtin-trap-poisons-instance",                      {true, true, false, false}},
-    {"async/cancel-and-exclusive-lock",                          {true, true, false, false}},
-    {"async/cancel-delivery",                                    {true, true, false, false}},
-    {"async/cancel-not-delivered",                               {true, true, false, false}},
-    {"async/cancel-resumed-callback-switch",                     {true, true, false, false}},
-    {"async/cancel-stream",                                      {true, true, false, false}},
-    {"async/cancel-subtask",                                     {true, true, false, false}},
-    {"async/cancel-targeted-resume",                             {true, true, false, false}},
-    {"async/closed-stream",                                      {true, true, false, false}},
-    {"async/cross-abi-calls",                                    {true, true, false, false}},
-    {"async/cross-task-future",                                  {true, true, false, false}},
-    {"async/deadlock",                                           {true, true, false, false}},
-    {"async/dont-block-start",                                   {true, true, false, false}},
-    {"async/drop-cross-task-borrow",                             {true, true, false, false}},
-    {"async/drop-stream",                                        {true, true, false, false}},
-    {"async/drop-subtask",                                       {true, true, false, false}},
-    {"async/drop-waitable-set",                                  {true, true, false, false}},
-    {"async/dtor-context-is-zero",                               {true, true, false, false}},
-    {"async/during-sync-call-blocking-ops",                      {true, true, false, false}},
-    {"async/during-sync-call-exclusive-resume",                  {true, true, false, false}},
-    {"async/during-sync-call-may-block-if-other-ready-threads",  {true, true, false, false}},
-    {"async/during-sync-call-no-sibling-resume",                 {true, true, false, false}},
-    {"async/during-sync-scheduling-candidates",                  {true, true, false, false}},
-    {"async/empty-wait",                                         {true, true, false, false}},
-    {"async/exit-without-resolving",                             {true, true, false, false}},
-    {"async/forward",                                            {true, true, false, false}},
-    {"async/future-completion-order",                            {true, true, false, false}},
-    {"async/futures-must-write",                                 {true, true, false, false}},
-    {"async/idle-drop",                                          {true, true, false, false}},
-    {"async/partial-stream-copies",                              {true, true, false, false}},
-    {"async/passing-resources",                                  {true, true, false, false}},
-    {"async/reentrance",                                         {true, true, false, false}},
-    {"async/same-component-stream-future",                       {true, true, false, false}},
-    {"async/self-switch-traps",                                  {true, true, false, false}},
-    {"async/switch-to-ready-callback",                           {true, true, false, false}},
-    {"async/sync-barges-in",                                     {true, true, false, false}},
-    {"async/sync-streams",                                       {true, true, false, false}},
-    {"async/trap-if-block-and-sync",                             {true, true, false, false}},
-    {"async/trap-if-done",                                       {true, true, false, false}},
-    {"async/trap-if-sync-and-waitable-set",                      {true, true, false, false}},
-    {"async/trap-if-transfer-in-waitable-set",                   {true, true, false, false}},
-    {"async/validate-no-async-abi-for-sync-type",                {true, true, true, true}},
-    {"async/validate-no-stream-char",                            {true, true, true, true}},
-    {"async/validate-task-return",                               {true, true, false, false}},
-    {"async/wait-during-callback",                               {true, true, false, false}},
-    {"async/zero-length",                                        {true, true, false, false}},
-    {"binary/binary",                                            {true, true, false, false}},
-    {"linking/link-time-virtualization",                         {true, true, false, false}},
-    {"linking/shared-everything-dynamic-linking",                {true, true, false, false}},
-    {"linking/tags",                                             {true, true, false, false}},
-    {"linking/unit",                                             {true, true, false, false}},
-    {"resources/borrows",                                        {true, true, false, false}},
-    {"resources/handle-table",                                   {true, true, false, false}},
-    {"resources/multiple-resources",                             {true, true, false, false}},
-    {"validation/abi",                                           {true, true, true, true}},
-    {"validation/annotated-names",                               {true, true, true, true}},
-    {"validation/attributes",                                    {true, true, true, true}},
-    {"validation/core-modules",                                  {true, true, true, true}},
-    {"validation/defined-types",                                 {true, true, true, true}},
-    {"validation/extern-names",                                  {true, true, true, true}},
-    {"validation/external-visibility",                           {true, true, true, true}},
-    {"validation/indicies",                                      {true, true, true, true}}, // codespell:ignore indicies
-    {"validation/instantiation",                                 {true, true, false, false}},
-    {"validation/kebab",                                         {true, true, true, true}},
-    {"validation/map",                                           {true, true, true, true}},
-    {"validation/max-value-size",                                {true, true, true, true}},
-    {"validation/outer-alias",                                   {true, true, true, true}},
-    {"validation/resources",                                     {true, true, false, false}},
-    {"validation/version-suffix",                                {true, true, true, true}},
-    {"values/alignment",                                         {true, true, false, false}},
-    {"values/concat",                                            {true, true, false, false}},
-    {"values/numerics",                                          {true, true, false, false}},
-    {"values/post-return",                                       {true, true, false, false}},
-    {"values/realloc",                                           {true, true, false, false}},
-    {"values/strings",                                           {true, true, true, false}},
-    {"values/transcode",                                         {true, true, false, false}},
-    {"values/variants",                                          {true, true, false, false}},
-};
-// clang-format on
+// Give the first code point of a UTF-8 string, which is the char that a
+// script writes.
+uint32_t decodeCodepoint(std::string_view Str) {
+  if (Str.empty()) {
+    return 0;
+  }
+  const auto Lead = static_cast<uint8_t>(Str[0]);
+  auto Tail = [&Str](size_t I) {
+    return static_cast<uint32_t>(static_cast<uint8_t>(Str[I]) & 0x3FU);
+  };
+  if (Lead < 0x80) {
+    return Lead;
+  }
+  if ((Lead & 0xE0U) == 0xC0U && Str.size() >= 2) {
+    return ((Lead & 0x1FU) << 6) | Tail(1);
+  }
+  if ((Lead & 0xF0U) == 0xE0U && Str.size() >= 3) {
+    return ((Lead & 0x0FU) << 12) | (Tail(1) << 6) | Tail(2);
+  }
+  if ((Lead & 0xF8U) == 0xF0U && Str.size() >= 4) {
+    return ((Lead & 0x07U) << 18) | (Tail(1) << 12) | (Tail(2) << 6) | Tail(3);
+  }
+  return Lead;
+}
 
-// Get the component model support of one test suite. The suite is the
-// folder name without the `component-model-` prefix, then a slash and the
-// directory name of the test.
-// Delete this function after the component model is complete.
-bool checkComponentSupported(std::string_view Suite, WasmEdge::WasmPhase P) {
-  auto It = ComponentModelFolders.find(std::string(Suite));
-  if (It == ComponentModelFolders.end()) {
-    return false;
+// Make the component value of the constant Const. The type Ty, read in
+// TypeInst, places the fields, the cases, and the flags that Const names.
+ComponentValVariant
+makeComponentValue(const Wast::ComponentConst &Const,
+                   const ComponentValType *Ty,
+                   const Runtime::Instance::ComponentInstance *TypeInst) {
+  const std::string_view Type = Const.Type;
+  // The defined type behind an index, and the instance that owns it.
+  const AST::Component::DefValType *Def = nullptr;
+  if (Ty != nullptr && TypeInst != nullptr && !Ty->isPrimValType()) {
+    if (auto TypeDef = TypeInst->getTypeDefinition(Ty->getTypeIndex());
+        TypeDef && (*TypeDef)->Def != nullptr &&
+        (*TypeDef)->Def->isDefValType()) {
+      Def = &(*TypeDef)->Def->getDefValType();
+      if ((*TypeDef)->Owner != nullptr) {
+        TypeInst = (*TypeDef)->Owner;
+      }
+    }
   }
-  switch (P) {
-  case WasmEdge::WasmPhase::Loading:
-    return It->second.Load;
-  case WasmEdge::WasmPhase::Validation:
-    return It->second.Validate;
-  case WasmEdge::WasmPhase::Instantiation:
-    return It->second.Instantiate;
-  case WasmEdge::WasmPhase::Execution:
-    return It->second.Execute;
-  default:
-    return false;
+  if (Type == "bool"sv) {
+    return ComponentValVariant{Const.Text == "true"sv};
   }
+  if (Type == "string"sv) {
+    return ComponentValVariant{Const.Text};
+  }
+  if (Type == "char"sv) {
+    return ComponentValVariant{decodeCodepoint(Const.Text)};
+  }
+  if (Type == "u8"sv) {
+    return ComponentValVariant{static_cast<uint8_t>(std::stoul(Const.Text))};
+  }
+  if (Type == "s8"sv) {
+    return ComponentValVariant{static_cast<int8_t>(std::stol(Const.Text))};
+  }
+  if (Type == "u16"sv) {
+    return ComponentValVariant{static_cast<uint16_t>(std::stoul(Const.Text))};
+  }
+  if (Type == "s16"sv) {
+    return ComponentValVariant{static_cast<int16_t>(std::stol(Const.Text))};
+  }
+  if (Type == "u32"sv) {
+    return ComponentValVariant{static_cast<uint32_t>(std::stoul(Const.Text))};
+  }
+  if (Type == "s32"sv) {
+    return ComponentValVariant{static_cast<int32_t>(std::stol(Const.Text))};
+  }
+  if (Type == "u64"sv) {
+    return ComponentValVariant{static_cast<uint64_t>(std::stoull(Const.Text))};
+  }
+  if (Type == "s64"sv) {
+    return ComponentValVariant{static_cast<int64_t>(std::stoll(Const.Text))};
+  }
+  // A float constant is its bit pattern.
+  if (Type == "f32"sv) {
+    const auto Bits = static_cast<uint32_t>(std::stoul(Const.Text));
+    float Val;
+    std::memcpy(&Val, &Bits, sizeof(Val));
+    return ComponentValVariant{Val};
+  }
+  if (Type == "f64"sv) {
+    const auto Bits = static_cast<uint64_t>(std::stoull(Const.Text));
+    double Val;
+    std::memcpy(&Val, &Bits, sizeof(Val));
+    return ComponentValVariant{Val};
+  }
+  if (Type == "list"sv) {
+    const ComponentValType *ElemTy =
+        Def != nullptr && Def->isListTy() ? &Def->getList().ValTy : nullptr;
+    ListVal List;
+    for (const auto &Item : Const.Items) {
+      List.Elements.push_back(makeComponentValue(Item, ElemTy, TypeInst));
+    }
+    return makeComponentVal(std::move(List));
+  }
+  if (Type == "tuple"sv) {
+    TupleVal Tuple;
+    for (const auto &Item : Const.Items) {
+      const size_t Pos = Tuple.Values.size();
+      const ComponentValType *ElemTy =
+          Def != nullptr && Def->isTupleTy() &&
+                  Pos < Def->getTuple().Types.size()
+              ? &Def->getTuple().Types[Pos]
+              : nullptr;
+      Tuple.Values.push_back(makeComponentValue(Item, ElemTy, TypeInst));
+    }
+    return makeComponentVal(std::move(Tuple));
+  }
+  if (Type == "record"sv) {
+    if (Def == nullptr || !Def->isRecordTy()) {
+      ADD_FAILURE() << "a record value without its record type";
+      return ComponentValVariant{};
+    }
+    assuming(Const.Names.size() == Const.Items.size());
+    const auto &Fields = Def->getRecord().LabelTypes;
+    RecordVal Record;
+    Record.Fields.resize(Fields.size());
+    for (size_t I = 0; I < Const.Names.size(); ++I) {
+      const std::string_view Name = Const.Names[I];
+      const auto Iter =
+          std::find_if(Fields.begin(), Fields.end(), [Name](const auto &Decl) {
+            return Decl.getLabel() == Name;
+          });
+      if (Iter == Fields.end()) {
+        ADD_FAILURE() << "unknown record field " << Name;
+        continue;
+      }
+      Record.Fields[static_cast<size_t>(Iter - Fields.begin())] =
+          makeComponentValue(Const.Items[I], &Iter->getValType(), TypeInst);
+    }
+    return makeComponentVal(std::move(Record));
+  }
+  if (Type == "variant"sv) {
+    if (Def == nullptr || !Def->isVariantTy()) {
+      ADD_FAILURE() << "a variant value without its variant type";
+      return ComponentValVariant{};
+    }
+    const auto &Cases = Def->getVariant().Cases;
+    const std::string_view Label = Const.Text;
+    const auto Iter =
+        std::find_if(Cases.begin(), Cases.end(),
+                     [Label](const auto &Case) { return Case.first == Label; });
+    if (Iter == Cases.end()) {
+      ADD_FAILURE() << "unknown variant case " << Label;
+      return ComponentValVariant{};
+    }
+    VariantVal Variant;
+    Variant.Case = static_cast<uint32_t>(Iter - Cases.begin());
+    if (!Const.Items.empty()) {
+      Variant.Payload = makeComponentValue(
+          Const.Items[0], Iter->second.has_value() ? &*Iter->second : nullptr,
+          TypeInst);
+    }
+    return makeComponentVal(std::move(Variant));
+  }
+  if (Type == "enum"sv) {
+    if (Def == nullptr || !Def->isEnumTy()) {
+      ADD_FAILURE() << "an enum value without its enum type";
+      return ComponentValVariant{};
+    }
+    const auto &Labels = Def->getEnum().Labels;
+    const auto Iter = std::find(Labels.begin(), Labels.end(), Const.Text);
+    if (Iter == Labels.end()) {
+      ADD_FAILURE() << "unknown enum case " << Const.Text;
+      return ComponentValVariant{};
+    }
+    return makeComponentVal(
+        EnumVal{static_cast<uint32_t>(Iter - Labels.begin())});
+  }
+  if (Type == "flags"sv) {
+    if (Def == nullptr || !Def->isFlagsTy()) {
+      ADD_FAILURE() << "a flags value without its flags type";
+      return ComponentValVariant{};
+    }
+    const auto &Labels = Def->getFlags().Labels;
+    FlagsVal Flags;
+    Flags.Bits.resize(Labels.size());
+    for (const auto &Label : Const.Names) {
+      const auto Iter = std::find(Labels.begin(), Labels.end(), Label);
+      if (Iter == Labels.end()) {
+        ADD_FAILURE() << "unknown flag " << Label;
+        continue;
+      }
+      Flags.Bits[static_cast<size_t>(Iter - Labels.begin())] = true;
+    }
+    return makeComponentVal(std::move(Flags));
+  }
+  if (Type == "option"sv) {
+    OptionVal Option;
+    if (!Const.Items.empty()) {
+      Option.Value = makeComponentValue(Const.Items[0],
+                                        Def != nullptr && Def->isOptionTy()
+                                            ? &Def->getOption().ValTy
+                                            : nullptr,
+                                        TypeInst);
+    }
+    return makeComponentVal(std::move(Option));
+  }
+  if (Type == "result"sv) {
+    ResultVal Result;
+    Result.IsOk = Const.Text != "Err"sv;
+    if (!Const.Items.empty()) {
+      const ComponentValType *CaseTy = nullptr;
+      if (Def != nullptr && Def->isResultTy()) {
+        const auto &Case =
+            Result.IsOk ? Def->getResult().ValTy : Def->getResult().ErrTy;
+        CaseTy = Case.has_value() ? &*Case : nullptr;
+      }
+      Result.Payload = makeComponentValue(Const.Items[0], CaseTy, TypeInst);
+    }
+    return makeComponentVal(std::move(Result));
+  }
+  ADD_FAILURE() << "unsupported component value type " << Type;
+  return ComponentValVariant{};
+}
+
+// Make the component values of the constants Consts, for the arguments and
+// for the expected results. The types Types are read in TypeInst.
+std::vector<ComponentValVariant>
+makeComponentValues(const std::vector<Wast::ComponentConst> &Consts,
+                    Span<const ComponentValType> Types,
+                    const Runtime::Instance::ComponentInstance *TypeInst) {
+  std::vector<ComponentValVariant> Values;
+  Values.reserve(Consts.size());
+  for (const auto &Const : Consts) {
+    const size_t Pos = Values.size();
+    Values.push_back(makeComponentValue(
+        Const, Pos < Types.size() ? &Types[Pos] : nullptr, TypeInst));
+  }
+  return Values;
 }
 
 } // namespace
@@ -588,6 +697,91 @@ bool SpecTest::compareResults(
   return true;
 }
 
+bool SpecTest::compareResult(const ComponentValVariant &Expected,
+                             const ComponentValVariant &Got) const {
+  // A list of bytes is lifted as one block, and a script lists its values.
+  if (const auto *Bytes = std::get_if<std::vector<uint8_t>>(&Got);
+      Bytes != nullptr && isComponentVal<ListVal>(Expected)) {
+    const auto &Elems = getComponentVal<ListVal>(Expected).Elements;
+    return compareResults(
+        Elems, std::vector<ComponentValVariant>(Bytes->begin(), Bytes->end()));
+  }
+  if (Expected.index() != Got.index()) {
+    return false;
+  }
+  if (!std::holds_alternative<std::shared_ptr<ValComp>>(Expected)) {
+    return Expected == Got;
+  }
+  const auto &CompE = std::get<std::shared_ptr<ValComp>>(Expected);
+  const auto &CompG = std::get<std::shared_ptr<ValComp>>(Got);
+  if (!CompE || !CompG || CompE->V.index() != CompG->V.index()) {
+    return false;
+  }
+  auto SameOptional = [this](const std::optional<ComponentValVariant> &E,
+                             const std::optional<ComponentValVariant> &G) {
+    return E.has_value() == G.has_value() &&
+           (!E.has_value() || compareResult(*E, *G));
+  };
+  if (const auto *List = std::get_if<ListVal>(&CompE->V)) {
+    return compareResults(List->Elements, std::get<ListVal>(CompG->V).Elements);
+  }
+  if (const auto *Tuple = std::get_if<TupleVal>(&CompE->V)) {
+    return compareResults(Tuple->Values, std::get<TupleVal>(CompG->V).Values);
+  }
+  if (const auto *Record = std::get_if<RecordVal>(&CompE->V)) {
+    return compareResults(Record->Fields, std::get<RecordVal>(CompG->V).Fields);
+  }
+  if (const auto *Variant = std::get_if<VariantVal>(&CompE->V)) {
+    const auto &Other = std::get<VariantVal>(CompG->V);
+    return Variant->Case == Other.Case &&
+           SameOptional(Variant->Payload, Other.Payload);
+  }
+  if (const auto *Enum = std::get_if<EnumVal>(&CompE->V)) {
+    return Enum->Case == std::get<EnumVal>(CompG->V).Case;
+  }
+  if (const auto *Option = std::get_if<OptionVal>(&CompE->V)) {
+    return SameOptional(Option->Value, std::get<OptionVal>(CompG->V).Value);
+  }
+  if (const auto *Result = std::get_if<ResultVal>(&CompE->V)) {
+    const auto &Other = std::get<ResultVal>(CompG->V);
+    return Result->IsOk == Other.IsOk &&
+           SameOptional(Result->Payload, Other.Payload);
+  }
+  if (const auto *Flags = std::get_if<FlagsVal>(&CompE->V)) {
+    return Flags->Bits == std::get<FlagsVal>(CompG->V).Bits;
+  }
+  return false;
+}
+
+bool SpecTest::compareResults(
+    const std::vector<ComponentValVariant> &Expected,
+    const std::vector<ComponentValVariant> &Got) const {
+  if (Expected.size() != Got.size()) {
+    return false;
+  }
+  for (size_t I = 0; I < Expected.size(); ++I) {
+    if (!compareResult(Expected[I], Got[I])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SpecTest::compareResults(
+    const std::vector<ComponentValVariant> &Expected,
+    const std::vector<std::pair<ComponentValVariant, ComponentValType>> &Got)
+    const {
+  if (Expected.size() != Got.size()) {
+    return false;
+  }
+  for (size_t I = 0; I < Expected.size(); ++I) {
+    if (!compareResult(Expected[I], Got[I].first)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SpecTest::stringContains(std::string_view Expected,
                               std::string_view Got) const {
   if (Expected.rfind(Got, 0) != 0) {
@@ -627,18 +821,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   // This is the stable storage of the resolved file paths. It keeps each
   // string_view valid.
   std::deque<std::string> ResolvedPaths;
-
-  // This is the suite name for checkComponentSupported(). A key of
-  // ComponentModelFolders is the proposal folder without its prefix, a slash,
-  // and the unit name with no extension. For example,
-  // ".../component-model-values/strings/strings.json" gives "values/strings".
-  std::string UnitName;
-  if (IsComponent) {
-    const auto PF = u8path(TestFile);
-    const auto Proposal = u8string(PF.parent_path().parent_path().filename());
-    UnitName = Proposal.substr(ComponentModelPrefix.size()) + '/' +
-               u8string(PF.stem());
-  }
 
   // Resolve the source for onParse. For a module that comes from a file, this
   // lambda resolves the full path and stores it in ResolvedPaths as UTF-8. The
@@ -761,13 +943,50 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     return onInvoke(RootCtx, ModName, Act.FieldName, Act.Args, Act.ArgTypes);
   };
 
+  // Run the action Act of a component script. The types of the function place
+  // the names in its arguments and in Consts, which Expected gets as values.
+  auto RunCompAction = [&](const Wast::Action &Act,
+                           const std::vector<Wast::ComponentConst> &Consts = {},
+                           std::vector<ComponentValVariant> *Expected = nullptr)
+      -> Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> {
+    // A component exports no global.
+    if (Act.Type == Wast::ActionType::Get) {
+      return Unexpect(ErrCode::Value::WrongInstanceAddress);
+    }
+    const auto ModName = GetModuleName(Act);
+    std::vector<ComponentValType> ParamTypes;
+    const Runtime::Instance::ComponentInstance *TypeInst = nullptr;
+    if (const auto *Func = onCompFunction(RootCtx, ModName, Act.FieldName)) {
+      ParamTypes = Func->getFuncType().getParamValTypes();
+      TypeInst = Func->getTypeInstance();
+      if (Expected != nullptr) {
+        *Expected = makeComponentValues(
+            Consts, Func->getFuncType().getResultValTypes(), TypeInst);
+      }
+    }
+    return onCompInvoke(
+        RootCtx, ModName, Act.FieldName,
+        makeComponentValues(Act.CompArgs, ParamTypes, TypeInst));
+  };
+
+  // Run the action Act of a core script or of a component script only for
+  // its error.
+  auto RunActionForError = [&](const Wast::Action &Act) -> Expect<void> {
+    if (IsComponent) {
+      EXPECTED_TRY(RunCompAction(Act));
+    } else {
+      EXPECTED_TRY(RunAction(Act));
+    }
+    return {};
+  };
+
   // Run the action of an assertion that expects the action to fail, and give
   // the error. A get cannot trap, so a get that fails is an error of the
   // script, and it never satisfies the assertion. Each failure is reported
   // here, and the result is then empty.
   auto RunFailingAction = [&](const Wast::ScriptCommand &Cmd,
                               std::string_view What) -> std::optional<ErrCode> {
-    auto Res = RunAction(*Cmd.Act);
+    auto Res = RunActionForError(*Cmd.Act);
     if (Res) {
       ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line) << What << " expected failure";
       return std::nullopt;
@@ -967,36 +1186,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     case Wast::CommandType::Module: {
       const auto ModName = EnterModule(Cmd);
 
-      // Clear this flag for each command. Only a component with no
-      // validation support sets it.
-      SkipComponentValidation = false;
-
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Instantiation)) {
-        // The instantiation has no support. Do the validate step or the load
-        // step.
-        auto [Source, Type] = ResolveSource(Cmd);
-        auto ParseRes = ParseSource(Source, Type);
-        if (!ParseRes) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Module parse failed: "
-              << WasmEdge::ErrCodeStr[ParseRes.error().getEnum()];
-          break;
-        }
-        if (checkComponentSupported(UnitName, WasmPhase::Validation)) {
-          auto ValRes = onValidate(RootCtx, *ParseRes);
-          if (!ValRes) {
-            ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-                << "Module validate failed: "
-                << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
-          }
-        }
-        break;
-      }
-      SkipComponentValidation =
-          IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Validation);
-
       auto [Source, Type] = ResolveSource(Cmd);
 
       // Run onParse.
@@ -1008,15 +1197,13 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
         break;
       }
 
-      // Run onValidate. Skip it if the component validation has no support.
-      if (!SkipComponentValidation) {
-        auto ValRes = onValidate(RootCtx, *ParseRes);
-        if (!ValRes) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Module validate failed: "
-              << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
-          break;
-        }
+      // Run onValidate.
+      auto ValRes = onValidate(RootCtx, *ParseRes);
+      if (!ValRes) {
+        ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+            << "Module validate failed: "
+            << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
+        break;
       }
 
       // Run onInstantiate.
@@ -1028,28 +1215,13 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
         break;
       }
       BindModule(Cmd, ModName);
-      // A plain module is also a definition. A component unit can belong to
-      // the context now, and a component has no module instance command.
-      if (!IsComponent) {
-        AddDefinition(Cmd, std::move(*ParseRes));
-      }
+      // A plain module is also a definition.
+      AddDefinition(Cmd, std::move(*ParseRes));
       break;
     }
     case Wast::CommandType::ModuleDefinition: {
       // A definition creates no instance, so it does not change the target of
       // the actions that do not name a module.
-
-      // Clear this flag for each command. Only a component with no
-      // validation support sets it.
-      SkipComponentValidation = false;
-
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Loading)) {
-        break;
-      }
-      SkipComponentValidation =
-          IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Validation);
 
       auto [Source, Type] = ResolveSource(Cmd);
 
@@ -1063,14 +1235,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
 
       // Run onValidate.
-      if (!SkipComponentValidation) {
-        auto ValRes = onValidate(RootCtx, *ParseRes);
-        if (!ValRes) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Module define validate failed: "
-              << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
-          break;
-        }
+      auto ValRes = onValidate(RootCtx, *ParseRes);
+      if (!ValRes) {
+        ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+            << "Module define validate failed: "
+            << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
+        break;
       }
 
       // Store the unit for an instantiation that comes later.
@@ -1078,15 +1248,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       break;
     }
     case Wast::CommandType::ModuleInstance: {
-      if (IsComponent) {
-        // Instantiating a component from a definition is not supported yet:
-        // skip it unless the suite expects instantiation to work.
-        if (checkComponentSupported(UnitName, WasmPhase::Instantiation)) {
-          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-              << "Unexpected module_instance for component";
-        }
-        break;
-      }
       auto Def = FindDefinition(Cmd, "module instance"sv);
       if (!Def) {
         break;
@@ -1122,27 +1283,33 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       break;
     }
     case Wast::CommandType::Action: {
-      if (IsComponent) {
-        break;
-      }
       if (!Cmd.Act) {
         break;
       }
       // A bare action fails the unit if it does not succeed, so it counts
       // as an assertion.
-      if (auto Res = RunAction(*Cmd.Act); !Res) {
+      if (auto Res = RunActionForError(*Cmd.Act); !Res) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "Action failed: " << WasmEdge::ErrCodeStr[Res.error().getEnum()];
       }
       break;
     }
     case Wast::CommandType::AssertReturn: {
-      if (IsComponent) {
-        break;
-      }
       if (!Cmd.Act) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "assert_return has no action";
+        break;
+      }
+      if (IsComponent) {
+        std::vector<ComponentValVariant> Expected;
+        if (auto Res = RunCompAction(*Cmd.Act, Cmd.CompExpected, &Expected)) {
+          EXPECT_TRUE(compareResults(Expected, *Res))
+              << TestFile << ":" << Cmd.Line << ": assert_return mismatch";
+        } else {
+          ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+              << "assert_return action failed: "
+              << WasmEdge::ErrCodeStr[Res.error().getEnum()];
+        }
         break;
       }
       auto Res = RunAction(*Cmd.Act);
@@ -1158,18 +1325,10 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
     case Wast::CommandType::AssertTrap: {
       if (Cmd.Act) {
-        if (IsComponent &&
-            !checkComponentSupported(UnitName, WasmPhase::Execution)) {
-          break;
-        }
         if (auto Err = RunFailingAction(Cmd, "assert_trap"sv)) {
           ExpectError(Cmd, *Err, {WasmPhase::Execution}, "assert_trap");
         }
       } else if (!Cmd.ModuleSource.empty() || Cmd.InstanceOperand) {
-        if (IsComponent &&
-            !checkComponentSupported(UnitName, WasmPhase::Instantiation)) {
-          break;
-        }
         // The module traps at the instantiation, in its start function or in
         // the initialization of a segment.
         ExpectInstantiationError(Cmd, WasmPhase::Execution, "assert_trap"sv);
@@ -1185,10 +1344,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
             << "assert_exhaustion has no action";
         break;
       }
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Execution)) {
-        break;
-      }
       if (auto Err = RunFailingAction(Cmd, "assert_exhaustion"sv)) {
         EXPECT_EQ(*Err, WasmEdge::ErrCode::Value::CallStackExhausted)
             << TestFile << ":" << Cmd.Line << ": assert_exhaustion wrong error";
@@ -1198,10 +1353,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     case Wast::CommandType::AssertInvalid: {
       if (IsComponent && Cmd.ModType != Wast::ModuleType::BinaryFile &&
           Cmd.ModType != Wast::ModuleType::Binary) {
-        break;
-      }
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Validation)) {
         break;
       }
 
@@ -1244,10 +1395,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
           Cmd.ModType != Wast::ModuleType::Binary) {
         break;
       }
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Loading)) {
-        break;
-      }
 
       auto [Source, Type] = ResolveSource(Cmd);
 
@@ -1267,10 +1414,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
     case Wast::CommandType::AssertUnlinkable:
     case Wast::CommandType::AssertUninstantiable: {
-      if (IsComponent &&
-          !checkComponentSupported(UnitName, WasmPhase::Instantiation)) {
-        break;
-      }
       // An unlinkable module fails at the import matching or, in WebAssembly
       // 1.0, at the segment bounds. Both come from the instantiation. An
       // uninstantiable module traps, so its error comes from the execution.

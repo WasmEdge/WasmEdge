@@ -862,33 +862,40 @@ E(Success, 0x0000, "success")
 E(Terminated, 0x0001, "terminated")
 // Generic runtime error.
 E(RuntimeError, 0x0002, "generic runtime error")
-// Exceeded cost limit (out of gas).
-E(CostLimitExceeded, 0x0003, "cost limit exceeded")
+
+// VM workflow and API usage
 // Wrong VM's workflow
-E(WrongVMWorkflow, 0x0004, "wrong VM workflow")
+E(WrongVMWorkflow, 0x0003, "wrong VM workflow")
 // Wasm function not found
-E(FuncNotFound, 0x0005, "wasm function not found")
-// AOT runtime is disabled
-E(AOTDisabled, 0x0006, "AOT runtime is disabled in this build")
-// Execution interrupted
-E(Interrupted, 0x0007, "execution interrupted")
+E(FuncNotFound, 0x0004, "wasm function not found")
 // Not validated module
-E(NotValidated, 0x0008, "wasm module hasn't passed validation yet")
+E(NotValidated, 0x0005, "wasm module hasn't passed validation yet")
 // Non-null value is required
-E(NonNullRequired, 0x0009, "set null value into non-nullable value type")
+E(NonNullRequired, 0x0006, "set null value into non-nullable value type")
 // Unable to set value due to const
-E(SetValueToConst, 0x000A, "set value into const")
+E(SetValueToConst, 0x0007, "set value into const")
 // Setting value failed due to mismatched value type
-E(SetValueErrorType, 0x000B, "set value type mismatch")
+E(SetValueTypeMismatch, 0x0008, "set value type mismatch")
 // User defined error
-E(UserDefError, 0x000C, "user defined error code")
+E(UserDefinedError, 0x0009, "user defined error code")
+
+// Execution limits and interruption
+// Exceeded cost limit (out of gas).
+E(CostLimitExceeded, 0x000A, "cost limit exceeded")
+// Execution interrupted
+E(Interrupted, 0x000B, "execution interrupted")
+
+// AOT and JIT
+// AOT runtime is disabled
+E(AOTDisabled, 0x000C, "AOT runtime is disabled in this build")
 // Invalid AOT/JIT configure
 E(InvalidAOTConfigure, 0x000D, "invalid AOT/JIT configure")
 // Instruction not implemented in AOT/JIT
 E(AOTNotImpl, 0x000E, "Not implemented instructions in AOT/JIT")
 // Lazy JIT Compilation Error
 E(LazyCompilationError, 0x000F, "Lazy JIT compilation failure")
-// Coredump Restore Error
+
+// Coredump restore
 E(CoredumpMalformed, 0x0010, "coredump malformed")
 E(CoredumpMismatch, 0x0011, "coredump mismatch")
 E(CoredumpUnsupported, 0x0012, "coredump state unsupported")
@@ -896,12 +903,16 @@ E(CoredumpAllocationFailed, 0x0013, "coredump allocation failed")
 
 // Load phase
 // @{
+
+// Input
 // File not found
 E(IllegalPath, 0x0100, "invalid path")
 // Error when reading
 E(ReadError, 0x0101, "read error")
 // Reach end of file when reading
 E(UnexpectedEnd, 0x0102, "unexpected end")
+
+// Module structure and sections
 // Not detected magic header
 E(MalformedMagic, 0x0103, "magic header not detected")
 // Unsupported version
@@ -910,170 +921,191 @@ E(MalformedVersion, 0x0104, "unknown binary version")
 E(MalformedSection, 0x0105, "malformed section id")
 // Section size mismatched
 E(SectionSizeMismatch, 0x0106, "section size mismatch")
-// Length out of bounds
-E(LengthOutOfBounds, 0x0107, "length out of bounds")
 // Junk sections
-E(JunkSection, 0x0108, "unexpected content after last section")
+E(JunkSection, 0x0107, "unexpected content after last section")
 // Incompatible function and code section
-E(IncompatibleFuncCode, 0x0109,
+E(IncompatibleFuncCode, 0x0108,
   "function and code section have inconsistent lengths")
 // Incompatible data and datacount section
-E(IncompatibleDataCount, 0x010A,
+E(IncompatibleDataCount, 0x0109,
   "data count and data section have inconsistent lengths")
 // Datacount section required
-E(DataCountRequired, 0x010B, "data count section required")
-// Malformed import kind
-E(MalformedImportKind, 0x010C, "malformed import kind")
-// Malformed export kind
-E(MalformedExportKind, 0x010D, "malformed export kind")
+E(DataCountRequired, 0x010A, "data count section required")
+
+// Integers, lengths, and names
+// Invalid too large integer
+E(IntegerTooLarge, 0x010B, "integer too large")
+// Invalid presentation too long integer
+E(IntegerTooLong, 0x010C, "integer representation too long")
+// Length out of bounds
+E(LengthOutOfBounds, 0x010D, "length out of bounds")
+// Invalid utf-8 encoding
+E(MalformedUTF8, 0x010E, "malformed UTF-8 encoding")
 // Did not load an expected zero byte
-E(ExpectedZeroByte, 0x010E, "zero byte expected")
-// Malformed mutability
-E(InvalidMut, 0x010F, "malformed mutability")
-// Local size too large
-E(TooManyLocals, 0x0110, "too many locals")
+E(ZeroByteExpected, 0x010F, "zero byte expected")
+
+// Types
 // Malformed value type
-E(MalformedValType, 0x0111, "malformed value type")
+E(MalformedValType, 0x0110, "malformed value type")
+// Malformed reference type (Ref-types proposal)
+E(MalformedRefType, 0x0111, "malformed reference type")
 // Malformed element type (Bulk-mem proposal)
 E(MalformedElemType, 0x0112, "malformed element type")
-// Malformed reference type (Ref-types proposal)
-E(MalformedRefType, 0x0113, "malformed reference type")
-// Invalid utf-8 encoding
-E(MalformedUTF8, 0x0114, "malformed UTF-8 encoding")
-// Invalid too large integer
-E(IntegerTooLarge, 0x0115, "integer too large")
-// Invalid presentation too long integer
-E(IntegerTooLong, 0x0116, "integer representation too long")
-// Illegal OpCode
-E(IllegalOpCode, 0x0117, "illegal opcode")
-// END OpCode expected
-E(ENDCodeExpected, 0x0118, "END opcode expected")
-// Parsing error
-E(IllegalGrammar, 0x0119, "invalid wasm grammar")
-// Intrinsics table not found
-E(IntrinsicsTableNotFound, 0x011A, "intrinsics table not found")
-// Malformed table (Func-ref proposal)
-E(MalformedTable, 0x011B, "malformed table")
-// Alignment flag >= 128 (Multi-mem proposal).
-E(MalformedMemoryOpFlags, 0x011C, "malformed memop flags")
+// Malformed mutability
+E(MalformedMutability, 0x0113, "malformed mutability")
 // Malformed limit flag (Mem64 proposal).
-E(MalformedLimitFlags, 0x011D, "malformed limits flags")
+E(MalformedLimitFlags, 0x0114, "malformed limits flags")
+// Malformed table (Func-ref proposal)
+E(MalformedTable, 0x0115, "malformed table")
+
+// Imports and exports
+// Malformed import kind
+E(MalformedImportKind, 0x0116, "malformed import kind")
+// Malformed export kind
+E(MalformedExportKind, 0x0117, "malformed export kind")
+
+// Function bodies and instructions
+// Local size too large
+E(TooManyLocals, 0x0118, "too many locals")
+// Illegal OpCode
+E(IllegalOpCode, 0x0119, "illegal opcode")
+// END OpCode expected
+E(EndOpCodeExpected, 0x011A, "END opcode expected")
+// Alignment flag >= 128 (Multi-mem proposal).
+E(MalformedMemoryOpFlags, 0x011B, "malformed memop flags")
 // Malformed catch flag (Exception-handling proposal).
-E(MalformedCatchFlags, 0x011E, "malformed catch flags")
+E(MalformedCatchFlags, 0x011C, "malformed catch flags")
 // Malformed cast flag (GC proposal).
-E(MalformedCastFlags, 0x011F, "malformed cast flags")
+E(MalformedCastFlags, 0x011D, "malformed cast flags")
+
+// Others
+// Parsing error
+E(IllegalGrammar, 0x011E, "invalid wasm grammar")
 // @}
 
 // The load phase of the text format
 // @{
+
 // The lexical errors
 E(WatIllegalCharacter, 0x0150, "illegal character")
-E(WatUnexpectedToken, 0x0151, "unexpected token")
-E(WatUnknownOperator, 0x0152, "unknown operator")
-E(WatUnexpectedEnd, 0x0153, "unexpected end of input")
-E(WatUnclosedString, 0x0154, "unclosed string")
-E(WatUnclosedAnnotation, 0x0155, "unclosed annotation")
-E(WatEmptyAnnotationId, 0x0156, "empty annotation id")
-E(WatEmptyIdentifier, 0x0157, "empty identifier")
+E(WatIllegalControlChar, 0x0151, "illegal control character")
+E(WatIllegalEscape, 0x0152, "illegal escape")
+E(WatMalformedCodepoint, 0x0153, "malformed UTF-8 codepoint")
+E(WatUnexpectedToken, 0x0154, "unexpected token")
+E(WatUnknownOperator, 0x0155, "unknown operator")
+E(WatUnexpectedEnd, 0x0156, "unexpected end of input")
+E(WatUnclosedString, 0x0157, "unclosed string")
+E(WatUnclosedComment, 0x0158, "unclosed comment")
+E(WatUnclosedAnnotation, 0x0159, "unclosed annotation")
+E(WatEmptyAnnotationId, 0x015A, "empty annotation id")
+E(WatEmptyIdentifier, 0x015B, "empty identifier")
+
 // The literal errors and the constant errors
-E(WatMalformedNumber, 0x0158, "malformed number literal")
-E(WatConstantOutOfRange, 0x015A, "constant out of range")
-E(WatI32ConstOutOfRange, 0x015B, "i32 constant out of range")
-E(WatI32Constant, 0x015C, "i32 constant")
-E(WatI8ConstOutOfRange, 0x015D, "i8 constant out of range")
-E(WatAlignmentPow2, 0x015E, "alignment")
+E(WatMalformedNumber, 0x015C, "malformed number literal")
+E(WatConstantOutOfRange, 0x015D, "constant out of range")
+E(WatI32ConstOutOfRange, 0x015E, "i32 constant out of range")
+E(WatI32Constant, 0x015F, "i32 constant")
+E(WatI8ConstOutOfRange, 0x0160, "i8 constant out of range")
+E(WatAlignmentPow2, 0x0161, "alignment")
+
 // The SIMD lane errors
-E(WatWrongLaneIndexCount, 0x015F, "wrong number of lane indices")
-E(WatWrongLaneCount, 0x0160, "wrong number of lane literals")
+E(WatWrongLaneIndexCount, 0x0162, "wrong number of lane indices")
+E(WatWrongLaneCount, 0x0163, "wrong number of lane literals")
+
 // The identifier errors
-E(WatDuplicateId, 0x0161, "duplicate identifier")
-E(WatDuplicateFunc, 0x0162, "duplicate func")
-E(WatDuplicateTable, 0x0163, "duplicate table")
-E(WatDuplicateMemory, 0x0164, "duplicate memory")
-E(WatDuplicateGlobal, 0x0165, "duplicate global")
-E(WatDuplicateLocal, 0x0166, "duplicate local")
-E(WatDuplicateField, 0x0167, "duplicate field")
-E(WatUnknownId, 0x0168, "unknown identifier")
-E(WatUnknownLabel, 0x0169, "unknown label")
-E(WatUnknownType, 0x016A, "unknown type")
+E(WatDuplicateId, 0x0164, "duplicate identifier")
+E(WatDuplicateFunc, 0x0165, "duplicate func")
+E(WatDuplicateTable, 0x0166, "duplicate table")
+E(WatDuplicateMemory, 0x0167, "duplicate memory")
+E(WatDuplicateGlobal, 0x0168, "duplicate global")
+E(WatDuplicateElem, 0x0169, "duplicate elem segment")
+E(WatDuplicateData, 0x016A, "duplicate data segment")
+E(WatDuplicateLocal, 0x016B, "duplicate local")
+E(WatDuplicateField, 0x016C, "duplicate field")
+E(WatUnknownId, 0x016D, "unknown identifier")
+E(WatUnknownLabel, 0x016E, "unknown label")
+E(WatUnknownType, 0x016F, "unknown type")
+
 // The structure errors and the order errors
-E(WatImportAfterFunc, 0x016B, "import after function")
-E(WatImportAfterTable, 0x016C, "import after table")
-E(WatImportAfterMemory, 0x016D, "import after memory")
-E(WatImportAfterGlobal, 0x016E, "import after global")
-E(WatMultipleStart, 0x016F, "multiple start sections")
-E(WatResultBeforeParam, 0x0170, "result before parameter")
-E(WatMismatchingLabel, 0x0171, "mismatching label")
-E(WatInlineFuncType, 0x0172, "inline function type")
-E(WatImportAfterTag, 0x0173, "import after tag")
-E(WatMalformedCodepoint, 0x0174, "malformed UTF-8 codepoint")
-E(WatUnclosedComment, 0x0175, "unclosed comment")
-E(WatDuplicateElem, 0x0176, "duplicate elem segment")
-E(WatDuplicateData, 0x0177, "duplicate data segment")
-E(WatIllegalControlChar, 0x0178, "illegal control character")
-E(WatIllegalEscape, 0x0179, "illegal escape")
+E(WatImportAfterFunc, 0x0170, "import after function")
+E(WatImportAfterTable, 0x0171, "import after table")
+E(WatImportAfterMemory, 0x0172, "import after memory")
+E(WatImportAfterGlobal, 0x0173, "import after global")
+E(WatImportAfterTag, 0x0174, "import after tag")
+E(WatMultipleStart, 0x0175, "multiple start sections")
+E(WatResultBeforeParam, 0x0176, "result before parameter")
+E(WatMismatchingLabel, 0x0177, "mismatching label")
+E(WatInlineFuncType, 0x0178, "inline function type")
 // @}
 
 // Component model load phase
 // @{
-// Malformed sort
-E(MalformedSort, 0x1100, "malformed sort")
-// Malformed alias target
-E(MalformedAliasTarget, 0x1101, "malformed alias target")
-// Malformed core instance
-E(MalformedCoreInstance, 0x1102, "malformed core instance")
-// Malformed instance
-E(MalformedInstance, 0x1103, "malformed instance")
-// Malformed defType
-E(MalformedDefType, 0x1104, "malformed defined type")
-// Malformed module type
-E(MalformedModuleType, 0x1105, "malformed module type")
-// Malformed record type
-E(MalformedRecordType, 0x1106, "malformed record type")
-// Malformed variant type
-E(MalformedVariantType, 0x1107, "malformed variant type")
-// Malformed tuple type
-E(MalformedTupleType, 0x1108, "malformed tuple type")
-// Malformed flags type
-E(MalformedFlagsType, 0x1109, "malformed flags type")
-// Malformed canonical
-E(MalformedCanonical, 0x110A, "malformed canonical")
-// Unknown canonical option
-E(UnknownCanonicalOption, 0x110B, "unknown canonical option")
-// Malformed name
-E(MalformedName, 0x110C, "malformed name")
-// Component model not implemented
-E(ComponentNotImplLoader, 0x110D, "component model (loader) not implemented")
+
+// Component structure
 // Component model nesting level exceeded
-E(ComponentNestLevelExceeded, 0x110E, "component nesting level exceeded")
+E(ComponentNestLevelExceeded, 0x1100, "component nesting level exceeded")
+
+// Sorts, aliases, and instances
+// Malformed sort
+E(ComponentMalformedSort, 0x1101, "malformed sort")
+// Malformed alias target
+E(ComponentMalformedAliasTarget, 0x1102, "malformed alias target")
+// Malformed core instance
+E(ComponentMalformedCoreInstance, 0x1103, "malformed core instance")
+// Malformed instance
+E(ComponentMalformedInstance, 0x1104, "malformed instance")
+
+// Types
+// Malformed defined type
+E(ComponentMalformedDefinedType, 0x1105, "malformed defined type")
+// Malformed variant type
+E(ComponentMalformedVariantType, 0x1106, "malformed variant type")
+
+// Canonical definitions
+// Malformed canonical
+E(ComponentMalformedCanonical, 0x1107, "malformed canonical")
+// Unknown canonical option
+E(ComponentUnknownCanonOption, 0x1108, "unknown canonical option")
 // Non-zero reserved byte in a canonical definition
-E(NonZeroReservedByte, 0x110F, "non-zero reserved byte")
+E(ComponentNonZeroReservedByte, 0x1109, "non-zero reserved byte")
+
+// Extern names
+// Malformed name
+E(ComponentMalformedName, 0x110A, "malformed name")
 // More than one `implements` attribute on the same extern name
-E(ComponentImplementsDuplicate, 0x1110, "duplicate 'implements' option in name")
+E(ComponentDuplicateImplements, 0x110B, "duplicate 'implements' option in name")
 // More than one `version-suffix` attribute on the same extern name
-E(ComponentVersionSuffixDuplicate, 0x1111,
+E(ComponentDuplicateVersionSuffix, 0x110C,
   "duplicate 'version-suffix' option in name")
 // More than one `external-id` attribute on the same extern name
-E(ComponentExternalIdDuplicate, 0x1112,
+E(ComponentDuplicateExternalId, 0x110D,
   "duplicate 'external-id' option in name")
+
+// Others
+// Component model not implemented
+E(ComponentNotImplLoader, 0x110E, "component model (loader) not implemented")
 // @}
 
 // Validation phase
 // @{
-// Alignment != natural
-E(InvalidAlignment, 0x0200, "atomic alignment must be natural")
-// Alignment > natural
-E(AlignmentTooLarge, 0x0201, "alignment must not be larger than natural")
+
+// Types
 // Got unexpected type when checking
-E(TypeCheckFailed, 0x0202, "type mismatch")
-// Branch to unknown label index
-E(InvalidLabelIdx, 0x0203, "unknown label")
-// Access unknown local index
-E(InvalidLocalIdx, 0x0204, "unknown local")
-// Access unknown field index
-E(InvalidFieldIdx, 0x0205, "unknown field")
+E(TypeMismatch, 0x0200, "type mismatch")
+// Invalid result arity in select t* instruction
+E(InvalidResultArity, 0x0201, "invalid result arity")
+// Sub type matching or validation failed
+E(InvalidSubType, 0x0202, "sub type")
+// Super type index not smaller than the sub type index
+E(InvalidForwardTypeUse, 0x0203, "forward use of type")
+// Sub type declares more than one super type
+E(MultipleSuperTypes, 0x0204, "multiple supertypes")
+// Invalid Tag type
+E(InvalidTagResultType, 0x0205, "non-empty tag result type")
+
+// Index spaces
 // Type index not defined
-E(InvalidFuncTypeIdx, 0x0206, "unknown type")
+E(InvalidTypeIdx, 0x0206, "unknown type")
 // Function index not defined
 E(InvalidFuncIdx, 0x0207, "unknown function")
 // Table index not defined
@@ -1088,231 +1120,250 @@ E(InvalidTagIdx, 0x020B, "unknown tag")
 E(InvalidElemIdx, 0x020C, "unknown elem segment")
 // Data segment index not defined
 E(InvalidDataIdx, 0x020D, "unknown data segment")
+// Access unknown local index
+E(InvalidLocalIdx, 0x020E, "unknown local")
+// Branch to unknown label index
+E(InvalidLabelIdx, 0x020F, "unknown label")
+// Access unknown field index
+E(InvalidFieldIdx, 0x0210, "unknown field")
 // Undeclared reference
-E(InvalidRefIdx, 0x020E, "undeclared function reference")
-// Should be constant expression
-E(ConstExprRequired, 0x020F, "constant expression required")
-// Export name conflicted
-E(DupExportName, 0x0210, "duplicate export name")
-// Tried to store to const global value
-E(ImmutableGlobal, 0x0211, "immutable global")
-// Tried to store to const field of structure
-E(ImmutableField, 0x0212, "immutable field")
-// Tried to store to const array
-E(ImmutableArray, 0x0213, "immutable array")
-// Invalid result arity in select t* instruction
-E(InvalidResultArity, 0x0214, "invalid result arity")
-// #Tables > 1 (without Ref-types proposal)
-E(MultiTables, 0x0215, "multiple tables")
-// #Memories > 1 (without Multi-mem proposal)
-E(MultiMemories, 0x0216, "multiple memories")
+E(InvalidRefIdx, 0x0211, "undeclared function reference")
+
+// Limits, tables, and memories
 // Invalid Limit grammar
-E(InvalidLimit, 0x0217, "size minimum must not be greater than maximum")
+E(InvalidLimit, 0x0212, "size minimum must not be greater than maximum")
 // Memory pages > 2^16 (without Mem64 proposal)
-E(InvalidMemPages, 0x0218, "memory size must be at most 65536 pages (4GiB)")
-// Invalid start function signature
-E(InvalidStartFunc, 0x0219, "start function")
-// Invalid lane index
-E(InvalidLaneIdx, 0x021A, "invalid lane index")
-// Invalid uninitialized local
-E(InvalidUninitLocal, 0x021B, "uninitialized local")
-// Defaultable field type required
-E(InvalidNotDefaultableField, 0x021C, "field type is not defaultable")
-// Defaultable array type required
-E(InvalidNotDefaultableArray, 0x021D, "array type is not defaultable")
-// Unpacked field type required, but got packed one
-E(InvalidPackedField, 0x021E, "field is packed")
-// Unpacked array type required, but got packed one
-E(InvalidPackedArray, 0x021F, "array is packed")
-// Packed field type required, but got unpacked one
-E(InvalidUnpackedField, 0x0220, "field is unpacked")
-// Packed array type required, but got unpacked one
-E(InvalidUnpackedArray, 0x0221, "array is unpacked")
-// Invalid Br ref type
-E(InvalidBrRefType, 0x0222, "invalid br ref type")
-// Two array types do not match
-E(ArrayTypesMismatch, 0x0223, "array types do not match")
-// Should be a numeric type in the array type
-E(ArrayTypesNumtypeRequired, 0x0224, "array type is not numeric or vector")
-// Sub type matching or validation failed
-E(InvalidSubType, 0x0225, "sub type")
-// Sub type declares more than one super type
-E(MultipleSuperTypes, 0x0226, "multiple supertypes")
-// Invalid Tag type
-E(InvalidTagResultType, 0x0227, "non-empty tag result type")
-// Shared memory must have max
-E(SharedMemoryNoMax, 0x0228, "shared memory must have maximum")
+E(InvalidMemPages, 0x0213, "memory size must be at most 65536 pages (4GiB)")
 // Memory pages > 2^32 (Mem64 proposal)
-E(InvalidMemPages64, 0x0229, "memory size")
+E(InvalidMemPages64, 0x0214, "memory size")
 // Table size > addr_type::max (Mem64 proposal)
-E(InvalidTableSize64, 0x022A, "table size")
-// Offset out of range (Mem64 proposal)
-E(InvalidOffset, 0x022B, "offset out of range")
+E(InvalidTableSize64, 0x0215, "table size")
+// Shared memory must have max
+E(SharedMemoryNoMax, 0x0216, "shared memory must have maximum")
+// #Tables > 1 (without Ref-types proposal)
+E(MultiTables, 0x0217, "multiple tables")
+// #Memories > 1 (without Multi-mem proposal)
+E(MultiMemories, 0x0218, "multiple memories")
 // #Tables > implementation limit
-E(TooManyTables, 0x022C, "too many tables")
+E(TooManyTables, 0x0219, "too many tables")
 // #Memories > implementation limit
-E(TooManyMemories, 0x022D, "too many memories")
+E(TooManyMemories, 0x021A, "too many memories")
+
+// Module fields
+// Should be constant expression
+E(ConstExprRequired, 0x021B, "constant expression required")
+// Export name conflicted
+E(DuplicateExportName, 0x021C, "duplicate export name")
+// Invalid start function signature
+E(InvalidStartFunc, 0x021D, "start function")
+
+// Instructions
+// Alignment != natural
+E(InvalidAlignment, 0x021E, "atomic alignment must be natural")
+// Alignment > natural
+E(AlignmentTooLarge, 0x021F, "alignment must not be larger than natural")
+// Offset out of range (Mem64 proposal)
+E(InvalidOffset, 0x0220, "offset out of range")
+// Invalid lane index
+E(InvalidLaneIdx, 0x0221, "invalid lane index")
+// Tried to store to const global value
+E(ImmutableGlobal, 0x0222, "immutable global")
+// Invalid uninitialized local
+E(InvalidUninitLocal, 0x0223, "uninitialized local")
+// Invalid Br ref type
+E(InvalidBrRefType, 0x0224, "invalid br ref type")
+
+// Structure and array types
+// Tried to store to const field of structure
+E(ImmutableField, 0x0225, "immutable field")
+// Tried to store to const array
+E(ImmutableArray, 0x0226, "immutable array")
+// Defaultable field type required
+E(InvalidNotDefaultableField, 0x0227, "field type is not defaultable")
+// Defaultable array type required
+E(InvalidNotDefaultableArray, 0x0228, "array type is not defaultable")
+// Unpacked field type required, but got packed one
+E(InvalidPackedField, 0x0229, "field is packed")
+// Unpacked array type required, but got packed one
+E(InvalidPackedArray, 0x022A, "array is packed")
+// Packed field type required, but got unpacked one
+E(InvalidUnpackedField, 0x022B, "field is unpacked")
+// Packed array type required, but got unpacked one
+E(InvalidUnpackedArray, 0x022C, "array is unpacked")
+// Two array types do not match
+E(ArrayTypesMismatch, 0x022D, "array types do not match")
+// Should be a numeric type in the array type
+E(ArrayTypesNumtypeRequired, 0x022E, "array type is not numeric or vector")
 // @}
 
 // Component model validation phase
 // @{
 
-// General
-// Argument Type Mismatch with Import Type
-E(ArgTypeMismatch, 0x1200, "type mismatch")
-// Invalid Index
-E(InvalidIndex, 0x1201, "invalid index")
-// Invalid Type Reference
-E(InvalidTypeReference, 0x1202, "invalid type reference")
-// Component model not implemented
-E(ComponentNotImplValidator, 0x1203,
-  "component model (validator) not implemented")
-// Component model invalid name
-E(ComponentInvalidName, 0x1204, "invalid component name")
-
 // Index spaces and sort references
-E(ComponentTypeIndexOutOfBounds, 0x1205, "type index out of bounds")
-// Own/borrow type index out of bounds
-E(DefTypeIndexOutOfBounds, 0x1206, "index out of bounds")
-E(ComponentFunctionIndexOutOfBounds, 0x1207, "function index out of bounds")
-E(ComponentMemoryIndexOutOfBounds, 0x1208, "memory index out of bounds")
-E(ComponentInstanceIndexOutOfBounds, 0x1209, "instance index out of bounds")
-E(ComponentModuleIndexOutOfBounds, 0x120A, "module index out of bounds")
+// Invalid Index
+E(ComponentInvalidIndex, 0x1200, "invalid index")
+// Index out of bounds in an index space
+E(ComponentIndexOutOfBounds, 0x1201, "index out of bounds")
+E(ComponentTypeIndexOutOfBounds, 0x1202, "type index out of bounds")
+E(ComponentFunctionIndexOutOfBounds, 0x1203, "function index out of bounds")
+E(ComponentMemoryIndexOutOfBounds, 0x1204, "memory index out of bounds")
+E(ComponentInstanceIndexOutOfBounds, 0x1205, "instance index out of bounds")
+E(ComponentModuleIndexOutOfBounds, 0x1206, "module index out of bounds")
+// Invalid Type Reference
+E(ComponentInvalidTypeReference, 0x1207, "invalid type reference")
 // Core tag referenced by a core-export alias or inline-export does not exist
-E(UnknownCoreTag, 0x120B, "unknown tag")
+E(ComponentUnknownCoreTag, 0x1208, "unknown tag")
 // Component alias references an export the instance does not provide
-E(ComponentUnknownExport, 0x120C, "unknown export")
-E(ComponentUnknownFunctionType, 0x120D, "unknown function type")
-E(ComponentUnknownInstanceType, 0x120E, "unknown instance type")
-E(ComponentUnknownModule, 0x120F, "unknown module")
-E(ComponentUnknownComponent, 0x1210, "unknown component")
-// Own/borrow does not reference a resource type
-E(NotADefinedType, 0x1211, "not a defined type")
-E(ComponentExpectedDefinedType, 0x1212, "expected defined type")
-E(ComponentExpectedResource, 0x1213, "expected resource")
-E(ComponentExpectedComponent, 0x1214, "expected component")
-E(ComponentNotFunctionType, 0x1215, "not a function type")
-E(ComponentNotModuleType, 0x1216, "not a module type")
-E(ComponentNotInstanceType, 0x1217, "not an instance type")
-E(ComponentNotResourceType, 0x1218, "not a resource type")
-E(ComponentNotLocalResource, 0x1219, "not a local resource")
-E(ComponentExportNotAModule, 0x121A, "export is not a module")
+E(ComponentUnknownExport, 0x1209, "unknown export")
+E(ComponentUnknownFunctionType, 0x120A, "unknown function type")
+E(ComponentUnknownInstanceType, 0x120B, "unknown instance type")
+E(ComponentUnknownModule, 0x120C, "unknown module")
+E(ComponentUnknownComponent, 0x120D, "unknown component")
+// Value type index does not refer to a defined value type
+E(ComponentNotDefinedType, 0x120E, "not a defined type")
+E(ComponentNotFunctionType, 0x120F, "not a function type")
+E(ComponentNotModuleType, 0x1210, "not a module type")
+E(ComponentNotInstanceType, 0x1211, "not an instance type")
+E(ComponentNotResourceType, 0x1212, "not a resource type")
+E(ComponentNotLocalResource, 0x1213, "not a local resource")
+E(ComponentExportNotModule, 0x1214, "export is not a module")
 
 // Extern names
 // Extern (import/export) name fails the extern-name grammar
-E(InvalidExternName, 0x121B, "not a valid extern name")
-// Export name is syntactically valid but not allowed in an export position
-E(InvalidExportName, 0x121C, "not a valid export name")
-E(NameUnexpectedCharacter, 0x121D, "unexpected character")
-E(NameUnexpectedEnd, 0x121E, "unexpected end of input")
-E(NameEmptyString, 0x121F, "empty string")
-E(NameEmptyIdentifierSegment, 0x1220, "empty identifier segment")
-E(NameExpectedSlashAfterPackage, 0x1221, "expected `/` after package name")
-E(NameTrailingCharacters, 0x1222, "trailing characters found")
-E(NameFailedToFindDot, 0x1223, "failed to find `.` character")
+E(ComponentInvalidExternName, 0x1215, "not a valid extern name")
+// Component model invalid name
+E(ComponentInvalidName, 0x1216, "invalid component name")
+E(ComponentNameUnexpectedCharacter, 0x1217, "unexpected character")
+E(ComponentNameUnexpectedEnd, 0x1218, "unexpected end of input")
+E(ComponentNameEmptyString, 0x1219, "empty string")
+E(ComponentNameEmptyIdentifierSegment, 0x121A, "empty identifier segment")
+E(ComponentNameExpectedSlashAfterPackage, 0x121B,
+  "expected `/` after package name")
+E(ComponentNameTrailingCharacters, 0x121C, "trailing characters found")
+E(ComponentNameFailedToFindDot, 0x121D, "failed to find `.` character")
 // Component name label is not in kebab case
-E(ComponentNameNotKebab, 0x1224, "not in kebab case")
+E(ComponentNameNotKebab, 0x121E, "not in kebab case")
 // Component package name/namespace is not lowercase
-E(ComponentPackageNameNotLowercase, 0x1225,
+E(ComponentPackageNameNotLowercase, 0x121F,
   "not lowercase in package name/namespace")
 // The version-suffix does not complete the interface version canonically
-E(ComponentVersionSuffixInvalid, 0x1226, "is not the canonical version")
-E(ComponentImplementsInterface, 0x1227, "must be an interface")
-E(ComponentImplementsName, 0x1228, "`implements` name is not a valid name")
-E(ComponentImplementsInstance, 0x1229,
+E(ComponentVersionSuffixNotCanonical, 0x1220, "is not the canonical version")
+// A `version-suffix` attribute on an import or export that is not an instance
+E(ComponentVersionSuffixInstance, 0x1221,
+  "only instances can have a `version-suffix`")
+// A `version-suffix` attribute with an empty value
+E(ComponentVersionSuffixEmpty, 0x1222, "version suffix cannot be empty")
+// A `version-suffix` attribute on a plain name that has no `implements`
+E(ComponentVersionSuffixName, 0x1223,
+  "`version-suffix` requires an interface name or `implements`")
+// A `version-suffix` attribute for an interface name that has no version
+E(ComponentVersionSuffixNoVersion, 0x1224,
+  "a version suffix requires the name to have a version")
+E(ComponentImplementsInterface, 0x1225, "must be an interface")
+E(ComponentImplementsName, 0x1226, "`implements` name is not a valid name")
+E(ComponentImplementsInstance, 0x1227,
   "only instances can have an `implements`")
-E(ComponentImplementsPlain, 0x122A, "is not valid with `implements`")
+E(ComponentImplementsPlain, 0x1228, "is not valid with `implements`")
 
 // Import and export name uniqueness
-E(ComponentDuplicateImportName, 0x122B, "duplicate import name")
-E(ComponentNameConflict, 0x122C, "conflicts with previous name")
-E(ComponentImportNameConflict, 0x122D,
+E(ComponentDuplicateImportName, 0x1229, "duplicate import name")
+E(ComponentImportNameConflict, 0x122A,
   "import name conflicts with previous name")
-E(ComponentExportNameConflict, 0x122E,
+E(ComponentExportNameConflict, 0x122B,
   "export name conflicts with previous name")
-E(ComponentDeclImportNameConflict, 0x122F,
+E(ComponentDeclImportNameConflict, 0x122C,
   "conflicts with previous import name")
-E(ComponentDeclExportNameConflict, 0x1230,
+E(ComponentDeclExportNameConflict, 0x122D,
   "conflicts with previous export name")
 
 // Defined value types and function types
-// Name cannot be empty
-E(NameCannotBeEmpty, 0x1231, "name cannot be empty")
-E(RecordFieldNameEmpty, 0x1232, "record field name cannot be empty")
-E(VariantCaseNameEmpty, 0x1233, "variant case name cannot be empty")
-E(FlagNameEmpty, 0x1234, "flag name cannot be empty")
-E(EnumTagNameEmpty, 0x1235, "enum tag name cannot be empty")
-E(FuncParamNameEmpty, 0x1236, "function parameter name cannot be empty")
+E(ComponentRecordFieldNameEmpty, 0x122E, "record field name cannot be empty")
+E(ComponentVariantCaseNameEmpty, 0x122F, "variant case name cannot be empty")
+E(ComponentFlagNameEmpty, 0x1230, "flag name cannot be empty")
+E(ComponentEnumTagNameEmpty, 0x1231, "enum tag name cannot be empty")
+E(ComponentFuncParamNameEmpty, 0x1232,
+  "function parameter name cannot be empty")
 // Record field name conflicts
-E(RecordFieldNameConflicts, 0x1237,
+E(ComponentRecordFieldNameConflict, 0x1233,
   "record field name conflicts with previous field name")
 // Variant case name conflicts
-E(VariantCaseNameConflicts, 0x1238,
+E(ComponentVariantCaseNameConflict, 0x1234,
   "variant case name conflicts with previous case name")
 // Flag name conflicts
-E(FlagNameConflicts, 0x1239, "flag name conflicts with previous flag name")
+E(ComponentFlagNameConflict, 0x1235,
+  "flag name conflicts with previous flag name")
 // Enum tag name conflicts
-E(EnumTagNameConflicts, 0x123A,
+E(ComponentEnumTagNameConflict, 0x1236,
   "enum tag name conflicts with previous tag name")
-E(FuncParamNameConflict, 0x123B,
+E(ComponentFuncParamNameConflict, 0x1237,
   "function parameter name conflicts with previous parameter name")
-E(RecordMustHaveField, 0x123C, "record type must have at least one field")
+E(ComponentRecordMustHaveField, 0x1238,
+  "record type must have at least one field")
 // Type must have at least one case/field/element
-E(VariantMustHaveCase, 0x123D, "variant type must have at least one case")
-E(EnumMustHaveVariant, 0x123E, "enum type must have at least one variant")
-E(FlagsMustHaveEntry, 0x123F, "flags must have at least one entry")
-E(TupleMustHaveType, 0x1240, "tuple type must have at least one type")
+E(ComponentVariantMustHaveCase, 0x1239,
+  "variant type must have at least one case")
+E(ComponentEnumMustHaveVariant, 0x123A,
+  "enum type must have at least one variant")
+E(ComponentFlagsMustHaveEntry, 0x123B, "flags must have at least one entry")
+E(ComponentTupleMustHaveType, 0x123C, "tuple type must have at least one type")
 // Cannot have more than 32 flags
-E(CannotHaveMoreThan32Flags, 0x1241, "cannot have more than 32 flags")
+E(ComponentCannotHaveMoreThan32Flags, 0x123D, "cannot have more than 32 flags")
 // Fixed-length list declares more elements than the limit
-E(ComponentFixedListTooLarge, 0x1242,
+E(ComponentFixedListTooLarge, 0x123E,
   "fixed-length list element count exceeds limit")
 // The key of a map type is outside the `keytype` subset
-E(ComponentMapKeyType, 0x1243, "invalid map key type")
-E(ComponentStreamCharInvalid, 0x1244, "`stream<char>` is not valid")
+E(ComponentInvalidMapKeyType, 0x123F, "invalid map key type")
+// The value type of a map transitively contains a handle
+E(ComponentMapValueContainsHandle, 0x1240,
+  "map value type cannot contain a handle")
+E(ComponentStreamCharInvalid, 0x1241, "`stream<char>` is not valid")
 // A stream or future element type transitively contains a borrow handle
-E(ComponentStreamFutureBorrow, 0x1245,
+E(ComponentStreamFutureContainsBorrow, 0x1242,
   "stream or future element type cannot contain a `borrow` type")
-E(FuncResultContainsBorrow, 0x1246,
+E(ComponentFuncResultContainsBorrow, 0x1243,
   "function result cannot contain a `borrow` type")
 // The Canonical ABI element size of a defvaltype reaches 2^28 bytes
-E(ComponentValueSizeTooLarge, 0x1247, "exceeds maximum byte size")
-E(ComponentTypeSizeLimit, 0x1248, "effective type size exceeds the limit")
-E(ComponentTypeNestingDepth, 0x1249, "type nesting is too deep")
+E(ComponentValueSizeTooLarge, 0x1244, "exceeds maximum byte size")
+E(ComponentTypeSizeLimit, 0x1245, "effective type size exceeds the limit")
+E(ComponentTypeNestingDepth, 0x1246, "type nesting is too deep")
 
 // Type matching of imports, exports, and instantiation arguments
+// Type mismatch
+E(ComponentTypeMismatch, 0x1247, "type mismatch")
 // Export ascription is not a supertype of the inferred externdesc
-E(ExportAscriptionIncompatible, 0x124A,
+E(ComponentExportAscriptionIncompatible, 0x1248,
   "ascribed type of export is not compatible")
 // Instance argument is missing an export the import type requires
-E(InstanceMissingExpectedExport, 0x124B, "missing expected export")
-E(ComponentMissingImport, 0x124C, "missing import")
-E(ComponentMissingExpectedImport, 0x124D, "missing expected import")
-E(ComponentMissingModuleArg, 0x124E, "missing module instantiation argument")
-E(ComponentDuplicateModuleArg, 0x124F,
+E(ComponentMissingExpectedExport, 0x1249, "missing expected export")
+E(ComponentMissingImport, 0x124A, "missing import")
+E(ComponentMissingExpectedImport, 0x124B, "missing expected import")
+E(ComponentMissingModuleArg, 0x124C, "missing module instantiation argument")
+E(ComponentDuplicateModuleArg, 0x124D,
   "duplicate module instantiation argument")
-E(ComponentDuplicateArg, 0x1250,
+E(ComponentDuplicateArg, 0x124E,
   "instantiation argument conflicts with previous argument")
 // Core instance arg memory index type does not match the import (i32 vs i64)
-E(ComponentMemoryIndexTypeMismatch, 0x1251,
+E(ComponentMemoryIndexTypeMismatch, 0x124F,
   "mismatch in index type used for memories")
-E(ComponentMemoryLimitsMismatch, 0x1252, "mismatch in memory limits")
-E(ComponentMemorySharedMismatch, 0x1253,
+E(ComponentMemoryLimitsMismatch, 0x1250, "mismatch in memory limits")
+E(ComponentMemorySharedMismatch, 0x1251,
   "mismatch in the shared flag for memories")
 // Core instance arg table limits do not match the import
-E(ComponentTableLimitsMismatch, 0x1254, "mismatch in table limits")
-E(ComponentPrimitiveMismatch, 0x1255, "primitive mismatch")
-E(ComponentEnumMismatch, 0x1256, "mismatch in enum elements")
-E(ComponentResourceMismatch, 0x1257, "resource types are not the same")
-E(ComponentExpectedFunc, 0x1258, "expected func")
-E(ComponentExpectedFuncParen, 0x1259, "expected: (func)")
-E(ComponentExpectedGlobal, 0x125A, "expected global")
-E(ComponentExpectedResult, 0x125B, "expected a result")
-E(ComponentExpectedNoOkType, 0x125C, "expected ok type to not be present")
-E(ComponentExpectedNoErrType, 0x125D, "expected err type to not be present")
-E(ComponentExpectedOwn, 0x125E, "expected own")
-E(ComponentExpectedBorrow, 0x125F, "expected borrow")
-E(ComponentIsNotFunc, 0x1260, "is not a func")
+E(ComponentTableLimitsMismatch, 0x1252, "mismatch in table limits")
+E(ComponentPrimitiveMismatch, 0x1253, "primitive mismatch")
+E(ComponentEnumMismatch, 0x1254, "mismatch in enum elements")
+E(ComponentResourceMismatch, 0x1255, "resource types are not the same")
+E(ComponentExpectedDefinedType, 0x1256, "expected defined type")
+E(ComponentExpectedResource, 0x1257, "expected resource")
+E(ComponentExpectedComponent, 0x1258, "expected component")
+E(ComponentExpectedFunc, 0x1259, "expected func")
+E(ComponentExpectedFuncParen, 0x125A, "expected: (func)")
+E(ComponentExpectedGlobal, 0x125B, "expected global")
+E(ComponentExpectedResult, 0x125C, "expected a result")
+E(ComponentExpectedNoOkType, 0x125D, "expected ok type to not be present")
+E(ComponentExpectedNoErrType, 0x125E, "expected err type to not be present")
+E(ComponentExpectedOwn, 0x125F, "expected own")
+E(ComponentExpectedBorrow, 0x1260, "expected borrow")
 
 // Aliases
 E(ComponentInvalidOuterAliasCount, 0x1261, "invalid outer alias count")
@@ -1333,7 +1384,8 @@ E(ComponentInstanceNotValidImport, 0x1268,
 // The payload of a value definition does not decode against its declared type
 E(ComponentMalformedValue, 0x1269, "malformed value")
 // The type of a value definition contains a handle
-E(ComponentValueHandleType, 0x126A, "value type cannot contain a handle type")
+E(ComponentValueContainsHandle, 0x126A,
+  "value type cannot contain a handle type")
 E(ComponentValueAlreadyConsumed, 0x126B, "value has already been consumed")
 E(ComponentValueNotConsumed, 0x126C,
   "value was not consumed before end of component")
@@ -1398,10 +1450,10 @@ E(ComponentStreamTypeRequired, 0x1285, "requires a stream type")
 // The type immediate of a future built-in is not a future type
 E(ComponentFutureTypeRequired, 0x1286, "requires a future type")
 // The result type of task.return transitively contains a borrow handle
-E(CanonTaskReturnBorrow, 0x1287,
+E(ComponentTaskReturnContainsBorrow, 0x1287,
   "`task.return` result cannot contain a `borrow` type")
 // The table of thread.new-indirect does not have the element type `funcref`
-E(CanonThreadTableType, 0x1288,
+E(ComponentThreadTableType, 0x1288,
   "`thread.new-indirect` table element type must be `funcref`")
 
 // Resources and annotated function names
@@ -1410,35 +1462,24 @@ E(ComponentResourceOutsideComponent, 0x1289,
 E(ComponentDtorSignature, 0x128A, "wrong signature for a destructor")
 E(ComponentResourceNotNamed, 0x128B,
   "resource used in function does not have a name in this context")
-E(AnnotatedMethodSelf, 0x128C, "should have a first argument called `self`")
-E(AnnotatedMethodBorrow, 0x128D,
+E(ComponentAnnotatedNotFunc, 0x128C, "is not a func")
+E(ComponentAnnotatedMethodSelf, 0x128D,
+  "should have a first argument called `self`")
+E(ComponentAnnotatedMethodBorrow, 0x128E,
   "should take a first argument of `(borrow $T)`")
-E(AnnotatedMethodArgs, 0x128E, "should have at least one argument")
-E(AnnotatedCtorReturn, 0x128F,
+E(ComponentAnnotatedMethodArgs, 0x128F, "should have at least one argument")
+E(ComponentAnnotatedCtorReturn, 0x1290,
   "function should return `(own $T)` or `(result (own $T))`")
-E(AnnotatedCtorReturnOne, 0x1290, "should return one value")
-E(AnnotatedFuncResourceName, 0x1291,
+E(ComponentAnnotatedCtorReturnOne, 0x1291, "should return one value")
+E(ComponentAnnotatedFuncResourceName, 0x1292,
   "function does not match expected resource name")
-E(AnnotatedStaticUnknown, 0x1292,
+E(ComponentAnnotatedStaticUnknown, 0x1293,
   "static resource name is not known in this context")
-E(ComponentResourceRepI32, 0x1293, "resources can only be represented by `i32`")
 
-// Version suffixes
-// A `version-suffix` attribute on an import or export that is not an instance
-E(ComponentVersionSuffixInstance, 0x1294,
-  "only instances can have a `version-suffix`")
-// A `version-suffix` attribute with an empty value
-E(ComponentVersionSuffixEmpty, 0x1295, "version suffix cannot be empty")
-// A `version-suffix` attribute on a plain name that has no `implements`
-E(ComponentVersionSuffixName, 0x1296,
-  "`version-suffix` requires an interface name or `implements`")
-// A `version-suffix` attribute for an interface name that has no version
-E(ComponentVersionSuffixNoVersion, 0x1297,
-  "a version suffix requires the name to have a version")
-
-// Map value types
-// The value type of a map transitively contains a handle
-E(ComponentMapValueHandle, 0x1298, "map value type cannot contain a handle")
+// Others
+// Component model not implemented
+E(ComponentNotImplValidator, 0x1294,
+  "component model (validator) not implemented")
 // @}
 
 // Instantiation phase
@@ -1457,86 +1498,209 @@ E(ElemSegDoesNotFit, 0x0304, "elements segment does not fit")
 
 // Component model instantiation phase
 // @{
-// Invalid core sort for component export
-E(InvalidCoreSort, 0x1300, "invalid core sort")
+// Registering a name the component store already holds
+E(ComponentRegistrationConflict, 0x1300, "component registration name conflict")
+// An import provided with another sort or type
+E(ComponentIncompatibleImportType, 0x1301, "incompatible import type")
+// An import nothing provides
+E(ComponentUnknownImport, 0x1302, "unknown import")
+// A type index names a definition of an unexpected kind
+E(ComponentUnexpectedType, 0x1303, "unexpected type")
 // Canonical option lifting failed
-E(InvalidCanonOption, 0x1301, "invalid canonical option")
-// Invalid export core exports
-E(CoreInvalidExport, 0x1302, "invalid export in core module")
-// Invalid resource.drop args
-E(ResourceDropArgument, 0x1303,
-  "invalid argument been used to invoke resource.drop")
+E(ComponentInvalidCanonOption, 0x1304, "invalid canonical option")
 // Component model not implemented
-E(ComponentNotImplInstantiate, 0x1304,
+E(ComponentNotImplInstantiate, 0x1305,
   "component model (instantiation) not implemented")
 // @}
 
 // Execution phase
 // @{
+
+// Instance accesses and signatures
 // Invalid access to instance addresses
 E(WrongInstanceAddress, 0x0400, "wrong instance address")
 // Invalid access to instance indices
 E(WrongInstanceIndex, 0x0401, "wrong instance index")
-// Instruction type does not match
-E(InstrTypeMismatch, 0x0402, "instruction type mismatch")
 // Function signature does not match when invoking
-E(FuncSigMismatch, 0x0403, "function signature mismatch")
+E(FuncSigMismatch, 0x0402, "function signature mismatch")
+
+// Numeric traps
 // Divide by zero
-E(DivideByZero, 0x0404, "integer divide by zero")
+E(DivideByZero, 0x0403, "integer divide by zero")
 // Integer overflow
-E(IntegerOverflow, 0x0405, "integer overflow")
+E(IntegerOverflow, 0x0404, "integer overflow")
 // Cannot do convert to integer
-E(InvalidConvToInt, 0x0406, "invalid conversion to integer")
+E(InvalidConvToInt, 0x0405, "invalid conversion to integer")
+
+// Out of bounds accesses
 // Out of bounds table access
-E(TableOutOfBounds, 0x0407, "out of bounds table access")
+E(TableOutOfBounds, 0x0406, "out of bounds table access")
 // Out of bounds memory access
-E(MemoryOutOfBounds, 0x0408, "out of bounds memory access")
+E(MemoryOutOfBounds, 0x0407, "out of bounds memory access")
 // Out of bounds array access
-E(ArrayOutOfBounds, 0x0409, "out of bounds array access")
+E(ArrayOutOfBounds, 0x0408, "out of bounds array access")
+
+// Control flow
 // Encounter an unreachable instruction
-E(Unreachable, 0x040A, "unreachable")
+E(Unreachable, 0x0409, "unreachable")
+// Call stack exhausted (e.g. unbounded recursion)
+E(CallStackExhausted, 0x040A, "call stack exhausted")
+
+// Table elements and indirect calls
 // Uninitialized element in table instance
 E(UninitializedElement, 0x040B, "uninitialized element")
 // Access undefined element in table instances
 E(UndefinedElement, 0x040C, "undefined element")
 // Func type mismatch in call_indirect
 E(IndirectCallTypeMismatch, 0x040D, "indirect call type mismatch")
-// Host function execution failed
-E(HostFuncError, 0x040E, "host function failed")
+
+// References
 // Reference type does not match
-E(RefTypeMismatch, 0x040F, "reference type mismatch")
-// Unaligned atomic memory access
-E(UnalignedAtomicAccess, 0x0410, "unaligned atomic")
-// wait32/wait64 on unshared memory
-E(ExpectSharedMemory, 0x0411, "expected shared memory")
+E(RefTypeMismatch, 0x040E, "reference type mismatch")
 // Cast null pointer to non null
-E(CastNullToNonNull, 0x0412, "null reference")
+E(CastNullToNonNull, 0x040F, "null reference")
 // Access to null function reference
-E(AccessNullFunc, 0x0413, "null function reference")
+E(AccessNullFunc, 0x0410, "null function reference")
 // Access to null structure reference
-E(AccessNullStruct, 0x0414, "null structure reference")
+E(AccessNullStruct, 0x0411, "null structure reference")
 // Access to null array reference
-E(AccessNullArray, 0x0415, "null array reference")
+E(AccessNullArray, 0x0412, "null array reference")
 // Access to null i31 reference
-E(AccessNullI31, 0x0416, "null i31 reference")
+E(AccessNullI31, 0x0413, "null i31 reference")
 // Access to null exception reference
-E(AccessNullException, 0x0417, "null exception reference")
+E(AccessNullException, 0x0414, "null exception reference")
 // Failed to cast reference
-E(CastFailed, 0x0418, "cast failure")
+E(CastFailed, 0x0415, "cast failure")
+
+// Atomic memory accesses
+// Unaligned atomic memory access
+E(UnalignedAtomicAccess, 0x0416, "unaligned atomic")
+// wait32/wait64 on unshared memory
+E(SharedMemoryExpected, 0x0417, "expected shared memory")
+
+// Exceptions
 // Uncaught Exception
-E(UncaughtException, 0x0419, "uncaught exception")
+E(UncaughtException, 0x0418, "uncaught exception")
 // Exception pending for propagating through the native frames
-E(PendingException, 0x041A, "pending exception")
-// Call stack exhausted (e.g. unbounded recursion)
-E(CallStackExhausted, 0x041B, "call stack exhausted")
+E(PendingException, 0x0419, "pending exception")
+
+// Host functions and allocation
+// Host function execution failed
+E(HostFuncError, 0x041A, "host function failed")
 // Allocation of a table or an array failed
-E(AllocationFailed, 0x041C, "allocation failed")
+E(AllocationFailed, 0x041B, "allocation failed")
 // @}
 
 // Component model execution phase
 // @{
 // Component model canonical ABI trap (guest-observable)
 E(ComponentTrap, 0x1400, "component canonical ABI trap")
+
+// Calls into and out of a component instance
+E(ComponentCannotEnter, 0x1401, "cannot enter component instance")
+E(ComponentCannotLeave, 0x1402, "cannot leave component instance")
+
+// Values
+E(ComponentInvalidChar, 0x1403, "invalid `char` bit pattern")
+E(ComponentInvalidDiscriminant, 0x1404, "invalid variant discriminant")
+E(ComponentUnalignedPointer, 0x1405, "unaligned pointer")
+E(ComponentReallocOutOfBounds, 0x1406, "realloc return: beyond end of memory")
+
+// Strings
+E(ComponentStringContentOutOfBounds, 0x1407, "string content out-of-bounds")
+E(ComponentStringPointerOutOfBounds, 0x1408,
+  "string pointer/length out of bounds of memory")
+E(ComponentInvalidUTF8, 0x1409, "invalid utf-8")
+E(ComponentIncompleteUTF8, 0x140A, "incomplete utf-8 byte sequence")
+E(ComponentInvalidUTF16, 0x140B, "invalid utf-16")
+
+// Handles and resources
+E(ComponentUnknownHandle, 0x140C, "unknown handle index")
+E(ComponentWrongHandleType, 0x140D, "used with the wrong type")
+E(ComponentResourceBorrowed, 0x140E,
+  "cannot remove owned resource while borrowed")
+E(ComponentBorrowsRemain, 0x140F,
+  "borrow handles still remain at the end of the call")
+
+// Tasks
+E(ComponentCannotBlockSync, 0x1410,
+  "cannot block a synchronous task before returning")
+E(ComponentAsyncDeadlock, 0x1411,
+  "deadlock detected: event loop cannot make further progress")
+E(ComponentAsyncAborted, 0x1412, "async execution aborted")
+E(ComponentUnsupportedCallbackCode, 0x1413, "unsupported callback code")
+E(ComponentBackpressureOverflow, 0x1414, "backpressure counter overflow")
+E(ComponentInvalidTaskReturn, 0x1415,
+  "invalid `task.return` signature and/or options for current task")
+E(ComponentTaskResolvedTwice, 0x1416,
+  "`task.return` or `task.cancel` called more than once for current task")
+E(ComponentTaskNotCancelled, 0x1417,
+  "`task.cancel` called by task which has not been cancelled")
+
+// Subtasks
+E(ComponentSubtaskNotResolved, 0x1418,
+  "cannot drop a subtask which has not yet resolved")
+E(ComponentSubtaskCancelTerminal, 0x1419,
+  "`subtask.cancel` called after terminal status delivered")
+
+// Waitables and waitable sets
+E(ComponentWaitableSetNotEmpty, 0x141A, "cannot drop waitable set with waiters")
+E(ComponentWaitableInSetSyncUse, 0x141B,
+  "waitable cannot be used synchronously while added to a waitable set")
+
+// Streams and futures
+E(ComponentCopyBusy, 0x141C,
+  "cannot have concurrent operations active on a future/stream")
+E(ComponentIntraCopy, 0x141D,
+  "cannot read from and write to intra-component future")
+E(ComponentStreamCountTooLarge, 0x141E, "stream read/write count too large")
+E(ComponentStreamReadAfterDrop, 0x141F,
+  "cannot read from stream after being notified that the writable end "
+  "dropped")
+E(ComponentStreamWriteAfterDrop, 0x1420,
+  "cannot write to stream after being notified that the readable end "
+  "dropped")
+E(ComponentFutureReadAfterSuccess, 0x1421,
+  "cannot read from future after previous read succeeded")
+E(ComponentFutureWriteAfterSuccess, 0x1422,
+  "cannot write to future after previous write succeeded")
+E(ComponentFutureWriteAfterSuccessOrDrop, 0x1423,
+  "cannot write to future after previous write succeeded or readable end "
+  "dropped")
+E(ComponentCancelReadNotPending, 0x1424,
+  "stream or future read cancelled when no read is pending")
+E(ComponentCancelWriteNotPending, 0x1425,
+  "stream or future write cancelled when no write is pending")
+E(ComponentStreamDropBusy, 0x1426, "cannot drop busy stream")
+E(ComponentFutureWriteEndNoValue, 0x1427,
+  "cannot drop future write end without first writing a value")
+E(ComponentStreamRemoveBusy, 0x1428, "cannot remove busy stream")
+E(ComponentStreamLiftInSet, 0x1429,
+  "cannot lift stream while it's in a waitable set")
+E(ComponentFutureLiftInSet, 0x142A,
+  "cannot lift future while it's in a waitable set")
+E(ComponentStreamLiftAfterDrop, 0x142B,
+  "cannot lift stream after being notified that the writable end dropped")
+E(ComponentFutureLiftAfterSuccess, 0x142C,
+  "cannot lift future after previous read succeeded")
+E(ComponentStreamForwardBusy, 0x142D, "cannot forward busy stream")
+E(ComponentFutureForwardBusy, 0x142E, "cannot forward busy future")
+E(ComponentStreamForwardInSet, 0x142F,
+  "cannot forward stream while it's in a waitable set")
+E(ComponentFutureForwardInSet, 0x1430,
+  "cannot forward future while it's in a waitable set")
+E(ComponentStreamForwardAfterWriterDrop, 0x1431,
+  "cannot forward stream after being notified that the writable end dropped")
+E(ComponentStreamForwardAfterReaderDrop, 0x1432,
+  "cannot forward stream after being notified that the readable end dropped")
+E(ComponentFutureForwardAfterDone, 0x1433,
+  "cannot forward future after it completed")
+
+// Threads
+E(ComponentThreadNotSuspended, 0x1434,
+  "cannot resume thread which is not suspended")
+E(ComponentThreadStartTypeMismatch, 0x1435,
+  "start function does not match expected type")
 // @}
 
 #undef E
@@ -1580,6 +1744,7 @@ M(Memory, "memory")              // Memory instance
 M(Global, "global")              // Global instance
 M(Version, "version")            // Versions
 M(CompFunctionType, "component function type") // (Component) Function type
+M(Count, "count")                              // Number of values
 
 #undef M
 #endif // UseMismatchCategory

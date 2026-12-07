@@ -277,10 +277,10 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
     for (const auto &Arg : Inst.getInstantiateArgs()) {
       const auto *AI = S.getCoreInstance(Arg.getIndex());
       if (AI == nullptr) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core instance index {} out of bounds (size {})."sv,
                       Arg.getIndex(), S.CoreInstances.size());
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       if (!Args.emplace(Arg.getName(), AI).second) {
         spdlog::error(ErrCode::Value::ComponentDuplicateModuleArg);
@@ -308,7 +308,7 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
       }
       const auto &Provided = ExpIt->second;
       if (Provided.Kind != Required.Kind) {
-        ErrCode::Value Code = ErrCode::Value::ArgTypeMismatch;
+        ErrCode::Value Code = ErrCode::Value::ComponentTypeMismatch;
         if (Required.Kind == ExternalType::Global) {
           Code = ErrCode::Value::ComponentExpectedGlobal;
         } else if (Required.Kind == ExternalType::Function) {
@@ -320,7 +320,7 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
       }
       if (!Component::Matcher::matchCoreExtern(Provided, Required)) {
         // Distinguish the mismatch class for diagnostics.
-        ErrCode::Value Code = ErrCode::Value::ArgTypeMismatch;
+        ErrCode::Value Code = ErrCode::Value::ComponentTypeMismatch;
         switch (Required.Kind) {
         case ExternalType::Function:
           // A trivial expected signature is reported as `expected: (func)`.
@@ -351,12 +351,12 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
           }
           break;
         case ExternalType::Global:
-          Code = ErrCode::Value::ArgTypeMismatch;
+          Code = ErrCode::Value::ComponentTypeMismatch;
           break;
         case ExternalType::Table:
           if (Provided.Table != nullptr && Required.Table != nullptr &&
               !(Provided.Table->getRefType() == Required.Table->getRefType())) {
-            Code = ErrCode::Value::ArgTypeMismatch;
+            Code = ErrCode::Value::ComponentTypeMismatch;
           } else {
             Code = ErrCode::Value::ComponentTableLimitsMismatch;
           }
@@ -382,68 +382,68 @@ Validator::validate(const AST::Component::CoreInstance &Inst) noexcept {
     const auto &SI = Exp.getSortIdx();
     const uint32_t Idx = SI.getIdx();
     if (!SI.getSort().isCore()) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     Component::CoreExternInfo Ext;
     switch (SI.getSort().getCoreSortType()) {
     case AST::Component::Sort::CoreSortType::Func: {
       const auto *F = S.getCoreFunc(Idx);
       if (F == nullptr) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core function index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       Ext = Component::CoreExternInfo(ExternalType::Function, F);
       break;
     }
     case AST::Component::Sort::CoreSortType::Table: {
       if (Idx >= S.CoreTables.size()) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core table index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       Ext = Component::CoreExternInfo(S.CoreTables[Idx]);
       break;
     }
     case AST::Component::Sort::CoreSortType::Memory: {
       if (Idx >= S.CoreMemories.size()) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core memory index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       Ext = Component::CoreExternInfo(S.CoreMemories[Idx]);
       break;
     }
     case AST::Component::Sort::CoreSortType::Global: {
       if (Idx >= S.CoreGlobals.size()) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Core global index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       Ext = Component::CoreExternInfo(S.CoreGlobals[Idx]);
       break;
     }
     case AST::Component::Sort::CoreSortType::Tag: {
       if (Idx >= S.CoreTags.size()) {
-        spdlog::error(ErrCode::Value::UnknownCoreTag);
+        spdlog::error(ErrCode::Value::ComponentUnknownCoreTag);
         spdlog::error("    Core tag index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::UnknownCoreTag);
+        return Unexpect(ErrCode::Value::ComponentUnknownCoreTag);
       }
       Ext = Component::CoreExternInfo(ExternalType::Tag, S.CoreTags[Idx]);
       break;
     }
     default:
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error(
           "    Core instances can only export functions, tables, memories, "
           "globals, and tags."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (!Result->Exports.emplace(std::string(Exp.getName()), Ext).second) {
-      spdlog::error(ErrCode::Value::DupExportName);
+      spdlog::error(ErrCode::Value::DuplicateExportName);
       spdlog::error("    Duplicate inline export name '{}'."sv, Exp.getName());
-      return Unexpect(ErrCode::Value::DupExportName);
+      return Unexpect(ErrCode::Value::DuplicateExportName);
     }
   }
   S.addCoreInstance(Result);
@@ -562,36 +562,36 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   case AST::Component::Alias::TargetType::Export: {
     if (Sort.isCore() &&
         Sort.getCoreSortType() != AST::Component::Sort::CoreSortType::Module) {
-      spdlog::error(ErrCode::Value::MalformedAliasTarget);
-      return Unexpect(ErrCode::Value::MalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
+      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
     }
     const bool WantCoreModule = Sort.isCore();
     if (InTypeDecl &&
         (WantCoreModule ||
          (Sort.getSortType() != AST::Component::Sort::SortType::Type &&
           Sort.getSortType() != AST::Component::Sort::SortType::Instance))) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Aliases in a component or instance type may only "
                     "refer to types or instances."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     const auto &[InstIdx, Name] = Alias.getExport();
     const auto *Inst = S.getInstance(InstIdx);
     if (Inst == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Instance index {} out of bounds (size {})."sv, InstIdx,
                     S.Instances.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     auto It = Inst->Exports.find(Name);
     if (WantCoreModule) {
       // Core-module exports of component instances.
       if (It == Inst->Exports.end() ||
           It->second.Kind != Component::ExternKind::CoreType) {
-        spdlog::error(ErrCode::Value::ComponentExportNotAModule);
+        spdlog::error(ErrCode::Value::ComponentExportNotModule);
         spdlog::error("    Export '{}' of instance {} is not a core module."sv,
                       Name, InstIdx);
-        return Unexpect(ErrCode::Value::ComponentExportNotAModule);
+        return Unexpect(ErrCode::Value::ComponentExportNotModule);
       }
       CompCtx.addExtern(It->second);
       return {};
@@ -626,28 +626,28 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   }
   case AST::Component::Alias::TargetType::CoreExport: {
     if (!Sort.isCore()) {
-      spdlog::error(ErrCode::Value::MalformedAliasTarget);
-      return Unexpect(ErrCode::Value::MalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
+      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
     }
     if (InTypeDecl) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Aliases in a component or instance type may only "
                     "refer to types or instances."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     const auto &[InstIdx, Name] = Alias.getExport();
     const auto *Inst = S.getCoreInstance(InstIdx);
     if (Inst == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Core instance index {} out of bounds (size {})."sv,
                     InstIdx, S.CoreInstances.size());
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     auto It = Inst->Exports.find(Name);
     const auto CS = Sort.getCoreSortType();
     if (It == Inst->Exports.end()) {
       const auto Code = CS == AST::Component::Sort::CoreSortType::Tag
-                            ? ErrCode::Value::UnknownCoreTag
+                            ? ErrCode::Value::ComponentUnknownCoreTag
                             : ErrCode::Value::ComponentUnknownExport;
       spdlog::error(Code);
       spdlog::error("    Core instance {} has no export named '{}'."sv, InstIdx,
@@ -667,8 +667,8 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
                          Ext.Kind == ExternalType::Tag);
     if (!KindOk) {
       const auto Code = CS == AST::Component::Sort::CoreSortType::Tag
-                            ? ErrCode::Value::UnknownCoreTag
-                            : ErrCode::Value::InvalidTypeReference;
+                            ? ErrCode::Value::ComponentUnknownCoreTag
+                            : ErrCode::Value::ComponentInvalidTypeReference;
       spdlog::error(Code);
       spdlog::error("    Core export '{}' does not match the alias sort."sv,
                     Name);
@@ -689,17 +689,17 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
       switch (Sort.getCoreSortType()) {
       case AST::Component::Sort::CoreSortType::Module: {
         if (InTypeDecl) {
-          spdlog::error(ErrCode::Value::InvalidTypeReference);
+          spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
           spdlog::error("    Aliases in a component or instance type may "
                         "only refer to types or instances."sv);
-          return Unexpect(ErrCode::Value::InvalidTypeReference);
+          return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
         }
         const auto *Mod = Target->getCoreModule(Idx);
         if (Mod == nullptr) {
-          spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+          spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
           spdlog::error("    Aliased core module index {} out of bounds."sv,
                         Idx);
-          return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+          return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
         }
         S.addCoreModule(Mod);
         return {};
@@ -715,10 +715,7 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
         return {};
       }
       default:
-        spdlog::error(ErrCode::Value::MalformedAliasTarget);
-        spdlog::error(
-            "    Outer aliases may only target module, type, component."sv);
-        return Unexpect(ErrCode::Value::MalformedAliasTarget);
+        assumingUnreachable();
       }
     }
     switch (Sort.getSortType()) {
@@ -765,30 +762,26 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
     }
     case AST::Component::Sort::SortType::Component: {
       if (InTypeDecl) {
-        spdlog::error(ErrCode::Value::InvalidTypeReference);
+        spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
         spdlog::error("    Aliases in a component or instance type may only "
                       "refer to types or instances."sv);
-        return Unexpect(ErrCode::Value::InvalidTypeReference);
+        return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
       }
       const auto *Comp = Target->getComponent(Idx);
       if (Comp == nullptr) {
-        spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+        spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
         spdlog::error("    Aliased component index {} out of bounds."sv, Idx);
-        return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+        return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
       }
       S.addComponent(Comp);
       return {};
     }
     default:
-      spdlog::error(ErrCode::Value::MalformedAliasTarget);
-      spdlog::error(
-          "    Outer aliases may only target module, type, component."sv);
-      return Unexpect(ErrCode::Value::MalformedAliasTarget);
+      assumingUnreachable();
     }
   }
   default:
-    spdlog::error(ErrCode::Value::MalformedAliasTarget);
-    return Unexpect(ErrCode::Value::MalformedAliasTarget);
+    assumingUnreachable();
   }
 }
 
@@ -829,21 +822,21 @@ Validator::validate(const AST::Component::StartSection &StartSec) noexcept {
   const auto Params = FI->FT->getParamList();
   const auto Args = Start.getArguments();
   if (Params.size() != Args.size()) {
-    spdlog::error(ErrCode::Value::ArgTypeMismatch);
+    spdlog::error(ErrCode::Value::ComponentTypeMismatch);
     spdlog::error("    Start takes {} arguments but the function has {} "
                   "parameters."sv,
                   Args.size(), Params.size());
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_Start));
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   for (size_t I = 0; I < Args.size(); ++I) {
     const uint32_t ValIdx = Args[I];
     if (ValIdx >= S.Values.size()) {
-      spdlog::error(ErrCode::Value::InvalidIndex);
+      spdlog::error(ErrCode::Value::ComponentInvalidIndex);
       spdlog::error("    Start argument value index {} out of bounds."sv,
                     ValIdx);
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_Start));
-      return Unexpect(ErrCode::Value::InvalidIndex);
+      return Unexpect(ErrCode::Value::ComponentInvalidIndex);
     }
     EXPECTED_TRY(S.consumeValue(ValIdx).map_error([ValIdx](auto E) {
       spdlog::error("    Start argument value {} was already consumed."sv,
@@ -855,19 +848,19 @@ Validator::validate(const AST::Component::StartSection &StartSec) noexcept {
     if (!Component::Matcher::matchValType(
             CompCtx, S.Values[ValIdx].Type,
             {Params[I].getValType(), FI->Home, FI->Remap}, Subst)) {
-      spdlog::error(ErrCode::Value::ArgTypeMismatch);
+      spdlog::error(ErrCode::Value::ComponentTypeMismatch);
       spdlog::error("    Start argument {} type mismatch."sv, I);
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_Start));
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
   }
   const auto &Result = FI->FT->getResult();
   if (Start.getResult() != FI->FT->getResultArity()) {
-    spdlog::error(ErrCode::Value::ArgTypeMismatch);
+    spdlog::error(ErrCode::Value::ComponentTypeMismatch);
     spdlog::error("    Start declares {} results but the function has {}."sv,
                   Start.getResult(), FI->FT->getResultArity());
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_Start));
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   if (Result.has_value()) {
     S.addValue({*Result, FI->Home, FI->Remap});
@@ -919,7 +912,7 @@ Expect<void> Validator::validate(const AST::Component::Export &Ex,
     const bool NameOk = CN.parse(Ex.getName()).has_value();
     const uint32_t Idx = SI.getIdx();
     bool OOB = false;
-    ErrCode::Value Code = ErrCode::Value::DefTypeIndexOutOfBounds;
+    ErrCode::Value Code = ErrCode::Value::ComponentIndexOutOfBounds;
     if (SI.getSort().isCore()) {
       if (SI.getSort().getCoreSortType() ==
               AST::Component::Sort::CoreSortType::Module &&
@@ -969,9 +962,9 @@ Expect<void> Validator::validate(const AST::Component::Export &Ex,
     }));
     // Exported values must not transitively contain borrow handles.
     if (CompCtx.hasBorrow(S.Values[ValIdx].Type)) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Exported value types cannot contain borrows."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
   }
   EXPECTED_TRY(Component::ExternName CN,
@@ -1000,9 +993,9 @@ Validator::validate(const AST::Component::ValueSection &ValSec) noexcept {
       return E;
     }));
     if (CompCtx.hasHandle({Value.getType(), &CompCtx.getTop(), nullptr})) {
-      spdlog::error(ErrCode::Value::ComponentValueHandleType);
+      spdlog::error(ErrCode::Value::ComponentValueContainsHandle);
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_Value));
-      return Unexpect(ErrCode::Value::ComponentValueHandleType);
+      return Unexpect(ErrCode::Value::ComponentValueContainsHandle);
     }
     Component::ValueDecoder Decoder(Value.getData(), CompCtx.getTop());
     auto Decoded = Decoder.decode(Value.getType());

@@ -1,3 +1,167 @@
+### 0.19.0-alpha.1 (2026-12-04)
+
+Breaking changes:
+
+* [Version]
+  * Bumped the AOT binary version from `3` to `4`. The artifacts compiled by the older versions should be recompiled. (#5679)
+  * Bumped the plug-in `API_VERSION` from `5` to `6`. The plug-ins built for the older versions, including the C plug-ins, should be rebuilt. (#5679)
+* [CAPI]
+  * Regrouped the error codes, with some of them renamed or removed, which changed most of the values of the `WasmEdge_ErrCode` enumeration. The applications should be rebuilt with the new headers. (#5404, #5583, #5710)
+  * Added `WasmEdge_Proposal_WideArithmetic` before `WasmEdge_Proposal_Component`, whose value changed, and moved the SIMD and the atomic instructions by 4 entries in the cost table of `WasmEdge_StatisticsSetCostTable()`. (#5375)
+* [Plugin]
+  * The plug-ins open the files of the guest only through the WASI filesystem of the calling module. The paths given to the `wasi_logging`, `wasmedge_zlib`, `wasmedge_opencvmini`, `wasmedge_ocr`, and WASI-NN plug-ins are resolved within the preopened directories, and nothing is opened for a module without WASI. (#5582)
+  * Rebuilt the `wasmedge_stablediffusion` plug-in around the sessions and the JSON requests, which replaced the guest ABI. Please refer to `plugins/wasmedge_stablediffusion/ABI.md`. (#5672)
+
+Features:
+
+* [Component Model]
+  * Supported the component model with the new component runtime and executor, following the latest specification, and passed all the component model spec tests. The `wasmedge` CLI runs, validates, and instantiates the components with the `--enable-component` option. (#5404, #5547, #5583, #5733)
+* [WAT]
+  * Added the experimental loader of the WebAssembly text format for the runtime and the AOT compiler, enabled by the `WasmEdge_ConfigureSetEnableWAT()` API or the `--enable-wat` CLI option, and built by default with the `WASMEDGE_BUILD_WAT` CMake option. (#4708)
+* [Wide Arithmetic]
+  * Supported the wide-arithmetic proposal in the interpreter, AOT, and JIT modes, enabled by `WasmEdge_Proposal_WideArithmetic` or the `--enable-wide-arithmetic` CLI option. (#5375, #5399, #5429, #5513, #5550)
+* [Runtime]
+  * Added the table size limit, which is 10000000 elements by default and configured by the `WasmEdge_ConfigureSetMaxTableSize()` API or the `--table-size-limit` CLI option, and rejected the modules with more than 100 memories or 100 tables. (#5584)
+  * Added the `WasmEdge_MemoryInstanceCreateWithPageLimit()`, `WasmEdge_TableInstanceCreateWithSizeLimit()`, and `WasmEdge_TableInstanceCreateWithInitAndSizeLimit()` APIs to limit the instances created by the host. (#5584)
+  * Recorded the tables, the references, and the dropped segments in the coredumps, and restored a coredump into the live module instances through the new `VM::snapshot()` and `VM::restore()`. (#5448)
+* [Tools]
+  * Added the `--log-level` option into the `compile` subcommand and `wasmedgec`. (#5409)
+* [WASI-NN]
+  * Upgraded the GGML backend to llama.cpp v1.0.0 (#5597), and the Piper backend to libpiper v1.8.0 (#5447).
+* [Plugin]
+  * Added the `Host::FileSystem` interface and `CallingFrame::getFileSystem()` for the plug-ins to open the files of the guest within its WASI rights. (#5582)
+  * The `wasi_crypto` plug-in supports the managed keys with the in-memory secrets manager, the HKDF state cloning, and the key pairs built from the public and secret keys of ECDSA, RSA, EdDSA (#4985), and ML-KEM (#5483).
+
+Fixed issues:
+
+* [Loader]
+  * Rejected the malformed encodings of the types and the table limits (#5588, #5589, #5601, #5639), and checked the proposals of the instructions, the types, and the exports which they gate (#5533, #5637).
+  * Kept the table index of the legacy element segments in the loader and the element type of the `funcref` element segments in the serializer (#5660), and corrected the AOT sections on the loading failures, the repeated sections, and the malformed macOS unwind records (#5615, #5678).
+* [Validator]
+  * Corrected the operand types in the unreachable code (#5428, #5654), the type check of the locals with a zero count (#5581), and the local initialization states after a reset (#5659).
+  * Checked the proposals of the mutable global exports and the constant expressions (#5637), and reported the invalid super types and the non-defaultable types by their own errors (#5710).
+  * Validated the core types of a component in linear time, and kept the identity of an aliased core sub type, which rejected valid components and accepted invalid ones. (#5732)
+* [Executor]
+  * Reworked the type matching of the imports, the references, and the invocation arguments along the subtyping rules of the specification. (#5383, #5654)
+  * Reported the allocation failures of the memories, the tables, and the arrays by the new `AllocationFailed` error instead of terminating the process, and bounded the growth of the 64-bit memories. (#5577, #5584)
+  * Corrected the atomicity of `memory.atomic.wait` (#5612), the ordering of `atomic.fence` (#5670), the NaN results of the rounding, `min`, and `max` instructions, and the SIMD lane order on the big-endian targets (#5410).
+  * Kept the compiled functions written into an imported table valid after a failed instantiation (#5600), reported the name conflicts of the registered modules (#5614), and logged the table64 indices of the traps without truncation (#5449).
+  * Corrected the `likely` and `unlikely` hints, which never reached the branches, and trimmed the dispatch loop, which made the interpreter 12% to 24% faster. (#5400)
+* [AOT]
+  * Lowered `return_call` to the imported functions as the native tail calls (#5437), and corrected the address operand of the atomic stores (#5593) and the out-of-bounds traps of the atomic read-modify-write instructions (#5543).
+* [VM]
+  * Compiled the registered modules and the modules of `runWasmFile` in the JIT mode (#5608), and kept the stage and the tag types valid for the module which the VM holds (#5621, #5661).
+* [CAPI]
+  * Checked the value types, the reference types, the tag types, and the enumeration values given to the APIs instead of aborting or misreading them. (#5539, #5546, #5591, #5654, #5661, #5703)
+  * Applied the dependencies between the proposals in `WasmEdge_ConfigureAddProposal()` and `WasmEdge_ConfigureRemoveProposal()`. (#5637)
+  * Checked the inputs of the WASM C API (#5561, #5676, #5680), and corrected its value copies, function references, module exports, and import resolving (#5496, #5578, #5695, #5712).
+* [WASI]
+  * Corrected the symbolic link handling of `path_rename`, `path_create_directory`, `path_remove_directory`, and `path_link` (#5517), and the dot-prefixed names in the guest paths (#5668).
+  * Corrected the blocking, the stale registrations, the subscription errors, and the readable byte counts of `poll_oneoff`. (#5566, #5580, #5626)
+  * Accepted the `guest::host[::readonly]` form of the preopened directories for the paths with colons, such as the Windows drive paths, rejected the unknown preopen modes (#5628), and kept the preopen order of the command line (#5582).
+  * Corrected the stat cached after a failed `fstat` (#5623), and the offset after an append write on Windows (#5576).
+* [WASI-NN]
+  * Loaded the `preload:` models only when the host registered them (#5582), kept the GGML contexts valid after the failed computations and the model reloads (#5624), and failed the Piper model loading instead of terminating the process (#5447).
+* [Plugin]
+  * Corrected the plug-in search paths on Windows and under the custom install prefixes, and locked the plug-in registration. (#5587, #5616, #5665, #5675)
+  * Corrected the signature verification (#5610), the checks of the OpenSSL results (#5622), the array outputs (#5451), and the secret cleansing (#5327) of the `wasi_crypto` plug-in.
+  * Hardened the input checks and the resource handling of the `wasmedge_ffmpeg` (#4904), `wasm_bpf` (#5627), `wasmedge_tensorflow`, `wasmedge_tensorflowlite` (#5618), and `wasmedge_ocr` (#5562) plug-ins.
+* [Tools]
+  * Applied the options given before a subcommand and the `--disable-*` options given with `--enable-all`, and corrected the range checks of the numeric options and the function arguments. (#5409, #5637, #5687)
+  * Corrected the hang of the help message, the name section reading of the `parse` subcommand, the repeated warning of the component model, and the exit code of `proc_exit` in the reactor mode. (#5409, #5684, #5708)
+* [Misc]
+  * Packed `libLLVMDTLTO.a` into the static library on LLVM 22 or later (#5633), corrected the builds with GCC 11 (#5645), with Clang 22 and 23 on Windows (#5642), and of the MLX backend with a packaged fmt (#5736), and replaced the deprecated GCC detection in CMake (#5658).
+  * Corrected the `uint128` shifts by 128 bits or more and its `numeric_limits` (#5474), and the invalid escape sequence warnings of `install.py` (#5648).
+
+Tests:
+
+* Updated the spec test suite to the 2026/12/02 version, and ran the core spec tests directly from the `.wast` sources and the component model spec tests through all the phases. (#4708, #5404, #5547, #5583, #5639, #5710)
+* Added the fuzzer target of the WAT loader (#4708), the WASI path resolution tests (#5531), and the failure path tests of the Piper backend (#5548).
+* Split the WASI-NN tests into the per-backend files (#5565), and skipped the `compile` subcommand tests in the builds without LLVM (#5462).
+
+Refactored:
+
+* [Executor]
+  * Implemented the SIMD instructions of the interpreter once with `cxx26::simd`, a C++17 subset of the C++26 `std::simd` (#5410, #5554, #5671), and moved the matching of the runtime objects against the types into `Runtime::Matcher` (#5654).
+* [Loader]
+  * Shared the UTF-8 validation, the block closing, and the tag type linking with the WAT loader (#4708), and aligned the flags of `loadHeapType()` and `loadLimit()` with the other loaders (#5630).
+* [Component Model]
+  * Separated the component pipeline from the `VM` class into the new `ComponentVM` class, which left the `VM` class and the `WasmEdge_VM` C API with the core modules only. (#5583)
+  * Aligned the component validator with the structure of the core validator, and moved the component value model into its own headers. (#5404)
+* [Tools]
+  * Deduplicated the option handling and the pipelines of the CLI tools. (#5409)
+* [Plugin]
+  * Replaced the WASI file streams with the `Host::FileSystem` interface (#5582), and moved `ResourceTable` from the WASI-NN plug-in to `Plugin::ResourceTable` (#5672).
+* [Common]
+  * Removed the hex string helpers. (#5488)
+
+Misc:
+
+* [Dependencies]
+  * Upgraded GoogleTest to v1.18.0 (#5605), the vendored BLAKE3 to 1.8.7 (#5606), simdjson to v5.2.0 (#5607), the CodeCoverage CMake module (#5656), and wasi-sdk to 34 in the `embed_cxx` example (#5604).
+* [Documentation]
+  * Removed the AI assistance disclosure requirement (#5516) and the LlamaEdge references in the READMEs (#5720), and added `--run-mode=aot` into the AOT example (#5530).
+* [Chore]
+  * Removed the retired Docker image recipes, the legacy installer script, and the outdated OpenVINO and OpenHarmony build scripts. (#5709)
+
+CI:
+
+* [Runner]
+  * Added the checks of the build without the WAT loader (#4708), the linking of the Debian static library (#5633), and the loading of the packaged `wasmedge_stablediffusion` plug-in (#5672).
+  * Ran the WASI test suite again, which skipped all its tests, and built it for the `wasm32-wasip1` target (#5576, #5657), and scoped the WASI-NN jobs to the changed backends (#5565).
+  * Updated the Windows runners to LLVM 23.1.6 (#5642), pinned CMake 4.4.5 in the Ubuntu 20.04 test jobs (#5602), and shortened the Docker image builds (#5549, #5553).
+  * Fell back to the plain compiler when sccache fails to start (#5509), skipped the Codecov upload on the Dependabot runs (#5508), grouped the `github/codeql-action` updates (#5510), and corrected the downloads of the apt.llvm.org key and the ONNX Runtime (#5447, #5549, #5677).
+* [dependabot]
+  * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.5 (#5504, #5506, #5570, #5662, #5713)
+  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.23.0 (#5507, #5525, #5571, #5663)
+  * ci(dependabot): bump cachix/install-nix-action from 31.11.2 to 32.1.0 (#5511, #5629, #5664, #5714)
+  * ci(dependabot): bump actions/setup-python from 7.0.0 to 7.1.0 (#5505)
+  * ci(dependabot): bump docker/login-action from 4.6.0 to 4.8.0 in the docker group (#5503, #5569)
+
+Thank all the contributors who made this release possible!
+
+Abhiraj Singh, Adarsh Kumar, ama2in9, Aman Maurya, ANEEK DAS, Anish Mehta, Arin Ahuja, Divyanshu, Ebel Thomas Seiko, Elvand-Lie, Fayez Bast, grorge, hydai, Manikesh, Naren Sirigere, Nikhil Singh, Panda, Parth Dagia, Roshan Pradhan, Shen-Ta Hsieh(BestSteve), SHIGRAF SALIK, SHIVA SHARMA, shubham kumar, Somay kousis, Sourav Rajvi, StavanRKhobare, Toka Nani, Tuhin Mondal, Utkarsh Sharma, Wang-Yang Li, yash., Yi Huang, Yi-Ying He
+
+If you want to build from source, please use WasmEdge-0.19.0-alpha.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+
+### 0.18.1 (2026-10-23)
+
+Fixed issues:
+
+* [Validator]
+  * Bounded the `array.new_fixed` operand check by the value stack height instead of the count immediate, so a huge count fails the validation without allocating gigabytes. (#5472)
+* [CAPI]
+  * Restored the backward-compatible `WasmEdge_ModuleInstanceAdd*` symbols for the applications linked against 0.17.x, by binding the shims to the `WASMEDGE_0.16` version node and building them without LTO. (#5443)
+* [AOT]
+  * Supported building and running the LLVM backend with LLVM 9 to 23, and corrected the alias value types, the null reference defaults, and the `i8x16.shuffle` mask on all LLVM versions. (#5426)
+* [Tools]
+  * Fixed the `uint32_t` overflow in the name section bounds checks, which hung `wasmedge parse` on the malformed name sections. (#5446)
+* [WASI-NN]
+  * Hardened the Piper backend: validated the JSON input, the synthesis option ranges, and the model paths, caught the `libpiper` exceptions and the streaming errors, bounded the audio size, and kept the last audio chunk. (#4903)
+
+Misc:
+
+* [Documentation]
+  * Updated the roadmap for Q4/2026 (#5401), and nominated Wang-Yang Li as a WasmEdge maintainer (#5388).
+
+CI:
+
+* [Runner]
+  * Checked that the changed C API symbols keep their compat aliases, and ran the symbol check on the manylinux builds. (#5443)
+* [dependabot]
+  * ci(dependabot): bump github/codeql-action from 4.38.2 to 4.39.0 (#5433, #5434, #5457, #5458)
+  * ci(dependabot): bump step-security/harden-runner from 2.21.1 to 2.22.1 (#5432)
+  * ci(dependabot): bump cachix/install-nix-action from 31.11.1 to 31.11.2 (#5456)
+  * ci(dependabot): bump vedantmgoyal9/winget-releaser from a8fff44 to b7370d4 (#5435)
+  * ci(dependabot): bump the upload-and-download-artifact group with 2 updates (#5431)
+  * ci(dependabot): bump docker/bake-action from 7.4.0 to 7.5.0 in the docker group (#5455)
+
+Thank all the contributors who made this release possible!
+
+Anshika Jain, hydai, Shen-Ta Hsieh(BestSteve), Yi-Ying He
+
+If you want to build from source, please use WasmEdge-0.18.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+
 ### 0.18.0 (2026-10-05)
 
 Breaking changes:
@@ -204,47 +368,88 @@ Aaron Chen, Abdelrahman Emad, Abhijit Das, ADITYA SWAROOP, aizu-m, Ankit Kumar T
 
 If you want to build from source, please use WasmEdge-0.18.0-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
-### 0.17.2-alpha.1 (2026-08-27)
+### 0.17.2 (2026-10-02)
+
+Features:
+
+* [CMake]
+  * Used the system blake3 library when it is available, and fell back to the vendored copy otherwise. (#5339)
+    * Set `-DCMAKE_DISABLE_FIND_PACKAGE_blake3=ON` to force the vendored copy.
+* [WASI-NN]
+  * Upgraded the llama.cpp dependency of the GGML backend to v0.4.1. (#5188, #5356)
+    * Added the `load-mode` metadata (`auto`, `none`, `mmap`, `mlock`, `mmap+mlock`, or `dio`), and mapped the legacy `use-mmap` and `use-mlock` metadata onto it.
 
 Fixed issues:
 
 * [Loader]
-  * fix(loader): load native shared-library WASM only in AOT run mode (#5292)
-  * fix(loader): bound-check AOT custom section symbol offsets (#5255)
+  * Loaded the native shared-library WASM only in the AOT run mode. (#5292)
+  * Bound-checked the symbol offsets of the AOT custom sections. (#5255)
+  * Checked the size bound before allocating the read buffer, so that a crafted length no longer allocates gigabytes before the loading fails. (#5325)
+* [Validator]
+  * Checked the declarations of every member of a recursive type before matching the sub types against their super types, which overflowed the stack on the cyclic super types. (#5389)
 * [Executor]
-  * fix: erase exception payload on catch_all in interpreter (#5202)
-  * fix(executor): drop stale try_table handlers at branch time to stop OOB write (#5252)
-  * fix(executor): correct return_call continuation for host tail calls (#5286)
+  * Erased the exception payload on `catch_all` and `catch_all_ref` in the interpreter. (#5202)
+  * Dropped the stale `try_table` handlers at branch time, which caused an out-of-bounds write. (#5252)
+  * Corrected the `return_call` continuation of the tail calls into the host functions. (#5286)
+  * Typed the null values of the abstract reference type locals with the bottom type, which corrected `ref.test` and `ref.cast` on them against the nullable concrete types. (#5347)
+  * Trapped with the new `CallStackExhausted` error (`0x041B`) when the interpreter stack exceeds 8 MiB, instead of growing until the process runs out of memory. (#5377)
 * [AOT]
-  * fix(aot): bound-check memory64 loads and stores (#5282)
+  * Bound-checked the memory64 loads and stores. (#5282)
+* [LLVM]
+  * Mapped the `Os` and `Oz` optimization levels to `O2` with the size attributes on LLVM 23, whose default pass pipeline no longer supports them. (#5328)
+  * Kept the temporary values of the runtime calls in the entry block, so that the GC instructions, the `call_indirect` and `call_ref` fallbacks, and the `i8x16.swizzle` fallback in a loop no longer exhaust the native stack in the AOT and JIT modes. (#5379)
 * [Component Model]
-  * fix(executor): grow component index space on export to match validator (#5256)
-* [Common]
-  * fix(common): correct display strings and comments in enum.inc (#5241)
+  * Grew the component index space on the exports to match the validator. (#5256)
+* [WASI]
+  * Copied the whole IPv6 address in `sock_connect` on Windows, which copied only the first 4 bytes. (#4860)
+  * Enforced the read-only preopen rights, and attenuated the rights of the child descriptors to the ones that their parent can pass on. (#5340)
+  * Validated the guest output buffer bounds of `sock_getaddrinfo` before writing the resolver results. (#5344)
+  * Skipped `epoll_wait` in `poll_oneoff` on Linux when no event is subscribed. (#5364)
+  * Corrected the `poll_oneoff` timeouts and the `select` error handling on Windows. (#5365)
+  * Mapped the Windows socket and `getaddrinfo` errors to the matching WASI error codes, so that the refused, reset, and timed-out connections are no longer reported as `ENOSYS`, and read a zero `SO_ERROR` as success. (#5373, #5392)
+* [WASI-NN]
+  * Validated the metadata of the GGML and BitNet backends, and rejected the values which overflow the fixed-size buffers or make llama.cpp throw or abort, such as `tensor-split`, `batch-size`, `ubatch-size`, `n-cpu-moe`, `cache-type-k`, `cache-type-v`, `pooling-type`, `mirostat`, `threads`, and `threads-batch`. (#4916, #5356)
+  * Applied the metadata atomically in the GGML and BitNet backends, so that a rejected option rolls back the whole metadata object. (#4916, #5356)
+  * Applied the `embd-normalize` metadata in the GGML and BitNet backends, and the load-time `threads-batch` metadata in the GGML backend, which had no effect before. (#4916, #5356)
+  * Rebuilt the MoE tensor overrides of the GGML backend on every metadata pass, so that the later `cpu-moe` and `n-cpu-moe` changes take effect. (#5356)
+  * Preserved the other load-mode flag when only one of the legacy `use-mmap` and `use-mlock` metadata is updated in the GGML backend. (#5188)
+  * Rejected the prompts which the tokenizer cannot decode with `InvalidArgument` in the GGML and BitNet backends, instead of terminating the process. (#4916)
+  * Replaced the hardcoded output size of the RPC `get_output` and `get_output_single` with the guest buffer size, which is bounded to 16 MiB. (#5031)
+  * Pinned the OpenVINO CPU inference precision to f32, so that the results no longer depend on the host CPU. (#5348)
 * [Plugin]
-  * fix(plugins/opencvmini): require OpenCV 5 on macOS arm64 (#5280)
+  * Required OpenCV 5 for the `wasmedge_opencvmini` plug-in, and limited its CI and release builds to macOS arm64. (#5280)
+* [Common]
+  * Corrected the display strings and the comments in `enum.inc`. (#5241)
 * [Misc]
-  * fix(OSS-Fuzz): add the missing PropComponent in the driver fuzzer (#5035)
+  * Added the missing `PropComponent` in the driver fuzzer. (#5035)
+  * Made the sources compile as C++20. (#5338)
 
 CI:
 
+* Moved the IWYU scan to LLVM 22 with IWYU 0.26. (#5335)
+* Bumped lineguard to 0.2.0, and corrected its ignore patterns. (#5336)
+* Upgraded the Debian static build to Bookworm. (#5333)
+* Covered the system blake3 path in the Debian Testing job. (#5339)
+* Gated the macOS test step on the matrix `tests` flag, so that the release builds without the tests no longer run `ctest`. (#5353)
 * [dependabot]
-  * ci(dependabot): bump github/codeql-action from 4.36.2 to 4.37.7 (#5127, #5130, #5155, #5156, #5190, #5193, #5219, #5220, #5249, #5251, #5273, #5274, #5289, #5291)
-  * ci(dependabot): bump step-security/harden-runner from 2.19.4 to 2.21.0 (#5157, #5275, #5290)
+  * ci(dependabot): bump github/codeql-action from 4.36.2 to 4.38.2 (#5127, #5130, #5155, #5156, #5190, #5193, #5219, #5220, #5249, #5251, #5273, #5274, #5289, #5291, #5307, #5308, #5321, #5322, #5351, #5352, #5367, #5369, #5384, #5385)
+  * ci(dependabot): bump step-security/harden-runner from 2.19.4 to 2.21.1 (#5157, #5275, #5290, #5334)
   * ci(dependabot): bump cachix/install-nix-action from 31.10.6 to 31.11.1 (#5158, #5191, #5288)
   * ci(dependabot): bump dorny/paths-filter from 4.0.1 to 4.0.3 (#5129, #5272)
   * ci(dependabot): bump actions/labeler from 6.1.0 to 7.0.0 (#5154, #5221)
   * ci(dependabot): bump docker/login-action from 4.4.0 to 4.6.0 (#5217, #5247)
+  * ci(dependabot): bump docker/setup-buildx-action from 4.2.0 to 4.3.0 (#5306)
   * ci(dependabot): bump actions/checkout from 7.0.0 to 7.0.1 (#5218)
   * ci(dependabot): bump actions/setup-python from 6.3.0 to 7.0.0 (#5192)
-  * ci(dependabot): bump vedantmgoyal9/winget-releaser from 7bd472b to b3a5dae (#5248)
-  * ci(dependabot): bump the docker group with 3 updates (#5126)
+  * ci(dependabot): bump codecov/codecov-action from 7.0.0 to 7.1.1 (#5370)
+  * ci(dependabot): bump vedantmgoyal9/winget-releaser from 7bd472b to a8fff44 (#5248, #5368)
+  * ci(dependabot): bump the docker group with 3 updates (#5126, #5366)
 
 Thank all the contributors who made this release possible!
 
-Anusha Murthy, Arthur Chan, Lia, Shen-Ta Hsieh(BestSteve), Yi-Ying He, hydai
+Abdelrahman Emad, Anusha Murthy, Arthur Chan, Lia, Manar Elhabbal, Shen-Ta Hsieh(BestSteve), Yi-Ying He, hydai
 
-If you want to build from source, please use WasmEdge-0.17.2-alpha.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.17.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.17.1 (2026-07-03)
 

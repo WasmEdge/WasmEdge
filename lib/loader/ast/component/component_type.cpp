@@ -278,8 +278,8 @@ Expect<void> Loader::loadType(AST::Component::DefValType &Ty, uint8_t Code) {
     return {};
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedDefType, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_DefValType);
+    return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_DefValType);
   }
 }
 
@@ -318,15 +318,15 @@ Expect<void> Loader::loadType(AST::Component::FuncType &Ty) {
       return logLoadError(E, FMgr.getLastOffset(), ASTNodeAttr::Comp_FuncType);
     }));
     if (B != 0x00) {
-      return logLoadError(ErrCode::Value::MalformedDefType,
+      return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
                           FMgr.getLastOffset(), ASTNodeAttr::Comp_FuncType);
     }
     Ty.setResult(std::nullopt);
     return {};
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedDefType, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_FuncType);
+    return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_FuncType);
   }
 }
 
@@ -378,14 +378,14 @@ Expect<void> Loader::loadType(AST::Component::ResourceType &Ty) {
   } else if (B == 0x7e) {
     // i64 rep — memory64 proposal required.
     if (!Conf.hasProposal(Proposal::Memory64)) {
-      return logNeedProposal(ErrCode::Value::MalformedDefType,
+      return logNeedProposal(ErrCode::Value::ComponentMalformedDefinedType,
                              Proposal::Memory64, FMgr.getLastOffset(),
                              ASTNodeAttr::Comp_ResourceType);
     }
     Ty.setAddrI64(true);
   } else {
-    return logLoadError(ErrCode::Value::MalformedDefType, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_ResourceType);
+    return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_ResourceType);
   }
   EXPECTED_TRY(Ty.getDestructor(),
                loadOption<AST::Component::ResourceType, uint32_t>(LoadIdx));
@@ -422,9 +422,9 @@ Expect<void> Loader::loadType(AST::Component::VariantTy &Ty) {
       return E;
     }));
     if (Flag != 0x00) {
-      spdlog::error(ErrCode::Value::MalformedVariantType);
+      spdlog::error(ErrCode::Value::ComponentMalformedVariantType);
       spdlog::error(ErrInfo::InfoLoading(FMgr.getLastOffset()));
-      return Unexpect(ErrCode::Value::MalformedVariantType);
+      return Unexpect(ErrCode::Value::ComponentMalformedVariantType);
     }
     Case = std::make_pair(Label, VT);
     return {};

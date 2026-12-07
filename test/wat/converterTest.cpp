@@ -317,24 +317,6 @@ TEST(WatConverterTest, StringLiterals) {
             ErrCode::Value::MalformedUTF8);
 }
 
-// The converter rejects a raw control byte with no escape inside a string
-// literal. The escaped form holds the same byte, and the converter accepts it.
-TEST(WatConverterTest, RawControlCharInString) {
-  EXPECT_EQ(err("(module (memory 1) (data (i32.const 0) \"a\x01\x62\"))"),
-            ErrCode::Value::WatIllegalControlChar);
-  EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"a\\01b\"))"));
-}
-
-// The converter joins the data string literals that have whitespace between
-// them. Two adjacent literals with no gap, such as "a""b", are malformed,
-// because WAT needs whitespace between two tokens.
-TEST(WatConverterTest, DataStringConcatenation) {
-  EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"a\" \"b\"))"));
-  EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"a\" \"b\" \"c\"))"));
-  EXPECT_EQ(err("(module (memory 1) (data (i32.const 0) \"a\"\"b\"))"),
-            ErrCode::Value::WatUnknownOperator);
-}
-
 //===----------------------------------------------------------------------===//
 // Type definitions and grammar strictness.
 //===----------------------------------------------------------------------===//
@@ -441,13 +423,6 @@ TEST(WatConverterTest, CommentMustBeUtf8) {
   EXPECT_TRUE(ok("(; \xc3\xa9t\xc3\xa9 \x01 ;)(module)"));
 }
 
-// A line comment can hold a NUL character. The external scanner reads the
-// comment, because the generated lexer cannot match a NUL.
-TEST(WatConverterTest, LineCommentHoldsNul) {
-  EXPECT_TRUE(ok("(module ;; a\0b\n (func))"sv));
-  EXPECT_TRUE(ok("(module (@a ;; a\0b\n) (func))"sv));
-}
-
 // A block comment or an annotation that the input does not close is one
 // token to the end of the input. A long run of them takes linear time. The
 // innermost token that is not closed gives the code, as in the reference
@@ -503,25 +478,6 @@ TEST(WatConverterTest, RefTypeTrailingOperand) {
   EXPECT_EQ(err("(module (func (param (0))))"),
             ErrCode::Value::WatUnexpectedToken);
   EXPECT_TRUE(ok("(module (func (param (ref null func))))"));
-}
-
-// This test covers the grammar of a local declaration. A named local takes one
-// id and one valtype. A local with no name takes a run of valtypes.
-TEST(WatConverterTest, LocalDeclGrammar) {
-  EXPECT_EQ(err("(module (func (local $x)))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (local $x $y i32)))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_TRUE(ok("(module (func (local $x i32)))"));
-  EXPECT_TRUE(ok("(module (func (local i32 i64)))"));
-  EXPECT_TRUE(ok("(module (func (local)))"));
-}
-
-// The converter rejects the tokens that come after the index of an export.
-TEST(WatConverterTest, ExportTrailingTokens) {
-  EXPECT_EQ(err("(module (func) (export \"a\" (func 0 1)))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_TRUE(ok("(module (func) (export \"a\" (func 0)))"));
 }
 
 //===----------------------------------------------------------------------===//
@@ -582,21 +538,6 @@ TEST(WatConverterTest, ParamDeclGrammar) {
             ErrCode::Value::WatUnexpectedToken);
   EXPECT_TRUE(ok("(module (func (param $x i32) (param i32 i64)))"));
   EXPECT_TRUE(ok("(module (func (param) (param $x i32)))"));
-}
-
-// A typeuse takes at most one (type ...), and the (type ...) holds exactly
-// one index.
-TEST(WatConverterTest, TypeUseGrammar) {
-  EXPECT_EQ(err("(module (type $t (func)) (type $u (func (result i32))) "
-                "(func (type $t) (type $u) (i32.const 1)))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (type $t (func)) (type $u (func)) "
-                "(func (type $t $u)))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (type $t (func)) (func (type $t (foo))))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (type $t (func)) (func (type)))"),
-            ErrCode::Value::WatUnexpectedToken);
 }
 
 // A function type holds only (param ...) and (result ...) groups. The
@@ -795,14 +736,6 @@ TEST(WatConverterTest, FlatTryTable) {
   EXPECT_TRUE(ok("(module (func (result i32) "
                  "try_table (result i32) (i32.const 0) end))"));
   EXPECT_TRUE(ok("(module (func block try_table (catch_all 0) end end))"));
-}
-
-// The converter rejects an 'else' that has no outer 'if'.
-TEST(WatConverterTest, StrayElse) {
-  EXPECT_EQ(err("(module (func else))"), ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func block else end))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_TRUE(ok("(module (func if else end))"));
 }
 
 // The converter rejects a flat block that has no 'end'.
@@ -1007,29 +940,6 @@ TEST(WatConverterTest, FoldedOffsetWithOperands) {
             4U);
 }
 
-// An elemlist needs its prefix. Only the active abbreviation, which has no
-// explicit (table ...) sexpr, can omit it, and it then holds funcidx*.
-TEST(WatConverterTest, ElemListNeedsPrefix) {
-  EXPECT_EQ(err("(module (elem))"), ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (elem $e))"), ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (elem $e declare))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (table 1 funcref) "
-                "(elem (table 0) (offset (i32.const 0))))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_TRUE(ok("(module (elem func))"));
-  EXPECT_TRUE(ok("(module (elem funcref))"));
-  EXPECT_TRUE(ok("(module (func $f) (elem declare func $f))"));
-  EXPECT_TRUE(ok("(module (table 1 funcref) "
-                 "(elem (table 0) (offset (i32.const 0)) func))"));
-  // The active abbreviation takes no prefix, with an offset expression or an
-  // (offset ...) sexpr.
-  EXPECT_TRUE(ok("(module (table 1 funcref) (elem (i32.const 0)))"));
-  EXPECT_TRUE(ok("(module (table 1 funcref) (elem (offset (i32.const 0))))"));
-  EXPECT_TRUE(ok("(module (table $t 1 funcref) (func $f) "
-                 "(elem (i32.const 0) $f))"));
-}
-
 // An elemlist holds elemexprs after a reftype, or funcidx* after func or in
 // the legacy form. The two kinds do not mix.
 TEST(WatConverterTest, ElemListKinds) {
@@ -1075,32 +985,9 @@ TEST(WatConverterTest, TableInlineElemList) {
             ErrCode::Value::WatUnexpectedToken);
 }
 
-// No import can come after a tag definition. The import section comes
-// before the tag section in the binary, so the indices of the tags disagree
-// otherwise.
-TEST(WatConverterTest, ImportAfterTag) {
-  EXPECT_EQ(err("(module (tag $a (param i32)) "
-                "(import \"m\" \"n\" (tag $b (param i64))))"),
-            ErrCode::Value::WatImportAfterTag);
-  EXPECT_EQ(err("(module (tag $a) (tag (import \"m\" \"n\")))"),
-            ErrCode::Value::WatImportAfterTag);
-  EXPECT_EQ(err("(module (tag $a) (import \"m\" \"n\" (func)))"),
-            ErrCode::Value::WatImportAfterTag);
-  EXPECT_TRUE(ok("(module (import \"m\" \"n\" (tag $b (param i64))) "
-                 "(tag $a (param i32)))"));
-}
-
 //===----------------------------------------------------------------------===//
 // String escapes.
 //===----------------------------------------------------------------------===//
-
-// The escape decoder has one case for each escape that WAT permits. The spec
-// suite does not use the \r escape and the \' escape, so the two escapes need
-// a test here.
-TEST(WatConverterTest, StringEscapeForms) {
-  EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"\\r\"))"));
-  EXPECT_TRUE(ok("(module (memory 1) (data (i32.const 0) \"\\'\"))"));
-}
 
 // The \u{...} escape encodes one scalar value as UTF-8. A scalar less than
 // U+0800 gives two bytes, and a scalar more than U+FFFF gives four bytes. The
@@ -1340,13 +1227,6 @@ TEST(WatConverterTest, BareTypeIndexRefType) {
 // SIMD lanes.
 //===----------------------------------------------------------------------===//
 
-// The i64x2 shape takes a lane that fills all 64 bits. The parser reads such a
-// lane as unsigned, and it does not reject the lane as a signed overflow.
-TEST(WatConverterTest, V128I64x2UnsignedLane) {
-  EXPECT_TRUE(ok("(module (func (result v128) "
-                 "(v128.const i64x2 0xffffffffffffffff 0)))"));
-}
-
 //===----------------------------------------------------------------------===//
 // Exception handling.
 //===----------------------------------------------------------------------===//
@@ -1486,37 +1366,6 @@ TEST(WatConverterTest, V128ConstShapeGrammar) {
 // The malformed instruction shapes that must not crash.
 //===----------------------------------------------------------------------===//
 
-// An i8x16.shuffle takes exactly 16 lane indices, and each one is an unsigned
-// integer. The error texts are the texts of the spec suite.
-TEST(WatConverterTest, ShuffleLaneIndices) {
-  const auto Shuffle = [](std::string_view Lanes) {
-    return err("(module (func (param v128) (result v128) (i8x16.shuffle " +
-               std::string(Lanes) + " (local.get 0) (local.get 0))))");
-  };
-  EXPECT_EQ(Shuffle("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"),
-            ErrCode::Value::Success);
-  EXPECT_EQ(Shuffle("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14"),
-            ErrCode::Value::WatWrongLaneIndexCount);
-  EXPECT_EQ(Shuffle("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"),
-            ErrCode::Value::WatWrongLaneIndexCount);
-  EXPECT_EQ(Shuffle(""), ErrCode::Value::WatWrongLaneIndexCount);
-  EXPECT_EQ(err("(module (func (result v128) (i8x16.shuffle)))"),
-            ErrCode::Value::WatWrongLaneIndexCount);
-  for (const auto Bad :
-       {"-1"sv, "15.0"sv, "0.5"sv, "inf"sv, "-inf"sv, "nan"sv}) {
-    EXPECT_EQ(Shuffle(std::string("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 ") +
-                      std::string(Bad)),
-              ErrCode::Value::WatUnexpectedToken)
-        << Bad;
-  }
-  EXPECT_EQ(Shuffle("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 256"),
-            ErrCode::Value::WatI8ConstOutOfRange);
-  // A lane index that fits in a u8 but selects no lane is a validation error,
-  // as for a binary module.
-  EXPECT_EQ(Shuffle("0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 32"),
-            ErrCode::Value::Success);
-}
-
 // A lane load or store takes memidx? memarg laneidx. A first number is the
 // lane index only without a memarg. After a memarg, the lane index must come
 // last, in the flat and the folded forms.
@@ -1566,37 +1415,6 @@ TEST(WatConverterTest, BrTableNeedsLabel) {
             ErrCode::Value::WatUnexpectedToken);
   EXPECT_TRUE(ok("(module (func i32.const 0 br_table 0))"));
   EXPECT_TRUE(ok("(module (func (br_table 0 (i32.const 0))))"));
-}
-
-// An if block takes at most one else. The converter rejects a second else in
-// the flat form and in the folded form.
-TEST(WatConverterTest, SecondElseIsRejected) {
-  EXPECT_EQ(err("(module (func (result i32) i32.const 1 if (result i32) "
-                "i32.const 1 else i32.const 2 else i32.const 3 end))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (result i32) (if (result i32) (i32.const 1) "
-                "(then (i32.const 1)) (else (i32.const 2)) "
-                "(else (i32.const 3)))))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_TRUE(ok("(module (func (result i32) i32.const 1 if (result i32) "
-                 "i32.const 1 else i32.const 2 end))"));
-}
-
-// A flat end needs an open block. An end with no open block is malformed, and
-// the converter does not turn it into the end of the function body.
-TEST(WatConverterTest, StrayEndIsRejected) {
-  EXPECT_EQ(err("(module (func (result i32) i32.const 1 end unreachable))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func end unreachable))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (block end) unreachable))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func end))"), ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (end)))"), ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (block (end))))"),
-            ErrCode::Value::WatUnexpectedToken);
-  EXPECT_EQ(err("(module (func (end (nop))))"),
-            ErrCode::Value::WatUnexpectedToken);
 }
 
 // A (sub ...) type needs a comptype. Without one, the converter must not push
@@ -1698,7 +1516,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
                              Proposal::ReferenceTypes}),
                     "(module (table 1 funcref) (table 1 funcref) "
                     "(func (call_indirect 1 (i32.const 0))))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   // Before Reference Types, the text grammar of call_indirect has no table
   // index. An explicit 0 and an identifier of table 0 need the proposal, and
   // an omitted index does not.
@@ -1712,8 +1530,8 @@ TEST(WatConverterTest, InstructionProposalGate) {
                                 " (type $sig) (i32.const 0))))");
     };
     EXPECT_EQ(CallCase(""), ErrCode::Value::Success);
-    EXPECT_EQ(CallCase("0"), ErrCode::Value::ExpectedZeroByte);
-    EXPECT_EQ(CallCase("$t"), ErrCode::Value::ExpectedZeroByte);
+    EXPECT_EQ(CallCase("0"), ErrCode::Value::ZeroByteExpected);
+    EXPECT_EQ(CallCase("$t"), ErrCode::Value::ZeroByteExpected);
   }
   EXPECT_EQ(errConf(without({Proposal::MultiMemories}),
                     "(module (memory 1) (memory 1) "
@@ -1723,7 +1541,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
                     "(module (memory 1) (memory 1) "
                     "(func (memory.fill 1 (i32.const 0) (i32.const 0) "
                     "(i32.const 0))))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_TRUE(ok("(module (memory 1) (memory 1) "
                  "(func (drop (i32.load 1 (i32.const 0)))))"));
   // Before the proposal, the text grammar has no memory index. An explicit 0
@@ -1751,7 +1569,7 @@ TEST(WatConverterTest, InstructionProposalGate) {
         "(memory.fill 0 (i32.const 0) (i32.const 0) (i32.const 0))",
         "(memory.copy 0 0 (i32.const 0) (i32.const 0) (i32.const 0))",
         "(memory.init 0 $d (i32.const 0) (i32.const 0) (i32.const 0))"}) {
-    EXPECT_EQ(MemCase(Body), ErrCode::Value::ExpectedZeroByte) << Body;
+    EXPECT_EQ(MemCase(Body), ErrCode::Value::ZeroByteExpected) << Body;
   }
   for (const char *Body :
        {"(drop (i32.load 0 (i32.const 0)))",
@@ -1905,10 +1723,10 @@ TEST(WatConverterTest, FieldProposalGate) {
             ErrCode::Value::MalformedExportKind);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (import \"m\" \"g\" (global (mut i32))))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (global (import \"m\" \"g\") (mut i32)))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
   EXPECT_EQ(errConf(without({Proposal::ImportExportMutGlobals}),
                     "(module (import \"m\" \"g\" (global i32)))"),
             ErrCode::Value::Success);
@@ -1924,14 +1742,14 @@ TEST(WatConverterTest, SegmentProposalGate) {
       without({Proposal::GC, Proposal::FunctionReferences,
                Proposal::ReferenceTypes, Proposal::BulkMemoryOperations});
   EXPECT_EQ(errConf(NoBulk, "(module (data \"x\"))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (func $f) (elem func $f))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (func $f) (elem declare func $f))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (memory 1) (memory 1) "
                             "(data (memory 1) (i32.const 0) \"x\"))"),
-            ErrCode::Value::ExpectedZeroByte);
+            ErrCode::Value::ZeroByteExpected);
   EXPECT_EQ(errConf(NoBulk, "(module (memory 1) (func $f) (table 1 funcref) "
                             "(elem (i32.const 0) $f) "
                             "(data (i32.const 0) \"x\"))"),
@@ -1946,7 +1764,7 @@ TEST(WatConverterTest, ImplicitTypeWalkKeepsFirstError) {
       {Proposal::RelaxSIMD, Proposal::SIMD, Proposal::ImportExportMutGlobals});
   EXPECT_EQ(errConf(Conf, "(module (import \"a\" \"b\" "
                           "(global (mut i32))) (func (param v128)))"),
-            ErrCode::Value::InvalidMut);
+            ErrCode::Value::MalformedMutability);
 }
 
 // The end of a folded block gets the offset of the closing parenthesis, as

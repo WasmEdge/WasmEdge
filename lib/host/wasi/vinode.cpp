@@ -462,7 +462,7 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
         }
         NewBuffer.resize(NRead);
         // Don't drop Buffer now because Path may referencing it.
-        if (!Remain.empty()) {
+        if (Slash != std::string_view::npos) {
           if (NewBuffer.back() != '/') {
             NewBuffer.push_back('/');
           }

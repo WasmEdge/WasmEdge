@@ -5498,6 +5498,12 @@ TEST(WasiTest, SymbolicLinkResolution) {
   };
   makeChain('a', 7);
   makeChain('b', 8);
+  fs::create_symlink("target", Root.Path / "filelink", Error);
+  ASSERT_FALSE(Error);
+  fs::create_symlink("missing", Root.Path / "dangle", Error);
+  ASSERT_FALSE(Error);
+  fs::create_directory_symlink("sub", Root.Path / "sublink", Error);
+  ASSERT_FALSE(Error);
 
   WasmEdge::Host::WASI::Environ Env;
   Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
@@ -5559,6 +5565,29 @@ TEST(WasiTest, SymbolicLinkResolution) {
     EXPECT_EQ(Res.error(), __WASI_ERRNO_PERM);
   }
 #endif
+
+  // A trailing slash after a symlink needs a directory behind the link: a
+  // linked file is not reached, and a dangling link creates no target.
+  {
+    auto Res = Env.pathFilestatGet(RootFd, "filelink/"sv,
+                                   __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+    Res = Env.pathUnlinkFile(RootFd, "filelink/"sv);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+    EXPECT_EQ(readFile(Root.Path / "target"), "t");
+
+    Res = Env.pathSymlink("target"sv, RootFd, "dangle/"sv);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+    EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "missing")));
+
+    Res = Env.pathFilestatGet(RootFd, "sublink/"sv,
+                              static_cast<__wasi_lookupflags_t>(0), Filestat);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(Filestat.filetype, __WASI_FILETYPE_DIRECTORY);
+  }
 
   Env.fini();
 }

@@ -110,6 +110,7 @@ each tree still keeps its own copy.
 | `WASMEDGE_BUILD_EXAMPLE` | OFF | Build `examples/plugin/get-string` |
 | `WASMEDGE_BUILD_WASI_NN_RPC` | OFF | Build WASI-NN RPC support/server; requires shared library |
 | `WASMEDGE_USE_LLVM` | ON | LLVM-based AOT/JIT compilation |
+| `WASMEDGE_BUILD_WAT` | ON | Build the experimental WAT text format loader; it uses or fetches the tree-sitter runtime |
 | `WASMEDGE_BUILD_SHARED_LIB` | ON | Build shared library |
 | `WASMEDGE_BUILD_STATIC_LIB` | OFF | Build static library |
 | `WASMEDGE_USE_CXX11_ABI` | — | Deprecated; warns and has no effect (the cxx11 ABI is always used) |
@@ -311,6 +312,20 @@ Rules:
 - Do not add the AI agent itself as a `Co-Authored-By:` trailer (human
   co-author trailers stay)
 
+## Issues
+
+- Follow an issue template in `.github/ISSUE_TEMPLATE/`: fill in its fields
+  and set its `labels`. An issue without a label violates this rule
+- Use the API or `gh issue create` only if the authenticated account has push
+  access to this repository, and follow the template fields and labels.
+  GitHub silently drops API labels for accounts without push access.
+  Without push access, do not create the issue; give the user the drafted
+  content and
+  `https://github.com/WasmEdge/WasmEdge/issues/new/choose` instead
+- Issue forms include `s-triage`. When a new issue has no label,
+  `flag-unlabeled-issues.yml` comments with the issue template requirements
+  and closes it, regardless of the author
+
 ## CI Checks
 
 The following checks run on relevant pushes and pull requests; several workflows
@@ -348,9 +363,10 @@ approval:
   which also covers new files not yet added while skipping the ignored
   `build/` (`-r .` scans it and fails once the tree is configured)
 - The codespell command below, which mirrors `misc-linters.yml` and skips
-  `thirdparty/` and the changelog thank-you lists on purpose; use the
-  `codespell==2.4.1` that workflow pins, since older releases lack
-  `--ignore-multiline-regex` and the `2>/dev/null` hides that error
+  `thirdparty/`, `package-lock.json` and the changelog thank-you lists on
+  purpose; use the version pinned in `.github/requirements/codespell.txt`
+  (currently 2.4.3), since older releases lack `--ignore-multiline-regex`
+  and the `2>/dev/null` hides that error
 - `npx commitlint --from <base> --to HEAD --verbose` with the packages
   `commitlint.yml` installs, where `<base>` is the fetched PR target such as
   `origin/master` or `origin/0.17.x`; CI lints only the PR commits, and a
@@ -365,6 +381,7 @@ approval:
 
 ```bash
 git ls-files | grep -v '^thirdparty' | grep -v '/thirdparty/' | grep -v '/dist/' \
+  | grep -v 'package-lock.json' \
   | xargs codespell --ignore-words .github/workflows/ignore_words \
       --ignore-multiline-regex 'Thank all the contributors who made this release possible!\n\n[^\n]*\n' 2>/dev/null
 ```

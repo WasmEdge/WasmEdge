@@ -2428,6 +2428,144 @@ TEST(APIWasmCExampleTest, HostrefCpp) {
   checkSameRefCpp(callRefEchoCpp(func_call, host2.get()), host2.get());
 }
 
+TEST(APIWasmCExampleTest, FuncCallChecksArgumentsCpp) {
+  auto engine = wasm::Engine::make();
+  auto store = wasm::Store::make(engine.get());
+  auto type =
+      wasm::FuncType::make(wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::I64)),
+                           wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::I64)));
+  auto func = wasm::Func::make(
+      store.get(), type.get(),
+      [](const wasm::vec<wasm::Val> &args,
+         wasm::vec<wasm::Val> &results) -> wasm::own<wasm::Trap> {
+        results[0] = args[0].copy();
+        return nullptr;
+      });
+  ASSERT_NE(nullptr, func);
+  auto results = wasm::vec<wasm::Val>::make(wasm::Val());
+
+  auto wrong_i32 = wasm::vec<wasm::Val>::make(wasm::Val::i32(-1));
+  EXPECT_NE(nullptr, func->call(wrong_i32, results));
+  auto wrong_f64 = wasm::vec<wasm::Val>::make(wasm::Val::f64(1.0));
+  EXPECT_NE(nullptr, func->call(wrong_f64, results));
+  auto too_many =
+      wasm::vec<wasm::Val>::make(wasm::Val::i64(1), wasm::Val::i64(2));
+  EXPECT_NE(nullptr, func->call(too_many, results));
+  auto none = wasm::vec<wasm::Val>::make();
+  EXPECT_NE(nullptr, func->call(none, results));
+
+  auto right = wasm::vec<wasm::Val>::make(wasm::Val::i64(-1));
+  EXPECT_EQ(nullptr, func->call(right, results));
+  EXPECT_EQ(wasm::ValKind::I64, results[0].kind());
+  EXPECT_EQ(-1, results[0].i64());
+}
+
+TEST(APIWasmCExampleTest, HostFuncChecksResultsCpp) {
+  auto engine = wasm::Engine::make();
+  auto store = wasm::Store::make(engine.get());
+  auto type =
+      wasm::FuncType::make(wasm::ownvec<wasm::ValType>::make(),
+                           wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::I64)));
+  auto func =
+      wasm::Func::make(store.get(), type.get(),
+                       [](const wasm::vec<wasm::Val> &,
+                          wasm::vec<wasm::Val> &rets) -> wasm::own<wasm::Trap> {
+                         rets[0] = wasm::Val::f64(1.0);
+                         return nullptr;
+                       });
+  ASSERT_NE(nullptr, func);
+  auto args = wasm::vec<wasm::Val>::make();
+  auto results = wasm::vec<wasm::Val>::make(wasm::Val());
+  EXPECT_NE(nullptr, func->call(args, results));
+}
+
+TEST(APIWasmCExampleTest, RefTypeTakesExternRefKindCpp) {
+  auto engine = wasm::Engine::make();
+  auto store = wasm::Store::make(engine.get());
+  auto nine_type =
+      wasm::FuncType::make(wasm::ownvec<wasm::ValType>::make(),
+                           wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::I32)));
+  auto nine =
+      wasm::Func::make(store.get(), nine_type.get(),
+                       [](const wasm::vec<wasm::Val> &,
+                          wasm::vec<wasm::Val> &rets) -> wasm::own<wasm::Trap> {
+                         rets[0] = wasm::Val::i32(9);
+                         return nullptr;
+                       });
+  ASSERT_NE(nullptr, nine);
+
+  auto id_type =
+      wasm::FuncType::make(wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::FUNCREF)),
+                           wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::FUNCREF)));
+  auto func_id =
+      wasm::Func::make(store.get(), id_type.get(),
+                       [](const wasm::vec<wasm::Val> &args,
+                          wasm::vec<wasm::Val> &rets) -> wasm::own<wasm::Trap> {
+                         rets[0] = args[0].copy();
+                         return nullptr;
+                       });
+  ASSERT_NE(nullptr, func_id);
+  wasm::Val value;
+  auto get_type =
+      wasm::FuncType::make(wasm::ownvec<wasm::ValType>::make(),
+                           wasm::ownvec<wasm::ValType>::make(
+                               wasm::ValType::make(wasm::ValKind::FUNCREF)));
+  auto func_get = wasm::Func::make(
+      store.get(), get_type.get(),
+      [](void *env, const wasm::vec<wasm::Val> &,
+         wasm::vec<wasm::Val> &rets) -> wasm::own<wasm::Trap> {
+        rets[0] = static_cast<const wasm::Val *>(env)->copy();
+        return nullptr;
+      },
+      &value);
+  ASSERT_NE(nullptr, func_get);
+  auto global_type = wasm::GlobalType::make(
+      wasm::ValType::make(wasm::ValKind::FUNCREF), wasm::Mutability::VAR);
+
+  auto check = [](const wasm::Val &val, bool is_null) {
+    ASSERT_EQ(wasm::ValKind::FUNCREF, val.kind());
+    if (is_null) {
+      EXPECT_EQ(nullptr, val.ref());
+      return;
+    }
+    ASSERT_NE(nullptr, val.ref());
+    auto res = wasm::vec<wasm::Val>::make_uninitialized(1);
+    auto no_args = wasm::vec<wasm::Val>::make();
+    EXPECT_EQ(nullptr, static_cast<wasm::Extern *>(val.ref())->func()->call(
+                           no_args, res));
+    EXPECT_EQ(9, res[0].i32());
+  };
+
+  for (bool is_null : {false, true}) {
+    value = is_null ? wasm::Val() : wasm::Val::ref(nine->copy());
+    ASSERT_EQ(wasm::ValKind::EXTERNREF, value.kind());
+
+    auto results = wasm::vec<wasm::Val>::make_uninitialized(1);
+    auto args = wasm::vec<wasm::Val>::make(value.copy());
+    EXPECT_EQ(nullptr, func_id->call(args, results));
+    check(results[0], is_null);
+
+    results = wasm::vec<wasm::Val>::make_uninitialized(1);
+    auto no_args = wasm::vec<wasm::Val>::make();
+    EXPECT_EQ(nullptr, func_get->call(no_args, results));
+    check(results[0], is_null);
+
+    auto global = wasm::Global::make(store.get(), global_type.get(), value);
+    ASSERT_NE(nullptr, global);
+    check(global->get(), is_null);
+    global->set(is_null ? wasm::Val::ref(nine->copy()) : wasm::Val());
+    check(global->get(), !is_null);
+    global->set(value);
+    check(global->get(), is_null);
+  }
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

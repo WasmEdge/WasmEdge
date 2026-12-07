@@ -174,7 +174,7 @@ Expect<void> Loader::loadSegment(AST::ElementSegment &ElemSeg) {
     EXPECTED_TRY(FMgr.readByte()
                      .and_then([&](auto B) -> Expect<void> {
                        if (B != 0x00U) {
-                         return Unexpect(ErrCode::Value::ExpectedZeroByte);
+                         return Unexpect(ErrCode::Value::ZeroByteExpected);
                        };
                        return {};
                      })
@@ -305,7 +305,7 @@ Expect<void> Loader::loadSegment(AST::DataSegment &DataSeg) {
   EXPECTED_TRY(uint32_t Check, FMgr.readU32().map_error(ReportError));
   // Check > 0 cases are for BulkMemoryOperations proposal.
   if (Check > 0 && !Conf.hasProposal(Proposal::BulkMemoryOperations)) {
-    return logNeedProposal(ErrCode::Value::ExpectedZeroByte,
+    return logNeedProposal(ErrCode::Value::ZeroByteExpected,
                            Proposal::BulkMemoryOperations, FMgr.getLastOffset(),
                            ASTNodeAttr::Seg_Data);
   }

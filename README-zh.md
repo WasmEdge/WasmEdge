@@ -23,7 +23,6 @@ WasmEdge (之前名为 SSVM) 是为边缘计算优化的轻量级、高性能、
 🚀 [安装](https://wasmedge.org/docs/zh/start/install) WasmEdge\
 👷🏻‍♂️ [Build](https://wasmedge.org/docs/zh/category/build-wasmedge-from-source) 并[贡献](https://wasmedge.org/docs/zh/contribute/)给 WasmEdge\
 ⌨️ [从 CLI 跑](https://wasmedge.org/docs/zh/category/running-with-wasmedge)一个独立的 Wasm 程序或 [JavaScript 程序](https://wasmedge.org/docs/zh/category/develop-wasm-apps-in-javascript) \
-🤖 通过 [LlamaEdge](https://github.com/LlamaEdge/LlamaEdge) 与开源 LLM [聊天](https://llamaedge.com/docs/intro) \
 🔌 嵌入一个 Wasm 函数在你的 [Go语言](https://wasmedge.org/docs/zh/category/go-sdk-for-embedding-wasmedge)、[Rust](https://wasmedge.org/docs/zh/category/rust-sdk-for-embedding-wasmedge) 或 [C](https://wasmedge.org/docs/zh/category/c-sdk-for-embedding-wasmedge) 应用里 \
 🛠 使用 [Kubernetes](https://wasmedge.org/docs/zh/category/deploy-wasmedge-apps-in-kubernetes)、[数据流框架](https://wasmedge.org/docs/embed/use-case/yomo), 和 [区块链](https://medium.com/ethereum-on-steroids/running-ethereum-smart-contracts-in-a-substrate-blockchain-56fbc27fc95a) 管理和编排 Wasm runtimes \
 📚 **[查看我们的官方文档](https://wasmedge.org/docs/)**

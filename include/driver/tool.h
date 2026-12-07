@@ -21,6 +21,7 @@
 
 namespace WasmEdge {
 namespace VM {
+class ComponentVM;
 class VM;
 } // namespace VM
 
@@ -56,6 +57,8 @@ struct DriverToolOptions : public DriverProposalOptions,
             PO::MetaVar("ENVS"sv)),
         PropComponent(PO::Description(
             "Enable Component Model proposal, this is experimental"sv)),
+        EnableWAT(PO::Description(
+            "Enable WAT text format input, this is experimental"sv)),
         ConfEnableJIT(
             PO::Description("Enable Just-In-Time compiler for running WASM"sv)),
         ConfEnableCoredump(PO::Description(
@@ -88,6 +91,11 @@ struct DriverToolOptions : public DriverProposalOptions,
                 "instance. Upper bound can be specified as --memory-page-limit "
                 "`PAGE_COUNT`."sv),
             PO::MetaVar("PAGE_COUNT"sv)),
+        TabLim(PO::Description(
+                   "Limitation of elements in every table instance, default "
+                   "value is 10000000. Upper bound can be specified as "
+                   "--table-size-limit `TABLE_SIZE`."sv),
+               PO::MetaVar("TABLE_SIZE"sv)),
         StackLim(PO::Description(
                      "Limitation of stack size (in bytes) for execution, "
                      "default value is 0 for the engine default (8 MiB for "
@@ -108,6 +116,7 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::List<std::string> Dir;
   PO::List<std::string> Env;
   PO::Option<PO::Toggle> PropComponent;
+  PO::Option<PO::Toggle> EnableWAT;
   PO::Option<PO::Toggle> ConfEnableJIT;
   PO::Option<PO::Toggle> ConfEnableCoredump;
   PO::Option<PO::Toggle> ConfCoredumpWasmgdb;
@@ -117,6 +126,7 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<uint64_t> TimeLim;
   PO::List<uint64_t> GasLim;
   PO::List<uint64_t> MemLim;
+  PO::List<uint64_t> TabLim;
   PO::Option<uint64_t> StackLim;
   PO::List<std::string> LinkedModules;
   PO::List<std::string> ForbiddenPlugins;
@@ -139,7 +149,9 @@ public:
   void addParserOptions(PO::ArgumentParser &Parser) noexcept {
     addGlobalOptions(Parser);
     addProposalOptions(Parser);
-    Parser.add_option("enable-component"sv, PropComponent).add_option(SoName);
+    Parser.add_option("enable-component"sv, PropComponent)
+        .add_option("enable-wat"sv, EnableWAT)
+        .add_option(SoName);
   }
 
   void addLinkerOptions(PO::ArgumentParser &Parser) noexcept {
@@ -151,7 +163,8 @@ public:
     Parser.add_option("dir"sv, Dir)
         .add_option("env"sv, Env)
         .add_option("module"sv, LinkedModules)
-        .add_option("memory-page-limit"sv, MemLim);
+        .add_option("memory-page-limit"sv, MemLim)
+        .add_option("table-size-limit"sv, TabLim);
   }
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
@@ -178,8 +191,12 @@ std::optional<std::filesystem::path>
 getInputPath(const struct DriverToolOptions &Opt) noexcept;
 void setMemoryPageLimit(const struct DriverToolOptions &Opt,
                         Configure &Conf) noexcept;
+void setTableSizeLimit(const struct DriverToolOptions &Opt,
+                       Configure &Conf) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::VM &VM) noexcept;
+bool registerLinkedModules(const struct DriverToolOptions &Opt,
+                           VM::ComponentVM &VM) noexcept;
 
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+#include "common/component_valtype.h"
+#include "common/component_variant.h"
 #include "common/configure.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
@@ -8,19 +10,25 @@
 #include "common/version.h"
 #include "driver/tool.h"
 #include "host/wasi/wasimodule.h"
+#include "vm/component_vm.h"
 #include "vm/vm.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 using namespace std::literals;
@@ -130,22 +138,27 @@ uint32_t toU32(const std::string &S) {
   return static_cast<uint32_t>(Val);
 }
 
-float toF32(const std::string &S) {
-  std::size_t Pos = 0;
-  const auto Val = std::stof(S, &Pos);
-  if (Pos != S.size()) {
+template <typename T>
+T toFloating(const std::string &S, T (&Conv)(const char *, char **)) {
+  const char *Begin = S.c_str();
+  char *End = nullptr;
+  const auto SavedErrNo = std::exchange(errno, 0);
+  const T Val = Conv(Begin, &End);
+  const bool Overflow = errno == ERANGE && std::isinf(Val);
+  errno = SavedErrNo;
+  if (End == Begin || End != Begin + S.size()) {
     throw std::invalid_argument(S);
+  }
+  if (Overflow) {
+    throw std::out_of_range(S);
   }
   return Val;
 }
 
+float toF32(const std::string &S) { return toFloating<float>(S, std::strtof); }
+
 double toF64(const std::string &S) {
-  std::size_t Pos = 0;
-  const auto Val = std::stod(S, &Pos);
-  if (Pos != S.size()) {
-    throw std::invalid_argument(S);
-  }
-  return Val;
+  return toFloating<double>(S, std::strtod);
 }
 
 // Helper to parse the arguments beyond the function parameters.
@@ -184,6 +197,19 @@ auto getAsyncResult(
     }
   }
   return AsyncResult.get();
+}
+
+// Helper to get the exit code of a module execution that did not return.
+int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
+  if (Err == ErrCode::Value::Terminated) {
+    // The module exited with `proc_exit`.
+    if (const auto *WasiMod = dynamic_cast<const Host::WasiModule *>(
+            VM.getImportModule(HostRegistration::Wasi))) {
+      return static_cast<int>(WasiMod->getExitCode());
+    }
+  }
+  // It indicates that the execution of wasm has been aborted.
+  return 128 + SIGABRT;
 }
 } // namespace
 
@@ -291,21 +317,23 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
     }
     return EXIT_SUCCESS;
   } else {
-    // It indicates that the execution of wasm has been aborted.
-    return 128 + SIGABRT;
+    return getFailedExitCode(VM, Result.error());
   }
 }
 
 static int
-ToolOnComponent(WasmEdge::VM::VM &VM, const std::string &FuncName,
+ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
                 std::optional<std::chrono::system_clock::time_point> Timeout,
                 struct DriverToolOptions &Opt,
                 const AST::Component::FuncType &FuncType) noexcept {
   std::vector<ComponentValVariant> FuncArgs;
   std::vector<ComponentValType> FuncArgTypes;
 
-  if (!checkArgCount(FuncName, FuncType.getParamList().size(),
-                     Opt.Args.value())) {
+  const size_t Expected = FuncType.getParamList().size();
+  const size_t Got = Opt.Args.value().size() - 1;
+  if (Got != Expected) {
+    spdlog::error("function `{}` expects {} argument(s), got {}"sv, FuncName,
+                  Expected, Got);
     return EXIT_FAILURE;
   }
 
@@ -364,19 +392,17 @@ ToolOnComponent(WasmEdge::VM::VM &VM, const std::string &FuncName,
       FuncArgTypes.emplace_back(TCode);
       break;
     }
-    // TODO: COMPONENT - other types.
+    // TODO: COMPONENT - aggregate types cannot be spelled on the command line.
     default:
-      break;
+      spdlog::error(
+          "function `{}` argument {} has a type that cannot be given on the command line"sv,
+          FuncName, I);
+      return EXIT_FAILURE;
     }
-  }
-  if (!parseExtraArgs(Opt.Args.value(), FuncType.getParamList().size(), "u64"sv,
-                      toU64, FuncArgs, FuncArgTypes, ComponentTypeCode::U64)) {
-    return EXIT_FAILURE;
   }
 
   if (auto Result = getAsyncResult(
-          VM.asyncExecuteComponent(FuncName, FuncArgs, FuncArgTypes),
-          Timeout)) {
+          VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes), Timeout)) {
     // Print results.
     for (auto &&Val : *Result) {
       switch (Val.second.getCode()) {
@@ -413,6 +439,50 @@ ToolOnComponent(WasmEdge::VM::VM &VM, const std::string &FuncName,
   }
 }
 
+// Run a component on its own VM: the named exported function.
+static int runComponent(
+    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
+    struct DriverToolOptions &Opt,
+    std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
+  VM::ComponentVM CompVM(Conf);
+
+  if (!registerLinkedModules(Opt, CompVM)) {
+    return EXIT_FAILURE;
+  }
+
+  // Load, validate, and instantiate the component.
+  if (auto Result = CompVM.loadWasm(std::move(CompAST)); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = CompVM.validate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = CompVM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
+
+  // reactor mode
+  if (Opt.Args.value().empty()) {
+    fmt::print(stderr,
+               "A function name is required when reactor mode is enabled.\n"sv);
+    return EXIT_FAILURE;
+  }
+  const auto &FuncName = Opt.Args.value().front();
+  const AST::Component::FuncType *FuncType = nullptr;
+  for (const auto &Func : CompVM.getFunctionList()) {
+    if (Func.first == FuncName) {
+      FuncType = &Func.second;
+    }
+  }
+  if (FuncType == nullptr) {
+    fmt::print(stderr,
+               "Function \"{}\" not found in the component export list.\n"sv,
+               FuncName);
+    return EXIT_FAILURE;
+  }
+  return ToolOnComponent(CompVM, FuncName, Timeout, Opt, *FuncType);
+}
+
 int Tool(struct DriverToolOptions &Opt) noexcept {
   std::ios::sync_with_stdio(false);
 
@@ -433,6 +503,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     Conf.getStatisticsConfigure().setCostLimit(Opt.GasLim.value().back());
   }
   setMemoryPageLimit(Opt, Conf);
+  setTableSizeLimit(Opt, Conf);
   Conf.getRuntimeConfigure().setMaxStackSize(Opt.StackLim.value());
   setStatisticsConfigure(Opt, Conf);
   // Determine the effective run mode.
@@ -488,8 +559,19 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return EXIT_FAILURE;
   }
 
-  // Create VM and get WASI module instance.
+  // Create VM and parse the WASM module or component.
   VM::VM VM(Conf);
+  auto Unit = VM.getLoader().parseWasmUnit(*InputPath);
+  if (!Unit) {
+    return EXIT_FAILURE;
+  }
+  if (auto *CompAST =
+          std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
+    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+  }
+  const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+
+  // Get WASI module instance.
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
 
@@ -497,8 +579,8 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return EXIT_FAILURE;
   }
 
-  // Load, validate, and instantiate WASM or Component.
-  if (auto Result = VM.loadWasm(u8string(*InputPath)); !Result) {
+  // Load, validate, and instantiate the WASM module.
+  if (auto Result = VM.loadWasm(*ModAST); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
@@ -533,98 +615,63 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return HasStart && Valid;
   };
 
-  // TODO: COMPONENT - does component start function named as "_start"?
-  bool EnterCommandMode = !Opt.Reactor.value() && HasValidCommandModStartFunc();
+  const bool EnterCommandMode =
+      !Opt.Reactor.value() && HasValidCommandModStartFunc();
 
   // Initialize WASI module.
-  WasiMod->init(
-      Opt.Dir.value(),
-      u8string(InputPath->filename().replace_extension(u8path("wasm"sv))),
-      Opt.Args.value(), Opt.Env.value());
+  const std::string ProgramName =
+      u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
+  WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
+                Opt.Env.value());
 
   if (EnterCommandMode) {
     // command mode
-
-    // TODO: COMPONENT - currently not supported.
-    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout);
-        Result || Result.error() == ErrCode::Value::Terminated) {
+    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout)) {
       return static_cast<int>(WasiMod->getExitCode());
     } else {
-      // It indicates that the execution of wasm has been aborted.
-      return 128 + SIGABRT;
-    }
-  } else {
-    // reactor mode
-
-    // Get the function name to invoke.
-    if (Opt.Args.value().empty()) {
-      fmt::print(
-          stderr,
-          "A function name is required when reactor mode is enabled.\n"sv);
-      return EXIT_FAILURE;
-    }
-    const auto &FuncName = Opt.Args.value().front();
-
-    if (VM.holdsModule()) {
-      // WASM case.
-
-      // Check the exported function name and function type first.
-      const auto InitFunc = "_initialize"s;
-      bool HasInit = false;
-      const AST::FunctionType *FuncType = nullptr;
-      for (const auto &Func : VM.getFunctionList()) {
-        if (Func.first == InitFunc) {
-          // Found the init function.
-          HasInit = true;
-        }
-        if (Func.first == FuncName) {
-          // Found the function to invoke.
-          FuncType = &Func.second;
-        }
-      }
-
-      if (FuncType == nullptr) {
-        fmt::print(stderr,
-                   "Function \"{}\" not found in the module export list.\n"sv,
-                   FuncName);
-        return EXIT_FAILURE;
-      }
-
-      // If the initialize function was found and is not being called
-      // explicitly, invoke it first.
-      if (HasInit && FuncName != InitFunc) {
-        if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
-            unlikely(!Result)) {
-          // It indicates that the execution of wasm has been aborted.
-          return 128 + SIGABRT;
-        }
-      }
-      return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);
-    } else if (VM.holdsComponent()) {
-      // Component case.
-
-      // Check the exported function name and function type first.
-      const AST::Component::FuncType *FuncType = nullptr;
-      for (const auto &Func : VM.getComponentFunctionList()) {
-        if (Func.first == FuncName) {
-          // Found the function to invoke.
-          FuncType = &Func.second;
-        }
-      }
-      if (FuncType == nullptr) {
-        fmt::print(
-            stderr,
-            "Function \"{}\" not found in the component export list.\n"sv,
-            FuncName);
-        return EXIT_FAILURE;
-      }
-      return ToolOnComponent(VM, FuncName, Timeout, Opt, *FuncType);
-    } else {
-      // which means VM has neither instantiated module nor instantiated
-      // component
-      return 128 + SIGABRT;
+      return getFailedExitCode(VM, Result.error());
     }
   }
+
+  // reactor mode
+  if (Opt.Args.value().empty()) {
+    fmt::print(stderr,
+               "A function name is required when reactor mode is enabled.\n"sv);
+    return EXIT_FAILURE;
+  }
+  const auto &FuncName = Opt.Args.value().front();
+
+  // Check the exported function name and function type first.
+  const auto InitFunc = "_initialize"s;
+  bool HasInit = false;
+  const AST::FunctionType *FuncType = nullptr;
+  for (const auto &Func : VM.getFunctionList()) {
+    if (Func.first == InitFunc) {
+      // Found the init function.
+      HasInit = true;
+    }
+    if (Func.first == FuncName) {
+      // Found the function to invoke.
+      FuncType = &Func.second;
+    }
+  }
+
+  if (FuncType == nullptr) {
+    fmt::print(stderr,
+               "Function \"{}\" not found in the module export list.\n"sv,
+               FuncName);
+    return EXIT_FAILURE;
+  }
+
+  // If the initialize function was found and is not being called
+  // explicitly, invoke it first.
+  if (HasInit && FuncName != InitFunc) {
+    if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
+        unlikely(!Result)) {
+      return getFailedExitCode(VM, Result.error());
+    }
+  }
+  return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);
 }
 
 } // namespace Driver

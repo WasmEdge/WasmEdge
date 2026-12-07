@@ -75,7 +75,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const QualValType &Sub,
   const auto PSup = Ctx.getPrimValType(Sup);
   if (PSub.has_value() || PSup.has_value()) {
     if (!PSub.has_value() || !PSup.has_value()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchPrimValType(*PSub, *PSup);
   }
@@ -83,7 +83,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const QualValType &Sub,
   const auto *SubEntry = Ctx.getTypeEntry(Sub, SubStorage);
   const auto *SupEntry = Ctx.getTypeEntry(Sup, SupStorage);
   if (SubEntry == nullptr || SupEntry == nullptr) {
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   return matchValType(Ctx, *SubEntry, *SupEntry, Subst);
 }
@@ -94,11 +94,11 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
   const auto *ADef = Sub.getDefValType();
   const auto *BDef = Sup.getDefValType();
   if (ADef == nullptr || BDef == nullptr) {
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   if (ADef->isPrimValType() || BDef->isPrimValType()) {
     if (!ADef->isPrimValType() || !BDef->isPrimValType()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchPrimValType(ADef->getPrimValType(), BDef->getPrimValType());
   }
@@ -113,7 +113,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
       [&](const std::optional<ComponentValType> &VA,
           const std::optional<ComponentValType> &VB) noexcept -> Expect<void> {
     if (VA.has_value() != VB.has_value()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     if (!VA.has_value()) {
       return {};
@@ -124,11 +124,11 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
     const auto &RA = A.getRecord().LabelTypes;
     const auto &RB = B.getRecord().LabelTypes;
     if (RA.size() != RB.size()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     for (size_t I = 0; I < RA.size(); ++I) {
       if (RA[I].getLabel() != RB[I].getLabel()) {
-        return Unexpect(ErrCode::Value::ArgTypeMismatch);
+        return Unexpect(ErrCode::Value::ComponentTypeMismatch);
       }
       EXPECTED_TRY(MatchSub(RA[I].getValType(), RB[I].getValType()));
     }
@@ -138,11 +138,11 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
     const auto &VA = A.getVariant().Cases;
     const auto &VB = B.getVariant().Cases;
     if (VA.size() != VB.size()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     for (size_t I = 0; I < VA.size(); ++I) {
       if (VA[I].first != VB[I].first) {
-        return Unexpect(ErrCode::Value::ArgTypeMismatch);
+        return Unexpect(ErrCode::Value::ComponentTypeMismatch);
       }
       EXPECTED_TRY(MatchOpt(VA[I].second, VB[I].second));
     }
@@ -150,7 +150,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
   }
   if (A.isListTy() && B.isListTy()) {
     if (A.getList().Len != B.getList().Len) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return MatchSub(A.getList().ValTy, B.getList().ValTy);
   }
@@ -162,7 +162,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
     const auto &TA = A.getTuple().Types;
     const auto &TB = B.getTuple().Types;
     if (TA.size() != TB.size()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     for (size_t I = 0; I < TA.size(); ++I) {
       EXPECTED_TRY(MatchSub(TA[I], TB[I]));
@@ -171,7 +171,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
   }
   if (A.isFlagsTy() && B.isFlagsTy()) {
     if (A.getFlags().Labels != B.getFlags().Labels) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return {};
   }
@@ -214,7 +214,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
     const auto RA = Ctx.getResourceId(Sub.Home, Sub.Remap, IA);
     const auto RB = Ctx.getResourceId(Sup.Home, Sup.Remap, IB);
     if (!RA.has_value() || !RB.has_value()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     uint32_t SupId = *RB;
     auto It = Subst.Map.find(SupId);
@@ -226,7 +226,7 @@ Expect<void> Matcher::matchValType(Context &Ctx, const TypeEntry &Sub,
     }
     return {};
   }
-  return Unexpect(ErrCode::Value::ArgTypeMismatch);
+  return Unexpect(ErrCode::Value::ComponentTypeMismatch);
 }
 
 Expect<void> Matcher::matchExtern(Context &Ctx, const ExternInfo &Sub,
@@ -239,12 +239,12 @@ Expect<void> Matcher::matchExtern(Context &Ctx, const ExternInfo &Sub,
     if (Sup.Kind == ExternKind::ComponentType) {
       return Unexpect(ErrCode::Value::ComponentExpectedComponent);
     }
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   switch (Sup.Kind) {
   case ExternKind::CoreType: {
     if (Sub.CoreMod == nullptr || Sup.CoreMod == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     // Imports are contravariant by (module, name). Exports are covariant.
     for (const auto &[Mod, Name, SubExt] : Sub.CoreMod->Imports) {
@@ -259,16 +259,16 @@ Expect<void> Matcher::matchExtern(Context &Ctx, const ExternInfo &Sub,
         return Unexpect(ErrCode::Value::ComponentMissingExpectedImport);
       }
       if (!matchCoreExtern(*SupExt, SubExt)) {
-        return Unexpect(ErrCode::Value::ArgTypeMismatch);
+        return Unexpect(ErrCode::Value::ComponentTypeMismatch);
       }
     }
     for (const auto &[Name, SupExt] : Sup.CoreMod->Exports) {
       auto It = Sub.CoreMod->Exports.find(Name);
       if (It == Sub.CoreMod->Exports.end()) {
-        return Unexpect(ErrCode::Value::InstanceMissingExpectedExport);
+        return Unexpect(ErrCode::Value::ComponentMissingExpectedExport);
       }
       if (!matchCoreExtern(It->second, SupExt)) {
-        return Unexpect(ErrCode::Value::ArgTypeMismatch);
+        return Unexpect(ErrCode::Value::ComponentTypeMismatch);
       }
     }
     return {};
@@ -281,7 +281,7 @@ Expect<void> Matcher::matchExtern(Context &Ctx, const ExternInfo &Sub,
       case ErrCode::Value::ComponentEnumMismatch:
       case ErrCode::Value::ComponentExpectedNoOkType:
       case ErrCode::Value::ComponentExpectedNoErrType:
-        return ErrCode(ErrCode::Value::ArgTypeMismatch);
+        return ErrCode(ErrCode::Value::ComponentTypeMismatch);
       default:
         return E;
       }
@@ -292,16 +292,16 @@ Expect<void> Matcher::matchExtern(Context &Ctx, const ExternInfo &Sub,
     return matchTypeEntry(Ctx, Sub.Type, Sup.Type, Subst);
   case ExternKind::InstanceType:
     if (Sub.Shape == nullptr || Sup.Shape == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchInstanceShape(Ctx, *Sub.Shape, *Sup.Shape, Subst);
   case ExternKind::ComponentType:
     if (Sub.Shape == nullptr || Sup.Shape == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchComponentShape(Ctx, *Sub.Shape, *Sup.Shape, Subst);
   }
-  return Unexpect(ErrCode::Value::ArgTypeMismatch);
+  return Unexpect(ErrCode::Value::ComponentTypeMismatch);
 }
 
 bool Matcher::matchCoreExtern(const CoreExternInfo &Sub,
@@ -345,20 +345,20 @@ Expect<void> Matcher::matchFunc(Context &Ctx, const FuncInfo &Sub,
                                 const FuncInfo &Sup,
                                 ResourceMap &Subst) noexcept {
   if (Sub.FT == nullptr || Sup.FT == nullptr) {
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   // A sync function never satisfies an async one, nor the reverse.
   if (Sub.FT->isAsync() != Sup.FT->isAsync()) {
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   const auto PA = Sub.FT->getParamList();
   const auto PB = Sup.FT->getParamList();
   if (PA.size() != PB.size()) {
-    return Unexpect(ErrCode::Value::ArgTypeMismatch);
+    return Unexpect(ErrCode::Value::ComponentTypeMismatch);
   }
   for (size_t I = 0; I < PA.size(); ++I) {
     if (PA[I].getLabel() != PB[I].getLabel()) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     EXPECTED_TRY(matchValType(Ctx, {PA[I].getValType(), Sub.Home, Sub.Remap},
                               {PB[I].getValType(), Sup.Home, Sup.Remap},
@@ -404,30 +404,30 @@ Expect<void> Matcher::matchTypeEntry(Context &Ctx, const TypeEntry &Sub,
       SupId = It->second;
     }
     if (*Sub.ResourceId != SupId) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return {};
   }
   if (Sub.isResource()) {
     return Unexpect(Sup.getDefValType() != nullptr
                         ? ErrCode::Value::ComponentExpectedDefinedType
-                        : ErrCode::Value::ArgTypeMismatch);
+                        : ErrCode::Value::ComponentTypeMismatch);
   }
   if (Sup.Inst != nullptr) {
     if (Sub.Inst == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchInstanceShape(Ctx, *Sub.Inst, *Sup.Inst, Subst);
   }
   if (Sup.Comp != nullptr) {
     if (Sub.Comp == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchComponentShape(Ctx, *Sub.Comp, *Sup.Comp, Subst);
   }
   if (Sup.getFuncType() != nullptr) {
     if (Sub.getFuncType() == nullptr) {
-      return Unexpect(ErrCode::Value::ArgTypeMismatch);
+      return Unexpect(ErrCode::Value::ComponentTypeMismatch);
     }
     return matchFunc(Ctx, {Sub.getFuncType(), Sub.Home, Sub.Remap},
                      {Sup.getFuncType(), Sup.Home, Sup.Remap}, Subst);
@@ -435,7 +435,7 @@ Expect<void> Matcher::matchTypeEntry(Context &Ctx, const TypeEntry &Sub,
   if (Sup.getDefValType() != nullptr) {
     return matchValType(Ctx, Sub, Sup, Subst);
   }
-  return Unexpect(ErrCode::Value::ArgTypeMismatch);
+  return Unexpect(ErrCode::Value::ComponentTypeMismatch);
 }
 
 Expect<void> Matcher::matchInstanceShape(Context &Ctx, const Shape &Sub,
@@ -446,7 +446,7 @@ Expect<void> Matcher::matchInstanceShape(Context &Ctx, const Shape &Sub,
                       const ExternInfo &SupE) noexcept -> Expect<void> {
     auto It = Sub.Exports.find(Name);
     if (It == Sub.Exports.end()) {
-      return Unexpect(ErrCode::Value::InstanceMissingExpectedExport);
+      return Unexpect(ErrCode::Value::ComponentMissingExpectedExport);
     }
     return matchExtern(Ctx, It->second, SupE, Subst)
         .map_error(getNestedFailCode);
@@ -488,7 +488,7 @@ Expect<void> Matcher::matchComponentShape(Context &Ctx, const Shape &Sub,
   for (const auto &[Name, SupE] : Sup.Exports) {
     auto It = Sub.Exports.find(Name);
     if (It == Sub.Exports.end()) {
-      return Unexpect(ErrCode::Value::InstanceMissingExpectedExport);
+      return Unexpect(ErrCode::Value::ComponentMissingExpectedExport);
     }
     EXPECTED_TRY(
         matchExtern(Ctx, It->second, SupE, Subst).map_error(getNestedFailCode));
@@ -505,13 +505,13 @@ Expect<void> Matcher::matchPrimValType(PrimValType Sub,
   if ((Sub == PrimValType::String) != (Sup == PrimValType::String)) {
     return Unexpect(ErrCode::Value::ComponentPrimitiveMismatch);
   }
-  return Unexpect(ErrCode::Value::ArgTypeMismatch);
+  return Unexpect(ErrCode::Value::ComponentTypeMismatch);
 }
 
 // Positional diagnostics beat leaf reasons nested inside a shape.
 ErrCode Matcher::getNestedFailCode(ErrCode Code) noexcept {
   switch (Code.getEnum()) {
-  case ErrCode::Value::InstanceMissingExpectedExport:
+  case ErrCode::Value::ComponentMissingExpectedExport:
   case ErrCode::Value::ComponentMissingExpectedImport:
   case ErrCode::Value::ComponentResourceMismatch:
   case ErrCode::Value::ComponentExpectedResource:
@@ -520,7 +520,7 @@ ErrCode Matcher::getNestedFailCode(ErrCode Code) noexcept {
   case ErrCode::Value::ComponentExpectedBorrow:
     return Code;
   default:
-    return ErrCode(ErrCode::Value::ArgTypeMismatch);
+    return ErrCode(ErrCode::Value::ComponentTypeMismatch);
   }
 }
 

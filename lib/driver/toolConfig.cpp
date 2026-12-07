@@ -6,6 +6,7 @@
 #include "common/spdlog.h"
 #include "driver/options.h"
 #include "driver/tool.h"
+#include "vm/component_vm.h"
 #include "vm/vm.h"
 
 #include <filesystem>
@@ -145,11 +146,21 @@ Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
 
   if (Opt.PropComponent.value()) {
     Conf.addProposal(Proposal::Component);
-    spdlog::warn("component model is enabled, this is experimental."sv);
   }
   if (Opt.PropAll.value()) {
-    spdlog::warn("component model is enabled, this is experimental."sv);
     Conf.addProposal(Proposal::Component);
+  }
+  if (Conf.hasProposal(Proposal::Component)) {
+    spdlog::warn("component model is enabled, this is experimental."sv);
+  }
+  if (Opt.EnableWAT.value()) {
+    Conf.setEnableWAT(true);
+#ifdef WASMEDGE_BUILD_WAT
+    spdlog::warn("WAT text format input is enabled, this is experimental."sv);
+#else
+    spdlog::warn("WAT text format input is not in this build. The option "
+                 "has no effect."sv);
+#endif
   }
 
   for (const auto &Name : Opt.ForbiddenPlugins.value()) {
@@ -188,6 +199,13 @@ void setMemoryPageLimit(const struct DriverToolOptions &Opt,
   }
 }
 
+void setTableSizeLimit(const struct DriverToolOptions &Opt,
+                       Configure &Conf) noexcept {
+  if (Opt.TabLim.value().size() > 0) {
+    Conf.getRuntimeConfigure().setMaxTableSize(Opt.TabLim.value().back());
+  }
+}
+
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::VM &VM) noexcept {
   for (const auto &ModEntry : Opt.LinkedModules.value()) {
@@ -205,6 +223,30 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
     }
     if (auto Result = VM.registerModule(Name, *Path); !Result) {
       spdlog::error("Failed to register module \"{}\" from: {}"sv, Name,
+                    u8string(*Path));
+      return false;
+    }
+  }
+  return true;
+}
+
+bool registerLinkedModules(const struct DriverToolOptions &Opt,
+                           VM::ComponentVM &VM) noexcept {
+  for (const auto &ModEntry : Opt.LinkedModules.value()) {
+    const auto Pos = ModEntry.find(':');
+    if (Pos == std::string::npos || Pos == 0 || Pos + 1 == ModEntry.size()) {
+      spdlog::error("Invalid --module format: \"{}\". Expected name:path."sv,
+                    ModEntry);
+      return false;
+    }
+    const auto Name = ModEntry.substr(0, Pos);
+    const auto Path =
+        getAbsolutePath(ModEntry.substr(Pos + 1), "component file"sv);
+    if (!Path) {
+      return false;
+    }
+    if (auto Result = VM.registerComponent(Name, *Path); !Result) {
+      spdlog::error("Failed to register component \"{}\" from: {}"sv, Name,
                     u8string(*Path));
       return false;
     }

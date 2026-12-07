@@ -73,11 +73,11 @@ Expect<void> FormChecker::validate(const ValType &VT) const noexcept {
   // The value type should be validated for the type index case.
   if (VT.isRefType() && VT.getHeapTypeCode() == TypeCode::TypeIndex) {
     if (VT.getTypeIndex() >= Types.size()) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error(ErrInfo::InfoForbidIndex(
           ErrInfo::IndexCategory::FunctionType, VT.getTypeIndex(),
           static_cast<uint32_t>(Types.size())));
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
   }
   return {};
@@ -221,7 +221,7 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   auto checkDefinedType =
       [this](uint32_t TIdx, TypeCode TC) -> Expect<const AST::CompositeType *> {
     if (TIdx >= Types.size()) {
-      return logOutOfRange(ErrCode::Value::InvalidFuncTypeIdx,
+      return logOutOfRange(ErrCode::Value::InvalidTypeIdx,
                            ErrInfo::IndexCategory::FunctionType, TIdx,
                            static_cast<uint32_t>(Types.size()));
     }
@@ -229,8 +229,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     if (CType.getContentTypeCode() == TC) {
       return &CType;
     } else {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
   };
 
@@ -336,9 +336,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     if (!AST::TypeMatcher::matchTypes(Types, Exp, Got)) {
       std::vector<ValType> ExpV(Exp.begin(), Exp.end()),
           GotV(Got.begin(), Got.end());
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(ExpV, GotV));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     return {};
   };
@@ -436,6 +436,14 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   }
 
   case OpCode::Else: {
+    // The binary loader rejects an Else outside an If frame and a second Else
+    // in the same If. Another front end can build such a sequence, so the
+    // check is here too. A second Else sees an Else frame here.
+    if (CtrlStack.empty() || CtrlStack.back().Code != OpCode::If) {
+      spdlog::error(ErrCode::Value::TypeMismatch);
+      spdlog::error("    Else instruction outside an if block."sv);
+      return Unexpect(ErrCode::Value::TypeMismatch);
+    }
     EXPECTED_TRY(auto Ctrl, popCtrl());
     pushCtrl(Ctrl.StartTypes, Ctrl.EndTypes, Ctrl.Jump, Instr.getOpCode());
     return {};
@@ -483,6 +491,14 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   case OpCode::Br_table: {
     EXPECTED_TRY(popType(TypeCode::I32));
     auto LabelTable = const_cast<AST::Instruction &>(Instr).getLabelList();
+    // The label list holds the default label at the end, so it is never
+    // empty. The binary loader always appends the default label. Another
+    // front end can build an empty list, and the size then underflows.
+    if (unlikely(LabelTable.empty())) {
+      spdlog::error(ErrCode::Value::TypeMismatch);
+      spdlog::error("    Br_table instruction has no label."sv);
+      return Unexpect(ErrCode::Value::TypeMismatch);
+    }
     const auto LabelTableSize = static_cast<uint32_t>(LabelTable.size() - 1);
     EXPECTED_TRY(auto M,
                  checkCtrlStackDepth(LabelTable[LabelTableSize].TargetIndex));
@@ -579,9 +595,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     EXPECTED_TRY(checkTableIdx(T));
     if (!AST::TypeMatcher::matchType(Types, TypeCode::FuncRef,
                                      Tables[T].second)) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(TypeCode::FuncRef, Tables[T].second));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Check target function type index.
     EXPECTED_TRY(auto CompType, checkDefinedType(N, TypeCode::Func));
@@ -613,9 +629,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     EXPECTED_TRY(checkTableIdx(T));
     if (!AST::TypeMatcher::matchType(Types, TypeCode::FuncRef,
                                      Tables[T].second)) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(TypeCode::FuncRef, Tables[T].second));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Check target function type index.
     EXPECTED_TRY(auto CompType, checkDefinedType(N, TypeCode::Func));
@@ -651,9 +667,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   case OpCode::Ref__is_null: {
     EXPECTED_TRY(auto Type, popType());
     if (!Type.isRefType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(TypeCode::FuncRef, VTypeToAST(Type)));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     return StackTrans({}, {ValType(TypeCode::I32)});
   }
@@ -676,10 +692,10 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   case OpCode::Ref__as_non_null: {
     EXPECTED_TRY(auto Type, popType());
     if (!Type.isRefType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(
           ValType(TypeCode::RefNull, TypeCode::FuncRef), VTypeToAST(Type)));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     pushType(Type.getNonNullableRef());
     return {};
@@ -697,9 +713,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       if (Instr.getOpCode() == OpCode::Struct__new) {
         Fields.emplace_back(unpackType(FType.getStorageType()));
       } else if (!FType.getStorageType().isDefaultable()) {
-        spdlog::error(ErrCode::Value::TypeCheckFailed);
+        spdlog::error(ErrCode::Value::InvalidNotDefaultableField);
         spdlog::error("    Value type should be defaultable."sv);
-        return Unexpect(ErrCode::Value::TypeCheckFailed);
+        return Unexpect(ErrCode::Value::InvalidNotDefaultableField);
       }
     }
     return StackTrans(Fields, {ValType(TypeCode::Ref, Instr.getTargetIndex())});
@@ -759,9 +775,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
                         {ValType(TypeCode::Ref, Instr.getTargetIndex())});
     } else if (Instr.getOpCode() == OpCode::Array__new_default) {
       if (!SType.isDefaultable()) {
-        spdlog::error(ErrCode::Value::TypeCheckFailed);
+        spdlog::error(ErrCode::Value::InvalidNotDefaultableArray);
         spdlog::error("    Value type should be defaultable."sv);
-        return Unexpect(ErrCode::Value::TypeCheckFailed);
+        return Unexpect(ErrCode::Value::InvalidNotDefaultableArray);
       }
       return StackTrans({ValType(TypeCode::I32)},
                         {ValType(TypeCode::Ref, Instr.getTargetIndex())});
@@ -813,16 +829,16 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       return Unexpect(ErrCode::Value::ImmutableArray);
     }
     if (!FType.getStorageType().isRefType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     EXPECTED_TRY(checkElemIdx(Instr.getSourceIndex()));
     if (!AST::TypeMatcher::matchType(Types, FType.getStorageType(),
                                      Elems[Instr.getSourceIndex()])) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(FType.getStorageType(),
                                           Elems[Instr.getSourceIndex()]));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     if (Instr.getOpCode() == OpCode::Array__new_elem) {
       return StackTrans({ValType(TypeCode::I32), ValType(TypeCode::I32)},
@@ -923,9 +939,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     EXPECTED_TRY(validate(RT2));
     // The reference type RT2 should match RT1.
     if (unlikely(!AST::TypeMatcher::matchType(Types, RT1, RT2))) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(RT1, RT2));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     EXPECTED_TRY(auto D,
                  checkCtrlStackDepth(Instr.getBrCast().Jump.TargetIndex));
@@ -943,9 +959,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     ValType &RTP = NTypes.back();
     const ValType &RTRHS = Instr.getOpCode() == OpCode::Br_on_cast ? RT2 : RT1P;
     if (unlikely(!AST::TypeMatcher::matchType(Types, RTP, RTRHS))) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(RTP, RTRHS));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Pop types [t* rt1].
     RTP = RT1;
@@ -988,20 +1004,20 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     EXPECTED_TRY(VType T2, popType());
     // T1 and T2 should be number type.
     if (!T1.isNumType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(TypeCode::I32, VTypeToAST(T1)));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     if (!T2.isNumType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(VTypeToAST(T1), VTypeToAST(T2)));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Error if t1 != t2 && t1 =/= Unknown && t2 =/= Unknown
     if (T1 != T2 && !T1.isBottom() && !T2.isBottom()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(VTypeToAST(T1), VTypeToAST(T2)));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Push value.
     pushType(T1.isBottom() ? T2 : T1);
@@ -1095,10 +1111,10 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     if (!AST::TypeMatcher::matchType(Types,
                                      Tables[Instr.getTargetIndex()].second,
                                      Elems[Instr.getSourceIndex()])) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(Tables[Instr.getTargetIndex()].second,
                                           Elems[Instr.getSourceIndex()]));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     return StackTrans({ValType(Tables[Instr.getTargetIndex()].first),
                        ValType(TypeCode::I32), ValType(TypeCode::I32)},
@@ -1113,11 +1129,11 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     if (!AST::TypeMatcher::matchType(Types,
                                      Tables[Instr.getTargetIndex()].second,
                                      Tables[Instr.getSourceIndex()].second)) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(
           ErrInfo::InfoMismatch(Tables[Instr.getTargetIndex()].second,
                                 Tables[Instr.getSourceIndex()].second));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     auto ATDst = Tables[Instr.getTargetIndex()].first;
     auto ATSrc = Tables[Instr.getSourceIndex()].first;
@@ -1989,15 +2005,25 @@ void FormChecker::pushTypes(Span<const ValType> Input) {
   }
 }
 
+Expect<void> FormChecker::checkCtrlStackNotEmpty() const {
+  if (unlikely(CtrlStack.empty())) {
+    spdlog::error(ErrCode::Value::TypeMismatch);
+    spdlog::error("    Control stack underflow."sv);
+    return Unexpect(ErrCode::Value::TypeMismatch);
+  }
+  return {};
+}
+
 Expect<VType> FormChecker::popType() {
+  EXPECTED_TRY(checkCtrlStackNotEmpty());
   if (ValStack.size() == CtrlStack.back().Height) {
     if (CtrlStack.back().IsUnreachable) {
       return VType();
     }
     // Value stack underflow
-    spdlog::error(ErrCode::Value::TypeCheckFailed);
+    spdlog::error(ErrCode::Value::TypeMismatch);
     spdlog::error("    Value stack underflow."sv);
-    return Unexpect(ErrCode::Value::TypeCheckFailed);
+    return Unexpect(ErrCode::Value::TypeMismatch);
   }
   auto T = std::move(ValStack.back());
   ValStack.pop_back();
@@ -2012,9 +2038,9 @@ Expect<VType> FormChecker::popType(const ValType &E) {
           ? !AST::TypeMatcher::matchType(Types, E, *Got)
           : !Type.isBottom() && !AST::TypeMatcher::matchBottomRef(E, false)) {
     // The expected value on the value stack does not match.
-    spdlog::error(ErrCode::Value::TypeCheckFailed);
+    spdlog::error(ErrCode::Value::TypeMismatch);
     spdlog::error(ErrInfo::InfoMismatch(VTypeToAST(E), VTypeToAST(Type)));
-    return Unexpect(ErrCode::Value::TypeCheckFailed);
+    return Unexpect(ErrCode::Value::TypeMismatch);
   }
   return Type;
 }
@@ -2034,18 +2060,13 @@ void FormChecker::pushCtrl(Span<const ValType> In, Span<const ValType> Out,
 }
 
 Expect<FormChecker::CtrlFrame> FormChecker::popCtrl() {
-  if (CtrlStack.empty()) {
-    // Ctrl stack is empty when popping.
-    spdlog::error(ErrCode::Value::TypeCheckFailed);
-    spdlog::error("    Control stack underflow."sv);
-    return Unexpect(ErrCode::Value::TypeCheckFailed);
-  }
+  EXPECTED_TRY(checkCtrlStackNotEmpty());
   EXPECTED_TRY(popTypes(CtrlStack.back().EndTypes));
   if (ValStack.size() != CtrlStack.back().Height) {
     // Value stack size does not match.
-    spdlog::error(ErrCode::Value::TypeCheckFailed);
+    spdlog::error(ErrCode::Value::TypeMismatch);
     spdlog::error("    Value stack underflow."sv);
-    return Unexpect(ErrCode::Value::TypeCheckFailed);
+    return Unexpect(ErrCode::Value::TypeMismatch);
   }
   // When popping a frame, reset the locals initialized during this frame.
   for (size_t I = CtrlStack.back().InitedLocal; I < LocalInits.size(); I++) {
@@ -2068,6 +2089,7 @@ FormChecker::getLabelTypes(const FormChecker::CtrlFrame &F) {
 }
 
 Expect<void> FormChecker::unreachable() {
+  EXPECTED_TRY(checkCtrlStackNotEmpty());
   while (ValStack.size() > CtrlStack.back().Height) {
     EXPECTED_TRY(popType());
   }

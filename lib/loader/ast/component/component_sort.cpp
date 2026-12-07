@@ -46,8 +46,8 @@ Expect<void> Loader::loadSort(AST::Component::Sort &Sort) {
     Sort.setSortType(Type);
     return {};
   default:
-    return logLoadError(ErrCode::Value::MalformedSort, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_Sort);
+    return logLoadError(ErrCode::Value::ComponentMalformedSort,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_Sort);
   }
 }
 
@@ -77,8 +77,8 @@ Expect<void> Loader::loadCoreSort(AST::Component::Sort &Sort) {
     Sort.setCoreSortType(Type);
     return {};
   default:
-    return logLoadError(ErrCode::Value::MalformedSort, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_Sort);
+    return logLoadError(ErrCode::Value::ComponentMalformedSort,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_Sort);
   }
 }
 

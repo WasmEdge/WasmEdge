@@ -872,7 +872,7 @@ struct wasm_memory_t : public wasm::Memory,
   WasmEdge::Runtime::Instance::MemoryInstance *inst;
 };
 
-// wasm_tag_t implementation. wasm.h has no tag extern type, so this is a
+// wasm_tag_t implementation. wasm.h declares no wasm_tag_t, so this is a
 // non-owning extern view for wasm_instance_exports and tag imports.
 struct wasm_tag_t : public wasm::Extern, public wasm_ref_base_t<wasm_tag_t> {
   wasm_tag_t(wasm::Store *s,
@@ -3349,7 +3349,7 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
     }
     case wasm::ExternKind::TAG: {
       auto *ctag = static_cast<const wasm_tag_t *>(ext);
-      if (!ctag || !ctag->inst) {
+      if (!ctag->inst) {
         return nullptr;
       }
       modinst->aliasTag(name, ctag->inst);

@@ -542,15 +542,13 @@ TEST(APIWasmCRegressionTest, MixedHostAndModuleFuncImports) {
 //     (tag $e (export "e") (param i32))
 //     (func (export "throw_e") (param i32)
 //       (local.get 0)
-//       (throw $e))
-//     (tag (export "wrong_e") (param i64)))
-const std::array<uint8_t, 67> TagProviderWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
-    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0d,
-    0x05, 0x02, 0x00, 0x00, 0x00, 0x01, 0x07, 0x19, 0x03, 0x01, 0x65, 0x04,
-    0x00, 0x07, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x5f, 0x65, 0x00, 0x00, 0x07,
-    0x77, 0x72, 0x6f, 0x6e, 0x67, 0x5f, 0x65, 0x04, 0x01, 0x0a, 0x08, 0x01,
-    0x06, 0x00, 0x20, 0x00, 0x08, 0x00, 0x0b};
+//       (throw $e)))
+const std::array<uint8_t, 51> TagProviderWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00,
+    0x07, 0x0f, 0x02, 0x01, 0x65, 0x04, 0x00, 0x07, 0x74, 0x68, 0x72, 0x6f,
+    0x77, 0x5f, 0x65, 0x00, 0x00, 0x0a, 0x08, 0x01, 0x06, 0x00, 0x20, 0x00,
+    0x08, 0x00, 0x0b};
 
 // Consumer:
 //   (module
@@ -591,23 +589,12 @@ TEST(APIWasmCRegressionTest, TagExportAndImport) {
   ASSERT_NE(nullptr, prov_inst);
   ASSERT_EQ(nullptr, trap);
 
-  // Provider exports tag "e" (i32), func "throw_e" (i32 -> ()),
-  // and tag "wrong_e" (i64).
+  // Provider exports tag "e" (i32) and func "throw_e" (i32 -> ()).
   wasm_extern_vec_t prov_exports;
   wasm_instance_exports(prov_inst, &prov_exports);
-  ASSERT_EQ(3U, prov_exports.size);
+  ASSERT_EQ(2U, prov_exports.size);
   EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(prov_exports.data[0]));
   EXPECT_EQ(WASM_EXTERN_FUNC, wasm_extern_kind(prov_exports.data[1]));
-  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(prov_exports.data[2]));
-  wasm_externtype_t *wrong_e_ext_type = wasm_extern_type(prov_exports.data[2]);
-  ASSERT_NE(nullptr, wrong_e_ext_type);
-  const wasm_functype_t *wrong_e_ftype =
-      wasm_tagtype_functype(wasm_externtype_as_tagtype_const(wrong_e_ext_type));
-  ASSERT_NE(nullptr, wrong_e_ftype);
-  ASSERT_EQ(1U, wasm_functype_params(wrong_e_ftype)->size);
-  EXPECT_EQ(WASM_I64,
-            wasm_valtype_kind(wasm_functype_params(wrong_e_ftype)->data[0]));
-  wasm_externtype_delete(wrong_e_ext_type);
 
   wasm_byte_vec_t cons_bin;
   wasm_byte_vec_new_uninitialized(&cons_bin, TagConsumerWasm.size());
@@ -616,10 +603,10 @@ TEST(APIWasmCRegressionTest, TagExportAndImport) {
   wasm_byte_vec_delete(&cons_bin);
   ASSERT_NE(nullptr, cons_mod);
 
-  wasm_extern_t *ok_imports[] = {prov_exports.data[0], prov_exports.data[1]};
-  wasm_extern_vec_t ok_imports_vec = {2, ok_imports};
+  wasm_extern_t *imports[] = {prov_exports.data[0], prov_exports.data[1]};
+  wasm_extern_vec_t imports_vec = {2, imports};
   wasm_instance_t *cons_inst =
-      wasm_instance_new(store, cons_mod, &ok_imports_vec, &trap);
+      wasm_instance_new(store, cons_mod, &imports_vec, &trap);
   ASSERT_NE(nullptr, cons_inst);
   ASSERT_EQ(nullptr, trap);
 

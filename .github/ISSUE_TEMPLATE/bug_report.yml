@@ -2,7 +2,8 @@ name: "Bug Report"
 description: Building or Using WasmEdge, but it's not working as you expect?
 title: "bug: <title>"
 labels: [
-  "bug"
+  "bug",
+  "s-triage"
 ]
 body:
   - type: textarea

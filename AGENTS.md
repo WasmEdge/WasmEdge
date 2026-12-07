@@ -125,8 +125,8 @@ each tree still keeps its own copy.
 External plugin switches live in the root `CMakeLists.txt`. Most are boolean
 `WASMEDGE_PLUGIN_<NAME>` options and default to OFF:
 
-`WASI_CRYPTO`, `WASI_HTTP`, `WASI_POLL`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`,
-`OPENCVMINI`, `STABLEDIFFUSION`, `TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
+`WASI_CRYPTO`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`, `OPENCVMINI`,
+`STABLEDIFFUSION`, `TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
 
 Current special cases:
 
@@ -154,8 +154,9 @@ Current special cases:
   `WASMEDGE_PLUGIN_WASM_BPF_BUILD_LIBBPF_WITH_PKG_CONF`.
 - `WASMEDGE_FORCE_DOWNLOAD_SIMDJSON` controls the simdjson dependency for
   WASI-NN.
-- `WASMEDGE_PLUGIN_LLMC` and `WASMEDGE_PLUGIN_PROCESS` are kept as deprecated
-  compatibility options and are described as removed in the root
+- `WASMEDGE_PLUGIN_LLMC`, `WASMEDGE_PLUGIN_PROCESS`,
+  `WASMEDGE_PLUGIN_WASI_HTTP`, and `WASMEDGE_PLUGIN_WASI_POLL` are kept as
+  deprecated compatibility options and are described as removed in the root
   `CMakeLists.txt`.
 
 Build with a specific plugin enabled:
@@ -249,11 +250,15 @@ names like `base.h` in smaller plugins:
 
 ### Component-Based Plugins
 
-Some plugins (e.g., `wasi_poll`) use the Component Model API instead:
+A plugin can use the Component Model API instead:
 
 - Base class: `Runtime::Component::HostFunction<T>` (instead of `Runtime::HostFunction<T>`)
 - Module: `Runtime::Instance::ComponentInstance` (instead of `ModuleInstance`)
 - Descriptor uses `ComponentCount` / `ComponentDescriptions` (instead of `ModuleCount` / `ModuleDescriptions`)
+
+No in-tree plugin uses it now. See `test/component/ComponentHostFunctionTest.cpp`
+for the host functions, and the `PluginComponentLifetime` test in
+`test/component/ComponentRegressionTest.cpp` for the descriptor.
 
 ### Plugin CMake Pattern
 

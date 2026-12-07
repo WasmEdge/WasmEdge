@@ -87,7 +87,7 @@ option(WASMEDGE_DISABLE_LIBTINFO "Disable linking against libtinfo when linking 
 #   WASI plug-in: WASI-Crypto proposal.
 option(WASMEDGE_PLUGIN_WASI_CRYPTO "Enable and build WasmEdge wasi-crypto plugin." OFF)
 #   WASI plug-in: WASI-Http proposal.
-option(WASMEDGE_PLUGIN_WASI_HTTP "Enable and build WasmEdge wasi-http plugin." OFF)
+option(WASMEDGE_PLUGIN_WASI_HTTP "Removed (deprecated option kept for compatibility): WasmEdge wasi-http plugin." OFF)
 #   WASI plug-in: WASI-Logging proposal.
 #     Note: WASMEDGE_PLUGIN_WASI_LOGGING is not used until the new plug-in mechanism is ready in 0.15.0.
 option(WASMEDGE_PLUGIN_WASI_LOGGING "Enable and build WasmEdge wasi-logging plugin." ON)
@@ -103,7 +103,7 @@ option(WASMEDGE_PLUGIN_WASI_NN_WHISPER_CUDA "Enable GGML_CUDA in the WASI-NN WHI
 option(WASMEDGE_PLUGIN_WASI_NN_BITNET_ARM_TL1 "Enable BitNet.cpp ARM_TL1 optimization" OFF)
 option(WASMEDGE_PLUGIN_WASI_NN_BITNET_X86_TL2 "Enable BitNet.cpp X86_TL2 optimization" OFF)
 #   WASI plug-in: WASI-Poll proposal.
-option(WASMEDGE_PLUGIN_WASI_POLL "Enable and build WasmEdge wasi-poll plugin." OFF)
+option(WASMEDGE_PLUGIN_WASI_POLL "Removed (deprecated option kept for compatibility): WasmEdge wasi-poll plugin." OFF)
 #   WasmEdge plug-in: wasm-bpf.
 option(WASMEDGE_PLUGIN_WASM_BPF "Enable and build WasmEdge wasm-bpf plugin." OFF)
 #   WasmEdge plug-in: ffmpeg.

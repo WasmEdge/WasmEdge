@@ -478,7 +478,12 @@ function(wasmedge_setup_simdjson)
   # setup simdjson
   if(NOT WASMEDGE_FORCE_DOWNLOAD_SIMDJSON)
     message(STATUS "Checking SIMDJSON from system")
-    find_package(simdjson QUIET)
+    string(TOLOWER "${WASMEDGE_PLUGIN_WASI_NN_BACKEND}" backends)
+    if("mlx" IN_LIST backends)
+      find_package(simdjson 5.4.1 QUIET)
+    else()
+      find_package(simdjson QUIET)
+    endif()
   endif()
   if(simdjson_FOUND)
     message(STATUS "SIMDJSON found")
@@ -488,8 +493,8 @@ function(wasmedge_setup_simdjson)
     FetchContent_Declare(
       simdjson
       GIT_REPOSITORY https://github.com/simdjson/simdjson.git
-      GIT_TAG  a0d5ad9798f9e51706399b649929dafb91d9b714  # v5.2.0
-      GIT_SHALLOW TRUE
+      GIT_TAG  e1aec421bdbb6c0c177ba2c7c8ebb353faa11f5b  # v5.4.1
+      GIT_SHALLOW FALSE
     )
     set(SIMDJSON_DEVELOPER_MODE OFF CACHE BOOL "SIMDJSON developer mode" FORCE)
     FetchContent_MakeAvailable(simdjson)

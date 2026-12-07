@@ -5475,6 +5475,33 @@ TEST(WasiTest, PathCreateDirectoryDoesNotFollowSymlink) {
   Env.fini();
 }
 
+// path_open with CREAT and EXCL fails on a symlink, even when it dangles and
+// SYMLINK_FOLLOW is set.
+TEST(WasiTest, PathOpenExclusiveDoesNotFollowSymlink) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-excl-symlink");
+  std::error_code Error;
+  fs::create_symlink("newfile", Root.Path / "dangle", Error);
+  if (Error) {
+    GTEST_SKIP() << "cannot create symlinks in this environment";
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto Res = Env.pathOpen(
+      RootFd, "dangle"sv, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW,
+      __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, __WASI_RIGHTS_FD_WRITE,
+      static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_EXIST);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dangle"));
+  EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "newfile")));
+
+  Env.fini();
+}
+
 TEST(WasiTest, SymbolicLinkResolution) {
   namespace fs = std::filesystem;
   SymlinkTestRoot Root("wasmedge-wasi-symlink-resolution");

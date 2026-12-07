@@ -211,6 +211,9 @@ VINode::pathOpen(std::shared_ptr<VINode> Fd, std::string_view Path,
   const bool Write =
       (FsRightsBase & (__WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_ALLOCATE |
                        __WASI_RIGHTS_FD_FILESTAT_SET_SIZE)) != 0;
+  if ((OpenFlags & __WASI_OFLAGS_CREAT) && (OpenFlags & __WASI_OFLAGS_EXCL)) {
+    LookupFlags &= ~__WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
+  }
   EXPECTED_TRY(auto Buffer, resolvePath(Fd, Path, LookupFlags));
   VFS::Flags VFSFlags = static_cast<VFS::Flags>(0);
   if (Read) {

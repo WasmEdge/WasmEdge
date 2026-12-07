@@ -88,6 +88,7 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
   setup_target_for_coverage_gcovr_xml(
     NAME codecov
@@ -96,5 +97,6 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
 endif()

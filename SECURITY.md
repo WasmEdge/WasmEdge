@@ -10,24 +10,17 @@ For information regarding the security of WasmEdge please join:
 
 Please use the below process to report a vulnerability to WasmEdge:
 
-Email:
+Web:
 
-1. Send email to <wasmedge-security@lists.cncf.io>
-    * Emails should contain:
+1. Please visit [GitHub Security Advisory of WasmEdge](https://github.com/WasmEdge/WasmEdge/security/advisories/new)
+    * Reports should contain:
         * description of the problem
         * precise and detailed steps (include screenshots) that created the
           problem
         * the affected version(s)
         * any possible mitigations, if known
-1. You will receive a reply from one of the maintainers within 24 hours
-   acknowledging receipt of the email. After that, we will give a detailed
-   response about the subsequent process within 48 hours.
-1. Please do not submit security vulnerabilities directly as Github Issues.
-
-Web:
-
-1. Please visit [GitHub Security Advisory of WasmEdge](https://github.com/WasmEdge/WasmEdge/security/advisories/new)
    * You will receive a confirmation email upon submission
+1. Please do not submit security vulnerabilities directly as Github Issues.
 
 WasmEdge follows a **`90 days` disclosure timeline**. Refer to our [embargo policy](./docs/embargo-policy.md) for more information.
 
@@ -47,5 +40,5 @@ Information regarding supported versions of WasmEdge are in the below table:
 
 | Version | Supported |
 | ------- | --------- |
-| 0.17.1  | :white_check_mark: |
-| 0.16.4  | :white_check_mark: |
+| 0.18.1  | :white_check_mark: |
+| 0.17.2  | :white_check_mark: |

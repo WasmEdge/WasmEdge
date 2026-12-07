@@ -14,6 +14,7 @@
 
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "system/fault.h"
 #include "vm/vm.h"
 
 #ifdef WASMEDGE_USE_LLVM
@@ -23,11 +24,18 @@
 
 #include "gtest/gtest.h"
 
+#include <atomic>
+#include <csignal>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if defined(SA_SIGINFO)
+#include <sys/mman.h>
+#endif
 
 namespace {
 
@@ -1131,6 +1139,44 @@ TEST(AOTAsyncExecute, GasThreadTest) {
   EXPECT_NO_THROW(std::filesystem::remove(Path));
 }
 
+#endif
+
+#if defined(SA_SIGINFO)
+TEST(ThreadTest, FaultHandlerRace) {
+  void *GuardPage =
+      mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(GuardPage, MAP_FAILED);
+
+  std::atomic<bool> Stop{false};
+  std::thread Caller([&]() {
+    while (!Stop.load(std::memory_order_relaxed)) {
+      WasmEdge::Fault F;
+    }
+  });
+  struct CleanupGuard {
+    std::atomic<bool> &StopFlag;
+    std::thread &T;
+    void *Page;
+    ~CleanupGuard() {
+      StopFlag.store(true, std::memory_order_relaxed);
+      if (T.joinable()) {
+        T.join();
+      }
+      munmap(Page, 4096);
+    }
+  } Guard{Stop, Caller, GuardPage};
+
+  for (int I = 0; I < 10000; ++I) {
+    WasmEdge::Fault F;
+    int Code = setjmp(F.buffer());
+    if (Code == 0) {
+      (void)*static_cast<volatile char *>(GuardPage);
+      FAIL() << "SIGSEGV was not caught by Fault handler";
+    }
+    EXPECT_EQ(static_cast<uint32_t>(Code),
+              static_cast<uint32_t>(WasmEdge::ErrCode::Value::MemoryOutOfBounds));
+  }
+}
 #endif
 
 } // namespace

@@ -10,8 +10,10 @@
 #include "loader/filemgr.h"
 #include "loader/loader.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -75,6 +77,22 @@ NameSection parseNameSection(Span<const Byte> Data) {
   return NS;
 }
 
+template <typename FloatT, typename UIntT>
+std::string getFloatStr(const ValVariant &Num) {
+  const auto Val = Num.get<FloatT>();
+  if (!std::isnan(Val)) {
+    return fmt::format("{}"sv, Val);
+  }
+  constexpr UIntT QuietBit = UIntT(1)
+                             << (std::numeric_limits<FloatT>::digits - 2);
+  const UIntT Payload = Num.get<UIntT>() & ((QuietBit << 1) - 1);
+  const auto Sign = std::signbit(Val) ? "-"sv : ""sv;
+  if (Payload == QuietBit) {
+    return fmt::format("{}nan"sv, Sign);
+  }
+  return fmt::format("{}nan:0x{:x}"sv, Sign, Payload);
+}
+
 std::string getInitExprStr(const AST::Expression &Expr) {
   const auto Instrs = Expr.getInstrs();
   if (Instrs.empty())
@@ -86,9 +104,11 @@ std::string getInitExprStr(const AST::Expression &Expr) {
   case OpCode::I64__const:
     return fmt::format("i64={}"sv, Instr.getNum().get<int64_t>());
   case OpCode::F32__const:
-    return fmt::format("f32={}"sv, Instr.getNum().get<float>());
+    return fmt::format("f32={}"sv,
+                       getFloatStr<float, uint32_t>(Instr.getNum()));
   case OpCode::F64__const:
-    return fmt::format("f64={}"sv, Instr.getNum().get<double>());
+    return fmt::format("f64={}"sv,
+                       getFloatStr<double, uint64_t>(Instr.getNum()));
   case OpCode::V128__const:
     return fmt::format("v128=0x{:032x}"sv,
                        uint128(Instr.getNum().get<uint128_t>()));

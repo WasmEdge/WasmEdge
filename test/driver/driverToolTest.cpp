@@ -274,6 +274,17 @@ static const std::array<uint8_t, 50> ElemRefNullWasm{
     0x0b, 0x02, 0xd0, 0x70, 0x0b, 0xd2, 0x00, 0x0b, 0x05, 0x6f,
     0x01, 0xd0, 0x6f, 0x0b, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
 
+// nan_init_test.wasm: compiled from nan_init_test.wat.
+// Defines f32 and f64 globals initialized by a NaN with a payload, a negative
+// canonical NaN and a canonical NaN.
+static const std::array<uint8_t, 71> NanInitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x3d, 0x06, 0x7d,
+    0x00, 0x43, 0x00, 0x00, 0xa0, 0x7f, 0x0b, 0x7d, 0x00, 0x43, 0x00, 0x00,
+    0xc0, 0xff, 0x0b, 0x7d, 0x00, 0x43, 0x00, 0x00, 0xc0, 0x7f, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf4, 0x7f, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xff, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f, 0x0b};
+
 // provider.wasm: exports function "add" (i32, i32) -> i32.
 static const std::array<uint8_t, 41> ProviderWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
@@ -770,6 +781,21 @@ TEST(ParseSubcommand, OutputElemRefNullEntries) {
   EXPECT_TRUE(containsAll(R.Stdout, {"  - elem[0] = ref.null func\n"
                                      "  - elem[1] = func[0]\n",
                                      "  - elem[0] = ref.null extern\n"}));
+}
+
+TEST(ParseSubcommand, OutputNanInitExpressions) {
+  std::string Path = writeWasmToFile(NanInitWasm.data(), NanInitWasm.size(),
+                                     "nan_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(
+      R.Stdout, {" - global[0] f32 mutable=0 - init f32=nan:0x200000\n",
+                 " - global[1] f32 mutable=0 - init f32=-nan\n",
+                 " - global[2] f32 mutable=0 - init f32=nan\n",
+                 " - global[3] f64 mutable=0 - init f64=nan:0x4000000000000\n",
+                 " - global[4] f64 mutable=0 - init f64=-nan\n",
+                 " - global[5] f64 mutable=0 - init f64=nan\n"}));
 }
 #endif
 

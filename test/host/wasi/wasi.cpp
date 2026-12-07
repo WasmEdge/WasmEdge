@@ -5563,6 +5563,34 @@ TEST(WasiTest, SymbolicLinkResolution) {
   Env.fini();
 }
 
+// A symlink with an empty target names nothing, alone or before more path.
+TEST(WasiTest, SymbolicLinkEmptyTarget) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-symlink-empty");
+  std::error_code Error;
+  writeFile(Root.Path / "file", "f");
+  fs::create_symlink("", Root.Path / "empty", Error);
+  if (Error) {
+    GTEST_SKIP() << "cannot create an empty symlink in this environment";
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  __wasi_filestat_t Filestat{};
+
+  auto Res = Env.pathFilestatGet(RootFd, "empty"sv,
+                                 __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+  Res = Env.pathFilestatGet(RootFd, "empty/file"sv,
+                            __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+
+  Env.fini();
+}
+
 namespace {
 namespace fs = std::filesystem;
 int openFileForWrite(const fs::path &Filename) {

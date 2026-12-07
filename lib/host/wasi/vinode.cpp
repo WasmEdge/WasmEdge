@@ -457,6 +457,9 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
         __wasi_size_t NRead;
         EXPECTED_TRY(
             Fd->Node.pathReadlink(std::string(Part), NewBuffer, NRead));
+        if (NRead == 0) {
+          return WasiUnexpect(__WASI_ERRNO_NOENT);
+        }
         NewBuffer.resize(NRead);
         // Don't drop Buffer now because Path may referencing it.
         if (!Remain.empty()) {

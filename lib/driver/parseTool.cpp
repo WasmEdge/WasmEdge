@@ -118,8 +118,6 @@ std::string getElemEntryStr(const AST::Expression &Expr) {
   switch (Instr.getOpCode()) {
   case OpCode::Ref__func:
     return fmt::format("func[{}]"sv, Instr.getTargetIndex());
-  case OpCode::Ref__null:
-    return "ref.null";
   default:
     return getInitExprStr(Expr);
   }

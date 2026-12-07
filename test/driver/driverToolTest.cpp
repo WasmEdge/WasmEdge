@@ -264,6 +264,16 @@ static const std::array<uint8_t, 33> RefNullInitWasm{
     0x60, 0x00, 0x00, 0x06, 0x11, 0x03, 0x70, 0x00, 0xd0, 0x70, 0x0b,
     0x6f, 0x00, 0xd0, 0x6f, 0x0b, 0x63, 0x00, 0x00, 0xd0, 0x00, 0x0b};
 
+// elem_ref_null_test.wasm: compiled from elem_ref_null_test.wat.
+// Defines an active funcref segment with entries (ref.null func) and
+// (ref.func 0), and a passive externref segment with entry (ref.null extern).
+static const std::array<uint8_t, 50> ElemRefNullWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+    0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04,
+    0x01, 0x70, 0x00, 0x02, 0x09, 0x12, 0x02, 0x04, 0x41, 0x00,
+    0x0b, 0x02, 0xd0, 0x70, 0x0b, 0xd2, 0x00, 0x0b, 0x05, 0x6f,
+    0x01, 0xd0, 0x6f, 0x0b, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+
 // provider.wasm: exports function "add" (i32, i32) -> i32.
 static const std::array<uint8_t, 41> ProviderWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
@@ -749,6 +759,17 @@ TEST(ParseSubcommand, OutputRefNullInitExpression) {
                              " - init ref.null extern",
                              " - global[2] ref_null type_index[0] mutable=0"
                              " - init ref.null type_index[0]"}));
+}
+
+TEST(ParseSubcommand, OutputElemRefNullEntries) {
+  std::string Path = writeWasmToFile(
+      ElemRefNullWasm.data(), ElemRefNullWasm.size(), "elem_ref_null_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(R.Stdout, {"  - elem[0] = ref.null func\n"
+                                     "  - elem[1] = func[0]\n",
+                                     "  - elem[0] = ref.null extern\n"}));
 }
 #endif
 

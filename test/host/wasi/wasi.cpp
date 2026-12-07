@@ -5557,7 +5557,7 @@ TEST(WasiTest, SymbolicLinkResolution) {
     GTEST_SKIP() << "cannot create symlinks in this environment";
   }
 
-  // Chains a1 -> a2 -> ... -> a7 -> target and b1 -> ... -> b8 -> target.
+  // Chains a1 -> a2 -> ... -> a40 -> target and b1 -> ... -> b41 -> target.
   const auto makeChain = [&](char Prefix, int Length) {
     for (int I = 1; I <= Length; ++I) {
       const auto Next =
@@ -5566,8 +5566,8 @@ TEST(WasiTest, SymbolicLinkResolution) {
       ASSERT_FALSE(Error);
     }
   };
-  makeChain('a', 7);
-  makeChain('b', 8);
+  makeChain('a', 40);
+  makeChain('b', 41);
   fs::create_symlink("target", Root.Path / "filelink", Error);
   ASSERT_FALSE(Error);
   fs::create_symlink("missing", Root.Path / "dangle", Error);
@@ -5580,7 +5580,8 @@ TEST(WasiTest, SymbolicLinkResolution) {
   constexpr __wasi_fd_t RootFd = 3;
   __wasi_filestat_t Filestat{};
 
-  // At most 8 symlinks are followed in one resolution: the 8th fails with LOOP.
+  // At most 40 symlinks are followed in one resolution: the 41st fails with
+  // LOOP.
   {
     auto Res = Env.pathFilestatGet(RootFd, "a1"sv,
                                    __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);

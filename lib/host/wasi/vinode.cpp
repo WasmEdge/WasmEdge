@@ -19,7 +19,7 @@ namespace WASI {
 
 namespace {
 
-static inline constexpr const uint8_t kMaxNestedLinks = 8;
+static inline constexpr const uint8_t kMaxNestedLinks = 40;
 
 }
 
@@ -461,7 +461,7 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
       }
 
       if (Filestat.filetype == __WASI_FILETYPE_SYMBOLIC_LINK) {
-        if (++LinkCount >= kMaxNestedLinks) {
+        if (++LinkCount > kMaxNestedLinks) {
           return WasiUnexpect(__WASI_ERRNO_LOOP);
         }
 

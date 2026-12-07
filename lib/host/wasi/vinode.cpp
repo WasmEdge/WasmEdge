@@ -260,12 +260,21 @@ WasiExpect<void> VINode::pathRename(std::shared_ptr<VINode> Old,
   if (!New->can(__WASI_RIGHTS_PATH_RENAME_TARGET)) {
     return WasiUnexpect(__WASI_ERRNO_NOTCAPABLE);
   }
+  const bool DirectoryOnly = (!OldPath.empty() && OldPath.back() == '/') ||
+                             (!NewPath.empty() && NewPath.back() == '/');
   EXPECTED_TRY(auto OldBuffer,
                resolvePath(Old, OldPath, static_cast<__wasi_lookupflags_t>(0),
                            static_cast<VFS::Flags>(0), 0, false));
   EXPECTED_TRY(auto NewBuffer,
                resolvePath(New, NewPath, static_cast<__wasi_lookupflags_t>(0),
                            static_cast<VFS::Flags>(0), 0, false));
+  if (DirectoryOnly) {
+    __wasi_filestat_t Filestat{};
+    EXPECTED_TRY(Old->Node.pathFilestatGet(std::string(OldPath), Filestat));
+    if (Filestat.filetype != __WASI_FILETYPE_DIRECTORY) {
+      return WasiUnexpect(__WASI_ERRNO_NOTDIR);
+    }
+  }
 
   return INode::pathRename(Old->Node, std::string(OldPath), New->Node,
                            std::string(NewPath));

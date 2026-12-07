@@ -5399,6 +5399,8 @@ TEST(WasiTest, PathRenameDoesNotFollowSymlink) {
   writeFile(Root.Path / "dest_target", "dest_target_content");
   fs::create_symlink("dest_target", Root.Path / "dest_link", Error);
   ASSERT_FALSE(Error);
+  fs::create_directory_symlink("sub", Root.Path / "dirlink", Error);
+  ASSERT_FALSE(Error);
 
   WasmEdge::Host::WASI::Environ Env;
   Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
@@ -5415,6 +5417,47 @@ TEST(WasiTest, PathRenameDoesNotFollowSymlink) {
   EXPECT_FALSE(fs::is_symlink(Root.Path / "dest_link"));
   EXPECT_EQ(readFile(Root.Path / "dest_link"), "source_content");
   EXPECT_EQ(readFile(Root.Path / "dest_target"), "dest_target_content");
+
+  // A trailing slash does not make the rename follow a directory symlink.
+  auto Res = Env.pathRename(RootFd, "dirlink/"sv, RootFd, "moved_dir"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dirlink"));
+  EXPECT_TRUE(fs::is_directory(fs::symlink_status(Root.Path / "sub")));
+
+  Env.fini();
+}
+
+// path_rename with a trailing slash on either path moves a directory only.
+TEST(WasiTest, PathRenameTrailingSlash) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-rename-slash");
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directory(Root.Path / "dir", Error));
+  writeFile(Root.Path / "file", "f");
+  fs::create_directory_symlink("dir", Root.Path / "dirlink", Error);
+  ASSERT_FALSE(Error);
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto Res = Env.pathRename(RootFd, "file/"sv, RootFd, "moved"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  Res = Env.pathRename(RootFd, "file"sv, RootFd, "moved/"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_EQ(readFile(Root.Path / "file"), "f");
+  EXPECT_FALSE(fs::exists(Root.Path / "moved"));
+  Res = Env.pathRename(RootFd, "dirlink"sv, RootFd, "moved/"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dirlink"));
+  EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "moved")));
+
+  ASSERT_TRUE(Env.pathRename(RootFd, "dir/"sv, RootFd, "moved/"sv));
+  EXPECT_TRUE(fs::is_directory(Root.Path / "moved"));
 
   Env.fini();
 }

@@ -76,7 +76,10 @@ if(WASMEDGE_BUILD_COVERAGE)
   if(PROCESSOR_COUNT EQUAL 0)
     set(PROCESSOR_COUNT 1)
   endif()
-  set(GCOVR_ADDITIONAL_ARGS --gcov-ignore-parse-errors negative_hits.warn_once_per_file)
+  set(GCOVR_ADDITIONAL_ARGS
+    --gcov-ignore-parse-errors negative_hits.warn_once_per_file
+    --exclude-throw-branches
+  )
   setup_target_for_coverage_gcovr_html(
     NAME coverage
     EXECUTABLE ctest -j ${PROCESSOR_COUNT} --output-on-failure
@@ -85,6 +88,7 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
   setup_target_for_coverage_gcovr_xml(
     NAME codecov
@@ -93,5 +97,6 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
 endif()

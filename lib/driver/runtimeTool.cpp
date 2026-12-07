@@ -21,8 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -199,14 +199,17 @@ auto getAsyncResult(
   return AsyncResult.get();
 }
 
-// The wasm preamble carries a 2-byte layer after the version: it is zero
-// for a core module and non-zero for a component.
-bool isComponentFile(const std::filesystem::path &Path) noexcept {
-  std::ifstream File(Path, std::ios::binary);
-  char Header[8] = {};
-  return File.read(Header, sizeof(Header)) && Header[0] == '\0' &&
-         Header[1] == 'a' && Header[2] == 's' && Header[3] == 'm' &&
-         (Header[6] != 0 || Header[7] != 0);
+// Helper to get the exit code of a module execution that did not return.
+int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
+  if (Err == ErrCode::Value::Terminated) {
+    // The module exited with `proc_exit`.
+    if (const auto *WasiMod = dynamic_cast<const Host::WasiModule *>(
+            VM.getImportModule(HostRegistration::Wasi))) {
+      return static_cast<int>(WasiMod->getExitCode());
+    }
+  }
+  // It indicates that the execution of wasm has been aborted.
+  return 128 + SIGABRT;
 }
 } // namespace
 
@@ -314,8 +317,7 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
     }
     return EXIT_SUCCESS;
   } else {
-    // It indicates that the execution of wasm has been aborted.
-    return 128 + SIGABRT;
+    return getFailedExitCode(VM, Result.error());
   }
 }
 
@@ -439,29 +441,17 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
 
 // Run a component on its own VM: the named exported function.
 static int runComponent(
-    const Configure &Conf, const std::filesystem::path &InputPath,
+    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
     struct DriverToolOptions &Opt,
     std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
   VM::ComponentVM CompVM(Conf);
 
-  for (const auto &ModEntry : Opt.LinkedModules.value()) {
-    auto Pos = ModEntry.find(':');
-    if (Pos == std::string::npos) {
-      spdlog::error("Invalid --module format: \"{}\". Expected name:path."sv,
-                    ModEntry);
-      return EXIT_FAILURE;
-    }
-    auto Name = ModEntry.substr(0, Pos);
-    auto Path = std::filesystem::absolute(u8path(ModEntry.substr(Pos + 1)));
-    if (auto Result = CompVM.registerComponent(Name, Path); !Result) {
-      spdlog::error("Failed to register component \"{}\" from: {}"sv, Name,
-                    u8string(Path));
-      return EXIT_FAILURE;
-    }
+  if (!registerLinkedModules(Opt, CompVM)) {
+    return EXIT_FAILURE;
   }
 
   // Load, validate, and instantiate the component.
-  if (auto Result = CompVM.loadWasm(u8string(InputPath)); !Result) {
+  if (auto Result = CompVM.loadWasm(std::move(CompAST)); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = CompVM.validate(); !Result) {
@@ -569,12 +559,19 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return EXIT_FAILURE;
   }
 
-  if (isComponentFile(*InputPath)) {
-    return runComponent(Conf, *InputPath, Opt, Timeout);
-  }
-
-  // Create VM and get WASI module instance.
+  // Create VM and parse the WASM module or component.
   VM::VM VM(Conf);
+  auto Unit = VM.getLoader().parseWasmUnit(*InputPath);
+  if (!Unit) {
+    return EXIT_FAILURE;
+  }
+  if (auto *CompAST =
+          std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
+    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+  }
+  const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+
+  // Get WASI module instance.
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
 
@@ -583,7 +580,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
 
   // Load, validate, and instantiate the WASM module.
-  if (auto Result = VM.loadWasm(u8string(*InputPath)); !Result) {
+  if (auto Result = VM.loadWasm(*ModAST); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
@@ -629,12 +626,11 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   if (EnterCommandMode) {
     // command mode
-    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout);
-        Result || Result.error() == ErrCode::Value::Terminated) {
+    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout)) {
       return static_cast<int>(WasiMod->getExitCode());
+    } else {
+      return getFailedExitCode(VM, Result.error());
     }
-    // It indicates that the execution of wasm has been aborted.
-    return 128 + SIGABRT;
   }
 
   // reactor mode
@@ -672,8 +668,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   if (HasInit && FuncName != InitFunc) {
     if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
         unlikely(!Result)) {
-      // It indicates that the execution of wasm has been aborted.
-      return 128 + SIGABRT;
+      return getFailedExitCode(VM, Result.error());
     }
   }
   return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);

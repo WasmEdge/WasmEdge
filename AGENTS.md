@@ -312,6 +312,20 @@ Rules:
 - Do not add the AI agent itself as a `Co-Authored-By:` trailer (human
   co-author trailers stay)
 
+## Issues
+
+- Follow an issue template in `.github/ISSUE_TEMPLATE/`: fill in its fields
+  and set its `labels`. An issue without a label violates this rule
+- Use the API or `gh issue create` only if the authenticated account has push
+  access to this repository, and follow the template fields and labels.
+  GitHub silently drops API labels for accounts without push access.
+  Without push access, do not create the issue; give the user the drafted
+  content and
+  `https://github.com/WasmEdge/WasmEdge/issues/new/choose` instead
+- Issue forms include `s-triage`. When a new issue has no label,
+  `flag-unlabeled-issues.yml` comments with the issue template requirements
+  and closes it, regardless of the author
+
 ## CI Checks
 
 The following checks run on relevant pushes and pull requests; several workflows

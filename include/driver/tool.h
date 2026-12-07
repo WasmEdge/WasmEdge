@@ -21,6 +21,7 @@
 
 namespace WasmEdge {
 namespace VM {
+class ComponentVM;
 class VM;
 } // namespace VM
 
@@ -194,6 +195,8 @@ void setTableSizeLimit(const struct DriverToolOptions &Opt,
                        Configure &Conf) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::VM &VM) noexcept;
+bool registerLinkedModules(const struct DriverToolOptions &Opt,
+                           VM::ComponentVM &VM) noexcept;
 
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;

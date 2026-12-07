@@ -83,7 +83,7 @@ public:
     return unsafeUnregisterComponent(Name);
   }
 
-  /// Load given component file or bytecode.
+  /// Load given component file, bytecode, or component.
   Expect<void> loadWasm(const std::filesystem::path &Path) {
     std::unique_lock Lock(Mutex);
     return unsafeLoadWasm(Path);
@@ -91,6 +91,10 @@ public:
   Expect<void> loadWasm(Span<const Byte> Code) {
     std::unique_lock Lock(Mutex);
     return unsafeLoadWasm(Code);
+  }
+  Expect<void> loadWasm(std::unique_ptr<AST::Component::Component> CompAST) {
+    std::unique_lock Lock(Mutex);
+    return unsafeLoadWasm(std::move(CompAST));
   }
 
   /// ======= Functions can be called after the loaded stage. =======

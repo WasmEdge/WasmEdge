@@ -239,7 +239,8 @@ workflows are called by the entries below and are not listed here; see
 | Pull Request Labeler | `labeler.yml` | `pull_request_target` (opened/synchronize/reopened/closed); no path filter | auto-labels by path; runs in base-repo context |
 | Cleanup PR caches | `cleanup-pr-caches.yml` | `pull_request_target` (closed); no path filter | deletes the closed PR's Actions caches to free the repository cache quota; runs in base-repo context |
 | Assign issue contributors | `assign-issue.yml` | `issue_comment` (created comments starting with `/assign` on issues) | lets maintainers, committers, and reviewers listed in `docs/OWNER.md` use `/assign @username`; allows one assignee per issue and one assigned open issue per contributor, except that the users listed in `docs/OWNER.md` may hold several open issues; comments from users outside the allowlist are ignored without a reply |
-| Assign issue checks | `assign-issue-checks.yml` | `push` (`master`), `pull_request` (both with paths: the assign-issue workflows and test script), `workflow_dispatch` | runs the `assign-issue.yml` script tests with `node --test` |
+| Flag unlabeled issues | `flag-unlabeled-issues.yml` | `issues` (opened) | comments with the issue template requirements and closes new issues that have no label, regardless of the author |
+| Issue workflow checks | `issue-workflow-checks.yml` | `push` (`master`), `pull_request` (both with paths: the `assign-issue.yml` and `flag-unlabeled-issues.yml` workflows, their scripts and tests, and this workflow), `workflow_dispatch` | runs the issue automation tests with `node --test` and lints those workflows with `actionlint` |
 | release | `release.yml` | `workflow_dispatch`, `push` tags `X.Y.Z*` | creates release, tarball, release builds |
 | Submit WasmEdge MSI package to the Windows Package Manager Community Repository | `winget-submit.yml` | `workflow_dispatch`, `release` (released) | submits the MSI to the Windows Package Manager |
 

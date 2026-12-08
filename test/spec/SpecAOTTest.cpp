@@ -13,37 +13,17 @@
 ///
 //===----------------------------------------------------------------------===//
 
-#include "common/defines.h"
+#include "common/configure.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
-#include "executor/executor.h"
-#include "loader/loader.h"
-#include "validator/validator.h"
-#include "vm/vm.h"
-#include "llvm/codegen.h"
-#include "llvm/compiler.h"
-#include "llvm/jit.h"
 
-#include "hostfunc.h"
 #include "spectest.h"
-#include "vmcallback.h"
+#include "vmcontext.h"
 
 #include <gtest/gtest.h>
 
-#include <array>
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <map>
-#include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
 namespace {
 
@@ -54,132 +34,17 @@ static SpecTest T(u8path("testSuites"sv));
 // Parameterized testing class.
 class SpecAOTTest : public testing::TestWithParam<std::string> {};
 
-// Compile the module file into a file with the extension Ext and load it.
-// The result is std::nullopt if the loader or the validator rejects it.
-Expect<std::optional<SpecTest::WasmUnit>>
-compileUnit(const WasmEdge::Configure &Conf,
-            const WasmEdge::Configure &CompileConf, const std::string &FileName,
-            std::string_view Ext) {
-  WasmEdge::Loader::Loader Loader(Conf);
-  WasmEdge::Validator::Validator ValidatorEngine(Conf);
-  auto Data = Loader.loadFile(u8path(FileName));
-  if (!Data) {
-    return std::nullopt;
-  }
-  auto Input = Loader.parseCompileInput(*Data);
-  if (!Input) {
-    return std::nullopt;
-  }
-  auto &Module = Input->Module;
-  if (!ValidatorEngine.validate(*Module)) {
-    return std::nullopt;
-  }
-  // The code generator embeds the binary format of the module.
-  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
-  WasmEdge::LLVM::Compiler Compiler(CompileConf);
-  WasmEdge::LLVM::CodeGen CodeGen(CompileConf);
-  auto Path = u8path(FileName);
-  Path.replace_extension(u8path(Ext));
-  EXPECTED_TRY(auto Compiled, Compiler.compile(*Module));
-  EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
-  WasmEdge::Loader::Loader Ld(Conf, &WasmEdge::Executor::Executor::Intrinsics);
-  EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
-  return SpecTest::WasmUnit(std::move(ASTMod));
-}
-
-// Parse a module for an AOT runner through the AOT compiler of the context. A
-// file the loader or the validator rejects is parsed again for its error.
-template <typename ContextT>
-Expect<SpecTest::WasmUnit> parseCompiled(ContextT &TC, std::string_view Source,
-                                         Wast::ModuleType Type,
-                                         const WasmEdge::Configure &Conf) {
-  if (Type != Wast::ModuleType::BinaryFile &&
-      Type != Wast::ModuleType::TextFile) {
-    return SpecTestVM::parse(Source, Type, Conf);
-  }
-  EXPECTED_TRY(auto Unit, TC.compile(std::string(Source)));
-  if (Unit) {
-    return std::move(*Unit);
-  }
-  return SpecTestVM::parse(Source, Type, Conf);
-}
-
 TEST_P(SpecAOTTest, Native) {
   auto [Proposal, Config, UnitName] = T.resolve(GetParam());
   // Opt into RunMode::AOT so the produced shared library is loaded as AOT
   // instead of falling back to the interpreter.
   Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
-  const auto &ConfRef = Config;
-
-  // Define context structure
-  struct TestContext {
-    WasmEdge::SpecTestModule SpecTestMod;
-    WasmEdge::VM::VM VM;
-    WasmEdge::Configure Conf;
-    TestContext(const WasmEdge::Configure &C) : VM(C), Conf(C) {
-      VM.registerModule(SpecTestMod);
-    }
-    Expect<std::optional<SpecTest::WasmUnit>>
-    compile(const std::string &FileName) {
-      WasmEdge::Configure CopyConf = Conf;
-      CopyConf.getCompilerConfigure().setOutputFormat(
-          CompilerConfigure::OutputFormat::Native);
-      CopyConf.getCompilerConfigure().setOptimizationLevel(
-          WasmEdge::CompilerConfigure::OptimizationLevel::O0);
-      CopyConf.getCompilerConfigure().setDumpIR(true);
-      return compileUnit(Conf, CopyConf, FileName, WASMEDGE_LIB_EXTENSION);
-    }
-  };
-
-  T.onInit = [&ConfRef](SpecTest::ContextHandle Parent,
-                        const std::vector<std::pair<std::string, std::string>>
-                            &SharedModules) -> SpecTest::ContextHandle {
-    auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr) {
-      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
-                               SharedModules);
-    }
-    return Ctx;
-  };
-
-  T.onFini = [](SpecTest::ContextHandle Ctx) {
-    delete static_cast<TestContext *>(Ctx);
-  };
-
-  T.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
-    return parseCompiled(*static_cast<TestContext *>(Ctx), Source, Type, Conf);
-  };
-
-  T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    SpecTest::WasmUnit &Unit) -> Expect<void> {
-    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
-  };
-
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
-    return SpecTestVM::instantiate(
-        static_cast<TestContext *>(Ctx)->VM, ModName,
-        *std::get<std::unique_ptr<AST::Module>>(Unit));
-  };
-
-  T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &Field,
-                  const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes) {
-    return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
-                              Field, Params, ParamTypes);
-  };
-  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                    const std::string &Alias) {
-    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
-                                     ModName, Alias);
-  };
-  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-               const std::string &Field) {
-    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
-  };
-
+  Config.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Config.getCompilerConfigure().setOptimizationLevel(
+      WasmEdge::CompilerConfigure::OptimizationLevel::O0);
+  Config.getCompilerConfigure().setDumpIR(true);
+  setAOTCallbacks(T, Config);
   T.run(Proposal, UnitName);
 }
 
@@ -188,75 +53,10 @@ TEST_P(SpecAOTTest, CustomWasm) {
   // Opt into RunMode::AOT so the AOT section of the produced universal wasm
   // (.aot.wasm) is loaded.
   Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
-  const auto &ConfRef = Config;
-
-  // Define context structure
-  struct TestContext {
-    WasmEdge::SpecTestModule SpecTestMod;
-    WasmEdge::VM::VM VM;
-    WasmEdge::Configure Conf;
-    TestContext(const WasmEdge::Configure &C) : VM(C), Conf(C) {
-      VM.registerModule(SpecTestMod);
-    }
-    Expect<std::optional<SpecTest::WasmUnit>>
-    compile(const std::string &FileName) {
-      WasmEdge::Configure CopyConf = Conf;
-      CopyConf.getCompilerConfigure().setOptimizationLevel(
-          WasmEdge::CompilerConfigure::OptimizationLevel::O0);
-      CopyConf.getCompilerConfigure().setDumpIR(true);
-      return compileUnit(Conf, CopyConf, FileName, ".aot.wasm");
-    }
-  };
-
-  T.onInit = [&ConfRef](SpecTest::ContextHandle Parent,
-                        const std::vector<std::pair<std::string, std::string>>
-                            &SharedModules) -> SpecTest::ContextHandle {
-    auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr) {
-      SpecTestVM::shareModules(Ctx->VM, static_cast<TestContext *>(Parent)->VM,
-                               SharedModules);
-    }
-    return Ctx;
-  };
-
-  T.onFini = [](SpecTest::ContextHandle Ctx) {
-    delete static_cast<TestContext *>(Ctx);
-  };
-
-  T.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type, const WasmEdge::Configure &Conf) {
-    return parseCompiled(*static_cast<TestContext *>(Ctx), Source, Type, Conf);
-  };
-
-  T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    SpecTest::WasmUnit &Unit) -> Expect<void> {
-    return SpecTestVM::validate(static_cast<TestContext *>(Ctx)->VM, Unit);
-  };
-
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
-    return SpecTestVM::instantiate(
-        static_cast<TestContext *>(Ctx)->VM, ModName,
-        *std::get<std::unique_ptr<AST::Module>>(Unit));
-  };
-
-  T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &Field,
-                  const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes) {
-    return SpecTestVM::invoke(static_cast<TestContext *>(Ctx)->VM, ModName,
-                              Field, Params, ParamTypes);
-  };
-  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                    const std::string &Alias) {
-    return SpecTestVM::registerAlias(static_cast<TestContext *>(Ctx)->VM,
-                                     ModName, Alias);
-  };
-  T.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-               const std::string &Field) {
-    return SpecTestVM::get(static_cast<TestContext *>(Ctx)->VM, ModName, Field);
-  };
-
+  Config.getCompilerConfigure().setOptimizationLevel(
+      WasmEdge::CompilerConfigure::OptimizationLevel::O0);
+  Config.getCompilerConfigure().setDumpIR(true);
+  setAOTCallbacks(T, Config);
   T.run(Proposal, UnitName);
 }
 

@@ -13,8 +13,8 @@
 ///
 //===----------------------------------------------------------------------===//
 
-#include "../api/helper.h"
-#include "../api/hostfunc_c.h"
+#include "apicontext.h"
+#include "common/configure.h"
 #include "common/filesystem.h"
 #include "wasmedge/wasmedge.h"
 
@@ -22,17 +22,11 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdint>
-#include <fstream>
-#include <functional>
-#include <iterator>
 #include <string>
 #include <string_view>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
 namespace {
+
 using namespace std::literals;
 using namespace WasmEdge;
 static SpecTest T(u8path("testSuites"sv));
@@ -45,239 +39,7 @@ TEST_P(SpecAPIAOTTest, TestSuites) {
   // C API AOT spec test: opt into RunMode::AOT so the runtime load
   // step uses the produced .so as AOT under the new default mode.
   Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
-  const auto &ConfRef = Conf;
-
-  // Define context structure for C API AOT
-  struct TestContext {
-    WasmEdge_VMContext *VM;
-    WasmEdge_ModuleInstanceContext *TestModCxt;
-    WasmEdge_CompilerContext *CompilerCxt;
-    TestContext(const WasmEdge::Configure &C) {
-      WasmEdge_ConfigureContext *ConfCxt = createConf(C);
-      VM = WasmEdge_VMCreate(ConfCxt, nullptr);
-      WasmEdge_ConfigureCompilerSetOptimizationLevel(
-          ConfCxt, WasmEdge_CompilerOptimizationLevel_O0);
-      WasmEdge_ConfigureCompilerSetOutputFormat(
-          ConfCxt, WasmEdge_CompilerOutputFormat_Native);
-      CompilerCxt = WasmEdge_CompilerCreate(ConfCxt);
-      WasmEdge_ConfigureDelete(ConfCxt);
-      TestModCxt = createSpecTestModule();
-      WasmEdge_VMRegisterModuleFromImport(VM, TestModCxt);
-    }
-    ~TestContext() {
-      WasmEdge_VMDelete(VM);
-      WasmEdge_ModuleInstanceDelete(TestModCxt);
-      WasmEdge_CompilerDelete(CompilerCxt);
-    }
-    Expect<std::string> compile(const std::string &FileName) {
-      auto Path = u8path(FileName);
-      Path.replace_extension(u8path(WASMEDGE_LIB_EXTENSION));
-      const auto SOPath = u8string(Path);
-      WasmEdge_Result Res = WasmEdge_CompilerCompile(
-          CompilerCxt, FileName.c_str(), SOPath.c_str());
-      if (!WasmEdge_ResultOK(Res)) {
-        return Unexpect(convResult(Res));
-      }
-      return SOPath;
-    }
-  };
-
-  T.onInit = [&ConfRef](SpecTest::ContextHandle Parent,
-                        const std::vector<std::pair<std::string, std::string>>
-                            &SharedModules) -> SpecTest::ContextHandle {
-    auto *Ctx = new TestContext(ConfRef);
-    if (Parent != nullptr && !SharedModules.empty()) {
-      auto *P = static_cast<TestContext *>(Parent);
-      WasmEdge_StoreContext *ParentStore = WasmEdge_VMGetStoreContext(P->VM);
-      for (const auto &[ParentName, AliasName] : SharedModules) {
-        WasmEdge_String ParentNameStr =
-            WasmEdge_StringCreateByCString(ParentName.c_str());
-        const WasmEdge_ModuleInstanceContext *ModInst =
-            WasmEdge_StoreFindModule(ParentStore, ParentNameStr);
-        WasmEdge_StringDelete(ParentNameStr);
-        if (ModInst != nullptr) {
-          WasmEdge_String AliasNameStr =
-              WasmEdge_StringCreateByCString(AliasName.c_str());
-          WasmEdge_VMRegisterModuleFromImportWithAlias(Ctx->VM, AliasNameStr,
-                                                       ModInst);
-          WasmEdge_StringDelete(AliasNameStr);
-        }
-      }
-    }
-    return Ctx;
-  };
-
-  T.onFini = [](SpecTest::ContextHandle Ctx) {
-    delete static_cast<TestContext *>(Ctx);
-  };
-
-  T.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type,
-                 const WasmEdge::Configure &) -> Expect<SpecTest::WasmUnit> {
-    auto *TC = static_cast<TestContext *>(Ctx);
-    auto *VM = TC->VM;
-    WasmEdge_LoaderContext *LoadCxt = WasmEdge_VMGetLoaderContext(VM);
-    WasmEdge_ASTModuleContext *ASTMod = nullptr;
-    WasmEdge_Result Res;
-    if (Type == Wast::ModuleType::BinaryFile ||
-        Type == Wast::ModuleType::TextFile) {
-      // AOT path: parse and validate the original file first, so that those
-      // errors come in their phase; then compile it and parse the .so file.
-      std::string FileName(Source);
-      WasmEdge_ValidatorContext *ValidCxt = WasmEdge_VMGetValidatorContext(VM);
-      Res = WasmEdge_LoaderParseFromFile(LoadCxt, &ASTMod, FileName.c_str());
-      if (!WasmEdge_ResultOK(Res)) {
-        return Unexpect(convResult(Res));
-      }
-      Res = WasmEdge_ValidatorValidate(ValidCxt, ASTMod);
-      WasmEdge_ASTModuleDelete(ASTMod);
-      ASTMod = nullptr;
-      std::string LoadPath = FileName;
-      if (WasmEdge_ResultOK(Res)) {
-        EXPECTED_TRY(LoadPath, TC->compile(FileName));
-      }
-      Res = WasmEdge_LoaderParseFromFile(LoadCxt, &ASTMod, LoadPath.c_str());
-    } else {
-      // This is the path for a buffer or for inline text. It has no
-      // compilation step.
-      Res = WasmEdge_LoaderParseFromBuffer(
-          LoadCxt, &ASTMod, reinterpret_cast<const uint8_t *>(Source.data()),
-          static_cast<uint32_t>(Source.size()));
-    }
-    if (!WasmEdge_ResultOK(Res)) {
-      return Unexpect(convResult(Res));
-    }
-    // Take the ownership. Reinterpret the C handle as the internal
-    // AST::Module.
-    return SpecTest::WasmUnit(
-        std::unique_ptr<AST::Module>(reinterpret_cast<AST::Module *>(ASTMod)));
-  };
-
-  T.onValidate = [](SpecTest::ContextHandle Ctx,
-                    SpecTest::WasmUnit &Unit) -> Expect<void> {
-    auto *VM = static_cast<TestContext *>(Ctx)->VM;
-    WasmEdge_ValidatorContext *ValidCxt = WasmEdge_VMGetValidatorContext(VM);
-    auto &ASTMod = *std::get<std::unique_ptr<AST::Module>>(Unit);
-    const WasmEdge_ASTModuleContext *ASTModCxt =
-        reinterpret_cast<const WasmEdge_ASTModuleContext *>(&ASTMod);
-    WasmEdge_Result Res = WasmEdge_ValidatorValidate(ValidCxt, ASTModCxt);
-    if (!WasmEdge_ResultOK(Res)) {
-      return Unexpect(convResult(Res));
-    }
-    return {};
-  };
-
-  T.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                       const SpecTest::WasmUnit &Unit) -> Expect<void> {
-    auto *VM = static_cast<TestContext *>(Ctx)->VM;
-    auto &ASTMod = *std::get<std::unique_ptr<AST::Module>>(Unit);
-    const WasmEdge_ASTModuleContext *ASTModCxt =
-        reinterpret_cast<const WasmEdge_ASTModuleContext *>(&ASTMod);
-    WasmEdge_Result Res;
-    if (!ModName.empty()) {
-      WasmEdge_String ModStr = WasmEdge_StringWrap(
-          ModName.data(), static_cast<uint32_t>(ModName.length()));
-      Res = WasmEdge_VMRegisterModuleFromASTModule(VM, ModStr, ASTModCxt);
-    } else {
-      Res = WasmEdge_VMLoadWasmFromASTModule(VM, ASTModCxt);
-      if (!WasmEdge_ResultOK(Res)) {
-        return Unexpect(convResult(Res));
-      }
-      Res = WasmEdge_VMValidate(VM);
-      if (!WasmEdge_ResultOK(Res)) {
-        return Unexpect(convResult(Res));
-      }
-      Res = WasmEdge_VMInstantiate(VM);
-    }
-    if (!WasmEdge_ResultOK(Res)) {
-      return Unexpect(convResult(Res));
-    }
-    return {};
-  };
-
-  T.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                    const std::string &Alias) {
-    auto *VM = static_cast<TestContext *>(Ctx)->VM;
-    return registerAlias(WasmEdge_VMGetExecutorContext(VM),
-                         WasmEdge_VMGetStoreContext(VM), ModName, Alias);
-  };
-  // Helper function to call functions.
-  T.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-                  const std::string &Field,
-                  const std::vector<ValVariant> &Params,
-                  const std::vector<ValType> &ParamTypes)
-      -> Expect<std::vector<std::pair<ValVariant, ValType>>> {
-    auto *VM = static_cast<TestContext *>(Ctx)->VM;
-    WasmEdge_Result Res;
-    std::vector<WasmEdge_Value> CParams = convFromValVec(Params, ParamTypes);
-    std::vector<WasmEdge_Value> CReturns;
-    WasmEdge_String FieldStr = WasmEdge_StringWrap(
-        Field.data(), static_cast<uint32_t>(Field.length()));
-    if (!ModName.empty()) {
-      // Invoke function of named module. Named modules are registered in Store
-      // Manager. Get the function type to specify the return count.
-      WasmEdge_String ModStr = WasmEdge_StringWrap(
-          ModName.data(), static_cast<uint32_t>(ModName.length()));
-      const WasmEdge_FunctionTypeContext *FuncType =
-          WasmEdge_VMGetFunctionTypeRegistered(VM, ModStr, FieldStr);
-      if (FuncType == nullptr) {
-        return Unexpect(ErrCode::Value::FuncNotFound);
-      }
-      CReturns.resize(WasmEdge_FunctionTypeGetReturnsLength(FuncType));
-      // Execute.
-      Res = WasmEdge_VMExecuteRegistered(
-          VM, ModStr, FieldStr, CParams.data(),
-          static_cast<uint32_t>(CParams.size()), CReturns.data(),
-          static_cast<uint32_t>(CReturns.size()));
-    } else {
-      // Invoke function of anonymous module. Anonymous modules are instantiated
-      // in the VM. Get the function type to specify the return count.
-      const WasmEdge_FunctionTypeContext *FuncType =
-          WasmEdge_VMGetFunctionType(VM, FieldStr);
-      if (FuncType == nullptr) {
-        return Unexpect(ErrCode::Value::FuncNotFound);
-      }
-      CReturns.resize(WasmEdge_FunctionTypeGetReturnsLength(FuncType));
-      // Execute.
-      Res = WasmEdge_VMExecute(
-          VM, FieldStr, CParams.data(), static_cast<uint32_t>(CParams.size()),
-          CReturns.data(), static_cast<uint32_t>(CReturns.size()));
-    }
-    if (!WasmEdge_ResultOK(Res)) {
-      return Unexpect(convResult(Res));
-    }
-    return convToValVec(CReturns);
-  };
-  // Helper function to get values.
-  T.onGet =
-      [](SpecTest::ContextHandle Ctx, const std::string &ModName,
-         const std::string &Field) -> Expect<std::pair<ValVariant, ValType>> {
-    auto *VM = static_cast<TestContext *>(Ctx)->VM;
-    // Get module instance.
-    const WasmEdge_ModuleInstanceContext *ModCxt = nullptr;
-    WasmEdge_StoreContext *StoreCxt = WasmEdge_VMGetStoreContext(VM);
-    if (ModName.empty()) {
-      ModCxt = WasmEdge_VMGetActiveModule(VM);
-    } else {
-      WasmEdge_String ModStr = WasmEdge_StringWrap(
-          ModName.data(), static_cast<uint32_t>(ModName.length()));
-      ModCxt = WasmEdge_StoreFindModule(StoreCxt, ModStr);
-    }
-    if (ModCxt == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-
-    // Get global instance.
-    WasmEdge_String FieldStr = WasmEdge_StringWrap(
-        Field.data(), static_cast<uint32_t>(Field.length()));
-    WasmEdge_GlobalInstanceContext *GlobCxt =
-        WasmEdge_ModuleInstanceFindGlobal(ModCxt, FieldStr);
-    if (GlobCxt == nullptr) {
-      return Unexpect(ErrCode::Value::WrongInstanceAddress);
-    }
-    return convToVal(WasmEdge_GlobalInstanceGetValue(GlobCxt));
-  };
-
+  setAPIAOTCallbacks(T, Conf);
   T.run(Proposal, UnitName);
 }
 

@@ -574,6 +574,86 @@ TEST(ExecutorRegressionTest, Module) {
   EXPECT_EQ(Store.findModule("dup"), &Other);
 }
 
+TEST(ExecutorRegressionTest, CostLimit) {
+  // Test the cost limit.
+  //
+  //   1.  A loop stops when its instructions exceed the limit.
+  //   2.  An if that jumps to its else branch is charged for the else.
+  //   3.  A host function is charged its cost.
+
+  // Host function with a cost of 10.
+  class Costly : public Runtime::HostFunction<Costly> {
+  public:
+    Costly() : HostFunction(10) {}
+    Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+  };
+
+  // (module
+  //   (import "host" "f" (func))
+  //   (func (export "loop") (loop (br 0)))
+  //   (func (export "else") (param i32)
+  //     (if (local.get 0) (then nop) (else nop)))
+  //   (func (export "host") (call 0)))
+  std::array<WasmEdge::Byte, 87> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x0a, 0x01, 0x04,
+      0x68, 0x6f, 0x73, 0x74, 0x01, 0x66, 0x00, 0x00, 0x03, 0x04, 0x03,
+      0x00, 0x01, 0x00, 0x07, 0x16, 0x03, 0x04, 0x6c, 0x6f, 0x6f, 0x70,
+      0x00, 0x01, 0x04, 0x65, 0x6c, 0x73, 0x65, 0x00, 0x02, 0x04, 0x68,
+      0x6f, 0x73, 0x74, 0x00, 0x03, 0x0a, 0x19, 0x03, 0x07, 0x00, 0x03,
+      0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x0a, 0x00, 0x20, 0x00, 0x04, 0x40,
+      0x01, 0x05, 0x01, 0x0b, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b};
+
+  // Runs an export under a cost limit, and returns the result and the cost.
+  const auto Run = [&Wasm](std::string_view Name, uint64_t Limit,
+                           std::vector<ValVariant> Args = {},
+                           std::vector<ValType> Types = {}) {
+    Configure Conf;
+    Conf.getStatisticsConfigure().setCostMeasuring(true);
+    Conf.getStatisticsConfigure().setCostLimit(Limit);
+    Runtime::Instance::ModuleInstance HostMod("host");
+    HostMod.addHostFunc("f", std::make_unique<Costly>());
+    VM::VM VM(Conf);
+    VM.registerModule(HostMod);
+    EXPECT_TRUE(VM.loadWasm(Wasm));
+    EXPECT_TRUE(VM.validate());
+    EXPECT_TRUE(VM.instantiate());
+    auto Res = VM.execute(Name, Args, Types);
+    return std::pair(std::move(Res), VM.getStatistics().getTotalCost());
+  };
+
+  // A loop must stop once its instructions exceed the limit.
+  {
+    const auto [Res, Cost] = Run("loop", 100);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::CostLimitExceeded);
+    EXPECT_LE(Cost, UINT64_C(100));
+  }
+
+  // local.get and if fit in a limit of 2; the else that the if jumps to does
+  // not.
+  {
+    const auto [Res, Cost] =
+        Run("else", 2, {ValVariant(UINT32_C(0))}, {ValType(TypeCode::I32)});
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::CostLimitExceeded);
+    EXPECT_EQ(Cost, UINT64_C(2));
+    const auto [Enough, Total] =
+        Run("else", 100, {ValVariant(UINT32_C(0))}, {ValType(TypeCode::I32)});
+    EXPECT_TRUE(Enough);
+  }
+
+  // The call fits in a limit of 10; the cost of the host function does not.
+  {
+    const auto [Res, Cost] = Run("host", 10);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::CostLimitExceeded);
+    const auto [Enough, Total] = Run("host", 100);
+    ASSERT_TRUE(Enough);
+    EXPECT_GE(Total, UINT64_C(11));
+  }
+}
+
 TEST(ExecutorRegressionTest, ControlInstruction) {
   // Test control instructions.
   //
@@ -584,6 +664,7 @@ TEST(ExecutorRegressionTest, ControlInstruction) {
   //   3.  throw_ref rethrows the captured payload.
   //   4.  A throw that reaches a pile of stale try_table handlers keeps the
   //       value stack intact.
+  //   5.  throw_ref of a null reference traps.
 
   // return_call to an imported host function must return to the caller's
   // caller; it crashed or looped forever depending on the arity.
@@ -854,6 +935,32 @@ TEST(ExecutorRegressionTest, ControlInstruction) {
     ASSERT_FALSE(Result);
     EXPECT_EQ(Result.error(), ErrCode::Value::UncaughtException)
         << "handlers stranded by a loop must not survive to corrupt the stack";
+  }
+
+  // throw_ref of a null exception reference must trap.
+  {
+    // (module (func (export "throw_ref_null") ref.null exn throw_ref))
+    std::array<WasmEdge::Byte, 47> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+        0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x12, 0x01, 0x0e, 0x74, 0x68,
+        0x72, 0x6f, 0x77, 0x5f, 0x72, 0x65, 0x66, 0x5f, 0x6e, 0x75, 0x6c, 0x6c,
+        0x00, 0x00, 0x0a, 0x07, 0x01, 0x05, 0x00, 0xd0, 0x69, 0x0a, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+      auto Res = VM.execute("throw_ref_null");
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::AccessNullException);
+    }
   }
 }
 
@@ -1540,6 +1647,7 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
   //       stack and returns both halves of the result.
   //   2.  Rounding, min, and max return an arithmetic NaN for a NaN operand, in
   //       the SIMD forms and, in JIT mode, the scalar forms.
+  //   3.  The relaxed truncations round the lanes in range toward zero.
 
   // The wide arithmetic instructions take their i64 operand pairs from under
   // the rest of the stack and return the low and the high half of the result.
@@ -1866,6 +1974,162 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
                           Run("f64x2.nearest", {A64}),
                           {NaN64, UINT64_C(0xC000000000000000)});
     }
+  }
+
+  // The relaxed truncations must round the lanes in range toward zero. The
+  // spec suite only loads these instructions.
+  {
+    // (module
+    //   (func (export "i32x4.relaxed_trunc_f32x4_s")
+    //     (param v128) (result v128)
+    //     (i32x4.relaxed_trunc_f32x4_s (local.get 0)))
+    //   (func (export "i32x4.relaxed_trunc_f32x4_u")
+    //     (param v128) (result v128)
+    //     (i32x4.relaxed_trunc_f32x4_u (local.get 0)))
+    //   (func (export "i32x4.relaxed_trunc_f64x2_s_zero")
+    //     (param v128) (result v128)
+    //     (i32x4.relaxed_trunc_f64x2_s_zero (local.get 0)))
+    //   (func (export "i32x4.relaxed_trunc_f64x2_u_zero")
+    //     (param v128) (result v128)
+    //     (i32x4.relaxed_trunc_f64x2_u_zero (local.get 0))))
+    std::array<WasmEdge::Byte, 192> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+        0x01, 0x7b, 0x01, 0x7b, 0x03, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x07,
+        0x83, 0x01, 0x04, 0x1b, 0x69, 0x33, 0x32, 0x78, 0x34, 0x2e, 0x72, 0x65,
+        0x6c, 0x61, 0x78, 0x65, 0x64, 0x5f, 0x74, 0x72, 0x75, 0x6e, 0x63, 0x5f,
+        0x66, 0x33, 0x32, 0x78, 0x34, 0x5f, 0x73, 0x00, 0x00, 0x1b, 0x69, 0x33,
+        0x32, 0x78, 0x34, 0x2e, 0x72, 0x65, 0x6c, 0x61, 0x78, 0x65, 0x64, 0x5f,
+        0x74, 0x72, 0x75, 0x6e, 0x63, 0x5f, 0x66, 0x33, 0x32, 0x78, 0x34, 0x5f,
+        0x75, 0x00, 0x01, 0x20, 0x69, 0x33, 0x32, 0x78, 0x34, 0x2e, 0x72, 0x65,
+        0x6c, 0x61, 0x78, 0x65, 0x64, 0x5f, 0x74, 0x72, 0x75, 0x6e, 0x63, 0x5f,
+        0x66, 0x36, 0x34, 0x78, 0x32, 0x5f, 0x73, 0x5f, 0x7a, 0x65, 0x72, 0x6f,
+        0x00, 0x02, 0x20, 0x69, 0x33, 0x32, 0x78, 0x34, 0x2e, 0x72, 0x65, 0x6c,
+        0x61, 0x78, 0x65, 0x64, 0x5f, 0x74, 0x72, 0x75, 0x6e, 0x63, 0x5f, 0x66,
+        0x36, 0x34, 0x78, 0x32, 0x5f, 0x75, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x00,
+        0x03, 0x0a, 0x21, 0x04, 0x07, 0x00, 0x20, 0x00, 0xfd, 0x81, 0x02, 0x0b,
+        0x07, 0x00, 0x20, 0x00, 0xfd, 0x82, 0x02, 0x0b, 0x07, 0x00, 0x20, 0x00,
+        0xfd, 0x83, 0x02, 0x0b, 0x07, 0x00, 0x20, 0x00, 0xfd, 0x84, 0x02, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      const std::string_view ModeName =
+          Mode == RunMode::JIT ? "JIT"sv : "interpreter"sv;
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+
+      // Checks the low and the high half of the i32x4 result.
+      const auto Check = [&](std::string_view Name, uint128_t In, uint64_t Low,
+                             uint64_t High) {
+        auto Result =
+            VM.execute(Name, {ValVariant(In)}, {ValType(TypeCode::V128)});
+        ASSERT_TRUE(Result) << ModeName << ' ' << Name;
+        const auto Got = (*Result)[0].first.get<uint128_t>();
+        EXPECT_EQ(static_cast<uint64_t>(Got), Low) << ModeName << ' ' << Name;
+        EXPECT_EQ(static_cast<uint64_t>(Got >> 64), High)
+            << ModeName << ' ' << Name;
+      };
+
+      // Lanes 1.5, -1.5, 100.75, -0.5 give 1, -1, 100, 0.
+      Check("i32x4.relaxed_trunc_f32x4_s",
+            v128Of<float>({UINT32_C(0x3FC00000), UINT32_C(0xBFC00000),
+                           UINT32_C(0x42C98000), UINT32_C(0xBF000000)}),
+            UINT64_C(0xFFFFFFFF00000001), UINT64_C(0x0000000000000064));
+      // Lanes 1.5, 3000000000, 0.75, 65535.5 give 1, 3000000000, 0, 65535.
+      Check("i32x4.relaxed_trunc_f32x4_u",
+            v128Of<float>({UINT32_C(0x3FC00000), UINT32_C(0x4F32D05E),
+                           UINT32_C(0x3F400000), UINT32_C(0x477FFF80)}),
+            UINT64_C(0xB2D05E0000000001), UINT64_C(0x0000FFFF00000000));
+      // Lanes 1.5, -2.5 give 1, -2, and two zero lanes.
+      Check("i32x4.relaxed_trunc_f64x2_s_zero",
+            v128Of<double>(
+                {UINT64_C(0x3FF8000000000000), UINT64_C(0xC004000000000000)}),
+            UINT64_C(0xFFFFFFFE00000001), UINT64_C(0));
+      // Lanes 1.5, 4000000000.5 give 1, 4000000000, and two zero lanes.
+      Check("i32x4.relaxed_trunc_f64x2_u_zero",
+            v128Of<double>(
+                {UINT64_C(0x3FF8000000000000), UINT64_C(0x41EDCD6500100000)}),
+            UINT64_C(0xEE6B280000000001), UINT64_C(0));
+    }
+  }
+}
+
+// An atomic access must trap when it ends outside the memory.
+TEST(ExecutorRegressionTest, AtomicInstruction) {
+  // (module
+  //   (memory 1 1 shared)
+  //   (func (export "i32.atomic.load") (param i32)
+  //     (drop (i32.atomic.load (local.get 0))))
+  //   (func (export "i32.atomic.store") (param i32)
+  //     (i32.atomic.store (local.get 0) (i32.const 0)))
+  //   (func (export "i32.atomic.rmw.add") (param i32)
+  //     (drop (i32.atomic.rmw.add (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.sub") (param i32)
+  //     (drop (i32.atomic.rmw.sub (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.and") (param i32)
+  //     (drop (i32.atomic.rmw.and (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.or") (param i32)
+  //     (drop (i32.atomic.rmw.or (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.xor") (param i32)
+  //     (drop (i32.atomic.rmw.xor (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.xchg") (param i32)
+  //     (drop (i32.atomic.rmw.xchg (local.get 0) (i32.const 0))))
+  //   (func (export "i32.atomic.rmw.cmpxchg") (param i32)
+  //     (drop
+  //       (i32.atomic.rmw.cmpxchg (local.get 0) (i32.const 0) (i32.const 0)))))
+  std::array<WasmEdge::Byte, 335> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+      0x01, 0x7f, 0x00, 0x03, 0x0a, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x07, 0xbd, 0x01,
+      0x09, 0x0f, 0x69, 0x33, 0x32, 0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63,
+      0x2e, 0x6c, 0x6f, 0x61, 0x64, 0x00, 0x00, 0x10, 0x69, 0x33, 0x32, 0x2e,
+      0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x73, 0x74, 0x6f, 0x72, 0x65,
+      0x00, 0x01, 0x12, 0x69, 0x33, 0x32, 0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69,
+      0x63, 0x2e, 0x72, 0x6d, 0x77, 0x2e, 0x61, 0x64, 0x64, 0x00, 0x02, 0x12,
+      0x69, 0x33, 0x32, 0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x72,
+      0x6d, 0x77, 0x2e, 0x73, 0x75, 0x62, 0x00, 0x03, 0x12, 0x69, 0x33, 0x32,
+      0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x72, 0x6d, 0x77, 0x2e,
+      0x61, 0x6e, 0x64, 0x00, 0x04, 0x11, 0x69, 0x33, 0x32, 0x2e, 0x61, 0x74,
+      0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x72, 0x6d, 0x77, 0x2e, 0x6f, 0x72, 0x00,
+      0x05, 0x12, 0x69, 0x33, 0x32, 0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63,
+      0x2e, 0x72, 0x6d, 0x77, 0x2e, 0x78, 0x6f, 0x72, 0x00, 0x06, 0x13, 0x69,
+      0x33, 0x32, 0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x72, 0x6d,
+      0x77, 0x2e, 0x78, 0x63, 0x68, 0x67, 0x00, 0x07, 0x16, 0x69, 0x33, 0x32,
+      0x2e, 0x61, 0x74, 0x6f, 0x6d, 0x69, 0x63, 0x2e, 0x72, 0x6d, 0x77, 0x2e,
+      0x63, 0x6d, 0x70, 0x78, 0x63, 0x68, 0x67, 0x00, 0x08, 0x0a, 0x6c, 0x09,
+      0x09, 0x00, 0x20, 0x00, 0xfe, 0x10, 0x02, 0x00, 0x1a, 0x0b, 0x0a, 0x00,
+      0x20, 0x00, 0x41, 0x00, 0xfe, 0x17, 0x02, 0x00, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x1e, 0x02, 0x00, 0x1a, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x25, 0x02, 0x00, 0x1a, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x2c, 0x02, 0x00, 0x1a, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x33, 0x02, 0x00, 0x1a, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x3a, 0x02, 0x00, 0x1a, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0xfe, 0x41, 0x02, 0x00, 0x1a, 0x0b, 0x0d, 0x00, 0x20,
+      0x00, 0x41, 0x00, 0x41, 0x00, 0xfe, 0x48, 0x02, 0x00, 0x1a, 0x0b};
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  for (const auto Name :
+       {"i32.atomic.load"sv, "i32.atomic.store"sv, "i32.atomic.rmw.add"sv,
+        "i32.atomic.rmw.sub"sv, "i32.atomic.rmw.and"sv, "i32.atomic.rmw.or"sv,
+        "i32.atomic.rmw.xor"sv, "i32.atomic.rmw.xchg"sv,
+        "i32.atomic.rmw.cmpxchg"sv}) {
+    // The last 4 bytes of the only page are in bounds, the next 4 are not.
+    EXPECT_TRUE(VM.execute(Name, {ValVariant(UINT32_C(65532))},
+                           {ValType(TypeCode::I32)}))
+        << Name;
+    auto Res = VM.execute(Name, {ValVariant(UINT32_C(65536))},
+                          {ValType(TypeCode::I32)});
+    ASSERT_FALSE(Res) << Name;
+    EXPECT_EQ(Res.error(), ErrCode::Value::MemoryOutOfBounds) << Name;
   }
 }
 

@@ -243,6 +243,83 @@ TEST(ValidatorRegressionTest, TypeSection) {
   }
 }
 
+TEST(ValidatorRegressionTest, ImportSection) {
+  // Test the import section.
+  //
+  //   1.  A function import needs a function type.
+  //   2.  A tag import needs a type index inside the type section, and a
+  //       function type.
+
+  // A function import of a struct type is an invalid type index.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module
+    //   (type (struct))
+    //   (import "env" "f" (func (type 0))))
+    std::array<WasmEdge::Byte, 24> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x03, 0x01, 0x5f,
+        0x00, 0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00, 0x00};
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
+  }
+
+  // A tag import of a type index outside the type section, and of a struct
+  // type, is an invalid tag index.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module
+    //   (type (func))
+    //   (import "env" "t" (tag (type 5))))
+    std::array<WasmEdge::Byte, 26> RangeWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x0a, 0x01, 0x03,
+        0x65, 0x6e, 0x76, 0x01, 0x74, 0x04, 0x00, 0x05};
+    auto Range = LoadEngine.parseModule(RangeWasm);
+    ASSERT_TRUE(Range);
+    auto RangeRes = ValidEngine.validate(**Range);
+    ASSERT_FALSE(RangeRes);
+    EXPECT_EQ(RangeRes.error(), ErrCode::Value::InvalidTagIdx);
+
+    // (module
+    //   (type (struct))
+    //   (import "env" "t" (tag (type 0))))
+    std::array<WasmEdge::Byte, 25> NotFuncWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x03, 0x01, 0x5f, 0x00, 0x02, 0x0a, 0x01, 0x03, 0x65,
+        0x6e, 0x76, 0x01, 0x74, 0x04, 0x00, 0x00};
+    auto NotFunc = LoadEngine.parseModule(NotFuncWasm);
+    ASSERT_TRUE(NotFunc);
+    auto NotFuncRes = ValidEngine.validate(**NotFunc);
+    ASSERT_FALSE(NotFuncRes);
+    EXPECT_EQ(NotFuncRes.error(), ErrCode::Value::InvalidTagIdx);
+  }
+}
+
+// A function needs a function type.
+TEST(ValidatorRegressionTest, FunctionSection) {
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
+  // (module
+  //   (type (struct))
+  //   (func (type 0)))
+  std::array<WasmEdge::Byte, 23> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x03, 0x01, 0x5f,
+      0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+  auto Mod = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  auto Res = ValidEngine.validate(**Mod);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
+}
+
 // A module with more than 100 tables must be rejected.
 TEST(ValidatorRegressionTest, TableSection) {
   Configure Conf;
@@ -282,6 +359,52 @@ TEST(ValidatorRegressionTest, MemorySection) {
   ASSERT_FALSE(ValidationResult);
   EXPECT_EQ(ValidationResult.error(),
             WasmEdge::ErrCode::Value::TooManyMemories);
+}
+
+// A tag needs a type index inside the type section, and a function type.
+TEST(ValidatorRegressionTest, TagSection) {
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
+  // (module
+  //   (type (func))
+  //   (tag (type 5)))
+  std::array<WasmEdge::Byte, 19> RangeWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+      0x01, 0x60, 0x00, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x05};
+  auto Range = LoadEngine.parseModule(RangeWasm);
+  ASSERT_TRUE(Range);
+  auto RangeRes = ValidEngine.validate(**Range);
+  ASSERT_FALSE(RangeRes);
+  EXPECT_EQ(RangeRes.error(), ErrCode::Value::InvalidTagIdx);
+
+  // (module
+  //   (type (struct))
+  //   (tag (type 0)))
+  std::array<WasmEdge::Byte, 18> NotFuncWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x03, 0x01, 0x5f, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00};
+  auto NotFunc = LoadEngine.parseModule(NotFuncWasm);
+  ASSERT_TRUE(NotFunc);
+  auto NotFuncRes = ValidEngine.validate(**NotFunc);
+  ASSERT_FALSE(NotFuncRes);
+  EXPECT_EQ(NotFuncRes.error(), ErrCode::Value::InvalidTagIdx);
+}
+
+// A tag export needs an index inside the tags of the module.
+TEST(ValidatorRegressionTest, ExportSection) {
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
+  // (module (export "t" (tag 0)))
+  std::array<WasmEdge::Byte, 15> Wasm{0x00, 0x61, 0x73, 0x6d, 0x01,
+                                      0x00, 0x00, 0x00, 0x07, 0x05,
+                                      0x01, 0x01, 0x74, 0x04, 0x00};
+  auto Mod = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  auto Res = ValidEngine.validate(**Mod);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTagIdx);
 }
 
 // An active element segment type must match the table element type.
@@ -332,6 +455,77 @@ TEST(ValidatorRegressionTest, CodeSection) {
   EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
 }
 
+TEST(ValidatorRegressionTest, ControlInstruction) {
+  // Test control instructions.
+  //
+  //   1.  br_on_null rejects an operand that is not a reference.
+  //   2.  br_on_non_null rejects a label whose last result is not a reference.
+  //   3.  br_on_cast rejects a label without a result.
+
+  // br_on_null needs a reference operand.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module (func i32.const 0 br_on_null 0 drop))
+    std::array<WasmEdge::Byte, 29> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
+        0x01, 0x07, 0x00, 0x41, 0x00, 0xd5, 0x00, 0x1a, 0x0b};
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::InvalidBrRefType);
+  }
+
+  // br_on_non_null needs a label whose last result type is a reference type.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module (func ref.null func br_on_non_null 0))
+    std::array<WasmEdge::Byte, 28> EmptyWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08,
+        0x01, 0x06, 0x00, 0xd0, 0x70, 0xd6, 0x00, 0x0b};
+    auto Empty = LoadEngine.parseModule(EmptyWasm);
+    ASSERT_TRUE(Empty);
+    auto EmptyRes = ValidEngine.validate(**Empty);
+    ASSERT_FALSE(EmptyRes);
+    EXPECT_EQ(EmptyRes.error(), ErrCode::Value::InvalidBrRefType);
+
+    // (module
+    //   (func (result i32) ref.null func br_on_non_null 0 i32.const 0))
+    std::array<WasmEdge::Byte, 31> NumberWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+        0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0a, 0x01,
+        0x08, 0x00, 0xd0, 0x70, 0xd6, 0x00, 0x41, 0x00, 0x0b};
+    auto Number = LoadEngine.parseModule(NumberWasm);
+    ASSERT_TRUE(Number);
+    auto NumberRes = ValidEngine.validate(**Number);
+    ASSERT_FALSE(NumberRes);
+    EXPECT_EQ(NumberRes.error(), ErrCode::Value::InvalidBrRefType);
+  }
+
+  // br_on_cast needs a label with a result to carry the cast reference.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module (func ref.null any br_on_cast 0 anyref i31ref drop))
+    std::array<WasmEdge::Byte, 33> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x0d, 0x01, 0x0b,
+        0x00, 0xd0, 0x6e, 0xfb, 0x18, 0x03, 0x00, 0x6e, 0x6c, 0x1a, 0x0b};
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::InvalidBrRefType);
+  }
+}
+
 TEST(ValidatorRegressionTest, ReferenceInstruction) {
   // Test reference instructions.
   //
@@ -342,6 +536,11 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
   //       passes after unreachable, and still checks the operands it can see.
   //   4.  struct.new_default and array.new_default reject a field type that is
   //       not defaultable.
+  //   5.  ref.as_non_null rejects an operand that is not a reference.
+  //   6.  struct.new rejects a type that is not a struct type.
+  //   7.  struct.get and struct.set reject a field index outside the struct.
+  //   8.  struct.get and array.get take an unpacked field, and their signed
+  //       forms take a packed field.
 
   // ref.cast must accept the bottom type that unreachable leaves on the stack.
   {
@@ -460,6 +659,133 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
     auto ArrayNewRes = ValidEngine.validate(**ArrayNew);
     ASSERT_FALSE(ArrayNewRes);
     EXPECT_EQ(ArrayNewRes.error(), ErrCode::Value::InvalidNotDefaultableArray);
+  }
+
+  // ref.as_non_null needs a reference operand.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module (func i32.const 0 ref.as_non_null drop))
+    std::array<WasmEdge::Byte, 28> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08,
+        0x01, 0x06, 0x00, 0x41, 0x00, 0xd4, 0x1a, 0x0b};
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::TypeMismatch);
+  }
+
+  // struct.new needs a struct type.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module
+    //   (type (func))
+    //   (func struct.new 0 drop))
+    std::array<WasmEdge::Byte, 28> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08,
+        0x01, 0x06, 0x00, 0xfb, 0x00, 0x00, 0x1a, 0x0b};
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::TypeMismatch);
+  }
+
+  // struct.get and struct.set need a field index inside the struct.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module
+    //   (type (struct))
+    //   (func ref.null 0 struct.get 0 5 drop))
+    std::array<WasmEdge::Byte, 33> GetWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x02,
+        0x5f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0b,
+        0x01, 0x09, 0x00, 0xd0, 0x00, 0xfb, 0x02, 0x00, 0x05, 0x1a, 0x0b};
+    auto Get = LoadEngine.parseModule(GetWasm);
+    ASSERT_TRUE(Get);
+    auto GetRes = ValidEngine.validate(**Get);
+    ASSERT_FALSE(GetRes);
+    EXPECT_EQ(GetRes.error(), ErrCode::Value::InvalidFieldIdx);
+
+    // (module
+    //   (type (struct))
+    //   (func ref.null 0 i32.const 0 struct.set 0 5))
+    std::array<WasmEdge::Byte, 34> SetWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x02, 0x5f,
+        0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0c, 0x01, 0x0a,
+        0x00, 0xd0, 0x00, 0x41, 0x00, 0xfb, 0x05, 0x00, 0x05, 0x0b};
+    auto Set = LoadEngine.parseModule(SetWasm);
+    ASSERT_TRUE(Set);
+    auto SetRes = ValidEngine.validate(**Set);
+    ASSERT_FALSE(SetRes);
+    EXPECT_EQ(SetRes.error(), ErrCode::Value::InvalidFieldIdx);
+  }
+
+  // struct.get and array.get need an unpacked field, and struct.get_s and
+  // array.get_s need a packed field.
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    // (module
+    //   (type (struct (field i8)))
+    //   (func ref.null 0 struct.get 0 0 drop))
+    std::array<WasmEdge::Byte, 35> StructGetWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5f,
+        0x01, 0x78, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0b,
+        0x01, 0x09, 0x00, 0xd0, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x1a, 0x0b};
+    auto StructGet = LoadEngine.parseModule(StructGetWasm);
+    ASSERT_TRUE(StructGet);
+    auto StructGetRes = ValidEngine.validate(**StructGet);
+    ASSERT_FALSE(StructGetRes);
+    EXPECT_EQ(StructGetRes.error(), ErrCode::Value::InvalidPackedField);
+
+    // (module
+    //   (type (struct (field i32)))
+    //   (func ref.null 0 struct.get_s 0 0 drop))
+    std::array<WasmEdge::Byte, 35> StructGetSWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5f,
+        0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0b,
+        0x01, 0x09, 0x00, 0xd0, 0x00, 0xfb, 0x03, 0x00, 0x00, 0x1a, 0x0b};
+    auto StructGetS = LoadEngine.parseModule(StructGetSWasm);
+    ASSERT_TRUE(StructGetS);
+    auto StructGetSRes = ValidEngine.validate(**StructGetS);
+    ASSERT_FALSE(StructGetSRes);
+    EXPECT_EQ(StructGetSRes.error(), ErrCode::Value::InvalidUnpackedField);
+
+    // (module
+    //   (type (array i8))
+    //   (func ref.null 0 i32.const 0 array.get 0 drop))
+    std::array<WasmEdge::Byte, 35> ArrayGetWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e,
+        0x78, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0c, 0x01,
+        0x0a, 0x00, 0xd0, 0x00, 0x41, 0x00, 0xfb, 0x0b, 0x00, 0x1a, 0x0b};
+    auto ArrayGet = LoadEngine.parseModule(ArrayGetWasm);
+    ASSERT_TRUE(ArrayGet);
+    auto ArrayGetRes = ValidEngine.validate(**ArrayGet);
+    ASSERT_FALSE(ArrayGetRes);
+    EXPECT_EQ(ArrayGetRes.error(), ErrCode::Value::InvalidPackedArray);
+
+    // (module
+    //   (type (array i32))
+    //   (func ref.null 0 i32.const 0 array.get_s 0 drop))
+    std::array<WasmEdge::Byte, 35> ArrayGetSWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e,
+        0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0c, 0x01,
+        0x0a, 0x00, 0xd0, 0x00, 0x41, 0x00, 0xfb, 0x0c, 0x00, 0x1a, 0x0b};
+    auto ArrayGetS = LoadEngine.parseModule(ArrayGetSWasm);
+    ASSERT_TRUE(ArrayGetS);
+    auto ArrayGetSRes = ValidEngine.validate(**ArrayGetS);
+    ASSERT_FALSE(ArrayGetSRes);
+    EXPECT_EQ(ArrayGetSRes.error(), ErrCode::Value::InvalidUnpackedArray);
   }
 }
 
@@ -606,6 +932,7 @@ TEST(ValidatorRegressionTest, DisabledProposals) {
   //
   //   1.  A mutable global export needs the ImportExportMutGlobals proposal.
   //   2.  A global.get of a defined global needs the ExtendedConst proposal.
+  //   3.  An i32.add in a constant expression needs the ExtendedConst proposal.
 
   // (module (global (export "g") (mut i32) (i32.const 0)))
   std::array<WasmEdge::Byte, 23> MutGlobalWasm{
@@ -615,6 +942,10 @@ TEST(ValidatorRegressionTest, DisabledProposals) {
   std::array<WasmEdge::Byte, 21> GlobalGetWasm{
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x0b, 0x02,
       0x7f, 0x00, 0x41, 0x01, 0x0b, 0x7f, 0x00, 0x23, 0x00, 0x0b};
+  // (module (global i32 (i32.add (i32.const 1) (i32.const 2))))
+  std::array<WasmEdge::Byte, 19> ConstAddWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x09,
+      0x01, 0x7f, 0x00, 0x41, 0x01, 0x41, 0x02, 0x6a, 0x0b};
 
   auto Validate = [](Span<const Byte> Wasm, Proposal Disabled) -> Expect<void> {
     Configure Conf;
@@ -636,6 +967,12 @@ TEST(ValidatorRegressionTest, DisabledProposals) {
   Res = Validate(GlobalGetWasm, Proposal::ExtendedConst);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::InvalidGlobalIdx);
+
+  // An i32.add in a constant expression needs the ExtendedConst proposal.
+  EXPECT_TRUE(Validate(ConstAddWasm, Proposal::FunctionReferences));
+  Res = Validate(ConstAddWasm, Proposal::ExtendedConst);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ConstExprRequired);
 }
 
 } // namespace

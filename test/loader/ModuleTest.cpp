@@ -106,6 +106,20 @@ TEST(ModuleTest, LoadModule) {
       0x0DU, 0x81U, 0x80U, 0x80U, 0x80U, 0x00U, 0x00U  // Invalid section
   };
   EXPECT_FALSE(Ldr.parseModule(Vec));
+
+  // 5. Test load component as module and module as component
+  WasmEdge::Configure CompConf;
+  CompConf.addProposal(WasmEdge::Proposal::Component);
+  WasmEdge::Loader::Loader LdrComp(CompConf);
+  Vec = {
+      0x00U, 0x61U, 0x73U, 0x6DU, // Magic
+      0x0DU, 0x00U, 0x01U, 0x00U  // Component version and layer
+  };
+  EXPECT_TRUE(LdrComp.parseComponent(Vec));
+  EXPECT_FALSE(LdrComp.parseModule(Vec));
+  Vec = {0x00U, 0x61U, 0x73U, 0x6DU, 0x01U, 0x00U, 0x00U, 0x00U};
+  EXPECT_TRUE(LdrComp.parseModule(Vec));
+  EXPECT_FALSE(LdrComp.parseComponent(Vec));
 }
 
 TEST(ModuleTest, LoadDataCountSecModule) {

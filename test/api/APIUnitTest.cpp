@@ -693,6 +693,10 @@ TEST(APIUnitTest, Version) {
             WasmEdge_VersionGetPatch());
 }
 
+// The number of messages that the log callback got, and the level of the last.
+uint32_t LogMessageCount = 0;
+WasmEdge_LogLevel LastLogLevel = WasmEdge_LogLevel_Trace;
+
 TEST(APIUnitTest, Log) {
   WasmEdge_LogSetCallback([](const WasmEdge_LogMessage *) {});
   EXPECT_TRUE(true);
@@ -711,6 +715,24 @@ TEST(APIUnitTest, Log) {
   EXPECT_TRUE(true);
   WasmEdge_LogOff();
   EXPECT_TRUE(true);
+
+  // The callback gets the messages of the enabled levels.
+  WasmEdge_LogSetCallback([](const WasmEdge_LogMessage *Message) {
+    LogMessageCount++;
+    LastLogLevel = Message->Level;
+  });
+  WasmEdge_LogSetErrorLevel();
+  WasmEdge_LoaderContext *Loader = WasmEdge_LoaderCreate(nullptr);
+  WasmEdge_ASTModuleContext *Mod = nullptr;
+  const std::array<uint8_t, 4> NotWasm{0x7f, 0x7f, 0x7f, 0x7f};
+  EXPECT_FALSE(WasmEdge_ResultOK(WasmEdge_LoaderParseFromBytes(
+      Loader, &Mod,
+      WasmEdge_BytesWrap(NotWasm.data(),
+                         static_cast<uint32_t>(NotWasm.size())))));
+  WasmEdge_LoaderDelete(Loader);
+  EXPECT_GT(LogMessageCount, 0U);
+  EXPECT_EQ(LastLogLevel, WasmEdge_LogLevel_Error);
+  WasmEdge_LogOff();
   WasmEdge_LogSetCallback(nullptr);
 }
 
@@ -997,6 +1019,15 @@ TEST(APIUnitTest, Configure) {
   }
   EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(
       Conf, WasmEdge_HostRegistration_Wasi));
+  // Tests for the WAT loader and the AF_UNIX sockets.
+  WasmEdge_ConfigureSetEnableWAT(ConfNull, true);
+  WasmEdge_ConfigureSetEnableWAT(Conf, true);
+  EXPECT_NE(WasmEdge_ConfigureIsEnableWAT(ConfNull), true);
+  EXPECT_EQ(WasmEdge_ConfigureIsEnableWAT(Conf), true);
+  WasmEdge_ConfigureSetAllowAFUNIX(ConfNull, true);
+  WasmEdge_ConfigureSetAllowAFUNIX(Conf, true);
+  EXPECT_NE(WasmEdge_ConfigureIsAllowAFUNIX(ConfNull), true);
+  EXPECT_EQ(WasmEdge_ConfigureIsAllowAFUNIX(Conf), true);
   // Tests for memory limits.
   WasmEdge_ConfigureSetMaxMemoryPage(ConfNull, 1234U);
   WasmEdge_ConfigureSetMaxMemoryPage(Conf, 1234U);
@@ -1158,6 +1189,31 @@ TEST(APIUnitTest, FunctionType) {
   Result[2] = WasmEdge_ValType{};
   FType = WasmEdge_FunctionTypeCreate(&Param[0], 6, &Result[0], 3);
   EXPECT_EQ(FType, nullptr);
+}
+
+TEST(APIUnitTest, Limit) {
+  // Limit without a maximum
+  WasmEdge_LimitContext *Lim = WasmEdge_LimitCreate(30, false);
+  EXPECT_EQ(WasmEdge_LimitGetMin(Lim), 30U);
+  EXPECT_FALSE(WasmEdge_LimitHasMax(Lim));
+  EXPECT_FALSE(WasmEdge_LimitIsShared(Lim));
+  EXPECT_FALSE(WasmEdge_LimitIs64Bit(Lim));
+  WasmEdge_LimitDelete(Lim);
+  // Shared 64-bit limit with a maximum
+  Lim = WasmEdge_LimitCreateWithMax(10, 20, true, true);
+  EXPECT_EQ(WasmEdge_LimitGetMin(Lim), 10U);
+  EXPECT_EQ(WasmEdge_LimitGetMax(Lim), 20U);
+  EXPECT_TRUE(WasmEdge_LimitHasMax(Lim));
+  EXPECT_TRUE(WasmEdge_LimitIsShared(Lim));
+  EXPECT_TRUE(WasmEdge_LimitIs64Bit(Lim));
+  WasmEdge_LimitDelete(Lim);
+  // Null limit
+  EXPECT_EQ(WasmEdge_LimitGetMin(nullptr), 0U);
+  EXPECT_EQ(WasmEdge_LimitGetMax(nullptr), 0U);
+  EXPECT_FALSE(WasmEdge_LimitHasMax(nullptr));
+  EXPECT_FALSE(WasmEdge_LimitIsShared(nullptr));
+  EXPECT_FALSE(WasmEdge_LimitIs64Bit(nullptr));
+  WasmEdge_LimitDelete(nullptr);
 }
 
 TEST(APIUnitTest, TableType) {
@@ -1692,6 +1748,68 @@ TEST(APIUnitTest, ExportType) {
   EXPECT_EQ(WasmEdge_FunctionTypeGetParametersLength(ImportedTagFuncType), 1U);
   EXPECT_EQ(WasmEdge_FunctionTypeGetReturnsLength(ImportedTagFuncType), 0U);
 
+  // Test retrieving the types of the other re-exported imports, and of
+  // exports with an index out of range, which only the validator rejects.
+  // (module
+  //   (type (func (param i32)))
+  //   (import "m" "f" (func (type 0)))
+  //   (import "m" "t" (table 1 funcref))
+  //   (import "m" "mem" (memory 1))
+  //   (import "m" "g" (global i64))
+  //   (export "f" (func 0))
+  //   (export "t" (table 0))
+  //   (export "mem" (memory 0))
+  //   (export "g" (global 0))
+  //   (export "f9" (func 9))
+  //   (export "t9" (table 9))
+  //   (export "mem9" (memory 9))
+  //   (export "g9" (global 9))
+  //   (export "tag9" (tag 9)))
+  std::array<uint8_t, 98> ReexportedImportsWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x01, 0x7f, 0x00, 0x02, 0x1f, 0x04, 0x01, 0x6d, 0x01, 0x66,
+      0x00, 0x00, 0x01, 0x6d, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x01,
+      0x6d, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01, 0x01, 0x6d, 0x01,
+      0x67, 0x03, 0x7e, 0x00, 0x07, 0x30, 0x09, 0x01, 0x66, 0x00, 0x00,
+      0x01, 0x74, 0x01, 0x00, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01,
+      0x67, 0x03, 0x00, 0x02, 0x66, 0x39, 0x00, 0x09, 0x02, 0x74, 0x39,
+      0x01, 0x09, 0x04, 0x6d, 0x65, 0x6d, 0x39, 0x02, 0x09, 0x02, 0x67,
+      0x39, 0x03, 0x09, 0x04, 0x74, 0x61, 0x67, 0x39, 0x04, 0x09};
+  WasmEdge_ASTModuleDelete(Mod);
+  Mod = nullptr;
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_LoaderParseFromBytes(
+      Loader, &Mod,
+      WasmEdge_BytesWrap(
+          ReexportedImportsWasm.data(),
+          static_cast<uint32_t>(ReexportedImportsWasm.size())))));
+  EXPECT_NE(Mod, nullptr);
+  ASSERT_EQ(WasmEdge_ASTModuleListExports(Mod, ExpTypes, 20), 9U);
+  const WasmEdge_FunctionTypeContext *ImportedFuncType =
+      WasmEdge_ExportTypeGetFunctionType(Mod, ExpTypes[0]);
+  ASSERT_NE(ImportedFuncType, nullptr);
+  EXPECT_EQ(WasmEdge_FunctionTypeGetParametersLength(ImportedFuncType), 1U);
+  const WasmEdge_TableTypeContext *ImportedTableType =
+      WasmEdge_ExportTypeGetTableType(Mod, ExpTypes[1]);
+  ASSERT_NE(ImportedTableType, nullptr);
+  EXPECT_TRUE(WasmEdge_ValTypeIsFuncRef(
+      WasmEdge_TableTypeGetRefType(ImportedTableType)));
+  const WasmEdge_MemoryTypeContext *ImportedMemoryType =
+      WasmEdge_ExportTypeGetMemoryType(Mod, ExpTypes[2]);
+  ASSERT_NE(ImportedMemoryType, nullptr);
+  EXPECT_EQ(
+      WasmEdge_LimitGetMin(WasmEdge_MemoryTypeGetLimit(ImportedMemoryType)),
+      1U);
+  const WasmEdge_GlobalTypeContext *ImportedGlobalType =
+      WasmEdge_ExportTypeGetGlobalType(Mod, ExpTypes[3]);
+  ASSERT_NE(ImportedGlobalType, nullptr);
+  EXPECT_TRUE(
+      WasmEdge_ValTypeIsI64(WasmEdge_GlobalTypeGetValType(ImportedGlobalType)));
+  EXPECT_EQ(WasmEdge_ExportTypeGetFunctionType(Mod, ExpTypes[4]), nullptr);
+  EXPECT_EQ(WasmEdge_ExportTypeGetTableType(Mod, ExpTypes[5]), nullptr);
+  EXPECT_EQ(WasmEdge_ExportTypeGetMemoryType(Mod, ExpTypes[6]), nullptr);
+  EXPECT_EQ(WasmEdge_ExportTypeGetGlobalType(Mod, ExpTypes[7]), nullptr);
+  EXPECT_EQ(WasmEdge_ExportTypeGetTagType(Mod, ExpTypes[8]), nullptr);
+
   WasmEdge_LoaderDelete(Loader);
   WasmEdge_ASTModuleDelete(Mod);
 }
@@ -2086,6 +2204,34 @@ TEST(APIUnitTest, Loader) {
       WasmEdge_LoaderParseFromBuffer(Loader, ModPtr, Buf.data(),
                                      static_cast<uint32_t>(Buf.size()))));
 #endif
+
+  // Serialize the AST module and parse the result
+  Mod = nullptr;
+  EXPECT_TRUE(
+      WasmEdge_ResultOK(WasmEdge_LoaderParseFromFile(Loader, ModPtr, TPath)));
+  WasmEdge_Bytes Serialized = WasmEdge_BytesWrap(nullptr, 0);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_LoaderSerializeASTModule(Loader, Mod, &Serialized)));
+  EXPECT_GT(Serialized.Length, 0U);
+  WasmEdge_ASTModuleContext *Reloaded = nullptr;
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_LoaderParseFromBuffer(
+      Loader, &Reloaded, Serialized.Buf, Serialized.Length)));
+  EXPECT_EQ(WasmEdge_ASTModuleListImportsLength(Reloaded),
+            WasmEdge_ASTModuleListImportsLength(Mod));
+  EXPECT_EQ(WasmEdge_ASTModuleListExportsLength(Reloaded),
+            WasmEdge_ASTModuleListExportsLength(Mod));
+  WasmEdge_ASTModuleDelete(Reloaded);
+  WasmEdge_BytesDelete(Serialized);
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow,
+                 WasmEdge_LoaderSerializeASTModule(nullptr, Mod, &Serialized)));
+  EXPECT_TRUE(isErrMatch(
+      WasmEdge_ErrCode_WrongVMWorkflow,
+      WasmEdge_LoaderSerializeASTModule(Loader, nullptr, &Serialized)));
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow,
+                 WasmEdge_LoaderSerializeASTModule(Loader, Mod, nullptr)));
+  WasmEdge_ASTModuleDelete(Mod);
 
   // AST module deletion
   WasmEdge_ASTModuleDelete(nullptr);
@@ -2551,6 +2697,101 @@ TEST(APIUnitTest, ExecutorWithStatistics) {
   WasmEdge_ModuleInstanceDelete(HostModAlias2);
 }
 
+TEST(APIUnitTest, HostFunctionCall) {
+  // Test a host function that a module calls.
+  //
+  //   1.  The calling frame gives the executor, the module, and its memories.
+  //   2.  The registered hooks run before and after the host function.
+
+  // (module
+  //   (import "host" "probe" (func))
+  //   (memory (export "mem") 1)
+  //   (func (export "run")
+  //     (call 0)))
+  std::array<uint8_t, 62> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x02, 0x0e, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x05, 0x70, 0x72, 0x6f, 0x62, 0x65, 0x00, 0x00, 0x03, 0x02, 0x01,
+      0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x0d, 0x02, 0x03, 0x6d,
+      0x65, 0x6d, 0x02, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+      0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+
+  struct ProbeData {
+    WasmEdge_ExecutorContext *Executor = nullptr;
+    const WasmEdge_ModuleInstanceContext *Module = nullptr;
+    WasmEdge_MemoryInstanceContext *Memory0 = nullptr;
+    WasmEdge_MemoryInstanceContext *Memory1 = nullptr;
+    std::string Order;
+  } Seen;
+  auto Probe = [](void *Data, const WasmEdge_CallingFrameContext *Frame,
+                  const WasmEdge_Value *, WasmEdge_Value *) -> WasmEdge_Result {
+    auto *Out = static_cast<ProbeData *>(Data);
+    Out->Executor = WasmEdge_CallingFrameGetExecutor(Frame);
+    Out->Module = WasmEdge_CallingFrameGetModuleInstance(Frame);
+    Out->Memory0 = WasmEdge_CallingFrameGetMemoryInstance(Frame, 0);
+    Out->Memory1 = WasmEdge_CallingFrameGetMemoryInstance(Frame, 1);
+    Out->Order += 'H';
+    return WasmEdge_Result_Success;
+  };
+
+  WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("host");
+  WasmEdge_ModuleInstanceContext *HostMod = WasmEdge_ModuleInstanceCreate(Name);
+  WasmEdge_StringDelete(Name);
+  WasmEdge_FunctionTypeContext *FType =
+      WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+  WasmEdge_FunctionInstanceContext *Func =
+      WasmEdge_FunctionInstanceCreate(FType, Probe, &Seen, 0);
+  WasmEdge_FunctionTypeDelete(FType);
+  Name = WasmEdge_StringCreateByCString("probe");
+  WasmEdge_ModuleInstanceAddFunction(HostMod, Name, Func);
+  WasmEdge_StringDelete(Name);
+  ASSERT_TRUE(
+      WasmEdge_ResultOK(WasmEdge_VMRegisterModuleFromImport(VM, HostMod)));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBytes(
+      VM,
+      WasmEdge_BytesWrap(Wasm.data(), static_cast<uint32_t>(Wasm.size())))));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+  const WasmEdge_ModuleInstanceContext *ModCxt = WasmEdge_VMGetActiveModule(VM);
+  WasmEdge_ExecutorContext *Executor = WasmEdge_VMGetExecutorContext(VM);
+  WasmEdge_String RunName = WasmEdge_StringCreateByCString("run");
+
+  // The calling frame gives the executor, the module, and its memories.
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_VMExecute(VM, RunName, nullptr, 0, nullptr, 0)));
+  EXPECT_EQ(Seen.Executor, Executor);
+  EXPECT_EQ(Seen.Module, ModCxt);
+  Name = WasmEdge_StringCreateByCString("mem");
+  EXPECT_NE(Seen.Memory0, nullptr);
+  EXPECT_EQ(Seen.Memory0, WasmEdge_ModuleInstanceFindMemory(ModCxt, Name));
+  WasmEdge_StringDelete(Name);
+  EXPECT_EQ(Seen.Memory1, nullptr);
+  EXPECT_EQ(WasmEdge_CallingFrameGetExecutor(nullptr), nullptr);
+  EXPECT_EQ(WasmEdge_CallingFrameGetModuleInstance(nullptr), nullptr);
+  EXPECT_EQ(WasmEdge_CallingFrameGetMemoryInstance(nullptr, 0), nullptr);
+
+  // The registered hooks run before and after the host function.
+  auto Before = [](void *Data) { *static_cast<std::string *>(Data) += '<'; };
+  auto After = [](void *Data) { *static_cast<std::string *>(Data) += '>'; };
+  WasmEdge_ExecutorExperimentalRegisterPreHostFunction(nullptr, &Seen.Order,
+                                                       Before);
+  WasmEdge_ExecutorExperimentalRegisterPostHostFunction(nullptr, &Seen.Order,
+                                                        After);
+  WasmEdge_ExecutorExperimentalRegisterPreHostFunction(Executor, &Seen.Order,
+                                                       Before);
+  WasmEdge_ExecutorExperimentalRegisterPostHostFunction(Executor, &Seen.Order,
+                                                        After);
+  Seen.Order.clear();
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_VMExecute(VM, RunName, nullptr, 0, nullptr, 0)));
+  EXPECT_EQ(Seen.Order, "<H>");
+
+  WasmEdge_StringDelete(RunName);
+  WasmEdge_VMDelete(VM);
+  WasmEdge_ModuleInstanceDelete(HostMod);
+}
+
 TEST(APIUnitTest, Store) {
   // Create contexts
   WasmEdge_ConfigureContext *Conf = WasmEdge_ConfigureCreate();
@@ -2971,6 +3212,12 @@ TEST(APIUnitTest, Instance) {
                          WasmEdge_TableInstanceGrow(TabCxt, 1)));
   WasmEdge_TableInstanceDelete(TabCxt);
   WasmEdge_TableTypeDelete(TabType);
+  TabLim = WasmEdge_LimitCreate(UINT64_C(1) << 62, true);
+  TabType = WasmEdge_TableTypeCreate(WasmEdge_ValTypeGenExternRef(), TabLim);
+  WasmEdge_LimitDelete(TabLim);
+  TabCxt = WasmEdge_TableInstanceCreateWithInit(TabType, Val);
+  WasmEdge_TableTypeDelete(TabType);
+  EXPECT_EQ(TabCxt, nullptr);
 
   // Table instance create with init (non-nullable reference)
   VType = WasmEdge_ValTypeGenExternRef();
@@ -3279,6 +3526,60 @@ TEST(APIUnitTest, Instance) {
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_RefTypeMismatch,
                          WasmEdge_GlobalInstanceSetValue(GlobVCxt, Val)));
   WasmEdge_GlobalInstanceDelete(GlobVCxt);
+}
+
+TEST(APIUnitTest, TagInstance) {
+  // (module
+  //   (type (func (param i32 i64)))
+  //   (tag (export "tag-1") (type 0))
+  //   (tag (export "tag-2") (type 0)))
+  std::array<uint8_t, 42> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
+      0x60, 0x02, 0x7f, 0x7e, 0x00, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00,
+      0x00, 0x07, 0x11, 0x02, 0x05, 0x74, 0x61, 0x67, 0x2d, 0x31, 0x04,
+      0x00, 0x05, 0x74, 0x61, 0x67, 0x2d, 0x32, 0x04, 0x01};
+
+  WasmEdge_String Names[4];
+  WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBytes(
+      VM,
+      WasmEdge_BytesWrap(Wasm.data(), static_cast<uint32_t>(Wasm.size())))));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+  const WasmEdge_ModuleInstanceContext *ModCxt = WasmEdge_VMGetActiveModule(VM);
+
+  // Module instance list tag exports
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTagLength(ModCxt), 2U);
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTagLength(nullptr), 0U);
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTag(nullptr, Names, 4), 0U);
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTag(ModCxt, nullptr, 4), 2U);
+  std::memset(Names, 0, sizeof(WasmEdge_String) * 4);
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTag(ModCxt, Names, 1), 2U);
+  EXPECT_EQ(std::string_view(Names[0].Buf, Names[0].Length), "tag-1"sv);
+  std::memset(Names, 0, sizeof(WasmEdge_String) * 4);
+  EXPECT_EQ(WasmEdge_ModuleInstanceListTag(ModCxt, Names, 4), 2U);
+  EXPECT_EQ(std::string_view(Names[0].Buf, Names[0].Length), "tag-1"sv);
+  EXPECT_EQ(std::string_view(Names[1].Buf, Names[1].Length), "tag-2"sv);
+
+  // Module instance find tag
+  WasmEdge_String ErrName =
+      WasmEdge_StringCreateByCString("invalid-instance-name");
+  const WasmEdge_TagInstanceContext *TagCxt =
+      WasmEdge_ModuleInstanceFindTag(ModCxt, Names[1]);
+  EXPECT_NE(TagCxt, nullptr);
+  EXPECT_EQ(WasmEdge_ModuleInstanceFindTag(nullptr, Names[1]), nullptr);
+  EXPECT_EQ(WasmEdge_ModuleInstanceFindTag(ModCxt, ErrName), nullptr);
+  WasmEdge_StringDelete(ErrName);
+
+  // Tag instance get tag type
+  const WasmEdge_FunctionTypeContext *FType =
+      WasmEdge_TagTypeGetFunctionType(WasmEdge_TagInstanceGetTagType(TagCxt));
+  ASSERT_NE(FType, nullptr);
+  EXPECT_EQ(WasmEdge_FunctionTypeGetParametersLength(FType), 2U);
+  EXPECT_EQ(WasmEdge_FunctionTypeGetReturnsLength(FType), 0U);
+  EXPECT_EQ(WasmEdge_TagInstanceGetTagType(nullptr), nullptr);
+
+  WasmEdge_VMDelete(VM);
 }
 
 TEST(APIUnitTest, TableGlobalWriteValueType) {
@@ -3590,6 +3891,45 @@ TEST(APIUnitTest, ModuleInstance) {
   // Get WASI exit code.
   EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(HostMod), EXIT_SUCCESS);
   EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(nullptr), EXIT_FAILURE);
+  WasmEdge_ModuleInstanceDelete(HostMod);
+
+  // Create WASI with the file descriptors of STDOUT and STDERR swapped.
+  HostMod = WasmEdge_ModuleInstanceCreateWASIWithFds(Args, 2, Envs, 3, Preopens,
+                                                     5, 0, 2, 1);
+  EXPECT_NE(HostMod, nullptr);
+#if !WASMEDGE_OS_WINDOWS
+  {
+    uint64_t NativeHandler = 100;
+    auto RetStatus =
+        WasmEdge_ModuleInstanceWASIGetNativeHandler(HostMod, 1, &NativeHandler);
+    EXPECT_EQ(RetStatus, 0);
+    EXPECT_EQ(NativeHandler, static_cast<uint64_t>(STDERR_FILENO));
+    RetStatus =
+        WasmEdge_ModuleInstanceWASIGetNativeHandler(HostMod, 2, &NativeHandler);
+    EXPECT_EQ(RetStatus, 0);
+    EXPECT_EQ(NativeHandler, static_cast<uint64_t>(STDOUT_FILENO));
+  }
+#endif
+  WasmEdge_ModuleInstanceDelete(HostMod);
+  // Initializing a null module or a module other than WASI does nothing.
+  WasmEdge_ModuleInstanceInitWASIWithFds(nullptr, Args, 2, Envs, 3, Preopens, 5,
+                                         0, 1, 2);
+  EXPECT_TRUE(true);
+  HostName = WasmEdge_StringCreateByCString("extern");
+  HostMod = WasmEdge_ModuleInstanceCreate(HostName);
+  WasmEdge_StringDelete(HostName);
+  WasmEdge_ModuleInstanceInitWASIWithFds(HostMod, Args, 2, Envs, 3, Preopens, 5,
+                                         0, 1, 2);
+  EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(HostMod), EXIT_FAILURE);
+  WasmEdge_ModuleInstanceInitWASI(HostMod, Args, 2, Envs, 3, Preopens, 5);
+  EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetExitCode(HostMod), EXIT_FAILURE);
+  // A null module and a module other than WASI have no native handler.
+  uint64_t NoHandler = 100;
+  EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetNativeHandler(nullptr, 0, &NoHandler),
+            1U);
+  EXPECT_EQ(WasmEdge_ModuleInstanceWASIGetNativeHandler(HostMod, 0, &NoHandler),
+            2U);
+  EXPECT_EQ(NoHandler, 100U);
   WasmEdge_ModuleInstanceDelete(HostMod);
 
   // Initialize WASI in the VM.
@@ -5796,6 +6136,14 @@ TEST(APIUnitTest, Plugin) {
   EXPECT_NE(ModCxt, nullptr);
   EXPECT_EQ(WasmEdge_ModuleInstanceListFunction(ModCxt, Names, 15), 5U);
   WasmEdge_ModuleInstanceDelete(ModCxt);
+
+  // Setting the options of plug-ins that are not loaded does nothing.
+  EXPECT_EQ(WasmEdge_PluginFind(WasmEdge_StringWrap("wasi_nn", 7)), nullptr);
+  WasmEdge_PluginInitWASINN(nullptr, 0);
+  EXPECT_EQ(WasmEdge_PluginFind(WasmEdge_StringWrap("wasmedge_process", 16)),
+            nullptr);
+  WasmEdge_ModuleInstanceInitWasmEdgeProcess(nullptr, 0, false);
+  EXPECT_EQ(WasmEdge_PluginListPluginsLength(), 1U);
 }
 #endif
 TEST(APIUnitTest, VMDeleteRegisteredModule) {
@@ -5804,6 +6152,7 @@ TEST(APIUnitTest, VMDeleteRegisteredModule) {
   //   1.  A registered module.
   //   2.  A name that is not registered.
   //   3.  Invalid input.
+  //   4.  The deprecated name of the function.
 
   // A registered module.
   {
@@ -5874,6 +6223,32 @@ TEST(APIUnitTest, VMDeleteRegisteredModule) {
     WasmEdge_VMDelete(VMCxt);
     WasmEdge_ConfigureDelete(Conf);
   }
+
+  // The deprecated name of the function.
+  {
+    WasmEdge_ConfigureContext *Conf = WasmEdge_ConfigureCreate();
+    WasmEdge_VMContext *VMCxt = WasmEdge_VMCreate(Conf, nullptr);
+    uint32_t originalCount = WasmEdge_VMListRegisteredModuleLength(VMCxt);
+    WasmEdge_String ModuleName = WasmEdge_StringCreateByCString("test_module");
+    WasmEdge_ModuleInstanceContext *ModInst =
+        WasmEdge_ModuleInstanceCreate(ModuleName);
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMRegisterModuleFromImport(VMCxt, ModInst)));
+    EXPECT_EQ(WasmEdge_VMListRegisteredModuleLength(VMCxt), originalCount + 1);
+
+    WasmEdge_VMForceDeleteRegisteredModule(VMCxt, ModuleName);
+    EXPECT_EQ(WasmEdge_VMListRegisteredModuleLength(VMCxt), originalCount);
+
+    // Cleanup
+    WasmEdge_StringDelete(ModuleName);
+    WasmEdge_VMDelete(VMCxt);
+    WasmEdge_ConfigureDelete(Conf);
+  }
+}
+
+TEST(APIUnitTest, DriverTool) {
+  const char *ToolArgs[] = {"wasmedge", "--version"};
+  EXPECT_EQ(WasmEdge_Driver_Tool(2, ToolArgs), EXIT_SUCCESS);
 }
 
 } // namespace

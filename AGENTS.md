@@ -34,7 +34,7 @@ implementation-only areas such as `lib/wasi_nn_rpc/`.
 | `aot/` + `llvm/` | AOT/JIT compilation via LLVM |
 | `ast/` | AST node definitions for Wasm modules and components |
 | `common/` | Shared types: `ErrCode`, `Expected<T>`, `Span`, configuration enums |
-| `host/` | WASI and host function implementations |
+| `host/` | WASI host function implementations |
 | `api/` | C API surface (`include/api/wasmedge/wasmedge.h`) and the WebAssembly C API (`thirdparty/wasm/wasm.h`) |
 | `runtime/` | Runtime instances (module, component, function, memory, table, global) |
 | `plugin/` | Plugin loading infrastructure and built-in `wasi_logging` plugin |
@@ -236,7 +236,6 @@ Test files are located in `test/`, with a structure mirroring `lib/`:
 | `llvm/` | `wasmedgeLLVMTests`, `wasmedgeAOTTests` | AOT/JIT regression tests and the AOT cache; needs `WASMEDGE_USE_LLVM` |
 | `api/` | `wasmedgeAPITests`, `wasmedgeAPIWasmCTests`, `wasmedgeAPIAOTTests` | C API and WebAssembly C API; needs `WASMEDGE_BUILD_SHARED_LIB` |
 | `driver/` | `wasmedgeDriverTests` | CLI drivers; needs `WASMEDGE_BUILD_SHARED_LIB` |
-| `host/mock/` | `wasmedgeHostMockTests` | Mock modules of the plugins that are not installed |
 | `host/wasi/` | `wasmedgeHostWasiTests` | WASI host functions |
 | `po/` | `wasmedgePOTests` | Program options parsing |
 | `spec/` | `wasmedgeSpec<Mode>Tests` | Spec test runners, one target per execution mode |

@@ -72,6 +72,13 @@ TEST_F(WasiCryptoTest, Aeads) {
     std::vector<uint8_t> Msg3(Msg.size());
     symmetricStateDecryptDetached(State4Handle, Msg3, Ciphertext, Tag);
     EXPECT_EQ("test"_u8, Msg3);
+    WASI_CRYPTO_EXPECT_SUCCESS(
+        State5Handle, symmetricStateOpen(Name, KeyHandle, OptionsHandle));
+    WASI_CRYPTO_EXPECT_FAILURE(
+        symmetricStateDecryptDetached(State5Handle, Msg3, Ciphertext,
+                                      Span<uint8_t>(Tag).first(Tag.size() - 1)),
+        __WASI_CRYPTO_ERRNO_INVALID_TAG);
+    WASI_CRYPTO_EXPECT_TRUE(symmetricStateClose(State5Handle));
     WASI_CRYPTO_EXPECT_TRUE(optionsClose(OptionsHandle));
 
     {

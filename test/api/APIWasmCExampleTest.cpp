@@ -2540,4 +2540,59 @@ TEST(APIWasmCExampleTest, RefTypeTakesExternRefKindCpp) {
   }
 }
 
+TEST(APIWasmCExampleTest, ModuleValidateCpp) {
+  auto engine = wasm::Engine::make();
+  auto store = wasm::Store::make(engine.get());
+
+  // (module)
+  const std::array<byte_t, 8> EmptyWasm{0x00, 0x61, 0x73, 0x6d,
+                                        0x01, 0x00, 0x00, 0x00};
+  auto valid = wasm::vec<byte_t>::make_uninitialized(EmptyWasm.size());
+  std::copy(EmptyWasm.begin(), EmptyWasm.end(), valid.get());
+  EXPECT_TRUE(wasm::Module::validate(store.get(), valid));
+  EXPECT_FALSE(wasm::Module::validate(nullptr, valid));
+
+  // A function body that does not leave the result of its type.
+  // (module (func (result i32)))
+  const std::array<byte_t, 25> MistypedWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+      0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+  auto invalid = wasm::vec<byte_t>::make_uninitialized(MistypedWasm.size());
+  std::copy(MistypedWasm.begin(), MistypedWasm.end(), invalid.get());
+  EXPECT_FALSE(wasm::Module::validate(store.get(), invalid));
+  EXPECT_EQ(nullptr, wasm::Module::make(store.get(), invalid));
+
+  // Bytes that are not a module.
+  auto garbage = wasm::vec<byte_t>::make_uninitialized(4);
+  std::fill(garbage.get(), garbage.get() + 4, byte_t(0x7f));
+  EXPECT_FALSE(wasm::Module::validate(store.get(), garbage));
+}
+
+TEST(APIWasmCExampleTest, ExternTypeConvertsToItsKindCpp) {
+  auto func = wasm::FuncType::make();
+  auto global = wasm::GlobalType::make(wasm::ValType::make(wasm::ValKind::I32),
+                                       wasm::Mutability::CONST);
+  auto table = wasm::TableType::make(
+      wasm::ValType::make(wasm::ValKind::FUNCREF), wasm::Limits(1));
+  auto memory = wasm::MemoryType::make(wasm::Limits(1));
+  auto tag = wasm::TagType::make(wasm::FuncType::make());
+
+  wasm::ExternType *ext = func.get();
+  EXPECT_EQ(func.get(), ext->func());
+  EXPECT_EQ(nullptr, ext->global());
+  ext = global.get();
+  EXPECT_EQ(global.get(), ext->global());
+  EXPECT_EQ(nullptr, ext->table());
+  ext = table.get();
+  EXPECT_EQ(table.get(), ext->table());
+  EXPECT_EQ(nullptr, ext->memory());
+  ext = memory.get();
+  EXPECT_EQ(memory.get(), ext->memory());
+  EXPECT_EQ(nullptr, ext->tag());
+  ext = tag.get();
+  EXPECT_EQ(tag.get(), ext->tag());
+  EXPECT_EQ(nullptr, ext->func());
+}
+
 } // namespace

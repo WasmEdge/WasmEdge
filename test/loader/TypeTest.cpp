@@ -62,6 +62,7 @@ TEST(TypeTest, LoadFunctionType) {
   //       Multi-Value proposal.
   //   16. Load invalid function type with bare type index in parameter list.
   //   17. Load invalid function type with bare type index in result list.
+  //   18. Load invalid function type with packed type in parameter list.
 
   Vec = {
       0x01U, // Type section
@@ -254,6 +255,18 @@ TEST(TypeTest, LoadFunctionType) {
   };
   EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
 
+  // Load invalid function type with packed type in parameter list.
+  Vec = {
+      0x01U, // Type section
+      0x05U, // Content size = 5
+      0x01U, // Vector length = 1
+      0x60U, // Function type header
+      0x01U, // Parameter length = 1
+      0x78U, // Packed type I8 (not a legal value type)
+      0x00U  // Result length = 0
+  };
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
   // Load invalid parameters with FuncRef without Ref-Types proposal.
   Vec = {
       0x01U, // Type section
@@ -429,6 +442,9 @@ TEST(TypeTest, LoadTableType) {
 TEST(TypeTest, LoadMemoryType) {
   std::vector<uint8_t> Vec;
 
+  Conf.setWASMStandard(WasmEdge::Standard::WASM_1);
+  WasmEdge::Loader::Loader LdrWASM1(Conf);
+
   // 2. Test load memory type, which is limit.
   //
   //   1.  Load invalid empty limit.
@@ -436,6 +452,7 @@ TEST(TypeTest, LoadMemoryType) {
   //   3.  Load limit with only min.
   //   4.  Load invalid limit that fails while loading max.
   //   5.  Load limit with min and max.
+  //   6.  Load invalid types of limit without Memory64 proposal.
 
   Vec = {
       0x05U, // Memory section
@@ -482,6 +499,15 @@ TEST(TypeTest, LoadMemoryType) {
       0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x0FU  // Max = 4294967295
   };
   EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x05U, // Memory section
+      0x03U, // Content size = 3
+      0x01U, // Vector length = 1
+      0x08U, // Unknown limit type
+      0x00U  // Min = 0
+  };
+  EXPECT_FALSE(LdrWASM1.parseModule(prefixedVec(Vec)));
 }
 
 TEST(TypeTest, LoadGlobalType) {
@@ -638,6 +664,52 @@ TEST(TypeTest, LoadHeapType) {
       0xD0U,        // OpCode Ref__null
       0xA8U, 0x00U, // Type index 40 in 2 bytes
       0x0BU         // Expression End
+  };
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+}
+
+TEST(TypeTest, LoadTagType) {
+  std::vector<uint8_t> Vec;
+
+  // 6. Test load tag type.
+  //
+  //   1.  Load invalid empty tag type.
+  //   2.  Load invalid tag type with non-zero attribute.
+  //   3.  Load invalid tag type without type index.
+  //   4.  Load valid tag type.
+
+  Vec = {
+      0x0DU, // Tag section
+      0x01U, // Content size = 1
+      0x01U  // Vector length = 1
+  };
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU, // Tag section
+      0x03U, // Content size = 3
+      0x01U, // Vector length = 1
+      0x01U, // Invalid attribute
+      0x00U  // Type index
+  };
+  auto Res = Ldr.parseModule(prefixedVec(Vec));
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(WasmEdge::ErrCode::Value::ZeroByteExpected, Res.error());
+
+  Vec = {
+      0x0DU, // Tag section
+      0x02U, // Content size = 2
+      0x01U, // Vector length = 1
+      0x00U  // Attribute
+  };
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU, // Tag section
+      0x03U, // Content size = 3
+      0x01U, // Vector length = 1
+      0x00U, // Attribute
+      0x00U  // Type index
   };
   EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
 }

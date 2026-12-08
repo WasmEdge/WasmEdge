@@ -44,6 +44,7 @@ TEST(FileMgrTest, FileSetPath) {
   EXPECT_TRUE(Mgr.setPath("filemgrTestData/readF64Test.bin"));
   EXPECT_TRUE(Mgr.setPath("filemgrTestData/readNameTest.bin"));
   EXPECT_FALSE(Mgr.setPath("filemgrTestData/NO_THIS_FILE.bin"));
+  EXPECT_FALSE(Mgr.jumpContent());
   EXPECT_TRUE(Mgr.setCode(std::vector<uint8_t>{0x00, 0xFF}));
 }
 

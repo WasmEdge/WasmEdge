@@ -366,6 +366,7 @@ TEST(SegmentTest, LoadCodeSegment) {
   //   5.  Load code segment with unexpected end of local number type.
   //   6.  Load code segment with invalid local number type without Ref-Types
   //       proposal.
+  //   7.  Load invalid code segment with content after the expression.
 
   Vec = {
       0x03U, // Function section
@@ -455,6 +456,21 @@ TEST(SegmentTest, LoadCodeSegment) {
       0x45U, 0x46U, 0x47U, 0x0BU         // Expression
   };
   EXPECT_FALSE(LdrWASM1.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x03U,       // Function section
+      0x02U,       // Content size = 2
+      0x01U,       // Vector length = 1
+      0x00U,       // Function index vector
+      0x0AU,       // Code section
+      0x06U,       // Content size = 6
+      0x01U,       // Vector length = 1
+      0x04U,       // Code segment size = 4
+      0x00U,       // Vector length = 0
+      0x0BU,       // Expression
+      0x01U, 0x0BU // Content after the expression
+  };
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
 }
 
 TEST(SegmentTest, LoadDataSegment) {

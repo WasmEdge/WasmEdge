@@ -12,6 +12,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "aot/version.h"
 #include "loader/aot_section.h"
 #include "loader/loader.h"
 
@@ -598,11 +599,59 @@ TEST(SectionTest, LoadDataCountSection) {
   EXPECT_FALSE(LdrWASM1.parseModule(prefixedVec(Vec)));
 }
 
+TEST(SectionTest, LoadTagSection) {
+  std::vector<uint8_t> Vec;
+
+  Conf.setWASMStandard(WasmEdge::Standard::WASM_1);
+  WasmEdge::Loader::Loader LdrWASM1(Conf);
+
+  // 14. Test load tag section.
+  //
+  //   1.  Load invalid empty section.
+  //   2.  Load tag section without contents.
+  //   3.  Load tag section with zero vector length.
+  //   4.  Load tag section with contents.
+  //   5.  Load tag section without Exception-Handling proposal.
+
+  Vec = {0x0DU};
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU, // Tag section
+      0x00U  // Content size = 0
+  };
+  EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU, // Tag section
+      0x01U, // Content size = 1
+      0x00U  // Vector length = 0
+  };
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU,        // Tag section
+      0x05U,        // Content size = 5
+      0x02U,        // Vector length = 2
+      0x00U, 0x00U, // vec[0]
+      0x00U, 0x01U  // vec[1]
+  };
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0DU, // Tag section
+      0x01U, // Content size = 1
+      0x00U  // Vector length = 0
+  };
+  EXPECT_FALSE(LdrWASM1.parseModule(prefixedVec(Vec)));
+}
+
 TEST(SectionTest, LoadAOTSection) {
   // Test loading the AOT section.
   //
   //   1.  Symbol address.
   //   2.  Failure after EH frame.
+  //   3.  Rejected section content.
 
   {
     // The AOT symbol addresses are offsets into the code chunk about to be
@@ -692,6 +741,50 @@ TEST(SectionTest, LoadAOTSection) {
       EXPECT_FALSE(Exec.load(Bad));
       EXPECT_TRUE(Exec.load(Good));
       EXPECT_TRUE(Exec.load(Good));
+    }
+  }
+
+  {
+    // In AOT mode, a custom section named "wasmedge" that the AOT section
+    // parser rejects is skipped, and the module still loads.
+    WasmEdge::Configure AOTConf;
+    AOTConf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+    WasmEdge::Loader::Loader LdrAOT(AOTConf);
+    const auto LoadWithSection =
+        [&LdrAOT](const std::vector<uint8_t> &Content) {
+          // The custom section ID and size, then the name "wasmedge".
+          std::vector<uint8_t> Vec = {0x00U, 0x00U, 0x08U, 0x77U, 0x61U, 0x73U,
+                                      0x6DU, 0x65U, 0x64U, 0x67U, 0x65U};
+          Vec[1] = static_cast<uint8_t>(Content.size() + 9U);
+          Vec.insert(Vec.end(), Content.begin(), Content.end());
+          return LdrAOT.parseModule(prefixedVec(Vec)).has_value();
+        };
+    const auto Version = static_cast<uint8_t>(WasmEdge::AOT::kBinaryVersion);
+
+    // Unmatched version.
+    EXPECT_TRUE(LoadWithSection({static_cast<uint8_t>(Version + 1U)}));
+
+    // The host matches at most one pair of OS and architecture codes. After a
+    // matching pair, each size is larger than what is left of the section.
+    for (uint8_t OS = 1; OS <= 3; OS++) {
+      for (uint8_t Arch = 1; Arch <= 5; Arch++) {
+        // Types size.
+        EXPECT_TRUE(LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x7FU}));
+        // Codes size.
+        EXPECT_TRUE(
+            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x7FU}));
+        // Section count.
+        EXPECT_TRUE(LoadWithSection(
+            {Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U, 0x7FU}));
+        // Section data size larger than the content.
+        EXPECT_TRUE(
+            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U,
+                             0x01U, 0x01U, 0x00U, 0x00U, 0x7FU}));
+        // Section data size larger than the section size.
+        EXPECT_TRUE(
+            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U,
+                             0x01U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U}));
+      }
     }
   }
 }

@@ -5691,6 +5691,46 @@ TEST(WasiTest, SymbolicLinkEmptyTarget) {
   Env.fini();
 }
 
+// `.` and `..` name the same directory with or without a trailing slash.
+TEST(WasiTest, DotComponentResolution) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-dot-resolution");
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directory(Root.Path / "sub", Error));
+  writeFile(Root.Path / "in_root", "r");
+  writeFile(Root.Path / "sub" / "in_sub", "s");
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  __wasi_filestat_t Filestat{};
+
+  // Each path opens the directory that holds the marker file.
+  for (const auto &[Path, Marker] :
+       std::array<std::pair<std::string_view, std::string_view>, 7>{
+           {{"."sv, "in_root"sv},
+            {"./"sv, "in_root"sv},
+            {"./sub"sv, "in_sub"sv},
+            {"sub/."sv, "in_sub"sv},
+            {"sub/./"sv, "in_sub"sv},
+            {"sub/.."sv, "in_root"sv},
+            {"sub/../"sv, "in_root"sv}}}) {
+    SCOPED_TRACE(Path);
+    auto Fd = Env.pathOpen(
+        RootFd, Path, static_cast<__wasi_lookupflags_t>(0),
+        __WASI_OFLAGS_DIRECTORY,
+        __WASI_RIGHTS_PATH_OPEN | __WASI_RIGHTS_PATH_FILESTAT_GET |
+            __WASI_RIGHTS_FD_READDIR,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(Fd);
+    EXPECT_TRUE(Env.pathFilestatGet(
+        *Fd, Marker, static_cast<__wasi_lookupflags_t>(0), Filestat));
+    EXPECT_TRUE(Env.fdClose(*Fd));
+  }
+
+  Env.fini();
+}
+
 namespace {
 namespace fs = std::filesystem;
 int openFileForWrite(const fs::path &Filename) {

@@ -285,7 +285,7 @@ TEST_F(SDContractTest, TheLargestClipSkipStillChangesTheImage) {
 }
 
 TEST_F(SDContractTest, EverySamplerAndSchedulerReturnsAtOneAndTwoSteps) {
-  const auto Id = session();
+  const auto Id = session(R"(,"weight_type":"q8_0")");
   ASSERT_EQ(generate(Id, small()), E(Success));
   const auto Plain = hash(Id, 0);
   const auto Request = [](std::string_view Key, std::string_view Name,

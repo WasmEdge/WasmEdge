@@ -88,7 +88,8 @@ struct ToolResult {
   std::string Stdout;
 };
 
-ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+ToolResult callToolCaptureStdout(WasmEdge::Driver::ToolType Type,
+                                 std::initializer_list<const char *> Args) {
   int Pipe[2];
   if (pipe(Pipe) != 0) {
     return {-1, {}};
@@ -96,7 +97,7 @@ ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
   int SavedStdout = dup(STDOUT_FILENO);
   dup2(Pipe[1], STDOUT_FILENO);
   close(Pipe[1]);
-  int Ret = callParse(Args);
+  int Ret = callTool(Type, Args);
   fflush(stdout);
   dup2(SavedStdout, STDOUT_FILENO);
   close(SavedStdout);
@@ -108,6 +109,14 @@ ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
   }
   close(Pipe[0]);
   return {Ret, std::move(Output)};
+}
+
+ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+  return callToolCaptureStdout(WasmEdge::Driver::ToolType::Parse, Args);
+}
+
+ToolResult callRunCaptureStdout(std::initializer_list<const char *> Args) {
+  return callToolCaptureStdout(WasmEdge::Driver::ToolType::Tool, Args);
 }
 
 ::testing::AssertionResult
@@ -1899,6 +1908,75 @@ TEST(DriverToolTest, Run) {
     EXPECT_EQ(callRun({"--enable-component", Path, "missing"}), EXIT_FAILURE);
     EXPECT_EQ(callRun({"--enable-component", Path}), EXIT_FAILURE);
     std::filesystem::remove(Path);
+  }
+
+  // Component bool and 8/16-bit scalar types.
+  {
+    auto makeEchoComponent = [](uint8_t PrimCode) {
+      return std::vector<uint8_t>{
+          0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x23, 0x00,
+          0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+          0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01,
+          0x01, 0x66, 0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00,
+          0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x07, 0x01, 0x40,
+          0x01, 0x01, 0x78, PrimCode, 0x00, PrimCode, 0x06, 0x07, 0x01, 0x00,
+          0x00, 0x01, 0x00, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
+    };
+
+    auto BoolComp = makeEchoComponent(0x7f);
+    std::string BoolPath =
+        writeWasmToFile(BoolComp.data(), BoolComp.size(), "comp_bool.wasm");
+    EXPECT_EQ(callRun({"--enable-component", "--reactor", BoolPath.c_str(), "f",
+                       "true"}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callRun({"--enable-component", "--reactor", BoolPath.c_str(), "f",
+                       "false"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callRun({"--enable-component", "--reactor", BoolPath.c_str(), "f",
+                       "invalid"}),
+              EXIT_SUCCESS);
+#if !WASMEDGE_OS_WINDOWS
+    auto BoolOut = callRunCaptureStdout(
+        {"--enable-component", "--reactor", BoolPath.c_str(), "f", "true"});
+    ASSERT_EQ(BoolOut.ExitCode, EXIT_SUCCESS);
+    EXPECT_EQ(BoolOut.Stdout, "true\n");
+#endif
+    std::filesystem::remove(BoolPath);
+
+    auto S8Comp = makeEchoComponent(0x7e);
+    std::string S8Path =
+        writeWasmToFile(S8Comp.data(), S8Comp.size(), "comp_s8.wasm");
+    EXPECT_EQ(callRun({"--enable-component", "--reactor", S8Path.c_str(), "f",
+                       "-128"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(
+        callRun({"--enable-component", "--reactor", S8Path.c_str(), "f", "128"}),
+        EXIT_SUCCESS);
+#if !WASMEDGE_OS_WINDOWS
+    auto S8Out = callRunCaptureStdout(
+        {"--enable-component", "--reactor", S8Path.c_str(), "f", "-42"});
+    ASSERT_EQ(S8Out.ExitCode, EXIT_SUCCESS);
+    EXPECT_EQ(S8Out.Stdout, "-42\n");
+#endif
+    std::filesystem::remove(S8Path);
+
+    auto U16Comp = makeEchoComponent(0x7b);
+    std::string U16Path =
+        writeWasmToFile(U16Comp.data(), U16Comp.size(), "comp_u16.wasm");
+    EXPECT_EQ(callRun({"--enable-component", "--reactor", U16Path.c_str(), "f",
+                       "65535"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callRun({"--enable-component", "--reactor", U16Path.c_str(), "f",
+                       "65536"}),
+              EXIT_SUCCESS);
+#if !WASMEDGE_OS_WINDOWS
+    auto U16Out = callRunCaptureStdout(
+        {"--enable-component", "--reactor", U16Path.c_str(), "f", "1234"});
+    ASSERT_EQ(U16Out.ExitCode, EXIT_SUCCESS);
+    EXPECT_EQ(U16Out.Stdout, "1234\n");
+#endif
+    std::filesystem::remove(U16Path);
   }
 }
 

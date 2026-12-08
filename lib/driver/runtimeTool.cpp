@@ -121,6 +121,50 @@ int32_t toI32(const std::string &S) {
   return static_cast<int32_t>(static_cast<uint32_t>(Val));
 }
 
+bool toBool(const std::string &S) {
+  if (S == "true" || S == "1") {
+    return true;
+  }
+  if (S == "false" || S == "0") {
+    return false;
+  }
+  throw std::invalid_argument(S);
+}
+
+int8_t toS8(const std::string &S) {
+  const auto Val = toS64(S);
+  if (Val < std::numeric_limits<int8_t>::min() ||
+      Val > std::numeric_limits<int8_t>::max()) {
+    throw std::out_of_range(S);
+  }
+  return static_cast<int8_t>(Val);
+}
+
+uint8_t toU8(const std::string &S) {
+  const auto Val = toU64(S);
+  if (Val > std::numeric_limits<uint8_t>::max()) {
+    throw std::out_of_range(S);
+  }
+  return static_cast<uint8_t>(Val);
+}
+
+int16_t toS16(const std::string &S) {
+  const auto Val = toS64(S);
+  if (Val < std::numeric_limits<int16_t>::min() ||
+      Val > std::numeric_limits<int16_t>::max()) {
+    throw std::out_of_range(S);
+  }
+  return static_cast<int16_t>(Val);
+}
+
+uint16_t toU16(const std::string &S) {
+  const auto Val = toU64(S);
+  if (Val > std::numeric_limits<uint16_t>::max()) {
+    throw std::out_of_range(S);
+  }
+  return static_cast<uint16_t>(Val);
+}
+
 int32_t toS32(const std::string &S) {
   const auto Val = toS64(S);
   if (Val < std::numeric_limits<int32_t>::min() ||
@@ -344,6 +388,41 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
     const auto &ArgValue = Opt.Args.value()[I + 1];
 
     switch (TCode) {
+    case ComponentTypeCode::Bool: {
+      if (!parseNumericArg(ArgValue, I, "bool"sv, toBool, FuncArgs,
+                           FuncArgTypes, TCode)) {
+        return EXIT_FAILURE;
+      }
+      break;
+    }
+    case ComponentTypeCode::S8: {
+      if (!parseNumericArg(ArgValue, I, "s8"sv, toS8, FuncArgs, FuncArgTypes,
+                           TCode)) {
+        return EXIT_FAILURE;
+      }
+      break;
+    }
+    case ComponentTypeCode::U8: {
+      if (!parseNumericArg(ArgValue, I, "u8"sv, toU8, FuncArgs, FuncArgTypes,
+                           TCode)) {
+        return EXIT_FAILURE;
+      }
+      break;
+    }
+    case ComponentTypeCode::S16: {
+      if (!parseNumericArg(ArgValue, I, "s16"sv, toS16, FuncArgs, FuncArgTypes,
+                           TCode)) {
+        return EXIT_FAILURE;
+      }
+      break;
+    }
+    case ComponentTypeCode::U16: {
+      if (!parseNumericArg(ArgValue, I, "u16"sv, toU16, FuncArgs, FuncArgTypes,
+                           TCode)) {
+        return EXIT_FAILURE;
+      }
+      break;
+    }
     case ComponentTypeCode::S32: {
       if (!parseNumericArg(ArgValue, I, "s32"sv, toS32, FuncArgs, FuncArgTypes,
                            TCode)) {
@@ -406,6 +485,21 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
     // Print results.
     for (auto &&Val : *Result) {
       switch (Val.second.getCode()) {
+      case ComponentTypeCode::Bool:
+        fmt::print("{}\n"sv, std::get<bool>(Val.first));
+        break;
+      case ComponentTypeCode::S8:
+        fmt::print("{}\n"sv, std::get<int8_t>(Val.first));
+        break;
+      case ComponentTypeCode::U8:
+        fmt::print("{}\n"sv, std::get<uint8_t>(Val.first));
+        break;
+      case ComponentTypeCode::S16:
+        fmt::print("{}\n"sv, std::get<int16_t>(Val.first));
+        break;
+      case ComponentTypeCode::U16:
+        fmt::print("{}\n"sv, std::get<uint16_t>(Val.first));
+        break;
       case ComponentTypeCode::S32:
         fmt::print("{}\n"sv, std::get<int32_t>(Val.first));
         break;

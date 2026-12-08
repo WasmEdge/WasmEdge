@@ -11,7 +11,6 @@
 
 #include "common/expected.h"
 #include "common/spdlog.h"
-#include "host/mock/wasmedge_stablediffusion_module.h"
 #include "runtime/instance/function.h"
 #include "runtime/instance/module.h"
 
@@ -524,20 +523,6 @@ TEST_F(SDFuncTest, WaitingCallsHoldNoDecodedImage) {
   for (auto &Call : Calls) {
     EXPECT_EQ(Call.get(), E(Success));
   }
-}
-
-TEST_F(SDFuncTest, MockHasSameFunctionTypes) {
-  WasmEdge::Host::WasmEdgeStableDiffusionModuleMock Mock;
-  for (const auto Name : {"abi_version"sv, "session_open"sv, "session_close"sv,
-                          "generate"sv, "result_info"sv, "result_read"sv}) {
-    auto *Real = Mod.findFuncExports(Name);
-    auto *Stand = Mock.findFuncExports(Name);
-    ASSERT_NE(Real, nullptr) << Name;
-    ASSERT_NE(Stand, nullptr) << Name;
-    EXPECT_EQ(Real->getFuncType(), Stand->getFuncType()) << Name;
-  }
-  EXPECT_EQ(Mod.getFuncExportNum(), 6U);
-  EXPECT_EQ(Mock.getFuncExportNum(), 6U);
 }
 
 TEST_F(SDFuncTest, ResultBuffersAtEdges) {

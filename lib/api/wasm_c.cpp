@@ -1144,14 +1144,6 @@ wasm_valtype_t wasm_valtype_funcref(wasm::ValKind::FUNCREF);
     return nullptr;                                                            \
   }
 
-// Helper macro for wasm_extern_t downcasts via kind-checked C++ accessors.
-#define WASM_EXTERN_C_DOWNCAST(out, connect, const_quant)                      \
-  WASMEDGE_CAPI_EXPORT const_quant wasm_##out##_t *                            \
-  wasm_extern_as_##out##connect##const_quant(const_quant wasm_extern_t *ptr) { \
-    return ptr ? static_cast<const_quant wasm_##out##_t *>(ptr->out())         \
-               : nullptr;                                                      \
-  }
-
 // Retrieve the function instance from a reference of a funcref type. Returns
 // nullptr for the null references and the non-function objects.
 WasmEdge::Runtime::Instance::FunctionInstance *
@@ -2148,14 +2140,14 @@ WASM_EXTERNTYPE_C_CONV(table, extern, , , , )
 WASM_EXTERNTYPE_C_CONV(table, extern, , , _, const)
 WASM_EXTERNTYPE_C_CONV(memory, extern, , , , )
 WASM_EXTERNTYPE_C_CONV(memory, extern, , , _, const)
-WASM_EXTERN_C_DOWNCAST(func, , )
-WASM_EXTERN_C_DOWNCAST(func, _, const)
-WASM_EXTERN_C_DOWNCAST(global, , )
-WASM_EXTERN_C_DOWNCAST(global, _, const)
-WASM_EXTERN_C_DOWNCAST(table, , )
-WASM_EXTERN_C_DOWNCAST(table, _, const)
-WASM_EXTERN_C_DOWNCAST(memory, , )
-WASM_EXTERN_C_DOWNCAST(memory, _, const)
+WASM_EXTERNTYPE_C_CONV(extern, func, , , , )
+WASM_EXTERNTYPE_C_CONV(extern, func, , , _, const)
+WASM_EXTERNTYPE_C_CONV(extern, global, , , , )
+WASM_EXTERNTYPE_C_CONV(extern, global, , , _, const)
+WASM_EXTERNTYPE_C_CONV(extern, table, , , , )
+WASM_EXTERNTYPE_C_CONV(extern, table, , , _, const)
+WASM_EXTERNTYPE_C_CONV(extern, memory, , , , )
+WASM_EXTERNTYPE_C_CONV(extern, memory, , , _, const)
 
 // <<<<<<<< wasm_extern_t functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 

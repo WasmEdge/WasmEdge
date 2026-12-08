@@ -170,17 +170,6 @@ generateWasmWithEntries(WasmEdge::Byte SectionId, uint32_t Count,
   return WasmBytes;
 }
 
-// Loads and validates a module with the GC proposal enabled.
-ErrCode::Value validateModule(Span<const Byte> Wasm) {
-  Configure Conf;
-  Conf.addProposal(Proposal::GC);
-  Loader::Loader LoadEngine(Conf);
-  Validator::Validator ValidEngine(Conf);
-  auto Res = LoadEngine.parseModule(Wasm).and_then(
-      [&](auto Mod) { return ValidEngine.validate(*Mod); });
-  return Res ? ErrCode::Value::Success : Res.error().getEnum();
-}
-
 TEST(ValidatorRegressionTest, TypeSection) {
   // Test the type section.
   //
@@ -190,27 +179,43 @@ TEST(ValidatorRegressionTest, TypeSection) {
   //   3.  Equal types take the canonical index of the first one.
 
   // The subtype depth is limited to 63, so a chain of 64 types is the maximum.
-  EXPECT_EQ(validateModule(generateWasmWithSubtypeChain(64)),
-            ErrCode::Value::Success);
-  EXPECT_EQ(validateModule(generateWasmWithSubtypeChain(65)),
-            ErrCode::Value::InvalidSubType);
+  {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    auto MaxDepthWasm = generateWasmWithSubtypeChain(64);
+    auto MaxDepth = LoadEngine.parseModule(MaxDepthWasm);
+    ASSERT_TRUE(MaxDepth);
+    EXPECT_TRUE(ValidEngine.validate(**MaxDepth));
+    auto TooDeepWasm = generateWasmWithSubtypeChain(65);
+    auto TooDeep = LoadEngine.parseModule(TooDeepWasm);
+    ASSERT_TRUE(TooDeep);
+    auto TooDeepRes = ValidEngine.validate(**TooDeep);
+    ASSERT_FALSE(TooDeepRes);
+    EXPECT_EQ(TooDeepRes.error(), ErrCode::Value::InvalidSubType);
+  }
 
   // A supertype index outside the type section is an invalid type index.
   {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
     // (module (type (func)) (type (sub 4294967295 (func))))
     std::array<WasmEdge::Byte, 24> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0E, 0x02, 0x60,
         0x00, 0x00, 0x50, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x60, 0x00, 0x00};
-    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::InvalidTypeIdx);
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    auto Res = ValidEngine.validate(**Mod);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
   }
 
   // Equal types take the first one's canonical index; the non-final $i differs.
   {
     Configure Conf;
-    Conf.addProposal(Proposal::GC);
     Loader::Loader LoadEngine(Conf);
     Validator::Validator ValidEngine(Conf);
-
     // (module
     //   (type $a (func (param i32)))
     //   (type $b (func (param i32)))
@@ -219,18 +224,16 @@ TEST(ValidatorRegressionTest, TypeSection) {
     //   (rec (type $e (struct (field (ref $f)))) (type $f (struct)))
     //   (rec (type $g (struct (field (ref $h)))) (type $h (struct)))
     //   (type $i (sub (func (param i32)))))
-    std::array<WasmEdge::Byte, 53> Wasm = {
+    std::array<WasmEdge::Byte, 53> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x2b, 0x07,
         0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x5f, 0x01, 0x64,
         0x00, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x4e, 0x02, 0x5f, 0x01,
         0x64, 0x05, 0x00, 0x5f, 0x00, 0x4e, 0x02, 0x5f, 0x01, 0x64, 0x07,
         0x00, 0x5f, 0x00, 0x50, 0x00, 0x60, 0x01, 0x7f, 0x00};
-
-    auto Result = LoadEngine.parseModule(Wasm);
-    ASSERT_TRUE(Result);
-    ASSERT_TRUE(ValidEngine.validate(**Result));
-
-    const auto Types = (*Result)->getTypeSection().getContent();
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(ValidEngine.validate(**Mod));
+    const auto Types = (*Mod)->getTypeSection().getContent();
     const std::array<uint32_t, 9> Expected = {0, 0, 2, 2, 4, 5, 4, 5, 8};
     ASSERT_EQ(Types.size(), Expected.size());
     for (uint32_t I = 0; I < Types.size(); I++) {
@@ -241,27 +244,51 @@ TEST(ValidatorRegressionTest, TypeSection) {
 }
 
 // A module with more than 100 tables must be rejected.
-// (module (table 0 funcref) ...), with 100 and with 101 tables.
 TEST(ValidatorRegressionTest, TableSection) {
-  EXPECT_EQ(
-      validateModule(generateWasmWithEntries(0x04, 100, {0x70, 0x00, 0x00})),
-      ErrCode::Value::Success);
-  EXPECT_EQ(
-      validateModule(generateWasmWithEntries(0x04, 101, {0x70, 0x00, 0x00})),
-      ErrCode::Value::TooManyTables);
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
+
+  // (module (table 0 funcref) ...), with 100 and with 101 tables.
+  auto Wasm = generateWasmWithEntries(0x04, 100, {0x70, 0x00, 0x00});
+  auto Result = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Result);
+  EXPECT_TRUE(ValidEngine.validate(**Result));
+
+  Wasm = generateWasmWithEntries(0x04, 101, {0x70, 0x00, 0x00});
+  Result = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Result);
+  auto ValidationResult = ValidEngine.validate(**Result);
+  ASSERT_FALSE(ValidationResult);
+  EXPECT_EQ(ValidationResult.error(), WasmEdge::ErrCode::Value::TooManyTables);
 }
 
 // A module with more than 100 memories must be rejected.
-// (module (memory 0) ...), with 100 and with 101 memories.
 TEST(ValidatorRegressionTest, MemorySection) {
-  EXPECT_EQ(validateModule(generateWasmWithEntries(0x05, 100, {0x00, 0x00})),
-            ErrCode::Value::Success);
-  EXPECT_EQ(validateModule(generateWasmWithEntries(0x05, 101, {0x00, 0x00})),
-            ErrCode::Value::TooManyMemories);
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
+
+  // (module (memory 0) ...), with 100 and with 101 memories.
+  auto Wasm = generateWasmWithEntries(0x05, 100, {0x00, 0x00});
+  auto Result = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Result);
+  EXPECT_TRUE(ValidEngine.validate(**Result));
+
+  Wasm = generateWasmWithEntries(0x05, 101, {0x00, 0x00});
+  Result = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Result);
+  auto ValidationResult = ValidEngine.validate(**Result);
+  ASSERT_FALSE(ValidationResult);
+  EXPECT_EQ(ValidationResult.error(),
+            WasmEdge::ErrCode::Value::TooManyMemories);
 }
 
 // An active element segment type must match the table element type.
 TEST(ValidatorRegressionTest, ElementSection) {
+  Configure Conf;
+  Loader::Loader LoadEngine(Conf);
+  Validator::Validator ValidEngine(Conf);
   // The segment type (ref $t0) is a supertype, not a subtype, of the table
   // element type (ref null $t1).
   // (module
@@ -276,7 +303,11 @@ TEST(ValidatorRegressionTest, ElementSection) {
       0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00, 0x00,
       0x04, 0x05, 0x01, 0x63, 0x01, 0x00, 0x01, 0x09, 0x0c, 0x01, 0x06,
       0x00, 0x41, 0x00, 0x0b, 0x64, 0x00, 0x01, 0xd2, 0x00, 0x0b};
-  EXPECT_EQ(validateModule(Wasm), ErrCode::Value::TypeMismatch);
+  auto Mod = LoadEngine.parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  auto Res = ValidEngine.validate(**Mod);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TypeMismatch);
 }
 
 // A local group with count 0 still names a type, which must be a valid index.
@@ -314,6 +345,9 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
 
   // ref.cast must accept the bottom type that unreachable leaves on the stack.
   {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
     // (module
     //   (type (func))
     //   (func (type 0) unreachable  ref.cast (ref null func)  drop  end))
@@ -321,11 +355,16 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
         0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,
         0x01, 0x07, 0x00, 0x00, 0xfb, 0x17, 0x70, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::Success);
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    EXPECT_TRUE(ValidEngine.validate(**Mod));
   }
 
   // ref.func on an imported function declared by a declarative element segment.
   {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
     // (module
     //   (type (func))
     //   (import "env" "f" (func (type 0)))
@@ -336,12 +375,17 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x00, 0x00, 0x02, 0x09, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x01, 0x66, 0x00,
         0x00, 0x03, 0x02, 0x01, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00,
         0x0a, 0x07, 0x01, 0x05, 0x00, 0xd2, 0x00, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(Wasm), ErrCode::Value::Success);
+    auto Mod = LoadEngine.parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    EXPECT_TRUE(ValidEngine.validate(**Mod));
   }
 
   // A huge array.new_fixed operand count must fail with a stack underflow, pass
   // after unreachable, and still check the operands it can see.
   {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
     // (module
     //   (type (array i32))
     //   (type (func))
@@ -350,7 +394,11 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e,
         0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0d, 0x01,
         0x0b, 0x00, 0xfb, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(UnderflowWasm), ErrCode::Value::TypeMismatch);
+    auto Underflow = LoadEngine.parseModule(UnderflowWasm);
+    ASSERT_TRUE(Underflow);
+    auto UnderflowRes = ValidEngine.validate(**Underflow);
+    ASSERT_FALSE(UnderflowRes);
+    EXPECT_EQ(UnderflowRes.error(), ErrCode::Value::TypeMismatch);
 
     // (module
     //   (type (array i32))
@@ -361,7 +409,9 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
         0x01, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x00, 0xfb, 0x08, 0x00,
         0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(UnreachableWasm), ErrCode::Value::Success);
+    auto Unreachable = LoadEngine.parseModule(UnreachableWasm);
+    ASSERT_TRUE(Unreachable);
+    EXPECT_TRUE(ValidEngine.validate(**Unreachable));
 
     // (module
     //   (type (array i32))
@@ -373,11 +423,18 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x02, 0x5e, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
         0x01, 0x0a, 0x10, 0x01, 0x0e, 0x00, 0x00, 0x42, 0x00, 0xfb,
         0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(MismatchWasm), ErrCode::Value::TypeMismatch);
+    auto Mismatch = LoadEngine.parseModule(MismatchWasm);
+    ASSERT_TRUE(Mismatch);
+    auto MismatchRes = ValidEngine.validate(**Mismatch);
+    ASSERT_FALSE(MismatchRes);
+    EXPECT_EQ(MismatchRes.error(), ErrCode::Value::TypeMismatch);
   }
 
   // struct.new_default and array.new_default need a defaultable field type.
   {
+    Configure Conf;
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
     // (module
     //   (type $s (struct (field (ref func))))
     //   (func (drop (struct.new_default $s))))
@@ -385,8 +442,11 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
         0x5f, 0x01, 0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01,
         0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0xfb, 0x01, 0x00, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(StructNewWasm),
-              ErrCode::Value::InvalidNotDefaultableField);
+    auto StructNew = LoadEngine.parseModule(StructNewWasm);
+    ASSERT_TRUE(StructNew);
+    auto StructNewRes = ValidEngine.validate(**StructNew);
+    ASSERT_FALSE(StructNewRes);
+    EXPECT_EQ(StructNewRes.error(), ErrCode::Value::InvalidNotDefaultableField);
 
     // (module
     //   (type $a (array (ref func)))
@@ -395,8 +455,11 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5e,
         0x64, 0x70, 0x00, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x0a, 0x0a,
         0x01, 0x08, 0x00, 0x41, 0x01, 0xfb, 0x07, 0x00, 0x1a, 0x0b};
-    EXPECT_EQ(validateModule(ArrayNewWasm),
-              ErrCode::Value::InvalidNotDefaultableArray);
+    auto ArrayNew = LoadEngine.parseModule(ArrayNewWasm);
+    ASSERT_TRUE(ArrayNew);
+    auto ArrayNewRes = ValidEngine.validate(**ArrayNew);
+    ASSERT_FALSE(ArrayNewRes);
+    EXPECT_EQ(ArrayNewRes.error(), ErrCode::Value::InvalidNotDefaultableArray);
   }
 }
 
@@ -415,7 +478,6 @@ TEST(ValidatorRegressionTest, NumericInstruction) {
     Conf.addProposal(Proposal::WideArithmetic);
     Loader::Loader LoadEngine(Conf);
     Validator::Validator ValidEngine(Conf);
-
     // (module
     //   (func (param i32 i64 i64 i64 i64) (result i32 i64 i64)
     //     local.get 0 local.get 1 local.get 2 local.get 3 local.get 4
@@ -499,7 +561,6 @@ TEST(ValidatorRegressionTest, NumericInstruction) {
     Conf.addProposal(Proposal::WideArithmetic);
     Loader::Loader LoadEngine(Conf);
     Validator::Validator ValidEngine(Conf);
-
     // (module
     //   (func (result i64 i64) unreachable i64.add128)
     //   (func (result i64 i64) unreachable i64.mul_wide_u))

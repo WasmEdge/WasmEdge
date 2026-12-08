@@ -80,6 +80,16 @@ if(WASMEDGE_BUILD_WAT)
   )
 endif()
 
+wasmedge_add_library(wasmedgeTestSpecVM
+  vmcontext.cpp
+)
+
+target_link_libraries(wasmedgeTestSpecVM
+  PUBLIC
+  wasmedgeTestSpec
+  wasmedgeVM
+)
+
 set(WASMEDGE_SPEC_INTERPRETER_SOURCES
   SpecInterpreterTest.cpp
 )
@@ -95,7 +105,7 @@ add_test(wasmedgeSpecInterpreterTests wasmedgeSpecInterpreterTests)
 
 target_link_libraries(wasmedgeSpecInterpreterTests
   PRIVATE
-  wasmedgeTestSpec
+  wasmedgeTestSpecVM
   wasmedgeVM
 )
 
@@ -108,7 +118,7 @@ if(WASMEDGE_USE_LLVM)
 
   target_link_libraries(wasmedgeSpecAOTTests
     PRIVATE
-    wasmedgeTestSpec
+    wasmedgeTestSpecVM
     wasmedgeVM
   )
 
@@ -120,12 +130,23 @@ if(WASMEDGE_USE_LLVM)
 
   target_link_libraries(wasmedgeSpecJITTests
     PRIVATE
-    wasmedgeTestSpec
+    wasmedgeTestSpecVM
     wasmedgeVM
   )
 endif()
 
 if(WASMEDGE_BUILD_SHARED_LIB)
+  wasmedge_add_library(wasmedgeTestSpecAPI
+    apicontext.cpp
+    hostfunc_c.c
+  )
+
+  target_link_libraries(wasmedgeTestSpecAPI
+    PUBLIC
+    wasmedge_shared
+    wasmedgeTestSpec
+  )
+
   wasmedge_add_executable(wasmedgeSpecAPIVMTests
     SpecAPIVMTest.cpp
   )
@@ -134,7 +155,7 @@ if(WASMEDGE_BUILD_SHARED_LIB)
 
   target_link_libraries(wasmedgeSpecAPIVMTests
     PRIVATE
-    wasmedgeAPITestHelpers
+    wasmedgeTestSpecAPI
     wasmedge_shared
   )
 
@@ -146,7 +167,7 @@ if(WASMEDGE_BUILD_SHARED_LIB)
 
   target_link_libraries(wasmedgeSpecAPIStepsTests
     PRIVATE
-    wasmedgeAPITestHelpers
+    wasmedgeTestSpecAPI
     wasmedge_shared
   )
 
@@ -159,7 +180,7 @@ if(WASMEDGE_BUILD_SHARED_LIB)
 
     target_link_libraries(wasmedgeSpecAPIAOTTests
       PRIVATE
-      wasmedgeAPITestHelpers
+      wasmedgeTestSpecAPI
       wasmedge_shared
     )
 

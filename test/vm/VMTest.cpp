@@ -47,21 +47,6 @@ const std::array<WasmEdge::Byte, 34> ConstFuncWasm{
     0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66,
     0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
 
-// Load, validate, and instantiate the constant function module.
-void instantiateFixture(VM::VM &TestVM) {
-  ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
-  ASSERT_TRUE(TestVM.validate());
-  ASSERT_TRUE(TestVM.instantiate());
-}
-
-// Execute "f" and expect the constant result.
-void expectConstResult(VM::VM &TestVM, uint32_t Expected) {
-  auto Res = TestVM.execute("f");
-  ASSERT_TRUE(Res);
-  ASSERT_EQ(Res->size(), 1U);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
-}
-
 TEST(VMTest, WorkflowOrder) {
   // Test the workflow order.
   //
@@ -109,9 +94,14 @@ TEST(VMTest, WorkflowOrder) {
     Configure Conf;
     VM::VM TestVM(Conf);
     EXPECT_FALSE(TestVM.holdsModule());
-    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
     EXPECT_TRUE(TestVM.holdsModule());
-    expectConstResult(TestVM, 7U);
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
 
     auto FnList = TestVM.getFunctionList();
     ASSERT_EQ(FnList.size(), 1U);
@@ -122,10 +112,15 @@ TEST(VMTest, WorkflowOrder) {
   {
     Configure Conf;
     VM::VM TestVM(Conf);
-    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
     ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
     ASSERT_TRUE(TestVM.instantiate());
-    expectConstResult(TestVM, 7U);
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
   }
 }
 
@@ -144,27 +139,46 @@ TEST(VMTest, RunWasmFile) {
     VM::VM FreshVM(Conf);
     ASSERT_TRUE(FreshVM.runWasmFile(OtherConstFuncWasm, "f"));
     EXPECT_TRUE(FreshVM.instantiate());
-    expectConstResult(FreshVM, 9U);
-
-    VM::VM TestVM(Conf);
-    instantiateFixture(TestVM);
-    auto Res = TestVM.runWasmFile(OtherConstFuncWasm, "f");
+    auto Res = FreshVM.execute("f");
     ASSERT_TRUE(Res);
     ASSERT_EQ(Res->size(), 1U);
     EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
-    expectConstResult(TestVM, 9U);
+
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    Res = TestVM.runWasmFile(OtherConstFuncWasm, "f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
+    Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
     EXPECT_TRUE(TestVM.validate());
     EXPECT_TRUE(TestVM.instantiate());
-    expectConstResult(TestVM, 9U);
+    Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
 
     VM::VM FailedVM(Conf);
-    instantiateFixture(FailedVM);
+    ASSERT_TRUE(FailedVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(FailedVM.validate());
+    ASSERT_TRUE(FailedVM.instantiate());
     auto FailedRes = FailedVM.runWasmFile(OtherConstFuncWasm, "no-such-func");
     ASSERT_FALSE(FailedRes);
     EXPECT_EQ(FailedRes.error(), ErrCode::Value::FuncNotFound);
-    expectConstResult(FailedVM, 9U);
+    Res = FailedVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
     EXPECT_TRUE(FailedVM.instantiate());
-    expectConstResult(FailedVM, 9U);
+    Res = FailedVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 9U);
   }
 
   // From AST keeps stage.
@@ -174,15 +188,23 @@ TEST(VMTest, RunWasmFile) {
     auto Module = TestVM.getLoader().parseModule(ConstFuncWasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
-    expectConstResult(TestVM, 7U);
+    auto ExecRes = TestVM.execute("f");
+    ASSERT_TRUE(ExecRes);
+    ASSERT_EQ(ExecRes->size(), 1U);
+    EXPECT_EQ((*ExecRes)[0].first.get<uint32_t>(), 7U);
     auto Res = TestVM.validate();
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
 
-    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
     ASSERT_TRUE(TestVM.runWasmFile(**Module, "f"));
     EXPECT_TRUE(TestVM.instantiate());
-    expectConstResult(TestVM, 7U);
+    ExecRes = TestVM.execute("f");
+    ASSERT_TRUE(ExecRes);
+    ASSERT_EQ(ExecRes->size(), 1U);
+    EXPECT_EQ((*ExecRes)[0].first.get<uint32_t>(), 7U);
   }
 
   {
@@ -194,9 +216,14 @@ TEST(VMTest, RunWasmFile) {
         0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
     Configure Conf;
     VM::VM TestVM(Conf);
-    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
     ASSERT_FALSE(TestVM.runWasmFile(InvalidWasm, "f"));
-    expectConstResult(TestVM, 7U);
+    auto ExecRes = TestVM.execute("f");
+    ASSERT_TRUE(ExecRes);
+    ASSERT_EQ(ExecRes->size(), 1U);
+    EXPECT_EQ((*ExecRes)[0].first.get<uint32_t>(), 7U);
     auto Res = TestVM.instantiate();
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::WrongVMWorkflow);
@@ -311,7 +338,9 @@ TEST(VMTest, WasiImport) {
                   .getFileSystem(),
               WasiFS);
 
-    instantiateFixture(TestVM);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
     ASSERT_NE(TestVM.getActiveModule(), nullptr);
     EXPECT_EQ(Runtime::CallingFrame(nullptr, TestVM.getActiveModule())
                   .getFileSystem(),
@@ -329,16 +358,26 @@ TEST(VMTest, Cleanup) {
   {
     Configure Conf;
     VM::VM TestVM(Conf);
-    instantiateFixture(TestVM);
-    expectConstResult(TestVM, 7U);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
 
     TestVM.cleanup();
-    auto Res = TestVM.execute("f");
-    ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::WrongInstanceAddress);
+    auto AfterCleanup = TestVM.execute("f");
+    ASSERT_FALSE(AfterCleanup);
+    EXPECT_EQ(AfterCleanup.error(), ErrCode::Value::WrongInstanceAddress);
 
-    instantiateFixture(TestVM);
-    expectConstResult(TestVM, 7U);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    auto AfterReuse = TestVM.execute("f");
+    ASSERT_TRUE(AfterReuse);
+    ASSERT_EQ(AfterReuse->size(), 1U);
+    EXPECT_EQ((*AfterReuse)[0].first.get<uint32_t>(), 7U);
   }
 
   // Restores builtin hosts.
@@ -425,7 +464,10 @@ TEST(VMTest, JITMode) {
     const auto *ModInst = TestVM.getActiveModule();
     ASSERT_NE(ModInst, nullptr);
     EXPECT_TRUE(ModInst->findFuncExports("f")->isCompiledFunction());
-    expectConstResult(TestVM, 7U);
+    Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
   }
 }
 #endif

@@ -18,7 +18,7 @@
 #include "common/spdlog.h"
 
 #include "spectest.h"
-#include "vmcallback.h"
+#include "vmcontext.h"
 
 #include <gtest/gtest.h>
 
@@ -36,7 +36,7 @@ class SpecInterpreterTest : public testing::TestWithParam<std::string> {};
 
 TEST_P(SpecInterpreterTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = T.resolve(GetParam());
-  SpecTestVM::setVMCallbacks(T, Config);
+  setVMCallbacks(T, Config);
   T.run(Proposal, UnitName);
 }
 

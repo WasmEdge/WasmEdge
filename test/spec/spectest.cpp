@@ -61,11 +61,8 @@ using namespace WasmEdge;
 constexpr uint32_t CanonicalNaN32 = UINT32_C(0x7FC00000);
 constexpr uint64_t CanonicalNaN64 = UINT64_C(0x7FF8000000000000);
 
-// Match the bits Got of a float against the NaN pattern NaN, which is not
-// None. A canonical NaN must have the bits CanonicalBits apart from the sign
-// bit. An arithmetic NaN must have the exponent bits and the top payload bit
-// of CanonicalBits, so a signaling NaN does not match. The other payload bits
-// and the sign can have any value.
+// Match the bits of a float against a NaN pattern that is not None. A
+// canonical NaN is CanonicalBits with any sign, and an arithmetic one is quiet.
 template <typename BitsT>
 bool matchNaN(BitsT Got, Wast::Result::NaNPattern NaN, BitsT CanonicalBits) {
   constexpr BitsT SignMask = static_cast<BitsT>(~BitsT{0} >> 1);
@@ -128,11 +125,8 @@ RefHierarchy hierarchyOf(TypeCode Code) noexcept {
   }
 }
 
-// Give the runtime heap type of the reference R, which is not null. A struct,
-// an array, or a function with a defined type holds its type index, so the
-// composite type of its module gives StructRef, ArrayRef, or FuncRef. The
-// other references hold an abstract heap type, such as I31Ref or ExternRef. A
-// converted reference keeps the heap type of its value.
+// Give the runtime heap type of the reference R, which is not null. For a
+// type index, the composite type gives StructRef, ArrayRef, or FuncRef.
 TypeCode runtimeHeapType(const RefVariant &R) noexcept {
   const auto Code = R.getType().getHeapTypeCode();
   if (Code != TypeCode::TypeIndex) {
@@ -159,9 +153,8 @@ TypeCode runtimeHeapType(const RefVariant &R) noexcept {
   }
 }
 
-// Give the hierarchy of the reference Got. The result type gives it, except
-// for a type index, where the value gives it. A null value holds the bottom
-// type of its hierarchy.
+// Give the hierarchy of the reference Got. For a type index, the value gives
+// it, and a null value holds the bottom type of its hierarchy.
 RefHierarchy hierarchyOf(const std::pair<ValVariant, ValType> &Got) noexcept {
   if (const auto H = hierarchyOf(Got.second.getHeapTypeCode());
       H != RefHierarchy::None) {
@@ -173,9 +166,7 @@ RefHierarchy hierarchyOf(const std::pair<ValVariant, ValType> &Got) noexcept {
 }
 
 // Tell if a reference that is not null, with the runtime heap type Kind, fits
-// the expected heap type Expected of the same hierarchy. An abstract top type
-// fits every reference of its hierarchy. A bottom type fits no reference that
-// is not null.
+// the heap type Expected of the same hierarchy. A bottom type fits none.
 bool fitsHeapType(TypeCode Expected, TypeCode Kind) noexcept {
   switch (Expected) {
   case TypeCode::AnyRef:
@@ -221,13 +212,8 @@ struct TestsuiteProposal {
 };
 
 static const TestsuiteProposal TestsuiteProposals[] = {
-    // | Folder | WASM_Base | Additional_set | Removal_set | Mode |
-    // ------------------------------------------------------------
-    // Folder: the directory name of tests.
-    // WASM_Base: the WASM standard base (1.0, 2.0, 3.0). Default: WASM 3.0
-    // Additional_set: additional proposals to turn on. Default: {}
-    // Removal_set: additional proposals to turn off. Default: {}
-    // Mode: test execution modes (interpreter, AOT, JIT). Default: all
+    // {folder, standard, proposals to turn on, proposals to turn off, modes}.
+    // The defaults are WASM 3.0, no proposal change, and all the modes.
     {"wasm-1.0"sv, WasmEdge::Standard::WASM_1},
     {"wasm-2.0"sv, WasmEdge::Standard::WASM_2},
     {"wasm-3.0"sv, WasmEdge::Standard::WASM_3},
@@ -567,6 +553,45 @@ SpecTest::resolve(std::string_view Params) const {
       MatchedProposal.Path, MatchedProposal.Conf, Params.substr(Pos + 1)};
 }
 
+void SpecTest::run(std::string_view Proposal, std::string_view UnitName) {
+  const auto [ProposalPath, Conf, UName] =
+      resolve(std::string(Proposal) + " " + std::string(UnitName));
+  const bool IsWast = Mode == ParserMode::Wast;
+  runFile(TestsuiteRoot / ProposalPath / UName /
+              (std::string(UName) + (IsWast ? ".wast"s : ".json"s)),
+          Conf, isComponentModel(ProposalPath));
+}
+
+void SpecTest::runFile(const std::filesystem::path &Path, const Configure &Conf,
+                       bool IsComp) {
+  auto RootCtx = onInit(nullptr, {});
+  const bool IsWast = Mode == ParserMode::Wast;
+
+  // A script that does not parse is a failure, and not a skip. A skip hides
+  // a corrupt test unit behind a green result.
+#ifdef WASMEDGE_BUILD_WAT
+  const auto Script =
+      IsWast ? Wast::parseWast(Path) : Wast::parseJson(Path, !IsComp);
+#else
+  // The WAST parser uses the WAT parser, so a build without the WAT loader
+  // runs only the JSON scripts.
+  const auto Script =
+      IsWast ? Expect<Wast::WastScript>(Unexpect(ErrCode::Value::IllegalPath))
+             : Wast::parseJson(Path, !IsComp);
+#endif
+  if (Script && Script->Commands.empty()) {
+    ADD_FAILURE_AT(u8string(Path).c_str(), 1)
+        << "The script has no command: " << u8string(Path);
+  } else if (Script) {
+    executeCommands(Script->Commands, Conf, IsComp, RootCtx, u8string(Path));
+  } else {
+    ADD_FAILURE_AT(u8string(Path).c_str(), 1)
+        << "Failed to parse " << (IsWast ? "WAST" : "JSON") << ": "
+        << u8string(Path);
+  }
+  onFini(RootCtx);
+}
+
 bool SpecTest::compareResult(const Wast::Result &Expected,
                              const std::pair<ValVariant, ValType> &Got) const {
   const auto Code = Expected.Type.getCode();
@@ -625,9 +650,7 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
   }
 
   // These are the reference types. A reference matches only in its own
-  // hierarchy. For a value that is not null, the runtime heap type must also
-  // fit the expected heap type, so a struct does not match (ref.func) and a
-  // function does not match (ref.struct).
+  // hierarchy, and its runtime heap type must fit the expected heap type.
   if (Expected.Type.isRefType()) {
     if (!Got.second.isRefType()) {
       return false;
@@ -795,47 +818,29 @@ bool SpecTest::stringContains(std::string_view Expected,
 void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
                                const Configure &Conf, bool IsComponent,
                                ContextHandle RootCtx, std::string TestFile) {
+  // The state of the script.
+
   std::unordered_set<size_t> RegisteredAnonCmds;
-  // These are the module definitions for the module instance commands. A
-  // definition command and a plain module command both make a definition.
-  // The empty name holds the latest definition, as in the reference
-  // interpreter. The runner keeps a definition only if the script has a
-  // module instance command.
+  // The module definitions by id, with the latest one under the empty name.
+  // They are kept only if the script has a module instance command.
   std::unordered_map<std::string, std::shared_ptr<SpecTest::WasmUnit>,
                      Hash::Hash>
       Definitions;
+  bool HasInstanceCmd = false;
   std::string LastModName;
-  // This map gives the store name of the latest instance of each script id.
-  // A module command with an id that is already bound binds the id again, as
-  // in the reference interpreter.
+  // The store name of the latest instance of each script id. A module command
+  // with a bound id binds the id again.
   std::unordered_map<std::string, std::string, Hash::Hash> Bindings;
-  std::unordered_map<std::string, std::thread, Hash::Hash> ThreadMap;
-
-  // On Windows, the assertion macros of googletest have a race when a new
-  // thread calls them. Each thread sends its assertions to a thread-local
-  // reporter, and the reporter appends them here under the mutex. The parent
-  // thread reports them again after the join.
-  std::mutex ThreadResultMutex;
-  std::vector<testing::TestPartResult> ThreadResults;
-
   // This is the stable storage of the resolved file paths. It keeps each
   // string_view valid.
   std::deque<std::string> ResolvedPaths;
+  std::unordered_map<std::string, std::thread, Hash::Hash> ThreadMap;
+  // The assertion results of the threads. The parent reports them again after
+  // the join, because the macros of googletest race on a new thread on Windows.
+  std::mutex ThreadResultMutex;
+  std::vector<testing::TestPartResult> ThreadResults;
 
-  // Resolve the source for onParse. For a module that comes from a file, this
-  // lambda resolves the full path and stores it in ResolvedPaths as UTF-8. The
-  // stored path then holds the bytes of the view that the lambda returns, and
-  // a reader converts it back with u8path.
-  auto ResolveSource = [&](const Wast::ScriptCommand &Cmd)
-      -> std::pair<std::string_view, Wast::ModuleType> {
-    if (Cmd.ModType == Wast::ModuleType::TextFile ||
-        Cmd.ModType == Wast::ModuleType::BinaryFile) {
-      auto Path = u8path(TestFile).parent_path() / u8path(Cmd.ModuleSource);
-      ResolvedPaths.push_back(u8string(Path));
-      return {ResolvedPaths.back(), Cmd.ModType};
-    }
-    return {Cmd.ModuleSource, Cmd.ModType};
-  };
+  // The store names of the module instances.
 
   // The position of the command Cmd in Commands. It identifies a command,
   // also when two commands are on one line.
@@ -843,36 +848,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     return static_cast<size_t>(&Cmd - Commands.data());
   };
 
-  // This is the preprocessing step. It finds the anonymous modules that a
-  // register command names, so that their instances can live in the store
-  // under a name of the runner. A module definition creates no instance, so it
-  // is not the target of a register.
-  bool HasInstanceCmd = false;
-  {
-    std::optional<size_t> LastAnonCmd;
-    for (const auto &Cmd : Commands) {
-      HasInstanceCmd |=
-          Cmd.Type == Wast::CommandType::ModuleInstance || Cmd.InstanceOperand;
-      if (Cmd.Type == Wast::CommandType::Module ||
-          Cmd.Type == Wast::CommandType::ModuleInstance) {
-        LastAnonCmd = Cmd.ModuleName ? std::nullopt
-                                     : std::optional<size_t>(CmdIndex(Cmd));
-      } else if (Cmd.Type == Wast::CommandType::Register && !Cmd.ModuleName &&
-                 LastAnonCmd) {
-        RegisteredAnonCmds.insert(*LastAnonCmd);
-      }
-    }
-  }
-
-  // The store names of the runner start with the byte 0xFF. A name of the
-  // script is valid UTF-8, and valid UTF-8 never holds the byte 0xFF, so a
-  // register name of the script cannot be equal to a name of the runner.
+  // The store names of the runner start with the byte 0xFF. A name of a script
+  // is valid UTF-8, which never holds this byte.
   constexpr std::string_view RunnerPrefix = "\xFF"sv;
 
   // A module that a thread shares has the name "\xFF$<id>" in the store of
-  // the thread. The WAST parser gives the decoded id, such as "m" for $m, and
-  // the JSON parser gives "$m". Both forms get the prefix, so each id has one
-  // name.
+  // the thread. The id is "m" from the WAST parser and "$m" from the JSON one.
   auto SharedName = [RunnerPrefix](std::string_view Id) {
     return std::string(RunnerPrefix) + "$" + std::string(Id);
   };
@@ -886,12 +867,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     return SharedName(Id);
   };
 
-  // This lambda gives the store name of a module command. A named module, and
-  // an anonymous module that a register names, get the name
-  // "\xFF#<command index>". Each instance thus has its own name, also when
-  // two modules have the same id. Another anonymous module has no name and
-  // becomes the active module. The name becomes the target of the actions
-  // that do not name a module.
+  // Give the store name "\xFF#<command index>" of a module command, the target
+  // of the unnamed actions. An anonymous module with no register has no name.
   auto EnterModule = [&](const Wast::ScriptCommand &Cmd) -> std::string {
     std::string ModName;
     if (Cmd.ModuleName || RegisteredAnonCmds.count(CmdIndex(Cmd)) != 0) {
@@ -918,6 +895,94 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     return LastModName;
   };
 
+  // The sources and the definitions of the modules.
+
+  // Give the source of the command Cmd for onParse. A file source is the full
+  // path in UTF-8, and ResolvedPaths keeps the string of the view.
+  auto ResolveSource = [&](const Wast::ScriptCommand &Cmd)
+      -> std::pair<std::string_view, Wast::ModuleType> {
+    if (Cmd.ModType == Wast::ModuleType::TextFile ||
+        Cmd.ModType == Wast::ModuleType::BinaryFile) {
+      auto Path = u8path(TestFile).parent_path() / u8path(Cmd.ModuleSource);
+      ResolvedPaths.push_back(u8string(Path));
+      return {ResolvedPaths.back(), Cmd.ModType};
+    }
+    return {Cmd.ModuleSource, Cmd.ModType};
+  };
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Tell from the first byte of a file if WAT::maybeWAT takes the file as
+  // text. The result is std::nullopt if this byte does not decide.
+  auto FirstByteLooksLikeText = [](int C) -> std::optional<bool> {
+    if (C == std::char_traits<char>::eof()) {
+      return false;
+    }
+    const auto B = static_cast<unsigned char>(C);
+    if (B == '(') {
+      return true;
+    }
+    if (WAT::isWatSpace(B) || B == ';' || B == 0xEF) {
+      return std::nullopt;
+    }
+    return false;
+  };
+#endif
+
+  // Parse a module in the format that the script declares. A loader with WAT
+  // input finds the format from the bytes, which can look like the other one.
+  auto ParseSource = [&](std::string_view Source,
+                         Wast::ModuleType Type) -> Expect<WasmUnit> {
+#ifdef WASMEDGE_BUILD_WAT
+    const bool IsFile = Type == Wast::ModuleType::TextFile ||
+                        Type == Wast::ModuleType::BinaryFile;
+    const bool IsText =
+        Type == Wast::ModuleType::TextFile || Type == Wast::ModuleType::Text;
+    std::string FileBytes;
+    if (IsFile) {
+      // A fixture that cannot be read is an error, and not an empty module.
+      std::ifstream File(u8path(Source), std::ios::binary);
+      if (!File) {
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+      // The first byte decides for most fixtures. The runner then reads the
+      // file by its path, because an AOT runner compiles the file.
+      const auto FirstByteText = FirstByteLooksLikeText(File.peek());
+      if (File.bad()) {
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+      if (FirstByteText == IsText) {
+        return onParse(RootCtx, Source, Type, Conf);
+      }
+      FileBytes.assign(std::istreambuf_iterator<char>(File),
+                       std::istreambuf_iterator<char>());
+      if (File.bad()) {
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+    }
+    const std::string_view Bytes =
+        IsFile ? std::string_view(FileBytes) : Source;
+    const bool LooksLikeText = WAT::maybeWAT(Span<const uint8_t>(
+        reinterpret_cast<const uint8_t *>(Bytes.data()), Bytes.size()));
+    // A loader without WAT input rejects the binary bytes that look like text.
+    if (!IsText && LooksLikeText) {
+      Configure BinaryConf(Conf);
+      BinaryConf.setEnableWAT(false);
+      Loader::Loader Ld(BinaryConf);
+      EXPECTED_TRY(
+          auto Mod,
+          Ld.parseModule(Span<const uint8_t>(
+              reinterpret_cast<const uint8_t *>(Bytes.data()), Bytes.size())));
+      return WasmUnit(std::move(Mod));
+    }
+    // The WAT parser takes the text that does not look like text.
+    if (IsText && !LooksLikeText) {
+      EXPECTED_TRY(auto Mod, WAT::parseWat(Bytes, Conf));
+      return WasmUnit(std::make_unique<AST::Module>(std::move(Mod)));
+    }
+#endif
+    return onParse(RootCtx, Source, Type, Conf);
+  };
+
   // Store the unit Unit as the latest definition, and also under the id of
   // the command Cmd if it has one.
   auto AddDefinition = [&](const Wast::ScriptCommand &Cmd, WasmUnit &&Unit) {
@@ -930,6 +995,24 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
     Definitions[std::string()] = std::move(Def);
   };
+
+  // Find the definition of the module instance Cmd, the latest one if Cmd has
+  // no definition id. A missing one is reported, and the result is then null.
+  auto FindDefinition =
+      [&](const Wast::ScriptCommand &Cmd,
+          std::string_view What) -> std::shared_ptr<WasmUnit> {
+    const std::string DefName(Cmd.DefinitionName.value_or(""sv));
+    auto Def = Definitions.find(DefName);
+    if (Def == Definitions.end()) {
+      ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
+          << What << " module definition not found: "
+          << (DefName.empty() ? "(latest)"s : DefName);
+      return nullptr;
+    }
+    return Def->second;
+  };
+
+  // The actions.
 
   // Run the action Act. An invoke calls a function, and a get reads a
   // global. The value of a get is the one value of the result list.
@@ -981,9 +1064,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   };
 
   // Run the action of an assertion that expects the action to fail, and give
-  // the error. A get cannot trap, so a get that fails is an error of the
-  // script, and it never satisfies the assertion. Each failure is reported
-  // here, and the result is then empty.
+  // the error. A failure of the assertion is reported, and gives no error.
   auto RunFailingAction = [&](const Wast::ScriptCommand &Cmd,
                               std::string_view What) -> std::optional<ErrCode> {
     auto Res = RunActionForError(*Cmd.Act);
@@ -991,6 +1072,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line) << What << " expected failure";
       return std::nullopt;
     }
+    // A get cannot trap, so a get that fails never satisfies the assertion.
     if (Cmd.Act->Type == Wast::ActionType::Get) {
       ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
           << What
@@ -1000,94 +1082,17 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     return Res.error();
   };
 
-  // Parse a module in the format that the script declares. A loader with WAT
-  // input finds the format from the bytes, so the harness handles the two
-  // cases where the bytes look like the other format. Binary bytes that look
-  // like text go to a loader without WAT input, which rejects them as a
-  // binary. Text that does not look like text goes to the WAT parser. Every
-  // other source goes to onParse.
-  //
-  // The first byte of a file fixture decides the result of maybeWAT if the
-  // byte is '(' or a byte that cannot start text, such as the NUL of the
-  // binary magic. Most fixtures start with such a byte, and the harness then
-  // reads only this byte. The runners read the file by its path, because an
-  // AOT runner compiles the file. The harness reads the whole file only if the
-  // first byte does not decide, or if the bytes look like the other format. A
-  // fixture that the harness cannot read is an error of the fixture, and not
-  // an empty module.
-#ifdef WASMEDGE_BUILD_WAT
-  auto FirstByteLooksLikeText = [](int C) -> std::optional<bool> {
-    if (C == std::char_traits<char>::eof()) {
-      return false;
-    }
-    const auto B = static_cast<unsigned char>(C);
-    if (B == '(') {
-      return true;
-    }
-    if (WAT::isWatSpace(B) || B == ';' || B == 0xEF) {
-      return std::nullopt;
-    }
-    return false;
-  };
-#endif
-
-  auto ParseSource = [&](std::string_view Source,
-                         Wast::ModuleType Type) -> Expect<WasmUnit> {
-#ifdef WASMEDGE_BUILD_WAT
-    const bool IsFile = Type == Wast::ModuleType::TextFile ||
-                        Type == Wast::ModuleType::BinaryFile;
-    const bool IsText =
-        Type == Wast::ModuleType::TextFile || Type == Wast::ModuleType::Text;
-    std::string FileBytes;
-    if (IsFile) {
-      std::ifstream File(u8path(Source), std::ios::binary);
-      if (!File) {
-        return Unexpect(ErrCode::Value::IllegalPath);
-      }
-      const auto FirstByteText = FirstByteLooksLikeText(File.peek());
-      if (File.bad()) {
-        return Unexpect(ErrCode::Value::IllegalPath);
-      }
-      if (FirstByteText == IsText) {
-        return onParse(RootCtx, Source, Type, Conf);
-      }
-      FileBytes.assign(std::istreambuf_iterator<char>(File),
-                       std::istreambuf_iterator<char>());
-      if (File.bad()) {
-        return Unexpect(ErrCode::Value::IllegalPath);
-      }
-    }
-    const std::string_view Bytes =
-        IsFile ? std::string_view(FileBytes) : Source;
-    const bool LooksLikeText = WAT::maybeWAT(Span<const uint8_t>(
-        reinterpret_cast<const uint8_t *>(Bytes.data()), Bytes.size()));
-    if (!IsText && LooksLikeText) {
-      Configure BinaryConf(Conf);
-      BinaryConf.setEnableWAT(false);
-      Loader::Loader Ld(BinaryConf);
-      EXPECTED_TRY(
-          auto Mod,
-          Ld.parseModule(Span<const uint8_t>(
-              reinterpret_cast<const uint8_t *>(Bytes.data()), Bytes.size())));
-      return WasmUnit(std::move(Mod));
-    }
-    if (IsText && !LooksLikeText) {
-      EXPECTED_TRY(auto Mod, WAT::parseWat(Bytes, Conf));
-      return WasmUnit(std::make_unique<AST::Module>(std::move(Mod)));
-    }
-#endif
-    return onParse(RootCtx, Source, Type, Conf);
-  };
+  // The checks of an expected error.
 
   // Check that the error E of the assertion What comes from one of the phases
-  // Phases, and that its text is in the expected message of Cmd. A fixture
-  // that cannot be read never satisfies an assertion, also if the expected
-  // message is empty.
+  // Phases, and that its text is in the expected message of Cmd.
   auto ExpectError = [this, &TestFile](const Wast::ScriptCommand &Cmd,
                                        const ErrCode &E,
                                        std::initializer_list<WasmPhase> Phases,
                                        std::string_view What) {
     const auto Str = WasmEdge::ErrCodeStr[E.getEnum()];
+    // A fixture that cannot be read never satisfies an assertion, also if the
+    // expected message is empty.
     if (E.getEnum() == ErrCode::Value::IllegalPath) {
       ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
           << What << " cannot read its module fixture: " << Str;
@@ -1103,27 +1108,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
   };
 
-  // Find the definition of the module instance Cmd. A module instance with no
-  // definition id uses the latest definition. A definition that is not found
-  // is reported here, and the result is then null.
-  auto FindDefinition =
-      [&](const Wast::ScriptCommand &Cmd,
-          std::string_view What) -> std::shared_ptr<WasmUnit> {
-    const std::string DefName(Cmd.DefinitionName.value_or(""sv));
-    auto Def = Definitions.find(DefName);
-    if (Def == Definitions.end()) {
-      ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
-          << What << " module definition not found: "
-          << (DefName.empty() ? "(latest)"s : DefName);
-      return nullptr;
-    }
-    return Def->second;
-  };
-
-  // Give the unit that the assertion Cmd instantiates. A module of the
-  // assertion must parse and validate. A module instance operand takes its
-  // definition, which already passed the validation. Each failure is reported
-  // here, and the result is then null.
+  // Give the unit that the assertion Cmd instantiates: its definition, or its
+  // module after onParse and onValidate. A failure is reported and gives null.
   auto AssertionUnit = [&](const Wast::ScriptCommand &Cmd,
                            std::string_view What) -> std::shared_ptr<WasmUnit> {
     if (Cmd.InstanceOperand) {
@@ -1143,9 +1129,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
           << WasmEdge::ErrCodeStr[ValRes.error().getEnum()];
       return nullptr;
     }
-    // The script grammar makes an inline module an anonymous definition before
-    // the assertion, so the module becomes the latest definition. The latest
-    // instance of the unnamed actions does not change.
+    // An inline module is also the latest definition, as in the script grammar.
+    // The target of the unnamed actions does not change.
     auto Unit = std::make_shared<WasmUnit>(std::move(*ParseRes));
     if (HasInstanceCmd) {
       Definitions[std::string()] = Unit;
@@ -1154,9 +1139,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   };
 
   // Instantiate the unit of the assertion Cmd, and check that it fails in the
-  // phase Phase. A link error comes from the instantiation, and a trap of a
-  // start function or of a segment initialization comes from the execution.
-  // The assertion What then cannot pass with an error of the other kind.
+  // phase Phase: the instantiation for a link error, the execution for a trap.
   auto ExpectInstantiationError = [&](const Wast::ScriptCommand &Cmd,
                                       WasmPhase Phase, std::string_view What) {
     auto Unit = AssertionUnit(Cmd, What);
@@ -1169,6 +1152,24 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       ExpectError(Cmd, InstRes.error(), {Phase}, What);
     }
   };
+
+  // Find the anonymous modules that a register command names, so that their
+  // instances get a store name. A module definition creates no instance.
+  {
+    std::optional<size_t> LastAnonCmd;
+    for (const auto &Cmd : Commands) {
+      HasInstanceCmd |=
+          Cmd.Type == Wast::CommandType::ModuleInstance || Cmd.InstanceOperand;
+      if (Cmd.Type == Wast::CommandType::Module ||
+          Cmd.Type == Wast::CommandType::ModuleInstance) {
+        LastAnonCmd = Cmd.ModuleName ? std::nullopt
+                                     : std::optional<size_t>(CmdIndex(Cmd));
+      } else if (Cmd.Type == Wast::CommandType::Register && !Cmd.ModuleName &&
+                 LastAnonCmd) {
+        RegisteredAnonCmds.insert(*LastAnonCmd);
+      }
+    }
+  }
 
   // Run the commands.
   for (const auto &Cmd : Commands) {
@@ -1263,9 +1264,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       break;
     }
     case Wast::CommandType::Register: {
-      // Add the register name to the instance now. An import before this
-      // command does not see the name, and a module can take more than one
-      // name.
+      // Add the register name to the instance now, so that no earlier import
+      // sees the name. A module can take more than one name.
       if (Cmd.RegisterName.find(RunnerPrefix) != std::string_view::npos) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "Register name is not valid UTF-8";
@@ -1358,11 +1358,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
       auto [Source, Type] = ResolveSource(Cmd);
 
-      // The converter reports only the syntax errors, and the validator
-      // reports the rest. As a result, a text module must parse, and the
-      // validator must reject it. The binary loader reports some validation
-      // errors itself, so for a binary module the phase of the error code is
-      // the test.
+      // A text module must parse, because the converter reports only the
+      // syntax errors. The binary loader reports some validation errors itself.
 
       // Run onParse.
       auto ParseRes = ParseSource(Source, Type);
@@ -1414,9 +1411,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
     case Wast::CommandType::AssertUnlinkable:
     case Wast::CommandType::AssertUninstantiable: {
-      // An unlinkable module fails at the import matching or, in WebAssembly
-      // 1.0, at the segment bounds. Both come from the instantiation. An
-      // uninstantiable module traps, so its error comes from the execution.
+      // An unlinkable module fails in the instantiation, at the import matching
+      // or the segment bounds. An uninstantiable module traps in the execution.
       if (Cmd.Type == Wast::CommandType::AssertUnlinkable) {
         ExpectInstantiationError(Cmd, WasmPhase::Instantiation,
                                  "assert_unlinkable"sv);
@@ -1525,45 +1521,6 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     }
     ThreadResults.clear();
   }
-}
-
-void SpecTest::run(std::string_view Proposal, std::string_view UnitName) {
-  const auto [ProposalPath, Conf, UName] =
-      resolve(std::string(Proposal) + " " + std::string(UnitName));
-  const bool IsWast = Mode == ParserMode::Wast;
-  runFile(TestsuiteRoot / ProposalPath / UName /
-              (std::string(UName) + (IsWast ? ".wast"s : ".json"s)),
-          Conf, isComponentModel(ProposalPath));
-}
-
-void SpecTest::runFile(const std::filesystem::path &Path, const Configure &Conf,
-                       bool IsComp) {
-  auto RootCtx = onInit(nullptr, {});
-  const bool IsWast = Mode == ParserMode::Wast;
-
-  // A script that does not parse is a failure, and not a skip. A skip hides
-  // a corrupt test unit behind a green result.
-#ifdef WASMEDGE_BUILD_WAT
-  const auto Script =
-      IsWast ? Wast::parseWast(Path) : Wast::parseJson(Path, !IsComp);
-#else
-  // The WAST parser uses the WAT parser, so a build without the WAT loader
-  // runs only the JSON scripts.
-  const auto Script =
-      IsWast ? Expect<Wast::WastScript>(Unexpect(ErrCode::Value::IllegalPath))
-             : Wast::parseJson(Path, !IsComp);
-#endif
-  if (Script && Script->Commands.empty()) {
-    ADD_FAILURE_AT(u8string(Path).c_str(), 1)
-        << "The script has no command: " << u8string(Path);
-  } else if (Script) {
-    executeCommands(Script->Commands, Conf, IsComp, RootCtx, u8string(Path));
-  } else {
-    ADD_FAILURE_AT(u8string(Path).c_str(), 1)
-        << "Failed to parse " << (IsWast ? "WAST" : "JSON") << ": "
-        << u8string(Path);
-  }
-  onFini(RootCtx);
 }
 
 } // namespace WasmEdge

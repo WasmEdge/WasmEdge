@@ -53,9 +53,9 @@ enum class ResultKind {
 };
 
 // --- WastConverter ---
-// This class walks a parse tree of the WAT grammar, which holds sexpr nodes
-// and keyword nodes. It builds a WastScript. It gets the semantics when it
-// matches the keyword strings, as the WAT Converter does.
+
+// Walk a parse tree of the WAT grammar, and build a WastScript. The semantics
+// come from the keyword strings, as in the WAT Converter.
 
 class WastConverter {
 public:
@@ -88,10 +88,8 @@ private:
     return T{};
   }
 
-  // Take the one operand of a scalar constant from C. The operand is a number,
-  // or a NaN pattern if AllowNaN is true. A missing operand, a second operand,
-  // or an operand of another kind is a malformed expectation. The function
-  // reports it, and then gives a null node.
+  // Take the one operand of a scalar constant from C: a number, or a NaN
+  // pattern if AllowNaN is true. Any other form is reported, and gives null.
   Node scalarOperand(Node Where, Cursor &C, bool AllowNaN) {
     Node Operand;
     for (; C.valid(); C.next()) {
@@ -138,6 +136,34 @@ private:
     return nodeType(K) == NodeType::Keyword ? nodeText(K) : std::string_view{};
   }
 
+  // --- Helpers that decode the strings ---
+
+  // Decode a quoted token, a register name or a trap message, with its escapes
+  // resolved as in the runtime. A token that is not a valid string is an error.
+  std::string_view decodeQuoted(Node N) {
+    return own(N, parseString(nodeText(N), /*ValidateUTF8=*/false),
+               "the string is not valid"sv);
+  }
+
+  // Decode the identifier N, as the WAT converter does ($abc -> abc,
+  // $"a\62" -> ab). An identifier that is not valid is an error.
+  std::string_view identifier(Node N) {
+    return own(N, decodeIdentifier(nodeText(N)),
+               "the identifier is not valid"sv);
+  }
+
+  // Keep the decoded token S of the node N in OwnedStrings, and give a view
+  // of it. A failed decoding reports Message on N, and gives an empty view.
+  std::string_view own(Node N, Expect<std::string> S,
+                       std::string_view Message) {
+    if (!S) {
+      reportError(N, Message);
+      return {};
+    }
+    Script.OwnedStrings.push_back(std::move(*S));
+    return Script.OwnedStrings.back();
+  }
+
   // --- Heap type keyword -> TypeCode ---
 
   TypeCode heapTypeToCode(Node N) {
@@ -160,6 +186,27 @@ private:
     }
     reportError(N, "unknown heap type"sv);
     return TypeCode::FuncRef;
+  }
+
+  // --- V128 lane parsing helper ---
+
+  // Pack the lanes of a v128 of the shape Shape. Lane K stays zero if Skip(K)
+  // is true. A wrong shape, lane count, or lane is reported on Where.
+  template <typename SkipFn>
+  uint128_t packV128(Node Where, std::string_view Shape,
+                     const std::vector<std::string_view> &Lanes, SkipFn Skip) {
+    uint128_t V128{};
+    const auto S = WAT::simdShapeOf(Shape);
+    if (!S || Lanes.size() != WAT::simdShapeLanes(*S)) {
+      reportError(Where, "v128 shape or lane count is not valid");
+      return V128;
+    }
+    for (size_t K = 0; K < Lanes.size(); ++K) {
+      if (!Skip(K) && !WAT::setSimdLane(V128, *S, K, Lanes[K])) {
+        reportError(Where, "literal is not valid or out of range");
+      }
+    }
+    return V128;
   }
 
   // --- Parse the const expressions, which are the invoke arguments ---
@@ -292,67 +339,6 @@ private:
       parseConstExprRefFunc(C, Args, Types);
       break;
     }
-  }
-
-  // --- V128 lane parsing helper ---
-
-  // Pack the lanes of a v128 of the shape Shape. If Skip(K) is true, lane K
-  // stays zero. A wrong shape, a wrong lane count, or a lane that is not
-  // valid is a malformed expectation, and the function reports it on Where.
-  // The shapes and the lane encoding come from the WAT parser, and the NaN
-  // patterns that Skip selects stay in this harness.
-  template <typename SkipFn>
-  uint128_t packV128(Node Where, std::string_view Shape,
-                     const std::vector<std::string_view> &Lanes, SkipFn Skip) {
-    uint128_t V128{};
-    const auto S = WAT::simdShapeOf(Shape);
-    if (!S || Lanes.size() != WAT::simdShapeLanes(*S)) {
-      reportError(Where, "v128 shape or lane count is not valid");
-      return V128;
-    }
-    for (size_t K = 0; K < Lanes.size(); ++K) {
-      if (!Skip(K) && !WAT::setSimdLane(V128, *S, K, Lanes[K])) {
-        reportError(Where, "literal is not valid or out of range");
-      }
-    }
-    return V128;
-  }
-
-  // --- Parse the actions, which are invoke and get ---
-
-  // action ::= (invoke id? name const*) | (get id? name)
-  // The fields come in this order, and each one at most once, so that a
-  // damaged action fails instead of a call of another export.
-  Action parseAction(Node N) {
-    Action Act;
-    Act.Type = ActionType::Get;
-    Cursor C(N);
-    if (nodeType(C.node()) == NodeType::Keyword) {
-      if (nodeText(C.node()) == "invoke"sv) {
-        Act.Type = ActionType::Invoke;
-      }
-      C.next();
-    }
-    if (nodeType(C.node()) == NodeType::Id) {
-      Act.ModuleName = identifier(C.node());
-      C.next();
-    }
-    if (nodeType(C.node()) == NodeType::String) {
-      Act.FieldName = std::string(decodeQuoted(C.node()));
-      C.next();
-    } else {
-      reportError(N, "the action has no field name");
-    }
-    for (; C.valid(); C.next()) {
-      Node Child = C.node();
-      if (Act.Type == ActionType::Invoke &&
-          nodeType(Child) == NodeType::Sexpr) {
-        parseConstExpr(Child, Act.Args, Act.ArgTypes);
-      } else {
-        reportError(Child, "unexpected operand of the action");
-      }
-    }
-    return Act;
   }
 
   // --- Parse the results ---
@@ -538,6 +524,160 @@ private:
     return Result{};
   }
 
+  // --- Parse the actions, which are invoke and get ---
+
+  // action ::= (invoke id? name const*) | (get id? name)
+  // The fields come in this order, each at most once, or the action fails.
+  Action parseAction(Node N) {
+    Action Act;
+    Act.Type = ActionType::Get;
+    Cursor C(N);
+    if (nodeType(C.node()) == NodeType::Keyword) {
+      if (nodeText(C.node()) == "invoke"sv) {
+        Act.Type = ActionType::Invoke;
+      }
+      C.next();
+    }
+    if (nodeType(C.node()) == NodeType::Id) {
+      Act.ModuleName = identifier(C.node());
+      C.next();
+    }
+    if (nodeType(C.node()) == NodeType::String) {
+      Act.FieldName = std::string(decodeQuoted(C.node()));
+      C.next();
+    } else {
+      reportError(N, "the action has no field name");
+    }
+    for (; C.valid(); C.next()) {
+      Node Child = C.node();
+      if (Act.Type == ActionType::Invoke &&
+          nodeType(Child) == NodeType::Sexpr) {
+        parseConstExpr(Child, Act.Args, Act.ArgTypes);
+      } else {
+        reportError(Child, "unexpected operand of the action");
+      }
+    }
+    return Act;
+  }
+
+  // --- Read the header of a module ---
+
+  // Read the module sexpr N into Cmd: an optional "definition" or "instance"
+  // keyword, the ids, then an optional "binary" or "quote" keyword.
+  void parseModuleHeader(Node N, ScriptCommand &Cmd) {
+    const bool IsCommand = Cmd.Type == CommandType::Module;
+    // A text module keeps its text, and the WAT converter reports its errors.
+    Cmd.ModType = ModuleType::Text;
+    Cmd.ModuleSource = nodeText(N);
+    Cursor C(N);
+    C.next();
+    auto AtKeyword = [this, &C](std::string_view Keyword) {
+      return C.valid() && nodeType(C.node()) == NodeType::Keyword &&
+             nodeText(C.node()) == Keyword;
+    };
+
+    // An assertion that instantiates a module can take a module instance, as
+    // in the script grammar of the spec. The other assertions take a module.
+    const bool InstantiatesModule =
+        Cmd.Type == CommandType::AssertUnlinkable ||
+        Cmd.Type == CommandType::AssertUninstantiable ||
+        Cmd.Type == CommandType::AssertTrap;
+    if (AtKeyword("instance"sv)) {
+      if (IsCommand) {
+        Cmd.Type = CommandType::ModuleInstance;
+      } else if (InstantiatesModule) {
+        Cmd.InstanceOperand = true;
+      } else {
+        reportError(C.node(), "the assertion has no module instance");
+      }
+      Cmd.ModuleSource = {};
+      std::vector<std::string_view> Ids;
+      for (C.next(); C.valid(); C.next()) {
+        if (nodeType(C.node()) == NodeType::Id && Ids.size() < 2) {
+          Ids.push_back(identifier(C.node()));
+        } else {
+          reportError(C.node(), "unexpected token in the module instance");
+        }
+      }
+      // One id is the definition, and two ids are the instance and the
+      // definition. An assertion keeps no instance, so it drops that id.
+      if (Ids.size() == 2) {
+        if (IsCommand) {
+          Cmd.ModuleName = Ids[0];
+        }
+        Cmd.DefinitionName = Ids[1];
+      } else if (Ids.size() == 1) {
+        Cmd.DefinitionName = Ids[0];
+      }
+      return;
+    }
+
+    std::string_view DefinitionKeyword;
+    if (AtKeyword("definition"sv)) {
+      DefinitionKeyword = nodeText(C.node());
+      if (IsCommand) {
+        Cmd.Type = CommandType::ModuleDefinition;
+      } else if (InstantiatesModule) {
+        // An assertion that instantiates a module cannot take a definition,
+        // because a definition makes no instance.
+        reportError(C.node(), "misplaced module definition");
+      }
+      C.next();
+    }
+    if (C.valid() && nodeType(C.node()) == NodeType::Id) {
+      if (IsCommand) {
+        Cmd.ModuleName = identifier(C.node());
+      }
+      C.next();
+    }
+
+    // A binary or a quoted module holds only strings, and ModuleSource gets
+    // their decoded bytes.
+    if (AtKeyword("binary"sv) || AtKeyword("quote"sv)) {
+      Cmd.ModType = nodeText(C.node()) == "binary"sv ? ModuleType::Binary
+                                                     : ModuleType::Quote;
+      std::string Bytes;
+      for (C.next(); C.valid(); C.next()) {
+        Node Child = C.node();
+        if (nodeType(Child) != NodeType::String) {
+          reportError(Child, "unexpected token in the module");
+          continue;
+        }
+        auto Str = parseString(nodeText(Child), /*ValidateUTF8=*/false);
+        if (!Str) {
+          reportError(Child, "the module has a string that is not valid");
+          continue;
+        }
+        Bytes += *Str;
+      }
+      Script.OwnedStrings.push_back(std::move(Bytes));
+      Cmd.ModuleSource = Script.OwnedStrings.back();
+      return;
+    }
+
+    if (!DefinitionKeyword.empty()) {
+      // The module text of a definition is a plain module. Remove the
+      // "definition" keyword and the spaces after it.
+      const auto Src = Cmd.ModuleSource;
+      const auto Pos =
+          static_cast<size_t>(DefinitionKeyword.data() - Src.data());
+      auto After = Pos + DefinitionKeyword.size();
+      while (After < Src.size() && Src[After] == ' ') {
+        ++After;
+      }
+      Script.OwnedStrings.push_back(std::string(Src.substr(0, Pos)) +
+                                    std::string(Src.substr(After)));
+      Cmd.ModuleSource = Script.OwnedStrings.back();
+    }
+  }
+
+  // A quote module holds WAT text, so the runner reads it as a text module.
+  static void resolveModuleSource(ScriptCommand &Cmd) {
+    if (Cmd.ModType == ModuleType::Quote) {
+      Cmd.ModType = ModuleType::Text;
+    }
+  }
+
   // --- Command converters ---
 
   static ScriptCommand newCommand(Node N, CommandType Type) {
@@ -629,12 +769,8 @@ private:
     return Cmd;
   }
 
-  // Convert an assertion other than assert_return. An invoke or a get is the
-  // action, a module sexpr is the module, and a string is the expected
-  // message. Any other sexpr is an error of the script, and it never reaches
-  // the loader. The executor reads only the fields that the command type uses.
-  // The assertion holds exactly one action or module, then one message.
-  // assert_exception has no message.
+  // Convert an assertion other than assert_return. It holds exactly one action
+  // or module, then one message, and assert_exception has no message.
   ScriptCommand convertAssertion(Node N, Cursor &C, CommandType Type) {
     ScriptCommand Cmd = newCommand(N, Type);
     bool HasOperand = false;
@@ -680,123 +816,65 @@ private:
     return Cmd;
   }
 
-  // --- Read the header of a module ---
+  ScriptCommand convertThread(Node N, Cursor &C) {
+    ScriptCommand Cmd = newCommand(N, CommandType::Thread);
 
-  // Read the module sexpr N into Cmd. The words after the module keyword have
-  // fixed positions: an optional "definition" or "instance" keyword, the ids,
-  // then an optional "binary" or "quote" keyword. A binary or a quoted module
-  // holds only strings after its keyword, and ModuleSource gets their decoded
-  // bytes. A text module keeps its text in ModuleSource, and the WAT
-  // converter reports the errors in its fields. A module command and the
-  // module of an assertion both use this function, so a damaged header always
-  // fails the script, and never reaches the loader.
-  void parseModuleHeader(Node N, ScriptCommand &Cmd) {
-    const bool IsCommand = Cmd.Type == CommandType::Module;
-    Cmd.ModType = ModuleType::Text;
-    Cmd.ModuleSource = nodeText(N);
-    Cursor C(N);
-    C.next();
-    auto AtKeyword = [this, &C](std::string_view Keyword) {
-      return C.valid() && nodeType(C.node()) == NodeType::Keyword &&
-             nodeText(C.node()) == Keyword;
-    };
+    for (; C.valid(); C.next()) {
+      Node Child = C.node();
+      auto CT = nodeType(Child);
 
-    // An assertion that instantiates a module can take a module instance, as
-    // in the script grammar of the spec. The other assertions take a module.
-    const bool InstantiatesModule =
-        Cmd.Type == CommandType::AssertUnlinkable ||
-        Cmd.Type == CommandType::AssertUninstantiable ||
-        Cmd.Type == CommandType::AssertTrap;
-    if (AtKeyword("instance"sv)) {
-      if (IsCommand) {
-        Cmd.Type = CommandType::ModuleInstance;
-      } else if (InstantiatesModule) {
-        Cmd.InstanceOperand = true;
-      } else {
-        reportError(C.node(), "the assertion has no module instance");
+      if (CT == NodeType::Id && !Cmd.ThreadName) {
+        Cmd.ThreadName = identifier(Child);
+        continue;
       }
-      Cmd.ModuleSource = {};
-      std::vector<std::string_view> Ids;
-      for (C.next(); C.valid(); C.next()) {
-        if (nodeType(C.node()) == NodeType::Id && Ids.size() < 2) {
-          Ids.push_back(identifier(C.node()));
-        } else {
-          reportError(C.node(), "unexpected token in the module instance");
+      if (CT != NodeType::Sexpr) {
+        reportError(Child, "unexpected token in thread");
+        continue;
+      }
+
+      if (firstKeyword(Child) == "shared"sv) {
+        // The form is (shared (module $name) ...). Scan the sub-sexprs of
+        // Child for a module.
+        for (Cursor SC(Child); SC.valid(); SC.next()) {
+          Node Sub = SC.node();
+          if (nodeType(Sub) != NodeType::Sexpr ||
+              firstKeyword(Sub) != "module"sv) {
+            continue;
+          }
+          for (Cursor MC(Sub); MC.valid(); MC.next()) {
+            Node MNode = MC.node();
+            if (nodeType(MNode) == NodeType::Id) {
+              // The executor finds the alias name of the module in the
+              // register commands of the thread.
+              Cmd.SharedModules.emplace_back(identifier(MNode));
+            }
+          }
         }
+        continue;
       }
-      // The script grammar reads one id as the definition, and two ids as
-      // the instance and the definition. An instance with no definition id
-      // uses the latest definition. An assertion keeps no instance, so it
-      // does not use the instance id, as in the reference interpreter.
-      if (Ids.size() == 2) {
-        if (IsCommand) {
-          Cmd.ModuleName = Ids[0];
-        }
-        Cmd.DefinitionName = Ids[1];
-      } else if (Ids.size() == 1) {
-        Cmd.DefinitionName = Ids[0];
-      }
-      return;
-    }
 
-    std::string_view DefinitionKeyword;
-    if (AtKeyword("definition"sv)) {
-      DefinitionKeyword = nodeText(C.node());
-      if (IsCommand) {
-        Cmd.Type = CommandType::ModuleDefinition;
-      } else if (InstantiatesModule) {
-        // An assertion that instantiates a module cannot take a definition,
-        // because a definition makes no instance.
-        reportError(C.node(), "misplaced module definition");
-      }
-      C.next();
+      // Every other command of the thread body is converted as a top-level
+      // command, so its assertions run and its invokes get their arguments.
+      Cmd.SubCommands.push_back(convertCommand(Child));
     }
-    if (C.valid() && nodeType(C.node()) == NodeType::Id) {
-      if (IsCommand) {
-        Cmd.ModuleName = identifier(C.node());
-      }
-      C.next();
-    }
-
-    if (AtKeyword("binary"sv) || AtKeyword("quote"sv)) {
-      Cmd.ModType = nodeText(C.node()) == "binary"sv ? ModuleType::Binary
-                                                     : ModuleType::Quote;
-      std::string Bytes;
-      for (C.next(); C.valid(); C.next()) {
-        Node Child = C.node();
-        if (nodeType(Child) != NodeType::String) {
-          reportError(Child, "unexpected token in the module");
-          continue;
-        }
-        auto Str = parseString(nodeText(Child), /*ValidateUTF8=*/false);
-        if (!Str) {
-          reportError(Child, "the module has a string that is not valid");
-          continue;
-        }
-        Bytes += *Str;
-      }
-      Script.OwnedStrings.push_back(std::move(Bytes));
-      Cmd.ModuleSource = Script.OwnedStrings.back();
-      return;
-    }
-
-    if (!DefinitionKeyword.empty()) {
-      // The module text of a definition is a plain module. Remove the
-      // "definition" keyword and the spaces after it.
-      const auto Src = Cmd.ModuleSource;
-      const auto Pos =
-          static_cast<size_t>(DefinitionKeyword.data() - Src.data());
-      auto After = Pos + DefinitionKeyword.size();
-      while (After < Src.size() && Src[After] == ' ') {
-        ++After;
-      }
-      Script.OwnedStrings.push_back(std::string(Src.substr(0, Pos)) +
-                                    std::string(Src.substr(After)));
-      Cmd.ModuleSource = Script.OwnedStrings.back();
-    }
+    return Cmd;
   }
 
-  // --- Thread/Wait ---
+  ScriptCommand convertWait(Node N, Cursor &C) {
+    ScriptCommand Cmd = newCommand(N, CommandType::Wait);
+    for (; C.valid(); C.next()) {
+      Node Child = C.node();
+      if (nodeType(Child) == NodeType::Id && !Cmd.ThreadName) {
+        Cmd.ThreadName = identifier(Child);
+      } else {
+        reportError(Child, "unexpected token in wait");
+      }
+    }
+    if (!Cmd.ThreadName) {
+      reportError(N, "wait has no thread name");
+    }
+    return Cmd;
+  }
 
   // Give the command kind of the sexpr N, or nothing if N is not a command.
   std::optional<CommandType> commandKind(Node N) const {
@@ -819,9 +897,8 @@ private:
     return lookupKeyword(Kinds, firstKeyword(N));
   }
 
-  // Convert one command sexpr. The top level and a thread body both use
-  // this function. A sexpr that is not a command is an error. The script then
-  // fails, so the empty command that this function gives never runs.
+  // Convert one command sexpr of the top level or of a thread body. A sexpr
+  // that is not a command is an error, so its empty command never runs.
   ScriptCommand convertCommand(Node Child) {
     const auto Kind = commandKind(Child);
     if (!Kind) {
@@ -868,110 +945,8 @@ private:
     return Cmd;
   }
 
-  ScriptCommand convertThread(Node N, Cursor &C) {
-    ScriptCommand Cmd = newCommand(N, CommandType::Thread);
+  // --- State ---
 
-    for (; C.valid(); C.next()) {
-      Node Child = C.node();
-      auto CT = nodeType(Child);
-
-      if (CT == NodeType::Id && !Cmd.ThreadName) {
-        Cmd.ThreadName = identifier(Child);
-        continue;
-      }
-      if (CT != NodeType::Sexpr) {
-        reportError(Child, "unexpected token in thread");
-        continue;
-      }
-
-      if (firstKeyword(Child) == "shared"sv) {
-        // The form is (shared (module $name) ...). Scan the sub-sexprs of
-        // Child for a module.
-        for (Cursor SC(Child); SC.valid(); SC.next()) {
-          Node Sub = SC.node();
-          if (nodeType(Sub) != NodeType::Sexpr ||
-              firstKeyword(Sub) != "module"sv) {
-            continue;
-          }
-          for (Cursor MC(Sub); MC.valid(); MC.next()) {
-            Node MNode = MC.node();
-            if (nodeType(MNode) == NodeType::Id) {
-              // The executor finds the alias name of the module in the
-              // register commands of the thread.
-              Cmd.SharedModules.emplace_back(identifier(MNode));
-            }
-          }
-        }
-        continue;
-      }
-
-      // Every other command of the thread body goes through the same
-      // conversion as a top-level command. As a result, an assertion inside
-      // a thread runs, and an invoke gets its arguments.
-      Cmd.SubCommands.push_back(convertCommand(Child));
-    }
-    return Cmd;
-  }
-
-  ScriptCommand convertWait(Node N, Cursor &C) {
-    ScriptCommand Cmd = newCommand(N, CommandType::Wait);
-    for (; C.valid(); C.next()) {
-      Node Child = C.node();
-      if (nodeType(Child) == NodeType::Id && !Cmd.ThreadName) {
-        Cmd.ThreadName = identifier(Child);
-      } else {
-        reportError(Child, "unexpected token in wait");
-      }
-    }
-    if (!Cmd.ThreadName) {
-      reportError(N, "wait has no thread name");
-    }
-    return Cmd;
-  }
-
-  // --- Resolve the module source ---
-
-  // A quote module holds WAT text, so the runner reads it as a text module.
-  static void resolveModuleSource(ScriptCommand &Cmd) {
-    if (Cmd.ModType == ModuleType::Quote) {
-      Cmd.ModType = ModuleType::Text;
-    }
-  }
-
-  // --- Helpers that decode the strings ---
-
-  // Decode a quoted token, which is a register name or a trap message. This
-  // function resolves the escapes, so that the token is equal to the decoded
-  // string of the runtime. The raw lexeme keeps its backslash escapes, for
-  // example \"/\5c. OwnedStrings owns the result, so that the view stays
-  // valid. A token that is not a valid string is an error.
-  std::string_view decodeQuoted(Node N) {
-    return own(N, parseString(nodeText(N), /*ValidateUTF8=*/false),
-               "the string is not valid"sv);
-  }
-
-  // Decode the identifier N, as the WAT converter does ($abc -> abc,
-  // $"a\62" -> ab). OwnedStrings owns the result, so that the view stays
-  // valid. An identifier that is not valid is an error.
-  std::string_view identifier(Node N) {
-    return own(N, decodeIdentifier(nodeText(N)),
-               "the identifier is not valid"sv);
-  }
-
-  // Keep the decoded token S of the node N in OwnedStrings, and give a view
-  // of it. If the decoding failed, report Message on N and give an empty
-  // view.
-  std::string_view own(Node N, Expect<std::string> S,
-                       std::string_view Message) {
-    if (!S) {
-      reportError(N, Message);
-      return {};
-    }
-    Script.OwnedStrings.push_back(std::move(*S));
-    return Script.OwnedStrings.back();
-  }
-
-  // State
   WastScript Script;
   std::string_view SourceView;
   bool HasError = false;
@@ -983,17 +958,14 @@ Expect<WastScript> WastConverter::convert(const Tree &T, std::string Source) {
   Script.Source = std::make_unique<std::string>(std::move(Source));
   SourceView = *Script.Source;
 
-  // A syntax error can hide a command, so the script is not valid. A
-  // malformed module of an assertion is in a string, and it does not make an
-  // error here.
+  // A syntax error can hide a command, so the script is not valid. A malformed
+  // module of an assertion is in a string, and makes no error here.
   Node Root = T.rootNode();
   if (Root.hasError()) {
     reportError(Root, "the script has a syntax error");
   }
-  // The grammar skips an annotation as an extra, also between the commands,
-  // so the id of each annotation needs a check here. Two tokens also need
-  // whitespace between them, as in WAT. The text of a quoted module is one
-  // string token, so its own tokens do not count here.
+  // The grammar skips each annotation as an extra, so its id is checked here.
+  // Two tokens also need whitespace between them, as in WAT.
   Node Prev;
   Root.forEachLeaf([this, &Prev](Node Leaf, bool IsAnnotation) {
     if (IsAnnotation) {
@@ -1070,10 +1042,8 @@ Expect<WastScript> parseWast(const std::filesystem::path &Path) {
   }
   File.close();
 
-  // The script follows the lexical rules of WAT, also between the commands.
-  // The converter of a module checks only the text of the module. A string
-  // can hold any valid UTF-8, so the malformed module text of a quoted module
-  // does not fail here.
+  // The script follows the lexical rules of WAT, also between the commands. A
+  // string can hold any valid UTF-8, so a quoted module does not fail here.
   if (auto Res = WAT::scanSourceCharacters(Source, nullptr); !Res) {
     spdlog::error("Illegal character or malformed UTF-8 in WAST file: {}"sv,
                   u8string(Path));

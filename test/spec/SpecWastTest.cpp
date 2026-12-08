@@ -18,7 +18,7 @@
 #include "common/filesystem.h"
 
 #include "spectest.h"
-#include "vmcallback.h"
+#include "vmcontext.h"
 
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
@@ -46,7 +46,7 @@ class SpecWastTest : public testing::TestWithParam<std::string> {};
 
 TEST_P(SpecWastTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
-  SpecTestVM::setVMCallbacks(TWast, Config);
+  setVMCallbacks(TWast, Config);
   TWast.run(Proposal, UnitName);
 }
 
@@ -102,7 +102,7 @@ void runWastScript(std::string_view Name, std::string_view Script) {
   }
   WasmEdge::Configure Conf;
   Conf.setEnableWAT(true);
-  SpecTestVM::setVMCallbacks(TWast, Conf);
+  setVMCallbacks(TWast, Conf);
   TWast.runFile(Path, Conf);
 }
 
@@ -584,7 +584,7 @@ TEST(SpecWastTest, JsonTextFixtureFiles) {
               R"("filename": "missing.wasm", "module_type": "binary", )"
               R"("text": ""})");
   Conf.setEnableWAT(true);
-  SpecTestVM::setVMCallbacks(T, Conf);
+  setVMCallbacks(T, Conf);
   T.runFile(Present, Conf);
   EXPECT_NONFATAL_FAILURE(T.runFile(Missing, Conf), "invalid path");
   T.runFile(Commented, Conf);

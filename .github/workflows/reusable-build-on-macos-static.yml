@@ -16,8 +16,8 @@ jobs:
   build_on_macos_static:
     permissions:
       contents: write
-    name: MacOS 15 (arm64, static lib)
-    runs-on: macos-15
+    name: MacOS 26 (arm64, static lib)
+    runs-on: macos-26
     env:
       BUILD_TYPE: Release
     steps:

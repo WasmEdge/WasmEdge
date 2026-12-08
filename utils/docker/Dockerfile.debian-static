@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1.5-labs
 
-ARG XX_VERSION=1.9.0
+ARG XX_VERSION=1.10.0
 ARG DEBIAN_VERSION=bookworm
 ARG LLVM_VERSION=23
 
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
-FROM --platform=$BUILDPLATFORM debian:${DEBIAN_VERSION} AS base
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION}@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_VERSION}@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 AS base
 COPY --from=xx / /
 
 # Install host dependencies

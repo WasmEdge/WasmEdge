@@ -1,7 +1,7 @@
 name: "Community Meeting"
 description: Propose and discuss topics for the monthly WasmEdge community meeting.
 title: "WasmEdge Community Meeting on <Date>"
-labels: ["community-meeting"]
+labels: ["community-meeting", "s-triage"]
 body:
   - type: textarea
     id: summary

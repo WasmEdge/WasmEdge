@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace WasmEdge {
@@ -237,10 +238,11 @@ TEST(WasiNNTest, WhisperBackend) {
         std::initializer_list<WasmEdge::ValVariant>{
             UINT32_C(0), UINT32_C(0), StorePtr, 65532, BuilderPtr},
         Errno));
-    EXPECT_EQ(Errno[0].get<int32_t>(), static_cast<uint32_t>(ErrNo::Success));
-    // Should output more than 50 bytes.
-    auto BytesWritten = *MemInst.getPointer<uint32_t *>(BuilderPtr);
-    EXPECT_GE(BytesWritten, 50);
+    ASSERT_EQ(Errno[0].get<int32_t>(), static_cast<uint32_t>(ErrNo::Success));
+    const auto BytesWritten = *MemInst.getPointer<uint32_t *>(BuilderPtr);
+    const auto Transcript = MemInst.getStringView(StorePtr, BytesWritten);
+    EXPECT_NE(Transcript.find("This is a test record"), std::string_view::npos)
+        << Transcript;
   }
 }
 

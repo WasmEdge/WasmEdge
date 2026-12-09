@@ -13,8 +13,11 @@
 #include <array>
 #include <limits>
 #include <numeric>
+#include <string_view>
 #include <type_traits>
 #include <vector>
+
+using namespace std::literals;
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define __restrict__ __restrict
@@ -374,6 +377,18 @@ bool AllowAFUNIX(const Runtime::CallingFrame &Frame,
 template <typename T> inline bool isMisaligned(uint32_t Ptr) noexcept {
   return (Ptr & (alignof(T) - 1)) != 0;
 }
+
+/// Get the memory that the WASI ABI resolves the pointers of a call in, or fail
+/// when the calling module does not export it.
+Expect<Runtime::Instance::MemoryInstance *>
+getMemory(const Runtime::CallingFrame &Frame) noexcept {
+  if (auto *MemInst = Frame.getExportedMemory(); likely(MemInst != nullptr)) {
+    return MemInst;
+  }
+  spdlog::error(
+      "WASI: the calling module does not export a memory named \"memory\""sv);
+  return Unexpect(ErrCode::Value::HostFuncError);
+}
 } // namespace
 
 Expect<uint32_t> WasiArgsGet::body(const Runtime::CallingFrame &Frame,
@@ -385,10 +400,7 @@ Expect<uint32_t> WasiArgsGet::body(const Runtime::CallingFrame &Frame,
   // ArgvBufPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   // Store **Argv.
   const auto &Arguments = Env.getArguments();
@@ -428,10 +440,7 @@ Expect<uint32_t> WasiArgsSizesGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   // Check for invalid address.
   auto *const __restrict__ Argc = MemInst->getPointer<__wasi_size_t *>(ArgcPtr);
@@ -459,10 +468,7 @@ Expect<uint32_t> WasiEnvironGet::body(const Runtime::CallingFrame &Frame,
   // EnvBufPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   // Store **Env.
   const auto &EnvironVariables = Env.getEnvironVariables();
@@ -502,10 +508,7 @@ Expect<uint32_t> WasiEnvironSizesGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   // Check for invalid address.
   auto *const __restrict__ Envc =
@@ -534,10 +537,7 @@ Expect<uint32_t> WasiClockResGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   auto *const Resolution =
       MemInst->getPointer<__wasi_timestamp_t *>(ResolutionPtr);
@@ -567,10 +567,7 @@ Expect<uint32_t> WasiClockTimeGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   auto *const Time = MemInst->getPointer<__wasi_timestamp_t *>(TimePtr);
   if (unlikely(Time == nullptr)) {
@@ -654,10 +651,7 @@ Expect<uint32_t> WasiFdFdstatGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   auto *const FdStat = MemInst->getPointer<__wasi_fdstat_t *>(FdStatPtr);
   if (unlikely(FdStat == nullptr)) {
@@ -725,10 +719,7 @@ Expect<uint32_t> WasiFdFilestatGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   auto *const Filestat = MemInst->getPointer<__wasi_filestat_t *>(FilestatPtr);
   if (unlikely(Filestat == nullptr)) {
@@ -791,10 +782,7 @@ Expect<uint32_t> WasiFdPread::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiIOVsLen = IOVsLen;
   if (unlikely(WasiIOVsLen > WASI::kIOVMax)) {
@@ -850,10 +838,7 @@ Expect<uint32_t> WasiFdPrestatDirName::body(const Runtime::CallingFrame &Frame,
   // PathBufPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const auto PathBuf = MemInst->getSpan<uint8_t>(PathBufPtr, PathLen);
   if (unlikely(PathBuf.size() != PathLen)) {
@@ -877,10 +862,7 @@ Expect<uint32_t> WasiFdPrestatGet::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_prestat_t *const PreStat =
       MemInst->getPointer<__wasi_prestat_t *>(PreStatPtr);
@@ -910,10 +892,7 @@ Expect<uint32_t> WasiFdPwrite::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiIOVsLen = IOVsLen;
   if (unlikely(WasiIOVsLen > WASI::kIOVMax)) {
@@ -979,10 +958,7 @@ Expect<uint32_t> WasiFdRead::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiIOVsLen = IOVsLen;
   if (unlikely(WasiIOVsLen > WASI::kIOVMax)) {
@@ -1040,10 +1016,7 @@ Expect<uint32_t> WasiFdReadDir::body(const Runtime::CallingFrame &Frame,
   // BufPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiBufLen = BufLen;
 
@@ -1088,10 +1061,7 @@ Expect<int32_t> WasiFdSeek::body(const Runtime::CallingFrame &Frame, int32_t Fd,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_whence_t WasiWhence;
   if (auto Res = cast<__wasi_whence_t>(Whence); unlikely(!Res)) {
@@ -1133,10 +1103,7 @@ Expect<uint32_t> WasiFdTell::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   // Check for invalid address.
   __wasi_filesize_t *Offset =
@@ -1167,10 +1134,7 @@ Expect<uint32_t> WasiFdWrite::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiIOVsLen = IOVsLen;
   if (unlikely(WasiIOVsLen > WASI::kIOVMax)) {
@@ -1224,10 +1188,7 @@ WasiPathCreateDirectory::body(const Runtime::CallingFrame &Frame, int32_t Fd,
                               uint32_t PathPtr, uint32_t PathLen) {
   // PathPtr should be aligned to at least 1 byte (which is always true)
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiPathLen = PathLen;
   const auto Path = MemInst->getStringView(PathPtr, WasiPathLen);
@@ -1254,10 +1215,7 @@ Expect<uint32_t> WasiPathFilestatGet::body(const Runtime::CallingFrame &Frame,
   // PathPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_lookupflags_t WasiFlags;
   if (auto Res = cast<__wasi_lookupflags_t>(Flags); unlikely(!Res)) {
@@ -1294,10 +1252,7 @@ WasiPathFilestatSetTimes::body(const Runtime::CallingFrame &Frame, int32_t Fd,
   // PathPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_lookupflags_t WasiFlags;
   if (auto Res = cast<__wasi_lookupflags_t>(Flags); unlikely(!Res)) {
@@ -1340,10 +1295,7 @@ Expect<uint32_t> WasiPathLink::body(const Runtime::CallingFrame &Frame,
   // always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_lookupflags_t WasiOldFlags;
   if (auto Res = cast<__wasi_lookupflags_t>(OldFlags); unlikely(!Res)) {
@@ -1386,10 +1338,7 @@ Expect<uint32_t> WasiPathOpen::body(
   // PathPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_lookupflags_t WasiDirFlags;
   if (auto Res = cast<__wasi_lookupflags_t>(DirFlags); unlikely(!Res)) {
@@ -1470,10 +1419,7 @@ Expect<uint32_t> WasiPathReadLink::body(const Runtime::CallingFrame &Frame,
   // true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiPathLen = PathLen;
   const auto Path = MemInst->getStringView(PathPtr, WasiPathLen);
@@ -1508,10 +1454,7 @@ WasiPathRemoveDirectory::body(const Runtime::CallingFrame &Frame, int32_t Fd,
   // PathPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiPathLen = PathLen;
   const auto Path = MemInst->getStringView(PathPtr, WasiPathLen);
@@ -1537,10 +1480,7 @@ Expect<uint32_t> WasiPathRename::body(const Runtime::CallingFrame &Frame,
   // always true).
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiOldPathLen = OldPathLen;
   const auto OldPath = MemInst->getStringView(OldPathPtr, WasiOldPathLen);
@@ -1573,10 +1513,7 @@ Expect<uint32_t> WasiPathSymlink::body(const Runtime::CallingFrame &Frame,
   // always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiOldPathLen = OldPathLen;
   const auto OldPath = MemInst->getStringView(OldPathPtr, WasiOldPathLen);
@@ -1609,10 +1546,7 @@ Expect<uint32_t> WasiPathUnlinkFile::body(const Runtime::CallingFrame &Frame,
   // PathPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiPathLen = PathLen;
   const auto Path = MemInst->getStringView(PathPtr, WasiPathLen);
@@ -1642,10 +1576,7 @@ Expect<uint32_t> WasiPollOneoff<Trigger>::body(
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const EndianValue<__wasi_size_t> WasiNSub = NSubscriptions;
 
@@ -1779,10 +1710,7 @@ Expect<uint32_t> WasiRandomGet::body(const Runtime::CallingFrame &Frame,
   // BufPtr should be aligned to at least 1 byte (which is always true)
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const __wasi_size_t WasiBufLen = BufLen;
 
@@ -1806,10 +1734,7 @@ Expect<uint32_t> WasiSockOpenV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_fd_t *const RoFd = MemInst->getPointer<__wasi_fd_t *>(RoFdPtr);
   if (RoFd == nullptr) {
@@ -1853,10 +1778,7 @@ Expect<uint32_t> WasiSockBindV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -1909,10 +1831,7 @@ Expect<uint32_t> WasiSockAcceptV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_fd_t *const RoFd = MemInst->getPointer<__wasi_fd_t *>(RoFdPtr);
   if (RoFd == nullptr) {
     return __WASI_ERRNO_FAULT;
@@ -1937,10 +1856,7 @@ Expect<uint32_t> WasiSockAcceptV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_fd_t *const RoFd = MemInst->getPointer<__wasi_fd_t *>(RoFdPtr);
   if (RoFd == nullptr) {
     return __WASI_ERRNO_FAULT;
@@ -1971,10 +1887,7 @@ Expect<uint32_t> WasiSockConnectV1::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -2029,10 +1942,7 @@ Expect<uint32_t> WasiSockRecvV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_riflags_t WasiRiFlags;
   if (auto Res = cast<__wasi_riflags_t>(RiFlags); unlikely(!Res)) {
@@ -2119,10 +2029,7 @@ Expect<uint32_t> WasiSockRecvFromV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
@@ -2209,10 +2116,7 @@ Expect<uint32_t> WasiSockSendV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_siflags_t WasiSiFlags;
   if (auto Res = cast<__wasi_siflags_t>(SiFlags); unlikely(!Res)) {
@@ -2287,10 +2191,7 @@ Expect<uint32_t> WasiSockSendToV1::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
@@ -2397,10 +2298,7 @@ Expect<uint32_t> WasiSockSetOpt::body(const Runtime::CallingFrame &Frame,
   // Alignment checks
   // FlagPtr should be aligned to at least 1 byte (which is always true)
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_sock_opt_level_t WasiSockOptLevel;
   if (auto Res = cast<__wasi_sock_opt_level_t>(SockOptLevel); unlikely(!Res)) {
@@ -2451,10 +2349,7 @@ Expect<uint32_t> WasiSockGetAddrinfo::body(
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   const auto Node = MemInst->getStringView(NodePtr, NodeLen);
   if (Node.size() != NodeLen) {
@@ -2629,10 +2524,7 @@ WasiSockGetLocalAddrV1::body(const Runtime::CallingFrame &Frame, int32_t Fd,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -2709,10 +2601,7 @@ Expect<uint32_t> WasiSockGetPeerAddrV1::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -2782,10 +2671,7 @@ Expect<uint32_t> WasiSockOpenV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_fd_t *const RoFd = MemInst->getPointer<__wasi_fd_t *>(RoFdPtr);
   if (RoFd == nullptr) {
@@ -2829,10 +2715,7 @@ Expect<uint32_t> WasiSockBindV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   auto *const InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -2892,10 +2775,7 @@ Expect<uint32_t> WasiSockConnectV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -2957,10 +2837,7 @@ Expect<uint32_t> WasiSockRecvV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_riflags_t WasiRiFlags;
   if (auto Res = cast<__wasi_riflags_t>(RiFlags); unlikely(!Res)) {
@@ -3050,10 +2927,7 @@ Expect<uint32_t> WasiSockRecvFromV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
@@ -3164,10 +3038,7 @@ Expect<uint32_t> WasiSockSendV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_siflags_t WasiSiFlags;
   if (auto Res = cast<__wasi_siflags_t>(SiFlags); unlikely(!Res)) {
@@ -3242,10 +3113,7 @@ Expect<uint32_t> WasiSockSendToV2::body(const Runtime::CallingFrame &Frame,
   }
 
   // Check memory instance from module.
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
@@ -3346,10 +3214,7 @@ Expect<uint32_t> WasiSockGetOpt::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
 
   __wasi_sock_opt_level_t WasiSockOptLevel;
   if (auto Res = cast<__wasi_sock_opt_level_t>(SockOptLevel); unlikely(!Res)) {
@@ -3399,10 +3264,7 @@ WasiSockGetLocalAddrV2::body(const Runtime::CallingFrame &Frame, int32_t Fd,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {
@@ -3455,10 +3317,7 @@ Expect<uint32_t> WasiSockGetPeerAddrV2::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
 
-  auto *MemInst = Frame.getMemoryByIndex(0);
-  if (MemInst == nullptr) {
-    return __WASI_ERRNO_FAULT;
-  }
+  EXPECTED_TRY(auto *MemInst, getMemory(Frame));
   __wasi_address_t *InnerAddress =
       MemInst->getPointer<__wasi_address_t *>(AddressPtr);
   if (InnerAddress == nullptr) {

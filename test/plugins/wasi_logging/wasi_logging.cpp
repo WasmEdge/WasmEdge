@@ -365,6 +365,64 @@ TEST(WasiLoggingTests, func_log_oob) {
       {}));
 }
 
+TEST(WasiLoggingTests, func_log_memory_export) {
+  using namespace std::literals::string_view_literals;
+  auto WasiLoggingMod = createModule();
+  ASSERT_TRUE(WasiLoggingMod);
+  auto *FuncInst = WasiLoggingMod->findFuncExports("log");
+  ASSERT_NE(FuncInst, nullptr);
+  ASSERT_TRUE(FuncInst->isHostFunction());
+  auto &HostFuncInst = FuncInst->getHostFunc();
+
+  // The strings are read from the memory exported as "memory", not from the
+  // memory at index 0.
+  {
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    auto *OtherMemInst = Mod.findMemoryExports("other");
+    auto *MemInst = Mod.findMemoryExports("memory");
+    ASSERT_NE(OtherMemInst, nullptr);
+    ASSERT_NE(MemInst, nullptr);
+    fillMemContent(*OtherMemInst, 0, "stdout"sv);
+    fillMemContent(*OtherMemInst, 128, "Message in other!"sv);
+    fillMemContent(*MemInst, 0, "stdout"sv);
+    fillMemContent(*MemInst, 128, "Message in memory"sv);
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+    std::ostringstream Logged;
+    auto StdoutLogger = WasiLoggingMod->getEnv().StdoutLogger;
+    ASSERT_TRUE(StdoutLogger);
+    StdoutLogger->sinks().push_back(
+        std::make_shared<spdlog::sinks::ostream_sink_mt>(Logged));
+    EXPECT_TRUE(HostFuncInst.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            UINT32_C(2), UINT32_C(0), UINT32_C(6), UINT32_C(128), UINT32_C(17)},
+        {}));
+    StdoutLogger->sinks().pop_back();
+    EXPECT_NE(Logged.str().find("Message in memory"sv), std::string::npos);
+  }
+
+  // Without that export, the call fails.
+  {
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+    EXPECT_FALSE(HostFuncInst.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            UINT32_C(2), UINT32_C(0), UINT32_C(6), UINT32_C(128), UINT32_C(17)},
+        {}));
+  }
+}
+
 GTEST_API_ int main(int argc, char **argv) {
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

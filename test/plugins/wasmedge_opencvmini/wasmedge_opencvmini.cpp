@@ -82,7 +82,11 @@ TEST(WasmEdgeOpenCVMiniTest, ExecuteHostFunction) {
   ASSERT_TRUE(ImgMod);
 
   // Create the calling frame with memory instance.
+  // Memory index 0 is another memory, so the plug-in must use the export.
   WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                   WasmEdge::AST::MemoryType(1)));
   Mod.addHostMemory(
       "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
                     WasmEdge::AST::MemoryType(1)));
@@ -128,6 +132,24 @@ TEST(WasmEdgeOpenCVMiniTest, ExecuteHostFunction) {
   auto OutSpan = MemInst->getSpan<const uint8_t>(OutOffset, PngMagic.size());
   ASSERT_EQ(OutSpan.size(), PngMagic.size());
   EXPECT_TRUE(std::equal(PngMagic.begin(), PngMagic.end(), OutSpan.begin()));
+}
+
+TEST(WasmEdgeOpenCVMiniTest, ImencodeWithoutMemory) {
+  auto ImgMod = createModule();
+  ASSERT_TRUE(ImgMod);
+
+  // The calling module has no memory.
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+  auto *EncodeInst = ImgMod->findFuncExports("wasmedge_opencvmini_imencode");
+  ASSERT_NE(EncodeInst, nullptr);
+  ASSERT_TRUE(EncodeInst->isHostFunction());
+  EXPECT_FALSE(EncodeInst->getHostFunc().run(
+      CallFrame,
+      std::initializer_list<WasmEdge::ValVariant>{
+          UINT32_C(0), UINT32_C(4), UINT32_C(0), UINT32_C(1024), UINT32_C(8)},
+      {}));
 }
 
 GTEST_API_ int main(int argc, char **argv) {

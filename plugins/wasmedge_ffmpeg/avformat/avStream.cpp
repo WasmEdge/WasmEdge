@@ -56,7 +56,7 @@ Expect<int32_t> AVStreamCodecPar::body(const Runtime::CallingFrame &Frame,
                                        uint32_t AvFormatCtxId,
                                        uint32_t StreamIdx,
                                        uint32_t CodecParameterPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(CodecParamId, MemInst, uint32_t, CodecParameterPtr,
                 "Failed when accessing the return CodecParameter Memory"sv);
   *CodecParamId = 0;
@@ -81,7 +81,7 @@ Expect<int32_t> AVStreamTimebase::body(const Runtime::CallingFrame &Frame,
                                        uint32_t NumPtr, uint32_t DenPtr,
                                        uint32_t AvFormatCtxId,
                                        uint32_t StreamIdx) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr, "");
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr, "");
 
@@ -197,7 +197,7 @@ Expect<int32_t> AVStreamRFrameRate::body(const Runtime::CallingFrame &Frame,
                                          uint32_t NumPtr, uint32_t DenPtr,
                                          uint32_t AvFormatCtxId,
                                          uint32_t StreamIdx) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr, "");
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr, "");
 
@@ -245,7 +245,7 @@ Expect<int32_t> AVStreamAvgFrameRate::body(const Runtime::CallingFrame &Frame,
                                            uint32_t NumPtr, uint32_t DenPtr,
                                            uint32_t AvFormatCtxId,
                                            uint32_t StreamIdx) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr, "");
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr, "");
 
@@ -292,7 +292,7 @@ Expect<int32_t> AVStreamSetAvgFrameRate::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVStreamMetadata::body(const Runtime::CallingFrame &Frame,
                                        uint32_t AvFormatCtxId,
                                        uint32_t StreamIdx, uint32_t DictPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(DictId, MemInst, uint32_t, DictPtr,
                 "Failed when accessing the return AVDictPtr Memory"sv);
   *DictId = 0;

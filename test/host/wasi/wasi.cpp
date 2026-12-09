@@ -8310,6 +8310,68 @@ TEST(WasiTest, PointerAlignment) {
   }
 }
 
+TEST(WasiTest, MemoryExport) {
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({}, "test"s, {}, {});
+  WasmEdge::Host::WasiArgsSizesGet WasiArgsSizesGet(Env);
+  WasmEdge::Host::WasiSchedYield WasiSchedYield(Env);
+  std::array<WasmEdge::ValVariant, 1> Errno;
+
+  // The pointers refer to the memory exported as "memory", not to the memory
+  // at index 0.
+  {
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    auto *OtherMemInst = Mod.findMemoryExports("other");
+    auto *MemInst = Mod.findMemoryExports("memory");
+    ASSERT_TRUE(OtherMemInst != nullptr);
+    ASSERT_TRUE(MemInst != nullptr);
+    writeDummyMemoryContent(*OtherMemInst);
+    writeDummyMemoryContent(*MemInst);
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+    EXPECT_TRUE(WasiArgsSizesGet.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), UINT32_C(4)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(
+        WasmEdge::EndianValue(*MemInst->getPointer<const uint32_t *>(0)).le(),
+        UINT32_C(1));
+    EXPECT_EQ(
+        WasmEdge::EndianValue(*OtherMemInst->getPointer<const uint32_t *>(0))
+            .le(),
+        UINT32_C(0xa5a5a5a5));
+  }
+
+  // Without that export, a function that takes a pointer fails, and a function
+  // that takes none still runs.
+  {
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+    auto Res = WasiArgsSizesGet.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), UINT32_C(4)},
+        Errno);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::HostFuncError);
+
+    EXPECT_TRUE(WasiSchedYield.run(
+        CallFrame, std::initializer_list<WasmEdge::ValVariant>{}, Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+  }
+  Env.fini();
+}
+
 // Test that sock_accept with NONBLOCK flag sets the flag on the accepted
 // socket (not the listening socket). This is a regression test for the bug
 // where fcntl(Fd, F_SETFL, ...) was called on the listening socket fd instead

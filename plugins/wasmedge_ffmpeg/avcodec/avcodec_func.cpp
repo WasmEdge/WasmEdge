@@ -76,7 +76,7 @@ bool parametersMatchOpenContext(const AVCodecContext *Ctx,
 Expect<int32_t> AVCodecAllocContext3::body(const Runtime::CallingFrame &Frame,
                                            uint32_t AvCodecId,
                                            uint32_t AvCodecCtxPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvCodecCtxId, MemInst, uint32_t, AvCodecCtxPtr,
                 "Failed when accessing the return AVCodecContext Memory"sv);
   *AvCodecCtxId = 0;
@@ -132,7 +132,7 @@ Expect<int32_t> AVCodecFreeContext::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> AVCodecParametersAlloc::body(const Runtime::CallingFrame &Frame,
                                              uint32_t AvCodecParamPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvCodecParamId, MemInst, uint32_t, AvCodecParamPtr,
                 "Failed when accessing the return AVCodecParameters Memory"sv);
 
@@ -166,7 +166,7 @@ Expect<int32_t> AVCodecOpen2::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> AVCodecFindDecoder::body(const Runtime::CallingFrame &Frame,
                                          uint32_t ID, uint32_t AvCodecPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVCodecId, MemInst, uint32_t, AvCodecPtr,
                 "Failed when accessing the return AVCodec Memory"sv);
 
@@ -250,7 +250,7 @@ Expect<int32_t> AVCodecSendPacket::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> AVCodecFindEncoder::body(const Runtime::CallingFrame &Frame,
                                          uint32_t ID, uint32_t AVCodecPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVCodecId, MemInst, uint32_t, AVCodecPtr,
                 "Failed when accessing the return AVCodec Memory"sv);
 
@@ -296,7 +296,7 @@ Expect<int32_t>
 AVCodecFindDecoderByName::body(const Runtime::CallingFrame &Frame,
                                uint32_t AVCodecPtr, uint32_t NamePtr,
                                uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVCodecId, MemInst, uint32_t, AVCodecPtr,
                 "Failed when accessing the return AVCodec Memory"sv);
   *AVCodecId = 0;
@@ -319,7 +319,7 @@ Expect<int32_t>
 AVCodecFindEncoderByName::body(const Runtime::CallingFrame &Frame,
                                uint32_t AVCodecPtr, uint32_t NamePtr,
                                uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVCodecId, MemInst, uint32_t, AVCodecPtr,
                 "Failed when accessing the return AVCodec Memory"sv);
   *AVCodecId = 0;
@@ -410,7 +410,7 @@ AVCodecConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVCodecConfiguration::body(const Runtime::CallingFrame &Frame,
                                            uint32_t ConfigPtr,
                                            uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = avcodec_configuration();
@@ -425,7 +425,7 @@ Expect<int32_t> AVCodecLicenseLength::body(const Runtime::CallingFrame &) {
 
 Expect<int32_t> AVCodecLicense::body(const Runtime::CallingFrame &Frame,
                                      uint32_t LicensePtr, uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = avcodec_license();

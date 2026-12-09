@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "ast/module.h"
+#include "ast/type.h"
 #include "common/configure.h"
 #include "common/errcode.h"
 #include "common/filesystem.h"
@@ -115,6 +116,14 @@ std::string getElemEntryStr(const AST::Expression &Expr) {
   default:
     return getInitExprStr(Expr);
   }
+}
+
+void printTable(uint32_t Idx, const AST::TableType &TT) {
+  const auto &Lim = TT.getLimit();
+  fmt::print(" - table[{}] type={} initial={}", Idx, TT.getRefType(),
+             Lim.getMin());
+  if (Lim.hasMax())
+    fmt::print(" max={}", Lim.getMax());
 }
 
 } // namespace
@@ -236,8 +245,8 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
         break;
       }
       case ExternalType::Table:
-        fmt::print(" - table[{}] <- {}.{}\n", ImpTableIdx, Imp.getModuleName(),
-                   Imp.getExternalName());
+        printTable(ImpTableIdx, Imp.getExternalTableType());
+        fmt::print(" <- {}.{}\n", Imp.getModuleName(), Imp.getExternalName());
         ImpTableIdx++;
         break;
       case ExternalType::Global: {
@@ -276,13 +285,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
   if (!Tables.empty()) {
     fmt::print("Table[{}]:\n", Tables.size());
     for (uint32_t I = 0; I < Tables.size(); I++) {
-      uint32_t Idx = I + ImportedTableCount;
-      const auto &TT = Tables[I].getTableType();
-      const auto &Lim = TT.getLimit();
-      fmt::print(" - table[{}] type={} initial={}", Idx, TT.getRefType(),
-                 Lim.getMin());
-      if (Lim.hasMax())
-        fmt::print(" max={}", Lim.getMax());
+      printTable(I + ImportedTableCount, Tables[I].getTableType());
       fmt::print("\n");
     }
   }

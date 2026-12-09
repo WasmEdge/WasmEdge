@@ -709,6 +709,21 @@ TEST(ParseSubcommand, OutputTagSection) {
   EXPECT_TRUE(containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
                                       "DataCount section", "Data["}));
 }
+
+TEST(ParseSubcommand, OutputExportedTag) {
+  std::array<uint8_t, 26> TagExportWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x04, 0x01, 0x60, 0x00, 0x00, 0x0d, 0x03, 0x01, 0x00,
+      0x00, 0x07, 0x05, 0x01, 0x01, 0x74, 0x04, 0x00};
+  std::string Path = writeWasmToFile(TagExportWasm.data(), TagExportWasm.size(),
+                                     "tag_export.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path);
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(
+      containsAll(R.Stdout, {"Tag[1]:", " - tag[0] sig=0", "Export[1]:",
+                             " - tag[0] -> \"t\""}));
+}
 #endif
 
 // ---------------------------------------------------------------------------

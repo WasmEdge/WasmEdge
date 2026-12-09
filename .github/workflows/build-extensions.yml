@@ -133,15 +133,16 @@ jobs:
   test_wasi_nn_ggml_rpc:
     permissions:
       contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: g++
-            docker_tag: ubuntu-24.04-build-gcc-plugins-deps
+            docker_tag: ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763
             build_type: Release
           - name: clang++
-            docker_tag: ubuntu-24.04-build-clang-plugins-deps
+            docker_tag: ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763
             build_type: Release
     name: WASI-NN GGML RPC (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -153,7 +154,10 @@ jobs:
        || needs.filter.outputs['wasi_nn-ggml'] == 'true'
        || needs.filter.outputs.wasi_nn_rpc == 'true' }}
     container:
-      image: wasmedge/wasmedge:${{ matrix.docker_tag }}
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -166,6 +170,11 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Use GCC
+        if: ${{ matrix.name == 'g++' }}
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
       - name: Restore ML model fixtures
         id: ml-fixtures
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -315,6 +324,7 @@ jobs:
   build_plugins:
     permissions:
       contents: write
+      packages: read
     name: Plugins
     needs: get_version
     uses: ./.github/workflows/reusable-build-extensions.yml

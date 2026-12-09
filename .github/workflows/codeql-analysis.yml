@@ -59,10 +59,17 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     container:
-      image: wasmedge/wasmedge:ubuntu-22.04-build-gcc
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    env:
+      CC: gcc
+      CXX: g++
     permissions:
       actions: read
       contents: read
+      packages: read
       security-events: write
 
     strategy:

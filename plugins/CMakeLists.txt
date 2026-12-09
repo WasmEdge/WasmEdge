@@ -99,11 +99,11 @@ endif()
 
 # WasmEdge plug-in: TensorFlow-Lite.
 if(WASMEDGE_PLUGIN_TENSORFLOWLITE)
-  # wasmedge_tensorflowlite is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
+  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin" OR
+     (ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a"))
     add_subdirectory(wasmedge_tensorflowlite)
   else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_TensorflowLite plug-in now.")
+    message(WARNING "The WasmEdge TensorFlow Lite plug-in supports Linux, Darwin and arm64-v8a Android.")
   endif()
 endif()
 

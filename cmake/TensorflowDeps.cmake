@@ -151,6 +151,7 @@ endfunction()
 function(wasmedge_setup_tflite_target target)
   wasmedge_setup_tf_headers()
   wasmedge_setup_tflite_lib()
+  set(WASMEDGE_TENSORFLOW_DEPS_TFLITE_LIB ${WASMEDGE_TENSORFLOW_DEPS_TFLITE_LIB} PARENT_SCOPE)
   target_include_directories(${target}
     PUBLIC
     ${WASMEDGE_TENSORFLOW_DEPS_HEADERS}

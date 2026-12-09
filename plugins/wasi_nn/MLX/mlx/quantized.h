@@ -30,9 +30,9 @@ public:
     registerParameter("weight",
                       mx::random::normal({NumEmbeddings, Dims}, 0.0, Scale));
     auto Quantized = mx::quantize(Parameters.at("weight"), GroupSize, Bits);
-    Parameters.insert_or_assign("weight", std::get<0>(Quantized));
-    registerParameter("scales", std::move(std::get<1>(Quantized)));
-    registerParameter("biases", std::move(std::get<2>(Quantized)));
+    Parameters.insert_or_assign("weight", Quantized[0]);
+    registerParameter("scales", std::move(Quantized[1]));
+    registerParameter("biases", std::move(Quantized[2]));
   }
 
   mx::array forward(mx::array Input) override;
@@ -54,9 +54,9 @@ public:
     registerParameter(
         "weight", mx::random::uniform(-Scale, Scale, {OutputDim, InputDims}));
     auto Quantized = mx::quantize(Parameters.at("weight"), GroupSize, Bits);
-    Parameters.insert_or_assign("weight", std::get<0>(Quantized));
-    registerParameter("scales", std::move(std::get<1>(Quantized)));
-    registerParameter("biases", std::move(std::get<2>(Quantized)));
+    Parameters.insert_or_assign("weight", Quantized[0]);
+    registerParameter("scales", std::move(Quantized[1]));
+    registerParameter("biases", std::move(Quantized[2]));
     if (Bias) {
       registerParameter("bias", mx::zeros({OutputDim}));
     }

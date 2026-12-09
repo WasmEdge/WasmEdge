@@ -40,11 +40,11 @@ QuantizedEmbedding::fromEmbedding(std::shared_ptr<Embedding> EmbeddingModule,
       EmbeddingShape[0], EmbeddingShape[1], GroupSize, Bits));
   auto Quantized =
       mx::quantize(EmbeddingModule->Parameters.at("weight"), GroupSize, Bits);
-  QuantizedModel->Parameters.insert_or_assign("weight", std::get<0>(Quantized));
-  QuantizedModel->Parameters.insert_or_assign(
-      "scales", std::move(std::get<1>(Quantized)));
-  QuantizedModel->Parameters.insert_or_assign(
-      "biases", std::move(std::get<2>(Quantized)));
+  QuantizedModel->Parameters.insert_or_assign("weight", Quantized[0]);
+  QuantizedModel->Parameters.insert_or_assign("scales",
+                                              std::move(Quantized[1]));
+  QuantizedModel->Parameters.insert_or_assign("biases",
+                                              std::move(Quantized[2]));
   return QuantizedModel;
 }
 
@@ -60,11 +60,11 @@ QuantizedLinear::fromLinear(std::shared_ptr<Linear> LinearModule, int GroupSize,
       QuantizedLinear(InputDims, OutputDims, EnableBias, GroupSize, Bits));
   auto Quantized =
       mx::quantize(LinearModule->Parameters.at("weight"), GroupSize, Bits);
-  QuantizedModel->Parameters.insert_or_assign("weight", std::get<0>(Quantized));
-  QuantizedModel->Parameters.insert_or_assign(
-      "scales", std::move(std::get<1>(Quantized)));
-  QuantizedModel->Parameters.insert_or_assign(
-      "biases", std::move(std::get<2>(Quantized)));
+  QuantizedModel->Parameters.insert_or_assign("weight", Quantized[0]);
+  QuantizedModel->Parameters.insert_or_assign("scales",
+                                              std::move(Quantized[1]));
+  QuantizedModel->Parameters.insert_or_assign("biases",
+                                              std::move(Quantized[2]));
   if (EnableBias) {
     QuantizedModel->Parameters.insert_or_assign(
         "bias", LinearModule->Parameters.at("bias"));

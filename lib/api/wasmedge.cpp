@@ -158,7 +158,12 @@ template <typename C>
 inline constexpr ::uint128_t to_uint128_t(C Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  return {/* Low */ static_cast<uint64_t>(Val),
+          /* High */ static_cast<uint64_t>(Val >> 64)};
+#else
   return Val;
+#endif
 #else
   return {/* Low */ Val.low(), /* High */ static_cast<uint64_t>(Val.high())};
 #endif
@@ -166,7 +171,12 @@ inline constexpr ::uint128_t to_uint128_t(C Val) noexcept {
 template <typename C> inline constexpr ::int128_t to_int128_t(C Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  return {/* Low */ static_cast<uint64_t>(Val),
+          /* High */ static_cast<int64_t>(Val >> 64)};
+#else
   return Val;
+#endif
 #else
   return {/* Low */ Val.low(), /* High */ Val.high()};
 #endif
@@ -178,7 +188,12 @@ template <typename C, typename T>
 inline constexpr C to_WasmEdge_128_t(T Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  const WasmEdge::uint128_t High = static_cast<uint64_t>(Val.High);
+  return static_cast<C>((High << 64) | Val.Low);
+#else
   return Val;
+#endif
 #else
   return C(Val.High, Val.Low);
 #endif

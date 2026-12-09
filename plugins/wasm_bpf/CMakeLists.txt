@@ -92,7 +92,7 @@ if(NOT ${LIBBPF_FOUND})
   FetchContent_Declare(
     libbpf
     GIT_REPOSITORY https://github.com/libbpf/libbpf
-    GIT_TAG 950cffc0366981d4e41b08f007b37bd6af931f25
+    GIT_TAG 85c0d575a447651bbeb8e2376eacd64c30dce9a6 # v1.8.0
   )
   FetchContent_MakeAvailable(libbpf)
   message(STATUS "Downloading libbpf source - done")
@@ -143,7 +143,7 @@ add_dependencies(wasmedgePluginWasmBpf ${LIBBPF_TARGET_NAME})
 
 if("${LIBBPF_SOURCE}" STREQUAL "pkgconf")
   message(STATUS "Link libbpf dynamically")
-  target_link_libraries(wasmedgePluginWasmBpf PUBLIC ${LIBBPF_LIBRARIES} ${LIBBPF_DEP_LIBRARIES})
+  target_link_libraries(wasmedgePluginWasmBpf PUBLIC PkgConfig::LIBBPF ${LIBBPF_DEP_LIBRARIES})
 else()
   # Link libbpf statically if we don't use pkgconf, because in this case libbpf is
   # not installed systemwide.

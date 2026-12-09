@@ -10,6 +10,7 @@ on:
       - master
     paths:
       - ".github/workflows/wasi-testsuite.yml"
+      - ".github/requirements/wasi-testsuite.txt"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
       - "thirdparty/wasi/**"
@@ -18,6 +19,7 @@ on:
       - master
     paths:
       - ".github/workflows/wasi-testsuite.yml"
+      - ".github/requirements/wasi-testsuite.txt"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
       - "thirdparty/wasi/**"
@@ -28,7 +30,7 @@ permissions:
 jobs:
   test:
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +38,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -119,7 +121,7 @@ jobs:
 
       - name: Install wasi testsuite dependencies
         working-directory: wasi-testsuite/test-runner
-        run: pip install -r requirements.txt
+        run: pip install --require-hashes -r ../../WasmEdge/.github/requirements/wasi-testsuite.txt
 
       - name: Test Wasi testsuite
         working-directory: wasi-testsuite

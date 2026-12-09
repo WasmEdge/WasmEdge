@@ -40,9 +40,9 @@ makePadShape(const std::vector<std::pair<int, int>> &Padding) {
 } // namespace
 
 mx::array nonOverlappingSlidingWindows(const mx::array &X,
-                                       const std::vector<int> &Shape,
+                                       const mx::Shape &Shape,
                                        const std::vector<int> &WindowShape) {
-  std::vector<int> NewShape;
+  mx::Shape NewShape;
   NewShape.push_back(Shape[0]);
   for (size_t I = 1; I < std::min(Shape.size(), WindowShape.size() + 1); I++) {
     int S = Shape[I];
@@ -74,7 +74,7 @@ mx::array slidingWindows(const mx::array &X,
         X.ndim());
     assumingUnreachable();
   }
-  std::vector<int> Shape = X.shape();
+  mx::Shape Shape = X.shape();
   size_t SpatialDimsCount = Shape.size() - 2;
   if (SpatialDimsCount != WindowShape.size() ||
       WindowShape.size() != WindowStrides.size()) {
@@ -95,12 +95,12 @@ mx::array slidingWindows(const mx::array &X,
   if (UseNonOverlap)
     return nonOverlappingSlidingWindows(X, Shape, WindowShape);
   size_t N = Shape.size();
-  std::vector<int> BaseStrides(N);
+  mx::Strides BaseStrides(N);
   BaseStrides[N - 1] = 1;
   for (int I = N - 2; I >= 0; I--) {
     BaseStrides[I] = Shape[I + 1] * BaseStrides[I + 1];
   }
-  std::vector<int> FinalShape;
+  mx::Shape FinalShape;
   FinalShape.push_back(Shape[0]);
   for (size_t I = 0; I < SpatialDimsCount; I++) {
     int OutDim = (Shape[I + 1] - WindowShape[I]) / WindowStrides[I] + 1;
@@ -108,7 +108,7 @@ mx::array slidingWindows(const mx::array &X,
   }
   FinalShape.insert(FinalShape.end(), WindowShape.begin(), WindowShape.end());
   FinalShape.push_back(Shape.back());
-  std::vector<int64_t> FinalStrides;
+  mx::Strides FinalStrides;
   FinalStrides.push_back(BaseStrides[0]);
   for (size_t I = 1; I < BaseStrides.size() - 1; I++) {
     FinalStrides.push_back(BaseStrides[I] * WindowStrides[I - 1]);

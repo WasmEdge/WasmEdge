@@ -1,19 +1,20 @@
 # syntax=docker/dockerfile:1.5-labs
 
-ARG XX_VERSION=1.2.1
+ARG XX_VERSION=1.10.0
+# The base stage's digest selects the image; this value only names the archive, so change both together.
 ARG ALPINE_VERSION=3.23
 
 
 # ----------------------------------------------------
 # STAGE 1: Import Pre-Built LLD Libraries
 # ----------------------------------------------------
-FROM wasmedge/wasmedge:alpine-base-3.23 AS lld-artifact
+FROM wasmedge/wasmedge:alpine-base-3.23@sha256:0baab063733084962fcf688900c819ed578227d3772e946cf89439535b98c281 AS lld-artifact
 
 # ----------------------------------------------------
 # STAGE 2: Main WasmEdge Build
 # ----------------------------------------------------
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION} AS xx
-FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS base
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:${XX_VERSION}@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
+FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION}@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS base
 COPY --from=xx / /
 
 # Install host dependencies

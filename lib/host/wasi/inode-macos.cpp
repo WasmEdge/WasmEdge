@@ -465,10 +465,23 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
     }
   }
 
-  if (Cookie == 0) {
-    ::rewinddir(Dir.Dir);
-  } else if (unlikely(Cookie != Dir.Cookie)) {
-    ::seekdir(Dir.Dir, Cookie);
+  // A cookie counts the entries read from the start of the directory.
+  if (Cookie == 0 || unlikely(Cookie != Dir.Cookie)) {
+    Dir.Buffer.clear();
+    if (Cookie < Dir.Cookie || Cookie == 0) {
+      ::rewinddir(Dir.Dir);
+      Dir.Cookie = 0;
+    }
+    while (Dir.Cookie < Cookie) {
+      errno = 0;
+      if (::readdir(Dir.Dir) == nullptr) {
+        if (errno != 0) {
+          return WasiUnexpect(fromErrNo(errno));
+        }
+        break;
+      }
+      ++Dir.Cookie;
+    }
   }
 
   Size = 0;
@@ -494,7 +507,7 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
       // End of entries
       break;
     }
-    Dir.Cookie = ::telldir(Dir.Dir);
+    ++Dir.Cookie;
     std::string_view Name = SysDirent->d_name;
 
     Dir.Buffer.resize(sizeof(__wasi_dirent_t) + Name.size());

@@ -73,7 +73,7 @@ COPY wasi-nn/install-libpiper.sh .
 RUN [ "/bin/bash", "install-libpiper.sh" ]
 
 COPY wasi-nn/install-chattts.sh .
-RUN [ "/bin/bash", "install-chattts.sh" ]
+RUN if [ "${UBUNTU_VER}" = "24" ]; then bash install-chattts.sh; fi
 
 ### cleanup
 FROM deps-all AS clean-apt

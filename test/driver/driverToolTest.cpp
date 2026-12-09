@@ -224,6 +224,13 @@ static const std::array<uint8_t, 25> MemNoMaxWasm{
     0x0f, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65,
     0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x01};
 
+// v128_init_test.wasm: compiled from v128_init_test.wat.
+// Defines a v128 global initialized by v128.const i32x4 1 2 3 4.
+static const std::array<uint8_t, 32> V128InitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x16, 0x01,
+    0x7b, 0x00, 0xfd, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00,
+    0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0b};
+
 // sections_test.wasm: compiled from sections_test.wat.
 // Defines its own table (funcref, min=2 max=3), memory (min=1 max=2), a
 // nullary start function, an active and a passive element segment (both
@@ -248,6 +255,35 @@ static const std::array<uint8_t, 29> TagImportTestWasm{
 static const std::array<uint8_t, 20> TagSectionTestWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
     0x01, 0x60, 0x01, 0x7f, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00};
+
+// ref_null_init_test.wasm: hand-assembled from ref_null_init_test.wat.
+// Defines a funcref, an externref and a (ref null 0) global, where type[0] is
+// (func), all initialized by ref.null.
+static const std::array<uint8_t, 33> RefNullInitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+    0x60, 0x00, 0x00, 0x06, 0x11, 0x03, 0x70, 0x00, 0xd0, 0x70, 0x0b,
+    0x6f, 0x00, 0xd0, 0x6f, 0x0b, 0x63, 0x00, 0x00, 0xd0, 0x00, 0x0b};
+
+// elem_ref_null_test.wasm: compiled from elem_ref_null_test.wat.
+// Defines an active funcref segment with entries (ref.null func) and
+// (ref.func 0), and a passive externref segment with entry (ref.null extern).
+static const std::array<uint8_t, 50> ElemRefNullWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+    0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04,
+    0x01, 0x70, 0x00, 0x02, 0x09, 0x12, 0x02, 0x04, 0x41, 0x00,
+    0x0b, 0x02, 0xd0, 0x70, 0x0b, 0xd2, 0x00, 0x0b, 0x05, 0x6f,
+    0x01, 0xd0, 0x6f, 0x0b, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+
+// nan_init_test.wasm: compiled from nan_init_test.wat.
+// Defines f32 and f64 globals initialized by a NaN with a payload, a negative
+// canonical NaN and a canonical NaN.
+static const std::array<uint8_t, 71> NanInitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x06, 0x3d, 0x06, 0x7d,
+    0x00, 0x43, 0x00, 0x00, 0xa0, 0x7f, 0x0b, 0x7d, 0x00, 0x43, 0x00, 0x00,
+    0xc0, 0xff, 0x0b, 0x7d, 0x00, 0x43, 0x00, 0x00, 0xc0, 0x7f, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf4, 0x7f, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xff, 0x0b, 0x7c,
+    0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f, 0x0b};
 
 // provider.wasm: exports function "add" (i32, i32) -> i32.
 static const std::array<uint8_t, 41> ProviderWasm{
@@ -676,6 +712,17 @@ TEST(ParseSubcommand, MinimalModuleEmptyCounts) {
                                       "DataCount section", "Data[", "Tag["}));
 }
 
+TEST(ParseSubcommand, OutputV128InitExpression) {
+  std::string Path = writeWasmToFile(V128InitWasm.data(), V128InitWasm.size(),
+                                     "v128_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(R.Stdout,
+                          {" - global[0] v128 mutable=0"
+                           " - init v128=0x00000004000000030000000200000001"}));
+}
+
 TEST(ParseSubcommand, OutputTableMemoryStartElementData) {
   auto R = callParseCaptureStdout({sectionsTestPath().c_str()});
   ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
@@ -708,6 +755,47 @@ TEST(ParseSubcommand, OutputTagSection) {
   EXPECT_TRUE(containsAll(R.Stdout, {"Tag[1]:", " - tag[0] sig=0"}));
   EXPECT_TRUE(containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
                                       "DataCount section", "Data["}));
+}
+
+TEST(ParseSubcommand, OutputRefNullInitExpression) {
+  std::string Path = writeWasmToFile(
+      RefNullInitWasm.data(), RefNullInitWasm.size(), "ref_null_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(
+      containsAll(R.Stdout, {" - global[0] ref_null func mutable=0"
+                             " - init ref.null func",
+                             " - global[1] ref_null extern mutable=0"
+                             " - init ref.null extern",
+                             " - global[2] ref_null type_index[0] mutable=0"
+                             " - init ref.null type_index[0]"}));
+}
+
+TEST(ParseSubcommand, OutputElemRefNullEntries) {
+  std::string Path = writeWasmToFile(
+      ElemRefNullWasm.data(), ElemRefNullWasm.size(), "elem_ref_null_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(R.Stdout, {"  - elem[0] = ref.null func\n"
+                                     "  - elem[1] = func[0]\n",
+                                     "  - elem[0] = ref.null extern\n"}));
+}
+
+TEST(ParseSubcommand, OutputNanInitExpressions) {
+  std::string Path = writeWasmToFile(NanInitWasm.data(), NanInitWasm.size(),
+                                     "nan_init_out.wasm");
+  auto R = callParseCaptureStdout({Path.c_str()});
+  std::filesystem::remove(Path.c_str());
+  ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+  EXPECT_TRUE(containsAll(
+      R.Stdout, {" - global[0] f32 mutable=0 - init f32=nan:0x200000\n",
+                 " - global[1] f32 mutable=0 - init f32=-nan\n",
+                 " - global[2] f32 mutable=0 - init f32=nan\n",
+                 " - global[3] f64 mutable=0 - init f64=nan:0x4000000000000\n",
+                 " - global[4] f64 mutable=0 - init f64=-nan\n",
+                 " - global[5] f64 mutable=0 - init f64=nan\n"}));
 }
 #endif
 

@@ -171,7 +171,7 @@ public:
 };
 
 std::optional<mx::array> createAttentionMask(
-    mx::array H,
+    const mx::array &H,
     std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> = std::nullopt);
 
 // Boolean causal mask of shape (N, Offset + N), optionally limited to a

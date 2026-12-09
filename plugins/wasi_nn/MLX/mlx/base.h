@@ -31,7 +31,7 @@ public:
 
   virtual ~Module() = default;
 
-  mx::array &registerParameter(std::string ParamName, mx::array &&W);
+  mx::array &registerParameter(const std::string &ParamName, mx::array &&W);
 
   std::unordered_map<std::string, mx::array>
   getWeigts(const std::string &Prefix = "model");
@@ -44,10 +44,11 @@ public:
 
   void update(std::unordered_map<std::string, mx::array> NewParameters);
 
-  void apply(std::string Key, mx::array Value);
+  void apply(std::string Key, const mx::array &Value);
 
   template <typename T>
-  void registerModule(std::string ModuleName, std::shared_ptr<T> M) {
+  void registerModule(const std::string &ModuleName,
+                      const std::shared_ptr<T> &M) {
     using DecayedT = std::decay_t<T>;
     if (!std::is_base_of<Module, DecayedT>::value) {
       spdlog::error("[WASI-NN] MLX backend: Invalid subModule."sv);
@@ -64,7 +65,7 @@ public:
   }
 
   template <typename T>
-  void registerLayer(std::string ModuleName,
+  void registerLayer(const std::string &ModuleName,
                      std::vector<std::shared_ptr<T>> &Layers) {
     if (!std::is_base_of<Module, T>::value) {
       spdlog::error("[WASI-NN] MLX backend: Invalid subModule."sv);

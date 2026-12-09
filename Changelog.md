@@ -1,4 +1,4 @@
-### 0.19.0-alpha.1 (2026-12-04)
+### 0.19.0-alpha.2 (2026-12-11)
 
 Breaking changes:
 
@@ -8,6 +8,7 @@ Breaking changes:
 * [CAPI]
   * Regrouped the error codes, with some of them renamed or removed, which changed most of the values of the `WasmEdge_ErrCode` enumeration. The applications should be rebuilt with the new headers. (#5404, #5583, #5710)
   * Added `WasmEdge_Proposal_WideArithmetic` before `WasmEdge_Proposal_Component`, whose value changed, and moved the SIMD and the atomic instructions by 4 entries in the cost table of `WasmEdge_StatisticsSetCostTable()`. (#5375)
+  * Defined `uint128_t` and `int128_t` on 64-bit Windows as the structs with an alignment of 16 for every compiler, which changed the size of `WasmEdge_Value` from 24 to 32 bytes for MSVC, and the return of `WasmEdge_ValueGetV128()` for Clang. The hosts on Windows should be rebuilt with the new headers. (#5721)
 * [Plugin]
   * The plug-ins open the files of the guest only through the WASI filesystem of the calling module. The paths given to the `wasi_logging`, `wasmedge_zlib`, `wasmedge_opencvmini`, `wasmedge_ocr`, and WASI-NN plug-ins are resolved within the preopened directories, and nothing is opened for a module without WASI. (#5582)
   * Rebuilt the `wasmedge_stablediffusion` plug-in around the sessions and the JSON requests, which replaced the guest ABI. Please refer to `plugins/wasmedge_stablediffusion/ABI.md`. (#5672)
@@ -27,10 +28,11 @@ Features:
 * [Tools]
   * Added the `--log-level` option into the `compile` subcommand and `wasmedgec`. (#5409)
 * [WASI-NN]
-  * Upgraded the GGML backend to llama.cpp v1.0.0 (#5597), and the Piper backend to libpiper v1.8.0 (#5447).
+  * Upgraded the GGML backend to llama.cpp v1.0.0 (#5597), the Piper backend to libpiper v1.8.0 (#5447), the Whisper backend to whisper.cpp v1.9.6 (#5752), the MLX backend to MLX 0.32.5 (#5757, #5769), and the ChatTTS backend to ChatTTS 0.2.5 (#5723).
 * [Plugin]
   * Added the `Host::FileSystem` interface and `CallingFrame::getFileSystem()` for the plug-ins to open the files of the guest within its WASI rights. (#5582)
   * The `wasi_crypto` plug-in supports the managed keys with the in-memory secrets manager, the HKDF state cloning, and the key pairs built from the public and secret keys of ECDSA, RSA, EdDSA (#4985), and ML-KEM (#5483).
+  * Replaced the mock modules of the official plug-ins, which every VM registered, with the stand-in host functions of the executor: a function imported from an official plug-in which is not installed reports the plug-in and traps when called. (#5405)
 
 Fixed issues:
 
@@ -49,19 +51,22 @@ Fixed issues:
   * Corrected the `likely` and `unlikely` hints, which never reached the branches, and trimmed the dispatch loop, which made the interpreter 12% to 24% faster. (#5400)
 * [AOT]
   * Lowered `return_call` to the imported functions as the native tail calls (#5437), and corrected the address operand of the atomic stores (#5593) and the out-of-bounds traps of the atomic read-modify-write instructions (#5543).
+  * Ran the code compiled with the instruction counting or the gas measuring when the statistics are disabled, which trapped on its first call (#5779), and detected the stable memory allocator on x86-64 Linux, without which the compiled code reloaded the memory base before each access (#5765).
 * [VM]
   * Compiled the registered modules and the modules of `runWasmFile` in the JIT mode (#5608), and kept the stage and the tag types valid for the module which the VM holds (#5621, #5661).
 * [CAPI]
   * Checked the value types, the reference types, the tag types, and the enumeration values given to the APIs instead of aborting or misreading them. (#5539, #5546, #5591, #5654, #5661, #5703)
   * Applied the dependencies between the proposals in `WasmEdge_ConfigureAddProposal()` and `WasmEdge_ConfigureRemoveProposal()`. (#5637)
-  * Checked the inputs of the WASM C API (#5561, #5676, #5680), and corrected its value copies, function references, module exports, and import resolving (#5496, #5578, #5695, #5712).
+  * Checked the inputs of the WASM C API (#5561, #5676, #5680), and corrected its value copies, function references, module exports, import resolving, and tag exports of the instances (#5496, #5578, #5695, #5712, #5739).
 * [WASI]
   * Corrected the symbolic link handling of `path_rename`, `path_create_directory`, `path_remove_directory`, and `path_link` (#5517), and the dot-prefixed names in the guest paths (#5668).
+  * Corrected the path resolution with the empty symbolic link targets, and with the trailing slashes after the symbolic links, `.`, `..`, and the paths of `path_rename`, failed the exclusive creation on a symbolic link, and followed up to 40 symbolic links in a path. (#5759, #5778)
   * Corrected the blocking, the stale registrations, the subscription errors, and the readable byte counts of `poll_oneoff`. (#5566, #5580, #5626)
   * Accepted the `guest::host[::readonly]` form of the preopened directories for the paths with colons, such as the Windows drive paths, rejected the unknown preopen modes (#5628), and kept the preopen order of the command line (#5582).
   * Corrected the stat cached after a failed `fstat` (#5623), and the offset after an append write on Windows (#5576).
 * [WASI-NN]
-  * Loaded the `preload:` models only when the host registered them (#5582), kept the GGML contexts valid after the failed computations and the model reloads (#5624), and failed the Piper model loading instead of terminating the process (#5447).
+  * Loaded the `preload:` models only when the host registered them (#5582), kept the GGML contexts valid after the failed computations and the model reloads (#5624), failed the Piper model loading instead of terminating the process (#5447), and reported the model loading failures of the ChatTTS backend (#5723).
+  * Corrected the attention masks, the padding, the rotating KV cache, and the embedding type of the Gemma3 models in the MLX backend. (#5784)
 * [Plugin]
   * Corrected the plug-in search paths on Windows and under the custom install prefixes, and locked the plug-in registration. (#5587, #5616, #5665, #5675)
   * Corrected the signature verification (#5610), the checks of the OpenSSL results (#5622), the array outputs (#5451), and the secret cleansing (#5327) of the `wasi_crypto` plug-in.
@@ -76,8 +81,9 @@ Fixed issues:
 Tests:
 
 * Updated the spec test suite to the 2026/12/02 version, and ran the core spec tests directly from the `.wast` sources and the component model spec tests through all the phases. (#4708, #5404, #5547, #5583, #5639, #5710)
-* Added the fuzzer target of the WAT loader (#4708), the WASI path resolution tests (#5531), and the failure path tests of the Piper backend (#5548).
+* Added the fuzzer target of the WAT loader (#4708), the WASI path resolution tests (#5531), the failure path tests of the Piper backend (#5548), and the tests of the uncovered option types, C API functions, and error paths (#5405).
 * Split the WASI-NN tests into the per-backend files (#5565), and skipped the `compile` subcommand tests in the builds without LLVM (#5462).
+* Reorganized the tests into one directory and one `wasmedge<Area>Tests` target per area with the `unit`, `spec`, and `plugin` ctest labels, unified the names and the wasm binaries of the tests, merged the tests of the same subject, and shared the execution contexts of the spec test runners. (#5405)
 
 Refactored:
 
@@ -98,11 +104,12 @@ Refactored:
 Misc:
 
 * [Dependencies]
-  * Upgraded GoogleTest to v1.18.0 (#5605), the vendored BLAKE3 to 1.8.7 (#5606), simdjson to v5.2.0 (#5607), the CodeCoverage CMake module (#5656), and wasi-sdk to 34 in the `embed_cxx` example (#5604).
+  * Upgraded GoogleTest to v1.18.0 (#5605), the vendored BLAKE3 to 1.8.7 (#5606), simdjson to v5.2.0 (#5607), the CodeCoverage CMake module (#5656), the bundled libbpf of the `wasm_bpf` plug-in to v1.8.0 (#5751), and wasi-sdk to 34 in the `embed_cxx` example (#5604).
 * [Documentation]
-  * Removed the AI assistance disclosure requirement (#5516) and the LlamaEdge references in the READMEs (#5720), and added `--run-mode=aot` into the AOT example (#5530).
+  * Removed the AI assistance disclosure requirement (#5516) and the LlamaEdge references in the READMEs (#5720), added `--run-mode=aot` into the AOT example (#5530), and took the security reports only through the GitHub security advisories (#5755).
 * [Chore]
   * Removed the retired Docker image recipes, the legacy installer script, and the outdated OpenVINO and OpenHarmony build scripts. (#5709)
+  * Removed the `wasi_http` and `wasi_poll` plug-ins, which could not be built. (#5753)
 
 CI:
 
@@ -111,18 +118,22 @@ CI:
   * Ran the WASI test suite again, which skipped all its tests, and built it for the `wasm32-wasip1` target (#5576, #5657), and scoped the WASI-NN jobs to the changed backends (#5565).
   * Updated the Windows runners to LLVM 23.1.6 (#5642), pinned CMake 4.4.5 in the Ubuntu 20.04 test jobs (#5602), and shortened the Docker image builds (#5549, #5553).
   * Fell back to the plain compiler when sccache fails to start (#5509), skipped the Codecov upload on the Dependabot runs (#5508), grouped the `github/codeql-action` updates (#5510), and corrected the downloads of the apt.llvm.org key and the ONNX Runtime (#5447, #5549, #5677).
+  * Ran the Linux jobs in the `ghcr.io/wasmedge/devcontainer` images pinned by digest (#5781), published the OSSF Scorecard results, pinned the container base images, the Python and commitlint dependencies, and the uninstall script fetched by `install_v2.sh`, restricted the token permissions of the workflows, and extended Dependabot to the docker, pip, and npm ecosystems (#4160).
+  * Excluded the exception branches and the fetched dependencies from the coverage report (#5760), closed the new issues without a template label (#5693), and corrected the fmt linking of the macOS plug-in builds (#5743), the system BLAKE3 check on Debian testing (#5770), and the apt sources of the riscv64 jobs (#5780).
 * [dependabot]
   * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.5 (#5504, #5506, #5570, #5662, #5713)
-  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.23.0 (#5507, #5525, #5571, #5663)
+  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.24.0 (#5507, #5525, #5571, #5663, #5763)
   * ci(dependabot): bump cachix/install-nix-action from 31.11.2 to 32.1.0 (#5511, #5629, #5664, #5714)
   * ci(dependabot): bump actions/setup-python from 7.0.0 to 7.1.0 (#5505)
+  * ci(dependabot): bump crazy-max/ghaction-chocolatey from 4.1.0 to 4.2.0 (#5785)
+  * ci(dependabot): bump black from 26.10.1 to 26.12.0 in /.github/requirements (#5786)
   * ci(dependabot): bump docker/login-action from 4.6.0 to 4.8.0 in the docker group (#5503, #5569)
 
 Thank all the contributors who made this release possible!
 
 Abhiraj Singh, Adarsh Kumar, ama2in9, Aman Maurya, ANEEK DAS, Anish Mehta, Arin Ahuja, Divyanshu, Ebel Thomas Seiko, Elvand-Lie, Fayez Bast, grorge, hydai, Manikesh, Naren Sirigere, Nikhil Singh, Panda, Parth Dagia, Roshan Pradhan, Shen-Ta Hsieh(BestSteve), SHIGRAF SALIK, SHIVA SHARMA, shubham kumar, Somay kousis, Sourav Rajvi, StavanRKhobare, Toka Nani, Tuhin Mondal, Utkarsh Sharma, Wang-Yang Li, yash., Yi Huang, Yi-Ying He
 
-If you want to build from source, please use WasmEdge-0.19.0-alpha.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.19.0-alpha.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.18.1 (2026-10-23)
 

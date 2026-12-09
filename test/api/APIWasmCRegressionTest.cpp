@@ -537,6 +537,104 @@ TEST(APIWasmCRegressionTest, MixedHostAndModuleFuncImports) {
   wasm_engine_delete(engine);
 }
 
+// Provider:
+//   (module
+//     (tag $e (export "e") (param i32))
+//     (func (export "throw_e") (param i32)
+//       (local.get 0)
+//       (throw $e)))
+const std::array<uint8_t, 51> TagProviderWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0d, 0x03, 0x01,
+    0x00, 0x00, 0x07, 0x0f, 0x02, 0x01, 0x65, 0x04, 0x00, 0x07, 0x74,
+    0x68, 0x72, 0x6f, 0x77, 0x5f, 0x65, 0x00, 0x00, 0x0a, 0x08, 0x01,
+    0x06, 0x00, 0x20, 0x00, 0x08, 0x00, 0x0b};
+
+// Consumer:
+//   (module
+//     (import "env" "e" (tag $e (param i32)))
+//     (import "env" "throw_e" (func $throw_e (param i32)))
+//     (export "re_e" (tag $e))
+//     (func (export "catch_e") (param i32) (result i32)
+//       (block $h (result i32)
+//         (try_table (catch $e $h)
+//           (local.get 0)
+//           (call $throw_e))
+//         (i32.const -1))))
+const std::array<uint8_t, 92> TagConsumerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x02, 0x18, 0x02, 0x03,
+    0x65, 0x6e, 0x76, 0x01, 0x65, 0x04, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76,
+    0x07, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x5f, 0x65, 0x00, 0x00, 0x03, 0x02,
+    0x01, 0x01, 0x07, 0x12, 0x02, 0x04, 0x72, 0x65, 0x5f, 0x65, 0x04, 0x00,
+    0x07, 0x63, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x65, 0x00, 0x01, 0x0a, 0x14,
+    0x01, 0x12, 0x00, 0x02, 0x7f, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x20,
+    0x00, 0x10, 0x00, 0x0b, 0x41, 0x7f, 0x0b, 0x0b};
+
+TEST(APIWasmCRegressionTest, TagExportAndImport) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t prov_bin;
+  wasm_byte_vec_new_uninitialized(&prov_bin, TagProviderWasm.size());
+  std::copy(TagProviderWasm.begin(), TagProviderWasm.end(), prov_bin.data);
+  wasm_module_t *prov_mod = wasm_module_new(store, &prov_bin);
+  wasm_byte_vec_delete(&prov_bin);
+  ASSERT_NE(nullptr, prov_mod);
+
+  wasm_extern_vec_t no_imports = {0, nullptr};
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *prov_inst =
+      wasm_instance_new(store, prov_mod, &no_imports, &trap);
+  ASSERT_NE(nullptr, prov_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  // Provider exports tag "e" (i32) and func "throw_e" (i32 -> ()).
+  wasm_extern_vec_t prov_exports;
+  wasm_instance_exports(prov_inst, &prov_exports);
+  ASSERT_EQ(2U, prov_exports.size);
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(prov_exports.data[0]));
+  EXPECT_EQ(WASM_EXTERN_FUNC, wasm_extern_kind(prov_exports.data[1]));
+
+  wasm_byte_vec_t cons_bin;
+  wasm_byte_vec_new_uninitialized(&cons_bin, TagConsumerWasm.size());
+  std::copy(TagConsumerWasm.begin(), TagConsumerWasm.end(), cons_bin.data);
+  wasm_module_t *cons_mod = wasm_module_new(store, &cons_bin);
+  wasm_byte_vec_delete(&cons_bin);
+  ASSERT_NE(nullptr, cons_mod);
+
+  wasm_extern_t *imports[] = {prov_exports.data[0], prov_exports.data[1]};
+  wasm_extern_vec_t imports_vec = {2, imports};
+  wasm_instance_t *cons_inst =
+      wasm_instance_new(store, cons_mod, &imports_vec, &trap);
+  ASSERT_NE(nullptr, cons_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  wasm_extern_vec_t cons_exports;
+  wasm_instance_exports(cons_inst, &cons_exports);
+  ASSERT_EQ(2U, cons_exports.size);
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(cons_exports.data[0]));
+  wasm_func_t *catch_fn = wasm_extern_as_func(cons_exports.data[1]);
+  ASSERT_NE(nullptr, catch_fn);
+
+  wasm_val_t arg_buf[1] = {i32Val(55)};
+  wasm_val_t res_buf[1] = {initVal()};
+  wasm_val_vec_t args = {1, arg_buf};
+  wasm_val_vec_t results = {1, res_buf};
+  ASSERT_EQ(nullptr, wasm_func_call(catch_fn, &args, &results));
+  EXPECT_EQ(WASM_I32, res_buf[0].kind);
+  EXPECT_EQ(55, res_buf[0].of.i32);
+
+  wasm_extern_vec_delete(&cons_exports);
+  wasm_instance_delete(cons_inst);
+  wasm_module_delete(cons_mod);
+  wasm_extern_vec_delete(&prov_exports);
+  wasm_instance_delete(prov_inst);
+  wasm_module_delete(prov_mod);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

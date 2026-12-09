@@ -66,7 +66,7 @@ jobs:
         if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
           sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
         fi
-        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
           > /etc/apt/sources.list.d/riscv64-ports.sources
         apt-get update
 
@@ -172,7 +172,7 @@ jobs:
         if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
           sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
         fi
-        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
           > /etc/apt/sources.list.d/riscv64-ports.sources
         apt-get update
 

@@ -173,6 +173,8 @@ WasiCryptoExpect<size_t>
 Cipher<CipherNid>::State::decryptDetached(Span<uint8_t> Out,
                                           Span<const uint8_t> Data,
                                           Span<const uint8_t> RawTag) noexcept {
+  ensureOrReturn(RawTag.size() == getTagSize(),
+                 __WASI_CRYPTO_ERRNO_INVALID_TAG);
   return decryptImpl(Out, Data, RawTag);
 }
 

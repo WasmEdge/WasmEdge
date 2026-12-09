@@ -47,6 +47,16 @@ TEST_F(WasiCryptoTest, Mac) {
                                  symmetricStateSqueezeTag(StateHandle));
 
       WASI_CRYPTO_EXPECT_TRUE(symmetricTagVerify(NewTagHandle, Tag));
+      WASI_CRYPTO_EXPECT_FAILURE(symmetricTagVerify(NewTagHandle, {}),
+                                 __WASI_CRYPTO_ERRNO_INVALID_TAG);
+      WASI_CRYPTO_EXPECT_FAILURE(
+          symmetricTagVerify(NewTagHandle,
+                             Span<const uint8_t>(Tag).first(Tag.size() - 1)),
+          __WASI_CRYPTO_ERRNO_INVALID_TAG);
+      std::vector<uint8_t> LongerTag(Tag);
+      LongerTag.push_back(0);
+      WASI_CRYPTO_EXPECT_FAILURE(symmetricTagVerify(NewTagHandle, LongerTag),
+                                 __WASI_CRYPTO_ERRNO_INVALID_TAG);
       WASI_CRYPTO_EXPECT_TRUE(symmetricTagClose(NewTagHandle));
 
       // Error case checking.

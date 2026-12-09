@@ -184,10 +184,10 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     // Put the keys/values in temporal order to preserve context
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
+    Idx = Keys.shape()[2];
 
-    // The largest size is MaxSize + S to ensure every token gets at least
-    // MaxSize context
-    int TrimSize = Idx - MaxSize;
+    // Keep MaxSize - 1 old keys.
+    int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
   }

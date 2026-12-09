@@ -6,11 +6,11 @@
 namespace WasmEdge::Host::WASINN::MLX {
 namespace mlx::core::nn {
 
-mx::array RMSNorm::forward(mx::array Input) {
+mx::array RMSNorm::forward(const mx::array &Input) {
   return mx::fast::rms_norm(Input, Parameters.at("weight"), Eps);
 }
 
-mx::array LayerNorm::forward(mx::array Input) {
+mx::array LayerNorm::forward(const mx::array &Input) {
   std::optional<mx::array> Weight = {};
   std::optional<mx::array> Bias = {};
   if (Parameters.find("weight") != Parameters.end()) {

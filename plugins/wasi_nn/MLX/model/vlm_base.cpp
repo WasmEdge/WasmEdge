@@ -323,6 +323,16 @@ mx::array createAdditiveCausalMask(int N, int Offset) {
   return mx::less(mx::expand_dims(Linds, 1), mx::expand_dims(Rinds, 0)) * -1e9;
 }
 
+mx::array createCausalMask(int N, int Offset, std::optional<int> WindowSize) {
+  mx::array RInds = mx::reshape(mx::arange(0, Offset + N), {1, Offset + N});
+  mx::array LInds = mx::reshape(mx::arange(Offset, Offset + N), {N, 1});
+  mx::array Mask = mx::greater_equal(LInds, RInds);
+  if (WindowSize.has_value()) {
+    Mask = mx::logical_and(Mask, mx::less(LInds, RInds + WindowSize.value()));
+  }
+  return Mask;
+}
+
 std::optional<mx::array> createAttentionMask(
     mx::array H,
     std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> Cache) {

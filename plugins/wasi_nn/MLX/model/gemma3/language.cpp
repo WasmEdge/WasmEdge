@@ -17,6 +17,36 @@
 namespace WasmEdge::Host::WASINN::MLX {
 namespace gemma3 {
 
+namespace {
+// Boolean attention mask for one layer type, or nullopt for single-token
+// steps.
+std::optional<mx::array>
+layerMask(int B, int N, const std::shared_ptr<vlm::BaseCache> &Cache,
+          std::optional<int> WindowSize,
+          const std::optional<mx::array> &KeyPaddingMask) {
+  if (N == 1) {
+    return std::nullopt;
+  }
+  int Offset = 0;
+  if (Cache != nullptr) {
+    Offset = Cache->Offset;
+    if (auto Rot = std::dynamic_pointer_cast<vlm::RotatingKVCache>(Cache)) {
+      Offset = std::min(Rot->MaxSize - 1, Offset);
+    }
+  }
+  mx::array Mask = vlm::createCausalMask(N, Offset, WindowSize);
+  if (KeyPaddingMask.has_value()) {
+    mx::array Valid = mx::not_equal(KeyPaddingMask.value(), mx::array(0));
+    if (Offset > 0) {
+      Valid = mx::concatenate({mx::ones({B, Offset}, mx::bool_), Valid}, 1);
+    }
+    Valid = mx::reshape(Valid, {B, 1, 1, Offset + N});
+    Mask = mx::logical_and(Mask, Valid);
+  }
+  return Mask;
+}
+} // namespace
+
 TextConfig TextConfig::fromDict(const simdjson::dom::object &Obj) {
   TextConfig Config;
   auto SResult = Obj["model_type"].get_string();
@@ -136,19 +166,17 @@ mx::array Attention::forward(
     Keys =
         std::dynamic_pointer_cast<nn::RoPE>(Submodules["rope"])->forward(Keys);
   }
-  if (Mask.has_value() &&
-      Mask.value().shape().back() != Keys.shape().at(Keys.shape().size() - 2)) {
-    mx::array M =
-        take(Mask.value(), -Keys.shape().at(Keys.shape().size() - 2), -1);
-    return std::dynamic_pointer_cast<nn::Linear>(Submodules["o_proj"])
-        ->forward(
-            transpose(reshape(mx::fast::scaled_dot_product_attention(
-                                  Queries, Keys, Values, Scale, -1, "array", M),
-                              {B, L, -1}),
-                      {0, 2, 1}));
+  // Keep mask[..., -KeyLen:].
+  std::optional<mx::array> M = Mask;
+  int KeyLen = Keys.shape(-2);
+  if (M.has_value() && M->shape(-1) > KeyLen) {
+    mx::Shape Start(M->ndim(), 0);
+    mx::Shape End = M->shape();
+    Start.back() = End.back() - KeyLen;
+    M = mx::slice(M.value(), Start, End);
   }
   auto Output = mx::fast::scaled_dot_product_attention(
-      Queries, Keys, Values, Scale, -1, Mask ? "array" : "", Mask);
+      Queries, Keys, Values, Scale, -1, M ? "array" : "", M);
   Output = reshape(transpose(Output, {0, 2, 1, 3}), {B, L, -1});
   return std::dynamic_pointer_cast<nn::Linear>(Submodules["o_proj"])
       ->forward(Output);
@@ -248,7 +276,8 @@ Gemma3Model::Gemma3Model(const TextConfig &Config) : Config(Config) {
 mx::array Gemma3Model::forward(
     const mx::array &Inputs, const std::optional<mx::array> &InputsEmbeds,
     const std::optional<mx::array> &Mask,
-    const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
+    const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache,
+    const std::optional<mx::array> &KeyPaddingMask) {
   mx::array H =
       InputsEmbeds.has_value()
           ? InputsEmbeds.value()
@@ -260,14 +289,23 @@ mx::array Gemma3Model::forward(
       Cache.has_value() ? Cache.value()
                         : std::vector<std::shared_ptr<vlm::BaseCache>>(
                               Config.NumHiddenLayers, nullptr);
+  int B = H.shape(0);
+  int N = H.shape(1);
+  std::optional<mx::array> PaddingMask = KeyPaddingMask;
+  if (PaddingMask.has_value() &&
+      (PaddingMask->ndim() != 2 || PaddingMask->shape(0) != B ||
+       PaddingMask->shape(1) != N)) {
+    spdlog::warn("[WASI-NN] MLX backend: Ignoring key padding mask with "
+                 "unexpected shape."sv);
+    PaddingMask = std::nullopt;
+  }
   std::optional<mx::array> FullMask = std::nullopt;
   std::optional<mx::array> SlidingWindowMask = std::nullopt;
   if (!Mask.has_value()) {
     int J = Config.SlidingWindowPattern;
-    FullMask = vlm::createAttentionMask(
-        H, std::vector<std::shared_ptr<vlm::BaseCache>>(
-               CacheValue.begin() + J - 1, CacheValue.begin() + J));
-    SlidingWindowMask = vlm::createAttentionMask(H, CacheValue);
+    FullMask = layerMask(B, N, CacheValue[J - 1], std::nullopt, PaddingMask);
+    SlidingWindowMask =
+        layerMask(B, N, CacheValue[0], Config.SlidingWindow, PaddingMask);
   }
   for (size_t I = 0; I < Layers.size(); I++) {
     bool IsGlobal =
@@ -296,9 +334,11 @@ LanguageModel::LanguageModel(const TextConfig &Config) : Config(Config) {
 std::tuple<mx::array, std::optional<mx::array>> LanguageModel::forward(
     const mx::array &Inputs, const std::optional<mx::array> &InputsEmbeds,
     const std::optional<mx::array> &Mask,
-    const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
-  mx::array Out = std::dynamic_pointer_cast<Gemma3Model>(Submodules["model"])
-                      ->forward(Inputs, InputsEmbeds, Mask, Cache);
+    const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache,
+    const std::optional<mx::array> &KeyPaddingMask) {
+  mx::array Out =
+      std::dynamic_pointer_cast<Gemma3Model>(Submodules["model"])
+          ->forward(Inputs, InputsEmbeds, Mask, Cache, KeyPaddingMask);
   Out = std::dynamic_pointer_cast<nn::Linear>(Submodules["lm_head"])
             ->forward(Out);
   return std::tuple<mx::array, std::optional<mx::array>>{Out, {}};

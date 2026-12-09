@@ -283,34 +283,40 @@ Some required checks are not `.yml` workflows in this directory:
 
 ## Build and Release
 
+Linux jobs run in images from GHCR, published by
+[WasmEdge/devcontainer](https://github.com/WasmEdge/devcontainer). The workflows pin each image by
+digest: the matrix `docker_tag` holds `<image>:<tag>@sha256:<digest>`, prefixed with
+`ghcr.io/wasmedge/devcontainer/`. The images below omit the digest. Ubuntu images default to Clang,
+so GCC jobs set `CC=gcc` and `CXX=g++`.
+
 ### WasmEdge (core)
 
-| OS | Arch | toolchain | `docker_tag` | test | release |
-| -- | ---- | --------- | ------------ | ---- | ------- |
+| OS | Arch | toolchain | image | test | release |
+| -- | ---- | --------- | ----- | ---- | ------- |
 | MacOS 15 (darwin 24) | x86_64 | clang || o | o |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
-| manylinux_2_28 | x86_64 | gcc | `manylinux_2_28_x86_64` | o | o |
-| manylinux_2_28 | aarch64 | gcc | `manylinux_2_28_aarch64` | o | o |
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang` | o ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc` | o ||
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang` | fuzzer build ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc` | coverage ||
-| Ubuntu 20.04 | x86_64 | clang | `ubuntu-20.04-build-clang` | o | o |
-| Ubuntu 20.04 | aarch64 | clang | `ubuntu-20.04-build-clang-aarch64` | o | o |
+| manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest` | o | o |
+| manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-arm` | o | o |
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | o ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | o ||
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | fuzzer build ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | coverage ||
+| Ubuntu 20.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest` | o | o |
+| Ubuntu 20.04 | aarch64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-arm` | o | o |
 
 ### WasmEdge plugins
 
-| OS | Arch | toolchain | `docker_tag` | test | release |
-| -- | ---- | --------- | ------------ | ---- | ------- |
+| OS | Arch | toolchain | image | test | release |
+| -- | ---- | --------- | ----- | ---- | ------- |
 | MacOS 15 (darwin 24) | x86_64 | clang || o | o |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
-| manylinux_2_28 | x86_64 | gcc | `manylinux_2_28_x86_64-plugins-deps` | o | o |
-| manylinux_2_28 | aarch64 | gcc | `manylinux_2_28_aarch64-plugins-deps` | o | o |
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang-plugins-deps` | o ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc-plugins-deps` | o ||
-| Ubuntu 20.04 | x86_64 | clang | `ubuntu-20.04-build-clang-plugins-deps` | o | o |
-| Ubuntu 20.04 | x86_64 | gcc | `ubuntu-20.04-build-gcc-cuda11` | - | - |
-| Ubuntu 20.04 | x86_64 | gcc | `ubuntu-20.04-build-gcc-cuda12` | - | - |
+| manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins` | o | o |
+| manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins-arm` | o | o |
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins` | o ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins` | o ||
+| Ubuntu 20.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-plugins` | o | o |
+| Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda11` | - | - |
+| Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda12` | - | - |
 
 Plugins that is built with CUDA enabled:
 - `wasmedge_stablediffusion`

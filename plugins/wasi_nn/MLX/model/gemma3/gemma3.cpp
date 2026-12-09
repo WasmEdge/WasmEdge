@@ -170,11 +170,10 @@ std::tuple<mx::array, std::optional<mx::array>> Model::forward(
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
-  // TODO: Waiting for upstream fix Mask
-  auto Logits = std::dynamic_pointer_cast<gemma3::LanguageModel>(
-                    Submodules["language_model"])
-                    ->forward(InputIds, InputEmbeds, std::nullopt, Cache);
-  return Logits;
+  // Pair.second is not causal; the language model builds its own masks.
+  return std::dynamic_pointer_cast<gemma3::LanguageModel>(
+             Submodules["language_model"])
+      ->forward(InputIds, InputEmbeds, std::nullopt, Cache, Mask);
 }
 
 std::shared_ptr<Model> Model::fromPretrained(const std::string &ModelPath) {

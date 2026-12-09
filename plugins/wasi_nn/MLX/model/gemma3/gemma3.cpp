@@ -160,7 +160,8 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
   mx::array FinalAttentionMask4d =
       AttentionMaskExpanded1 * AttentionMaskExpanded2;
   FinalAttentionMask4d = expand_dims(FinalAttentionMask4d, 1);
-  return {FinalEmbedding, FinalAttentionMask4d};
+  return {mx::astype(FinalEmbedding, InputsEmbeds.dtype()),
+          FinalAttentionMask4d};
 }
 
 std::tuple<mx::array, std::optional<mx::array>> Model::forward(

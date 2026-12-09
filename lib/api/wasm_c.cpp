@@ -43,6 +43,8 @@
 #define OWN
 #endif
 
+struct wasm_tag_t;
+
 namespace {
 
 // Make wasm::own<wasm::ValType> from WasmEdge::ValType (ref type). Returns
@@ -438,6 +440,7 @@ enum class wasm_category_enum : uint8_t {
   GLOBAL,
   TABLE,
   MEMORY,
+  TAG,
   INSTANCE
 };
 
@@ -464,6 +467,9 @@ template <> struct wasm_category_val<wasm_table_t> {
 template <> struct wasm_category_val<wasm_memory_t> {
   static const auto value = wasm_category_enum::MEMORY;
 };
+template <> struct wasm_category_val<wasm_tag_t> {
+  static const auto value = wasm_category_enum::TAG;
+};
 template <> struct wasm_category_val<wasm_instance_t> {
   static const auto value = wasm_category_enum::INSTANCE;
 };
@@ -485,6 +491,7 @@ public:
     } else {
       const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
       addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig));
+      FuncCount++;
     }
   }
   void aliasGlobal(std::string_view name,
@@ -502,12 +509,18 @@ public:
     importMemory(mi);
     exportMemory(name, MemCount++);
   }
+  void aliasTag(std::string_view name,
+                WasmEdge::Runtime::Instance::TagInstance *ti) {
+    importTag(ti);
+    exportTag(name, TagCount++);
+  }
 
 private:
   uint32_t FuncCount = 0;
   uint32_t GlobCount = 0;
   uint32_t TabCount = 0;
   uint32_t MemCount = 0;
+  uint32_t TagCount = 0;
 };
 
 } // namespace
@@ -857,6 +870,16 @@ struct wasm_memory_t : public wasm::Memory,
   const wasm::ExternKind mkind = wasm::ExternKind::MEMORY;
   bool owned;
   WasmEdge::Runtime::Instance::MemoryInstance *inst;
+};
+
+// wasm_tag_t implementation. wasm.h declares no wasm_tag_t, so this is a
+// non-owning extern view for wasm_instance_exports and tag imports.
+struct wasm_tag_t : public wasm::Extern, public wasm_ref_base_t<wasm_tag_t> {
+  wasm_tag_t(wasm::Store *s,
+             WasmEdge::Runtime::Instance::TagInstance *ti) noexcept
+      : wasm_ref_base_t<wasm_tag_t>(s), inst(ti) {}
+  const wasm::ExternKind mkind = wasm::ExternKind::TAG;
+  WasmEdge::Runtime::Instance::TagInstance *inst;
 };
 
 // wasm_instance_t implementation.
@@ -3212,6 +3235,13 @@ wasm::own<wasm::ExternType> wasm::Extern::type() const {
     return table()->type();
   case wasm::ExternKind::MEMORY:
     return memory()->type();
+  case wasm::ExternKind::TAG: {
+    const auto *tag = static_cast<const wasm_tag_t *>(this);
+    if (!tag->inst || !tag->inst->getTagType().hasDefType()) {
+      return nullptr;
+    }
+    return make_tagtype_from_wasmedge(tag->inst->getTagType().getDefType());
+  }
   default:
     assumingUnreachable();
   }
@@ -3307,6 +3337,14 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
         return nullptr;
       }
       modinst->aliasMemory(name, cmem->inst);
+      break;
+    }
+    case wasm::ExternKind::TAG: {
+      auto *ctag = static_cast<const wasm_tag_t *>(ext);
+      if (!ctag->inst) {
+        return nullptr;
+      }
+      modinst->aliasTag(name, ctag->inst);
       break;
     }
     default:
@@ -3410,6 +3448,15 @@ wasm::ownvec<wasm::Extern> wasm::Instance::exports() const {
       v[i] = wasm::own<wasm::Extern>(
           static_cast<wasm::Extern *>(static_cast<wasm::Memory *>(
               new (std::nothrow) wasm_memory_t(self->store, mi))));
+      break;
+    }
+    case WasmEdge::ExternalType::Tag: {
+      auto *ti = self->modinst->findTagExports(entry.name);
+      if (!ti) {
+        return wasm::ownvec<wasm::Extern>::make();
+      }
+      v[i] = wasm::own<wasm::Extern>(static_cast<wasm::Extern *>(
+          new (std::nothrow) wasm_tag_t(self->store, ti)));
       break;
     }
     default:

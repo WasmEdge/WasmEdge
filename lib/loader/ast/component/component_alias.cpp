@@ -14,12 +14,12 @@ Expect<void> Loader::loadAlias(AST::Component::CoreAlias &Alias) {
 
   EXPECTED_TRY(uint8_t Sort, FMgr.readByte().map_error(ReportError));
   if (Sort != 0x10) {
-    return logLoadError(ErrCode::Value::MalformedSort, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_Alias);
+    return logLoadError(ErrCode::Value::ComponentMalformedSort,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_Alias);
   }
   EXPECTED_TRY(uint8_t Flag, FMgr.readByte().map_error(ReportError));
   if (Flag != 0x01) {
-    return logLoadError(ErrCode::Value::MalformedAliasTarget,
+    return logLoadError(ErrCode::Value::ComponentMalformedAliasTarget,
                         FMgr.getLastOffset(), ASTNodeAttr::Comp_Alias);
   }
   EXPECTED_TRY(uint32_t Ct, FMgr.readU32().map_error(ReportError));
@@ -52,8 +52,8 @@ Expect<void> Loader::loadAlias(AST::Component::Alias &Alias) {
   }
   case AST::Component::Alias::TargetType::Outer: {
     if (!Alias.getSort().isOuterAliasSort()) {
-      return logLoadError(ErrCode::Value::MalformedSort, FMgr.getLastOffset(),
-                          ASTNodeAttr::Comp_Alias);
+      return logLoadError(ErrCode::Value::ComponentMalformedSort,
+                          FMgr.getLastOffset(), ASTNodeAttr::Comp_Alias);
     }
     EXPECTED_TRY(uint32_t Ct, FMgr.readU32().map_error(ReportError));
     EXPECTED_TRY(uint32_t Idx, FMgr.readU32().map_error(ReportError));
@@ -61,7 +61,7 @@ Expect<void> Loader::loadAlias(AST::Component::Alias &Alias) {
     break;
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedAliasTarget,
+    return logLoadError(ErrCode::Value::ComponentMalformedAliasTarget,
                         FMgr.getLastOffset(), ASTNodeAttr::Comp_Alias);
   }
   Alias.setTargetType(Target);

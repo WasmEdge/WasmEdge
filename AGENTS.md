@@ -125,8 +125,8 @@ each tree still keeps its own copy.
 External plugin switches live in the root `CMakeLists.txt`. Most are boolean
 `WASMEDGE_PLUGIN_<NAME>` options and default to OFF:
 
-`WASI_CRYPTO`, `WASI_HTTP`, `WASI_POLL`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`,
-`OPENCVMINI`, `STABLEDIFFUSION`, `TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
+`WASI_CRYPTO`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`, `OPENCVMINI`,
+`STABLEDIFFUSION`, `TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
 
 Current special cases:
 
@@ -154,8 +154,9 @@ Current special cases:
   `WASMEDGE_PLUGIN_WASM_BPF_BUILD_LIBBPF_WITH_PKG_CONF`.
 - `WASMEDGE_FORCE_DOWNLOAD_SIMDJSON` controls the simdjson dependency for
   WASI-NN.
-- `WASMEDGE_PLUGIN_LLMC` and `WASMEDGE_PLUGIN_PROCESS` are kept as deprecated
-  compatibility options and are described as removed in the root
+- `WASMEDGE_PLUGIN_LLMC`, `WASMEDGE_PLUGIN_PROCESS`,
+  `WASMEDGE_PLUGIN_WASI_HTTP`, and `WASMEDGE_PLUGIN_WASI_POLL` are kept as
+  deprecated compatibility options and are described as removed in the root
   `CMakeLists.txt`.
 
 Build with a specific plugin enabled:
@@ -249,11 +250,15 @@ names like `base.h` in smaller plugins:
 
 ### Component-Based Plugins
 
-Some plugins (e.g., `wasi_poll`) use the Component Model API instead:
+A plugin can use the Component Model API instead:
 
 - Base class: `Runtime::Component::HostFunction<T>` (instead of `Runtime::HostFunction<T>`)
 - Module: `Runtime::Instance::ComponentInstance` (instead of `ModuleInstance`)
 - Descriptor uses `ComponentCount` / `ComponentDescriptions` (instead of `ModuleCount` / `ModuleDescriptions`)
+
+No in-tree plugin uses it now. See `test/component/ComponentHostFunctionTest.cpp`
+for the host functions, and the `PluginComponentLifetime` test in
+`test/component/ComponentRegressionTest.cpp` for the descriptor.
 
 ### Plugin CMake Pattern
 
@@ -312,6 +317,20 @@ Rules:
 - Do not add the AI agent itself as a `Co-Authored-By:` trailer (human
   co-author trailers stay)
 
+## Issues
+
+- Follow an issue template in `.github/ISSUE_TEMPLATE/`: fill in its fields
+  and set its `labels`. An issue without a label violates this rule
+- Use the API or `gh issue create` only if the authenticated account has push
+  access to this repository, and follow the template fields and labels.
+  GitHub silently drops API labels for accounts without push access.
+  Without push access, do not create the issue; give the user the drafted
+  content and
+  `https://github.com/WasmEdge/WasmEdge/issues/new/choose` instead
+- Issue forms include `s-triage`. When a new issue has no label,
+  `flag-unlabeled-issues.yml` comments with the issue template requirements
+  and closes it, regardless of the author
+
 ## CI Checks
 
 The following checks run on relevant pushes and pull requests; several workflows
@@ -349,9 +368,10 @@ approval:
   which also covers new files not yet added while skipping the ignored
   `build/` (`-r .` scans it and fails once the tree is configured)
 - The codespell command below, which mirrors `misc-linters.yml` and skips
-  `thirdparty/` and the changelog thank-you lists on purpose; use the
-  `codespell==2.4.1` that workflow pins, since older releases lack
-  `--ignore-multiline-regex` and the `2>/dev/null` hides that error
+  `thirdparty/`, `package-lock.json` and the changelog thank-you lists on
+  purpose; use the version pinned in `.github/requirements/codespell.txt`
+  (currently 2.4.3), since older releases lack `--ignore-multiline-regex`
+  and the `2>/dev/null` hides that error
 - `npx commitlint --from <base> --to HEAD --verbose` with the packages
   `commitlint.yml` installs, where `<base>` is the fetched PR target such as
   `origin/master` or `origin/0.17.x`; CI lints only the PR commits, and a
@@ -366,6 +386,7 @@ approval:
 
 ```bash
 git ls-files | grep -v '^thirdparty' | grep -v '/thirdparty/' | grep -v '/dist/' \
+  | grep -v 'package-lock.json' \
   | xargs codespell --ignore-words .github/workflows/ignore_words \
       --ignore-multiline-regex 'Thank all the contributors who made this release possible!\n\n[^\n]*\n' 2>/dev/null
 ```

@@ -1,7 +1,7 @@
 name: "Mentorship Workspace"
 description: This template is for mentees to submit a project workspace for the mentoring programs, including OSPP, GSoC, and LFX mentorship.
 title: "<Mentoring Program, e.g. LFX> Workspace: <title>"
-labels: ["LFX Mentorship", "LFX Mentorship Workspace"]
+labels: ["LFX Mentorship", "mentorship", "s-triage"]
 projects: ["WasmEdge/8"]
 body:
   - type: textarea

@@ -380,6 +380,261 @@ TEST(APIWasmCRegressionTest, HostfuncReentrancy) {
   wasm_engine_delete(engine);
 }
 
+// Regression test: mixing host functions and module-exported functions under
+// the same import module name must bind each export index to the matching slot
+// for both matching and distinct signatures.
+//
+// Provider:
+//   (module
+//     (func (export "wf1") (result i32) (i32.const 11))
+//     (func (export "wf2") (result i32) (i32.const 42)))
+const std::array<uint8_t, 48> MixedProviderWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+    0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x0d, 0x02, 0x03,
+    0x77, 0x66, 0x31, 0x00, 0x00, 0x03, 0x77, 0x66, 0x32, 0x00, 0x01, 0x0a,
+    0x0b, 0x02, 0x04, 0x00, 0x41, 0x0b, 0x0b, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+
+// Same-signature consumer:
+//   (module
+//     (import "env" "w1" (func (result i32)))
+//     (import "env" "h" (func (result i32)))
+//     (import "env" "w2" (func (result i32)))
+//     (func (export "call_all") (result i32 i32 i32)
+//       (call 0) (call 1) (call 2)))
+const std::array<uint8_t, 80> MixedSameSigConsumerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+    0x00, 0x01, 0x7f, 0x60, 0x00, 0x03, 0x7f, 0x7f, 0x7f, 0x02, 0x1b, 0x03,
+    0x03, 0x65, 0x6e, 0x76, 0x02, 0x77, 0x31, 0x00, 0x00, 0x03, 0x65, 0x6e,
+    0x76, 0x01, 0x68, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x77, 0x32,
+    0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x0c, 0x01, 0x08, 0x63, 0x61,
+    0x6c, 0x6c, 0x5f, 0x61, 0x6c, 0x6c, 0x00, 0x03, 0x0a, 0x0a, 0x01, 0x08,
+    0x00, 0x10, 0x00, 0x10, 0x01, 0x10, 0x02, 0x0b};
+
+// Distinct-signature consumer:
+//   (module
+//     (import "env" "h" (func (result i64)))
+//     (import "env" "w" (func (result i32)))
+//     (func (export "call_w") (result i32)
+//       (call 1)))
+const std::array<uint8_t, 62> MixedDiffSigConsumerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+    0x60, 0x00, 0x01, 0x7e, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x11, 0x02,
+    0x03, 0x65, 0x6e, 0x76, 0x01, 0x68, 0x00, 0x00, 0x03, 0x65, 0x6e,
+    0x76, 0x01, 0x77, 0x00, 0x01, 0x03, 0x02, 0x01, 0x01, 0x07, 0x0a,
+    0x01, 0x06, 0x63, 0x61, 0x6c, 0x6c, 0x5f, 0x77, 0x00, 0x02, 0x0a,
+    0x06, 0x01, 0x04, 0x00, 0x10, 0x01, 0x0b};
+
+wasm_trap_t *mixedHostI32Callback(const wasm_val_vec_t *,
+                                  wasm_val_vec_t *results) {
+  results->data[0].kind = WASM_I32;
+  results->data[0].of.i32 = 99;
+  return nullptr;
+}
+
+wasm_trap_t *mixedHostI64Callback(const wasm_val_vec_t *,
+                                  wasm_val_vec_t *results) {
+  results->data[0].kind = WASM_I64;
+  results->data[0].of.i64 = 999;
+  return nullptr;
+}
+
+TEST(APIWasmCRegressionTest, MixedHostAndModuleFuncImports) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t prov_bin;
+  wasm_byte_vec_new_uninitialized(&prov_bin, MixedProviderWasm.size());
+  std::copy(MixedProviderWasm.begin(), MixedProviderWasm.end(), prov_bin.data);
+  wasm_module_t *prov_mod = wasm_module_new(store, &prov_bin);
+  wasm_byte_vec_delete(&prov_bin);
+  ASSERT_NE(nullptr, prov_mod);
+
+  wasm_extern_vec_t no_imports = {0, nullptr};
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *prov_inst =
+      wasm_instance_new(store, prov_mod, &no_imports, &trap);
+  ASSERT_NE(nullptr, prov_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  wasm_extern_vec_t prov_exports;
+  wasm_instance_exports(prov_inst, &prov_exports);
+  ASSERT_EQ(2U, prov_exports.size);
+
+  wasm_functype_t *i32_type = wasm_functype_new_0_1(wasm_valtype_new_i32());
+  wasm_func_t *host_i32 = wasm_func_new(store, i32_type, mixedHostI32Callback);
+  wasm_functype_delete(i32_type);
+
+  wasm_functype_t *i64_type = wasm_functype_new_0_1(wasm_valtype_new_i64());
+  wasm_func_t *host_i64 = wasm_func_new(store, i64_type, mixedHostI64Callback);
+  wasm_functype_delete(i64_type);
+
+  wasm_byte_vec_t same_bin;
+  wasm_byte_vec_new_uninitialized(&same_bin, MixedSameSigConsumerWasm.size());
+  std::copy(MixedSameSigConsumerWasm.begin(), MixedSameSigConsumerWasm.end(),
+            same_bin.data);
+  wasm_module_t *same_mod = wasm_module_new(store, &same_bin);
+  wasm_byte_vec_delete(&same_bin);
+  ASSERT_NE(nullptr, same_mod);
+
+  wasm_extern_t *same_imports[] = {prov_exports.data[0],
+                                   wasm_func_as_extern(host_i32),
+                                   prov_exports.data[1]};
+  wasm_extern_vec_t same_imports_vec = {3, same_imports};
+  wasm_instance_t *same_inst =
+      wasm_instance_new(store, same_mod, &same_imports_vec, &trap);
+  ASSERT_NE(nullptr, same_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  wasm_extern_vec_t same_exports;
+  wasm_instance_exports(same_inst, &same_exports);
+  ASSERT_EQ(1U, same_exports.size);
+  wasm_val_t same_res_buf[3] = {initVal(), initVal(), initVal()};
+  wasm_val_vec_t no_args = {0, nullptr};
+  wasm_val_vec_t same_results = {3, same_res_buf};
+  ASSERT_EQ(nullptr, wasm_func_call(wasm_extern_as_func(same_exports.data[0]),
+                                    &no_args, &same_results));
+  EXPECT_EQ(11, same_res_buf[0].of.i32);
+  EXPECT_EQ(99, same_res_buf[1].of.i32);
+  EXPECT_EQ(42, same_res_buf[2].of.i32);
+
+  wasm_byte_vec_t diff_bin;
+  wasm_byte_vec_new_uninitialized(&diff_bin, MixedDiffSigConsumerWasm.size());
+  std::copy(MixedDiffSigConsumerWasm.begin(), MixedDiffSigConsumerWasm.end(),
+            diff_bin.data);
+  wasm_module_t *diff_mod = wasm_module_new(store, &diff_bin);
+  wasm_byte_vec_delete(&diff_bin);
+  ASSERT_NE(nullptr, diff_mod);
+
+  wasm_extern_t *diff_imports[] = {wasm_func_as_extern(host_i64),
+                                   prov_exports.data[1]};
+  wasm_extern_vec_t diff_imports_vec = {2, diff_imports};
+  wasm_instance_t *diff_inst =
+      wasm_instance_new(store, diff_mod, &diff_imports_vec, &trap);
+  ASSERT_NE(nullptr, diff_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  wasm_extern_vec_t diff_exports;
+  wasm_instance_exports(diff_inst, &diff_exports);
+  ASSERT_EQ(1U, diff_exports.size);
+  wasm_val_t diff_res_buf[1] = {initVal()};
+  wasm_val_vec_t diff_results = {1, diff_res_buf};
+  ASSERT_EQ(nullptr, wasm_func_call(wasm_extern_as_func(diff_exports.data[0]),
+                                    &no_args, &diff_results));
+  EXPECT_EQ(42, diff_res_buf[0].of.i32);
+
+  wasm_extern_vec_delete(&diff_exports);
+  wasm_instance_delete(diff_inst);
+  wasm_module_delete(diff_mod);
+  wasm_extern_vec_delete(&same_exports);
+  wasm_instance_delete(same_inst);
+  wasm_module_delete(same_mod);
+  wasm_func_delete(host_i64);
+  wasm_func_delete(host_i32);
+  wasm_extern_vec_delete(&prov_exports);
+  wasm_instance_delete(prov_inst);
+  wasm_module_delete(prov_mod);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
+// Provider:
+//   (module
+//     (tag $e (export "e") (param i32))
+//     (func (export "throw_e") (param i32)
+//       (local.get 0)
+//       (throw $e)))
+const std::array<uint8_t, 51> TagProviderWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0d, 0x03, 0x01,
+    0x00, 0x00, 0x07, 0x0f, 0x02, 0x01, 0x65, 0x04, 0x00, 0x07, 0x74,
+    0x68, 0x72, 0x6f, 0x77, 0x5f, 0x65, 0x00, 0x00, 0x0a, 0x08, 0x01,
+    0x06, 0x00, 0x20, 0x00, 0x08, 0x00, 0x0b};
+
+// Consumer:
+//   (module
+//     (import "env" "e" (tag $e (param i32)))
+//     (import "env" "throw_e" (func $throw_e (param i32)))
+//     (export "re_e" (tag $e))
+//     (func (export "catch_e") (param i32) (result i32)
+//       (block $h (result i32)
+//         (try_table (catch $e $h)
+//           (local.get 0)
+//           (call $throw_e))
+//         (i32.const -1))))
+const std::array<uint8_t, 92> TagConsumerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x02, 0x18, 0x02, 0x03,
+    0x65, 0x6e, 0x76, 0x01, 0x65, 0x04, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76,
+    0x07, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x5f, 0x65, 0x00, 0x00, 0x03, 0x02,
+    0x01, 0x01, 0x07, 0x12, 0x02, 0x04, 0x72, 0x65, 0x5f, 0x65, 0x04, 0x00,
+    0x07, 0x63, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x65, 0x00, 0x01, 0x0a, 0x14,
+    0x01, 0x12, 0x00, 0x02, 0x7f, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x20,
+    0x00, 0x10, 0x00, 0x0b, 0x41, 0x7f, 0x0b, 0x0b};
+
+TEST(APIWasmCRegressionTest, TagExportAndImport) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+
+  wasm_byte_vec_t prov_bin;
+  wasm_byte_vec_new_uninitialized(&prov_bin, TagProviderWasm.size());
+  std::copy(TagProviderWasm.begin(), TagProviderWasm.end(), prov_bin.data);
+  wasm_module_t *prov_mod = wasm_module_new(store, &prov_bin);
+  wasm_byte_vec_delete(&prov_bin);
+  ASSERT_NE(nullptr, prov_mod);
+
+  wasm_extern_vec_t no_imports = {0, nullptr};
+  wasm_trap_t *trap = nullptr;
+  wasm_instance_t *prov_inst =
+      wasm_instance_new(store, prov_mod, &no_imports, &trap);
+  ASSERT_NE(nullptr, prov_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  // Provider exports tag "e" (i32) and func "throw_e" (i32 -> ()).
+  wasm_extern_vec_t prov_exports;
+  wasm_instance_exports(prov_inst, &prov_exports);
+  ASSERT_EQ(2U, prov_exports.size);
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(prov_exports.data[0]));
+  EXPECT_EQ(WASM_EXTERN_FUNC, wasm_extern_kind(prov_exports.data[1]));
+
+  wasm_byte_vec_t cons_bin;
+  wasm_byte_vec_new_uninitialized(&cons_bin, TagConsumerWasm.size());
+  std::copy(TagConsumerWasm.begin(), TagConsumerWasm.end(), cons_bin.data);
+  wasm_module_t *cons_mod = wasm_module_new(store, &cons_bin);
+  wasm_byte_vec_delete(&cons_bin);
+  ASSERT_NE(nullptr, cons_mod);
+
+  wasm_extern_t *imports[] = {prov_exports.data[0], prov_exports.data[1]};
+  wasm_extern_vec_t imports_vec = {2, imports};
+  wasm_instance_t *cons_inst =
+      wasm_instance_new(store, cons_mod, &imports_vec, &trap);
+  ASSERT_NE(nullptr, cons_inst);
+  ASSERT_EQ(nullptr, trap);
+
+  wasm_extern_vec_t cons_exports;
+  wasm_instance_exports(cons_inst, &cons_exports);
+  ASSERT_EQ(2U, cons_exports.size);
+  EXPECT_EQ(WASM_EXTERN_TAG, wasm_extern_kind(cons_exports.data[0]));
+  wasm_func_t *catch_fn = wasm_extern_as_func(cons_exports.data[1]);
+  ASSERT_NE(nullptr, catch_fn);
+
+  wasm_val_t arg_buf[1] = {i32Val(55)};
+  wasm_val_t res_buf[1] = {initVal()};
+  wasm_val_vec_t args = {1, arg_buf};
+  wasm_val_vec_t results = {1, res_buf};
+  ASSERT_EQ(nullptr, wasm_func_call(catch_fn, &args, &results));
+  EXPECT_EQ(WASM_I32, res_buf[0].kind);
+  EXPECT_EQ(55, res_buf[0].of.i32);
+
+  wasm_extern_vec_delete(&cons_exports);
+  wasm_instance_delete(cons_inst);
+  wasm_module_delete(cons_mod);
+  wasm_extern_vec_delete(&prov_exports);
+  wasm_instance_delete(prov_inst);
+  wasm_module_delete(prov_mod);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

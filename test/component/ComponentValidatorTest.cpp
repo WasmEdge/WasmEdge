@@ -6,7 +6,6 @@
 #include "loader/loader.h"
 #include "validator/component_value_decode.h"
 #include "validator/validator.h"
-#include "vm/vm.h"
 
 #include <gtest/gtest.h>
 
@@ -2222,7 +2221,7 @@ TEST(ComponentValidatorTest, CanonLower_StringParamRequiresMemory_Fails) {
 //   ;; (canon lift) with a result type that needs memory (tuple of two u32 →
 //   ;; indirect-return) but the lift omits the `(memory ...)` option. The
 //   ;; validator's flatten-derived check in component_validator.cpp must
-//   ;; reject this with InvalidCanonOption.
+//   ;; reject this with ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "g") (result i32) i32.const 16)
@@ -2260,7 +2259,8 @@ static const std::vector<uint8_t> validator_no_memory_wasm = {
 // (component
 //   ;; Symmetric to validator_no_memory.wat — a (canon lift) whose param
 //   ;; type contains a string (forcing the spill to realloc) but omits the
-//   ;; `(realloc ...)` option. Should be rejected with InvalidCanonOption.
+//   ;; `(realloc ...)` option. Should be rejected with
+//   ;; ComponentInvalidCanonOption.
 //   (core module $m
 //     (memory (export "mem") 1)
 //     (func (export "sink") (param i32 i32) (result i32) local.get 1)
@@ -2296,16 +2296,22 @@ static const std::vector<uint8_t> validator_no_realloc_wasm = {
 // canon lift whose result spills into the return area but omits 'memory'.
 // The validator must reject this end-to-end.
 TEST(ComponentValidatorTest, EndToEnd_CanonLift_NoMemoryRejected) {
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(validator_no_memory_wasm));
-  EXPECT_FALSE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(validator_no_memory_wasm);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_FALSE(V.validate(*Comp));
 }
 
 // canon lift whose string param forces a realloc but omits 'realloc'.
 TEST(ComponentValidatorTest, EndToEnd_CanonLift_NoReallocRejected) {
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(validator_no_realloc_wasm));
-  EXPECT_FALSE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(validator_no_realloc_wasm);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_FALSE(V.validate(*Comp));
 }
 
 // A value definition whose type transitively contains a handle is rejected
@@ -2339,11 +2345,14 @@ TEST(ComponentValidatorTest, EndToEnd_ValueHandleTypeRejected) {
         std::make_pair("error-context in option", &ErrorContextInOption),
         std::make_pair("error-context", &ErrorContext)}) {
     SCOPED_TRACE(Name);
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(*Wasm));
-    auto Res = VM.validate();
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueHandleType);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueContainsHandle);
   }
 }
 
@@ -2367,11 +2376,14 @@ TEST(ComponentValidatorTest, EndToEnd_TaskReturnBorrowRejected) {
        {std::make_pair("borrow", &Borrow),
         std::make_pair("borrow in tuple", &BorrowInTuple)}) {
     SCOPED_TRACE(Name);
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(*Wasm));
-    auto Res = VM.validate();
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::CanonTaskReturnBorrow);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentTaskReturnContainsBorrow);
   }
 
   // (component
@@ -2380,9 +2392,12 @@ TEST(ComponentValidatorTest, EndToEnd_TaskReturnBorrowRejected) {
   const std::vector<uint8_t> Own = {
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x06, 0x02, 0x3f,
       0x7f, 0x00, 0x69, 0x00, 0x08, 0x05, 0x01, 0x09, 0x00, 0x01, 0x00};
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(Own));
-  EXPECT_TRUE(VM.validate());
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(Own);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  EXPECT_TRUE(V.validate(*Comp));
 }
 
 // The table of thread.new-indirect must be exactly `funcref`.
@@ -2400,9 +2415,12 @@ TEST(ComponentValidatorTest, EndToEnd_ThreadNewIndirectTableType) {
       0x01, 0x00, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x07, 0x01, 0x00,
       0x01, 0x01, 0x00, 0x01, 0x74, 0x08, 0x04, 0x01, 0x27, 0x00, 0x00};
   {
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.loadWasm(FuncRef));
-    EXPECT_TRUE(VM.validate());
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(FuncRef);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    EXPECT_TRUE(V.validate(*Comp));
   }
 
   // The same with a table of the non-nullable `(ref func)`:
@@ -2417,11 +2435,14 @@ TEST(ComponentValidatorTest, EndToEnd_ThreadNewIndirectTableType) {
       0x05, 0x01, 0x01, 0x74, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
       0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x07, 0x01, 0x00, 0x01, 0x01,
       0x00, 0x01, 0x74, 0x08, 0x04, 0x01, 0x27, 0x00, 0x00};
-  VM::VM VM(Conf);
-  ASSERT_TRUE(VM.loadWasm(NonNullFuncRef));
-  auto Res = VM.validate();
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(NonNullFuncRef);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  auto Res = V.validate(*Comp);
   ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::CanonThreadTableType);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentThreadTableType);
 }
 
 // =============================================================================
@@ -2766,7 +2787,8 @@ TEST(ComponentValidatorTest, StartConsumesSameValueTwice) {
 
 TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   // Call a start function whose argument references a value index that does not
-  // exist in the (empty) value index space -> reject with InvalidIndex.
+  // exist in the (empty) value index space -> reject with
+  // ComponentInvalidIndex.
   AST::Component::Component Comp;
 
   // 1. Define a function type (param: u32, result: none).
@@ -2802,7 +2824,7 @@ TEST(ComponentValidatorTest, StartArgumentValueIndexOutOfBounds) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidIndex);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentInvalidIndex);
 }
 
 // =============================================================================
@@ -3073,7 +3095,7 @@ TEST(ComponentValidatorTest, VersionSuffixMustFormSemver) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedCharacter);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedCharacter);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
@@ -3082,7 +3104,7 @@ TEST(ComponentValidatorTest, VersionSuffixNeedsCanonVersion) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixInvalid);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentVersionSuffixNotCanonical);
 }
 
 TEST(ComponentValidatorTest, VersionSuffixNeedsInterfaceName) {
@@ -3107,7 +3129,7 @@ TEST(ComponentValidatorTest, CanonVersionNeedsVersionSuffix) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::NameUnexpectedEnd);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentNameUnexpectedEnd);
 }
 
 // =============================================================================
@@ -3156,7 +3178,7 @@ TEST(ComponentValidatorTest, FutureOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
@@ -3164,7 +3186,7 @@ TEST(ComponentValidatorTest, StreamOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
@@ -3173,7 +3195,7 @@ TEST(ComponentValidatorTest, FutureOfListOfBorrowRejected) {
   Validator::Validator V(Conf);
   auto Res = V.validate(Comp);
   EXPECT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureBorrow);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentStreamFutureContainsBorrow);
 }
 
 TEST(ComponentValidatorTest, FutureOfOwnPasses) {
@@ -3556,6 +3578,124 @@ TEST(ComponentValidatorTest, CoreTypeSubTypeRefToModuleTypeRejected) {
   ASSERT_FALSE(V.validate(Comp));
 }
 
+TEST(ComponentValidatorTest, CoreTypeSubTypeAfterModuleType) {
+  // (core type (module))         ;; core type 0
+  // (core type (sub (func)))     ;; core type 1, non-final
+  // (core type (sub 1 (func)))   ;; core type 2 -- PASS
+  // (core type (sub 0 (func)))   ;; FAIL: core type 0 is a module type
+  AST::Component::Component Comp;
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::CoreTypeSection>();
+  auto &CoreTypeSec =
+      std::get<AST::Component::CoreTypeSection>(Comp.getSections().back());
+
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setModuleType(
+      std::vector<AST::Component::CoreModuleDecl>{});
+
+  std::vector<AST::SubType> ST1;
+  ST1.emplace_back();
+  ST1.back().setFinal(false);
+  ST1.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST1));
+
+  std::vector<AST::SubType> ST2;
+  ST2.emplace_back();
+  ST2.back().getSuperTypeIndices().push_back(1);
+  ST2.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST2));
+
+  Validator::Validator V(Conf);
+  ASSERT_TRUE(V.validate(Comp));
+
+  std::vector<AST::SubType> ST3;
+  ST3.emplace_back();
+  ST3.back().getSuperTypeIndices().push_back(0);
+  ST3.back().getCompositeType().setFunctionType(AST::FunctionType());
+  CoreTypeSec.getContent().emplace_back();
+  CoreTypeSec.getContent().back().setSubTypes(std::move(ST3));
+
+  auto Res = V.validate(Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentUnknownModule);
+}
+
+TEST(ComponentValidatorTest, CoreTypeSubTypeDepthLimit) {
+  // (core type (sub (func)))        ;; core type 0
+  // (core type (sub 0 (func)))      ;; core type 1
+  // ...                             ;; each type extends the one before it
+  // (core type (sub 62 (func)))     ;; core type 63 -- PASS: 63 super types
+  // (component
+  //   (core type (sub (func)))      ;; core types 0 to 62 without a super type
+  //   ...
+  //   (core type (sub 62 (func)))   ;; core type 63
+  //   (core type (sub 63 (func))))  ;; PASS: the depth counts per component
+  // (component
+  //   (alias outer 1 62 (core type))
+  //   (core type (sub 0 (func))))   ;; PASS: 63 super types through the alias
+  // (core type (sub 63 (func)))     ;; FAIL: 64 super types
+  auto AddSubType = [](AST::Component::Component &C,
+                       std::optional<uint32_t> Super) {
+    C.getSections().emplace_back();
+    C.getSections().back().emplace<AST::Component::CoreTypeSection>();
+    auto &CoreTypeSec =
+        std::get<AST::Component::CoreTypeSection>(C.getSections().back());
+    std::vector<AST::SubType> STs;
+    STs.emplace_back();
+    STs.back().setFinal(false);
+    if (Super) {
+      STs.back().getSuperTypeIndices().push_back(*Super);
+    }
+    STs.back().getCompositeType().setFunctionType(AST::FunctionType());
+    CoreTypeSec.getContent().emplace_back();
+    CoreTypeSec.getContent().back().setSubTypes(std::move(STs));
+  };
+
+  AST::Component::Component Comp;
+  AddSubType(Comp, std::nullopt);
+  for (uint32_t I = 1; I <= 63; I++) {
+    AddSubType(Comp, I - 1);
+  }
+
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::ComponentSection>();
+  auto &CompSec =
+      std::get<AST::Component::ComponentSection>(Comp.getSections().back());
+  CompSec.getContent() = std::make_unique<AST::Component::Component>();
+  for (uint32_t I = 0; I <= 62; I++) {
+    AddSubType(*CompSec.getContent(), std::nullopt);
+  }
+  AddSubType(*CompSec.getContent(), 62);
+  AddSubType(*CompSec.getContent(), 63);
+
+  Comp.getSections().emplace_back();
+  Comp.getSections().back().emplace<AST::Component::ComponentSection>();
+  auto &AliasCompSec =
+      std::get<AST::Component::ComponentSection>(Comp.getSections().back());
+  AliasCompSec.getContent() = std::make_unique<AST::Component::Component>();
+  auto &Inner = AliasCompSec.getContent()->getSections();
+  Inner.emplace_back();
+  Inner.back().emplace<AST::Component::AliasSection>();
+  auto &AliasSec = std::get<AST::Component::AliasSection>(Inner.back());
+  AliasSec.getContent().emplace_back();
+  auto &A = AliasSec.getContent().back();
+  A.setTargetType(AST::Component::Alias::TargetType::Outer);
+  A.getSort().setIsCore(true);
+  A.getSort().setCoreSortType(AST::Component::Sort::CoreSortType::Type);
+  A.setOuter(1U, 62U);
+  AddSubType(*AliasCompSec.getContent(), 0);
+
+  Validator::Validator V(Conf);
+  ASSERT_TRUE(V.validate(Comp));
+
+  AddSubType(Comp, 63);
+  auto Res = V.validate(Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidSubType);
+}
+
 // =============================================================================
 // Resource identities carried by stream/future payloads
 // =============================================================================
@@ -3648,12 +3788,12 @@ TEST(ComponentValidatorTest, OuterAliasStreamOwnResourceLeakRejected) {
   EXPECT_EQ(Res.error(), ErrCode::Value::ComponentAliasResourceLeak);
 }
 
-TEST(ComponentValidatorTest, CoreTypeAliasedSuperTypeIndexRejected) {
+TEST(ComponentValidatorTest, CoreTypeAliasedSuperType) {
   // Outer: (core type (sub (func)))        ;; core type 0, non-final
   //        (core type (sub 0 (func)))      ;; core type 1, non-final
   // Inner: (core type (module))            ;; core type 0 -- not a sub type
   //        (alias outer 1 1 (core type))   ;; core type 1, super type index 0
-  //        (core type (sub 1 (func)))      ;; walks into the module-type slot
+  //        (core type (sub 1 (func)))      ;; PASS: 0 names the outer type
   AST::Component::Component Comp;
   Comp.getSections().emplace_back();
   Comp.getSections().back().emplace<AST::Component::CoreTypeSection>();
@@ -3709,7 +3849,73 @@ TEST(ComponentValidatorTest, CoreTypeAliasedSuperTypeIndexRejected) {
   InnerTypes2.getContent().back().setSubTypes(std::move(InnerST));
 
   Validator::Validator V(Conf);
-  ASSERT_FALSE(V.validate(Comp));
+  ASSERT_TRUE(V.validate(Comp));
+}
+
+TEST(ComponentValidatorTest, CoreTypeAliasKeepsIdentity) {
+  // The aliased type has a super type in the outer component.
+  // (component
+  //   (core type (struct))
+  //   (core type (sub (struct)))
+  //   (core type (sub 1 (struct)))
+  //   (component
+  //     (alias outer 1 2 (core type))
+  //     (core type (sub 0 (struct)))))
+  const std::vector<uint8_t> Super = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x03,
+      0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x01, 0x01,
+      0x5f, 0x00, 0x04, 0x19, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x06, 0x06, 0x01, 0x00, 0x10, 0x02, 0x01, 0x02, 0x03, 0x07,
+      0x01, 0x00, 0x50, 0x01, 0x00, 0x5f, 0x00};
+  // The field of an aliased type names the other aliased type.
+  // (component
+  //   (core type (sub (struct)))
+  //   (core type (sub (struct (field (ref null 0)))))
+  //   (component
+  //     (core type (struct))
+  //     (alias outer 1 0 (core type))
+  //     (alias outer 1 1 (core type))
+  //     (core type (sub 2 (struct (field (ref null 1)))))))
+  const std::vector<uint8_t> Field = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x02,
+      0x00, 0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x01, 0x63,
+      0x00, 0x00, 0x04, 0x26, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x03, 0x03, 0x01, 0x5f, 0x00, 0x06, 0x0b, 0x02, 0x00, 0x10,
+      0x02, 0x01, 0x00, 0x00, 0x10, 0x02, 0x01, 0x01, 0x03, 0x0a, 0x01,
+      0x00, 0x50, 0x01, 0x02, 0x5f, 0x01, 0x63, 0x01, 0x00};
+  for (const auto &[Name, Wasm] : {std::make_pair("super type", &Super),
+                                   std::make_pair("field type", &Field)}) {
+    SCOPED_TRACE(Name);
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(*Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    EXPECT_TRUE(V.validate(*Comp));
+  }
+
+  // The field names a type of the inner component, no sub type of the outer.
+  // (component
+  //   (core type (sub (struct)))
+  //   (core type (sub (struct (field (ref null 0)))))
+  //   (component
+  //     (core type (struct))
+  //     (alias outer 1 1 (core type))
+  //     (core type (sub 1 (struct (field (ref null 0)))))))
+  const std::vector<uint8_t> Other = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x0e, 0x02, 0x00,
+      0x50, 0x00, 0x5f, 0x00, 0x00, 0x50, 0x00, 0x5f, 0x01, 0x63, 0x00, 0x00,
+      0x04, 0x21, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x03,
+      0x01, 0x5f, 0x00, 0x06, 0x06, 0x01, 0x00, 0x10, 0x02, 0x01, 0x01, 0x03,
+      0x0a, 0x01, 0x00, 0x50, 0x01, 0x01, 0x5f, 0x01, 0x63, 0x00, 0x00};
+  Loader::Loader Loader(Conf);
+  auto Unit = Loader.parseWasmUnit(Other);
+  ASSERT_TRUE(Unit);
+  auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+  Validator::Validator V(Conf);
+  auto Res = V.validate(*Comp);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::InvalidSubType);
 }
 
 // =============================================================================
@@ -3948,4 +4154,90 @@ TEST(ComponentValidatorTest, BorrowCountsEightBytesTowardsTheSizeLimit) {
   EXPECT_EQ(Res.error(), ErrCode::Value::ComponentValueSizeTooLarge);
   EXPECT_TRUE(Validate(BelowLimit));
 }
+
+// A borrow lowered into the component defining the resource is the
+// representation, so a lifted function takes an i64 for a `(rep i64)`
+// resource, while a lowered function keeps the i32 handle.
+TEST(ComponentValidatorTest, BorrowOfRepI64ResourceLiftsAsI64) {
+  // (component
+  //   (type $r (resource (rep i64)))
+  //   (export $r2 "r" (type $r))
+  //   (core module $m (func (export "f") (param i64)))
+  //   (core instance $i (instantiate $m))
+  //   (func (export "f") (param "h" (borrow $r2))
+  //     (canon lift (core func $i "f"))))
+  const std::vector<uint8_t> RepI64 = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x72, 0x03, 0x00, 0x00, 0x01,
+      0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x01, 0x7e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x09, 0x04,
+      0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00,
+      0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x01, 0x40, 0x01, 0x01, 0x68, 0x02,
+      0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x66, 0x08,
+      0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0b, 0x07, 0x01, 0x00, 0x01,
+      0x66, 0x01, 0x00, 0x00, 0x00, 0x2a, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f,
+      0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00,
+      0x11, 0x01, 0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x09, 0x03, 0x02, 0x00, 0x01, 0x72, 0x01, 0x02, 0x72, 0x32,
+  };
+  // The same component with a core function taking an i32 handle.
+  const std::vector<uint8_t> HandleI32 = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x72, 0x03, 0x00, 0x00, 0x01,
+      0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x01, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x09, 0x04,
+      0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00,
+      0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x01, 0x40, 0x01, 0x01, 0x68, 0x02,
+      0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x66, 0x08,
+      0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0b, 0x07, 0x01, 0x00, 0x01,
+      0x66, 0x01, 0x00, 0x00, 0x00, 0x2a, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f,
+      0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00,
+      0x11, 0x01, 0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x09, 0x03, 0x02, 0x00, 0x01, 0x72, 0x01, 0x02, 0x72, 0x32,
+  };
+  // (component
+  //   (type $r (resource (rep i64)))
+  //   (core module $m (func (export "f") (param i64)))
+  //   (core instance $i (instantiate $m))
+  //   (func $f (param "h" (borrow $r)) (canon lift (core func $i "f")))
+  //   (core func $g (canon lower (func $f)))
+  //   (core module $n (import "" "g" (func (param i32))))
+  //   (core instance
+  //     (instantiate $n (with "" (instance (export "g" (func $g)))))))
+  const std::vector<uint8_t> Lowered = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
+      0x7e, 0x00, 0x01, 0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07,
+      0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+      0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02,
+      0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x0a, 0x02, 0x68, 0x00, 0x40, 0x01,
+      0x01, 0x68, 0x01, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00,
+      0x01, 0x66, 0x08, 0x0a, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x00,
+      0x00, 0x00, 0x01, 0x22, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x05, 0x01, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x06, 0x01, 0x00, 0x01,
+      0x67, 0x00, 0x00, 0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x02,
+      0x01, 0x6e, 0x02, 0x0d, 0x02, 0x01, 0x01, 0x01, 0x67, 0x00, 0x01, 0x00,
+      0x01, 0x01, 0x00, 0x12, 0x01, 0x00, 0x38, 0x0e, 0x63, 0x6f, 0x6d, 0x70,
+      0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06,
+      0x00, 0x00, 0x01, 0x01, 0x01, 0x67, 0x01, 0x09, 0x00, 0x11, 0x02, 0x00,
+      0x01, 0x6d, 0x01, 0x01, 0x6e, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
+      0x69, 0x01, 0x05, 0x01, 0x01, 0x00, 0x01, 0x66, 0x01, 0x05, 0x03, 0x01,
+      0x00, 0x01, 0x72,
+  };
+  auto Validate = [](const std::vector<uint8_t> &Wasm) -> Expect<void> {
+    Loader::Loader Loader(Conf);
+    EXPECTED_TRY(auto Unit, Loader.parseWasmUnit(Wasm));
+    Validator::Validator V(Conf);
+    return V.validate(
+        *std::get<std::unique_ptr<AST::Component::Component>>(Unit));
+  };
+  EXPECT_TRUE(Validate(RepI64));
+  auto Res = Validate(HandleI32);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::CanonLoweredParamsMismatch);
+  EXPECT_TRUE(Validate(Lowered));
+}
+
 } // namespace

@@ -64,14 +64,15 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
   if (DVT.isRecordTy()) {
     const auto &Rec = DVT.getRecord();
     if (Rec.LabelTypes.empty()) {
-      spdlog::error(ErrCode::Value::RecordMustHaveField);
+      spdlog::error(ErrCode::Value::ComponentRecordMustHaveField);
       spdlog::error("    Record type must have at least one field."sv);
-      return Unexpect(ErrCode::Value::RecordMustHaveField);
+      return Unexpect(ErrCode::Value::ComponentRecordMustHaveField);
     }
     for (const auto &LT : Rec.LabelTypes) {
-      EXPECTED_TRY(checkLabel(LT.getLabel(), Seen, "Record field"sv,
-                              ErrCode::Value::RecordFieldNameEmpty,
-                              ErrCode::Value::RecordFieldNameConflicts));
+      EXPECTED_TRY(
+          checkLabel(LT.getLabel(), Seen, "Record field"sv,
+                     ErrCode::Value::ComponentRecordFieldNameEmpty,
+                     ErrCode::Value::ComponentRecordFieldNameConflict));
       EXPECTED_TRY(CompCtx.validate(LT.getValType()));
     }
     return {};
@@ -79,14 +80,15 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
   if (DVT.isVariantTy()) {
     const auto &Var = DVT.getVariant();
     if (Var.Cases.empty()) {
-      spdlog::error(ErrCode::Value::VariantMustHaveCase);
+      spdlog::error(ErrCode::Value::ComponentVariantMustHaveCase);
       spdlog::error("    Variant type must have at least one case."sv);
-      return Unexpect(ErrCode::Value::VariantMustHaveCase);
+      return Unexpect(ErrCode::Value::ComponentVariantMustHaveCase);
     }
     for (const auto &[Label, Ty] : Var.Cases) {
-      EXPECTED_TRY(checkLabel(Label, Seen, "Variant case"sv,
-                              ErrCode::Value::VariantCaseNameEmpty,
-                              ErrCode::Value::VariantCaseNameConflicts));
+      EXPECTED_TRY(
+          checkLabel(Label, Seen, "Variant case"sv,
+                     ErrCode::Value::ComponentVariantCaseNameEmpty,
+                     ErrCode::Value::ComponentVariantCaseNameConflict));
       if (Ty.has_value()) {
         EXPECTED_TRY(CompCtx.validate(*Ty));
       }
@@ -96,9 +98,9 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
   if (DVT.isListTy()) {
     const auto &List = DVT.getList();
     if (List.Len.has_value() && *List.Len == 0) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Fixed-length list must have a non-zero length."sv);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (List.Len.has_value() &&
         *List.Len > Component::Context::MaxFixedListElems) {
@@ -113,9 +115,9 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
   if (DVT.isTupleTy()) {
     const auto &Tup = DVT.getTuple();
     if (Tup.Types.empty()) {
-      spdlog::error(ErrCode::Value::TupleMustHaveType);
+      spdlog::error(ErrCode::Value::ComponentTupleMustHaveType);
       spdlog::error("    Tuple type must have at least one element."sv);
-      return Unexpect(ErrCode::Value::TupleMustHaveType);
+      return Unexpect(ErrCode::Value::ComponentTupleMustHaveType);
     }
     for (const auto &Ty : Tup.Types) {
       EXPECTED_TRY(CompCtx.validate(Ty));
@@ -125,33 +127,33 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
   if (DVT.isFlagsTy()) {
     const auto &Flags = DVT.getFlags();
     if (Flags.Labels.empty()) {
-      spdlog::error(ErrCode::Value::FlagsMustHaveEntry);
+      spdlog::error(ErrCode::Value::ComponentFlagsMustHaveEntry);
       spdlog::error("    Flags type must have at least one label."sv);
-      return Unexpect(ErrCode::Value::FlagsMustHaveEntry);
+      return Unexpect(ErrCode::Value::ComponentFlagsMustHaveEntry);
     }
     if (Flags.Labels.size() > 32) {
-      spdlog::error(ErrCode::Value::CannotHaveMoreThan32Flags);
+      spdlog::error(ErrCode::Value::ComponentCannotHaveMoreThan32Flags);
       spdlog::error("    Flags type has {} labels."sv, Flags.Labels.size());
-      return Unexpect(ErrCode::Value::CannotHaveMoreThan32Flags);
+      return Unexpect(ErrCode::Value::ComponentCannotHaveMoreThan32Flags);
     }
     for (const auto &Label : Flags.Labels) {
       EXPECTED_TRY(checkLabel(Label, Seen, "Flags"sv,
-                              ErrCode::Value::FlagNameEmpty,
-                              ErrCode::Value::FlagNameConflicts));
+                              ErrCode::Value::ComponentFlagNameEmpty,
+                              ErrCode::Value::ComponentFlagNameConflict));
     }
     return {};
   }
   if (DVT.isEnumTy()) {
     const auto &Enum = DVT.getEnum();
     if (Enum.Labels.empty()) {
-      spdlog::error(ErrCode::Value::EnumMustHaveVariant);
+      spdlog::error(ErrCode::Value::ComponentEnumMustHaveVariant);
       spdlog::error("    Enum type must have at least one label."sv);
-      return Unexpect(ErrCode::Value::EnumMustHaveVariant);
+      return Unexpect(ErrCode::Value::ComponentEnumMustHaveVariant);
     }
     for (const auto &Label : Enum.Labels) {
       EXPECTED_TRY(checkLabel(Label, Seen, "Enum"sv,
-                              ErrCode::Value::EnumTagNameEmpty,
-                              ErrCode::Value::EnumTagNameConflicts));
+                              ErrCode::Value::ComponentEnumTagNameEmpty,
+                              ErrCode::Value::ComponentEnumTagNameConflict));
     }
     return {};
   }
@@ -199,10 +201,10 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
       EXPECTED_TRY(CompCtx.validate(*S.ValTy));
       // A borrow outlives no call once it is carried by a stream.
       if (CompCtx.hasBorrow({*S.ValTy, &CompCtx.getTop(), nullptr})) {
-        spdlog::error(ErrCode::Value::ComponentStreamFutureBorrow);
+        spdlog::error(ErrCode::Value::ComponentStreamFutureContainsBorrow);
         spdlog::error(
             "    The stream element type cannot contain a `borrow`."sv);
-        return Unexpect(ErrCode::Value::ComponentStreamFutureBorrow);
+        return Unexpect(ErrCode::Value::ComponentStreamFutureContainsBorrow);
       }
     }
     return {};
@@ -212,10 +214,10 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
     if (F.ValTy.has_value()) {
       EXPECTED_TRY(CompCtx.validate(*F.ValTy));
       if (CompCtx.hasBorrow({*F.ValTy, &CompCtx.getTop(), nullptr})) {
-        spdlog::error(ErrCode::Value::ComponentStreamFutureBorrow);
+        spdlog::error(ErrCode::Value::ComponentStreamFutureContainsBorrow);
         spdlog::error(
             "    The future element type cannot contain a `borrow`."sv);
-        return Unexpect(ErrCode::Value::ComponentStreamFutureBorrow);
+        return Unexpect(ErrCode::Value::ComponentStreamFutureContainsBorrow);
       }
     }
     return {};
@@ -237,17 +239,17 @@ Validator::validate(const AST::Component::DefValType &DVT) noexcept {
     case ComponentTypeCode::String:
       break;
     default:
-      spdlog::error(ErrCode::Value::ComponentMapKeyType);
+      spdlog::error(ErrCode::Value::ComponentInvalidMapKeyType);
       spdlog::error("    Map key type is not one of the key types."sv);
-      return Unexpect(ErrCode::Value::ComponentMapKeyType);
+      return Unexpect(ErrCode::Value::ComponentInvalidMapKeyType);
     }
     EXPECTED_TRY(CompCtx.validate(Map.KeyTy));
     EXPECTED_TRY(CompCtx.validate(Map.ValTy));
     // The value of a duplicate key is dropped, so it must own nothing.
     if (CompCtx.hasHandle({Map.ValTy, &CompCtx.getTop(), nullptr})) {
-      spdlog::error(ErrCode::Value::ComponentMapValueHandle);
+      spdlog::error(ErrCode::Value::ComponentMapValueContainsHandle);
       spdlog::error("    The map value type cannot contain a handle."sv);
-      return Unexpect(ErrCode::Value::ComponentMapValueHandle);
+      return Unexpect(ErrCode::Value::ComponentMapValueContainsHandle);
     }
     return {};
   }
@@ -260,21 +262,21 @@ Expect<void> Validator::validate(const AST::Component::FuncType &FT) noexcept {
   std::unordered_set<std::string> Seen;
   for (const auto &Param : FT.getParamList()) {
     if (Param.getLabel().empty()) {
-      spdlog::error(ErrCode::Value::FuncParamNameEmpty);
+      spdlog::error(ErrCode::Value::ComponentFuncParamNameEmpty);
       spdlog::error("    Function parameter name cannot be empty."sv);
-      return Unexpect(ErrCode::Value::FuncParamNameEmpty);
+      return Unexpect(ErrCode::Value::ComponentFuncParamNameEmpty);
     }
     EXPECTED_TRY(checkLabel(Param.getLabel(), Seen, "Function parameter"sv,
-                            ErrCode::Value::FuncParamNameEmpty,
-                            ErrCode::Value::FuncParamNameConflict));
+                            ErrCode::Value::ComponentFuncParamNameEmpty,
+                            ErrCode::Value::ComponentFuncParamNameConflict));
     EXPECTED_TRY(CompCtx.validate(Param.getValType()));
   }
   if (const auto &Result = FT.getResult(); Result.has_value()) {
     EXPECTED_TRY(CompCtx.validate(*Result));
     if (CompCtx.hasBorrow({*Result, &CompCtx.getTop(), nullptr})) {
-      spdlog::error(ErrCode::Value::FuncResultContainsBorrow);
+      spdlog::error(ErrCode::Value::ComponentFuncResultContainsBorrow);
       spdlog::error("    Function results cannot contain borrow handles."sv);
-      return Unexpect(ErrCode::Value::FuncResultContainsBorrow);
+      return Unexpect(ErrCode::Value::ComponentFuncResultContainsBorrow);
     }
   }
   return {};
@@ -287,11 +289,6 @@ Validator::validate(const AST::Component::ResourceType &RT) noexcept {
     spdlog::error(
         "    Resource types cannot be defined in component or instance types."sv);
     return Unexpect(ErrCode::Value::ComponentResourceOutsideComponent);
-  }
-  if (RT.isAddrI64()) {
-    spdlog::error(ErrCode::Value::ComponentResourceRepI32);
-    spdlog::error("    Resources can only be represented by i32."sv);
-    return Unexpect(ErrCode::Value::ComponentResourceRepI32);
   }
   if (RT.getDestructor().has_value()) {
     const uint32_t Idx = *RT.getDestructor();
@@ -324,16 +321,11 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
   if (DType.isRecType()) {
     auto &S = CompCtx.getTop();
     const auto STypes = DType.getSubTypes();
-    const uint32_t BaseIdx = static_cast<uint32_t>(S.CoreTypes.size());
+    const uint32_t BaseId =
+        static_cast<uint32_t>(CompCtx.getCoreSubTypes().size());
     // The whole group is added first so its members may reference each other.
-    for (const auto &ST : STypes) {
-      S.addCoreType({&ST, nullptr});
-    }
-    // A module type occupies a core:type index but is a null subtype entry.
-    std::vector<const AST::SubType *> TypeVec;
-    TypeVec.reserve(S.CoreTypes.size());
-    for (const auto &Entry : S.CoreTypes) {
-      TypeVec.push_back(Entry.Func);
+    for (uint32_t I = 0; I < STypes.size(); ++I) {
+      S.addCoreType({&STypes[I], nullptr, BaseId + I});
     }
     // Concrete indices resolve against the component core:type space.
     auto CheckIdx = [&S](uint32_t Idx) -> Expect<void> {
@@ -356,8 +348,6 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
       }
       return {};
     };
-    // Depth memoization for the core subtype hierarchy checks.
-    std::vector<uint32_t> SubTypeDepthMap;
     for (uint32_t I = 0; I < STypes.size(); ++I) {
       const auto &CT = STypes[I].getCompositeType();
       if (CT.isFunc()) {
@@ -376,7 +366,10 @@ Validator::validate(const AST::Component::CoreDefType &DType) noexcept {
         EXPECTED_TRY(CheckIdx(Idx));
       }
     }
-    return validate(STypes, BaseIdx, SubTypeDepthMap, TypeVec);
+    // The core validation reads the sub types by their registry ids.
+    const auto RecType = CompCtx.addCoreRecType(STypes);
+    return validate(RecType, BaseId, CompCtx.getCoreSubTypeDepths(),
+                    CompCtx.getCoreSubTypes());
   }
   auto *Shape = CompCtx.addCoreShape();
   EXPECTED_TRY(validate(DType.getModuleType(), *Shape));
@@ -454,10 +447,10 @@ Expect<void> Validator::validate(const AST::Component::CoreImportDesc &Desc,
       return Unexpect(ErrCode::Value::ComponentTypeIndexOutOfBounds);
     }
     if (Entry->Func == nullptr || !Entry->Func->getCompositeType().isFunc()) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Core type index {} is not a function type."sv,
                     Desc.getTypeIndex());
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     Out.Func = Entry->Func;
     break;
@@ -481,9 +474,9 @@ Expect<void> Validator::validate(const AST::Component::CoreImportDesc &Desc,
     const uint32_t Idx = Desc.getTagType().getTypeIdx();
     const auto *Entry = CompCtx.getTop().getCoreType(Idx);
     if (Entry == nullptr) {
-      spdlog::error(ErrCode::Value::DefTypeIndexOutOfBounds);
+      spdlog::error(ErrCode::Value::ComponentIndexOutOfBounds);
       spdlog::error("    Tag type index {} out of bounds."sv, Idx);
-      return Unexpect(ErrCode::Value::DefTypeIndexOutOfBounds);
+      return Unexpect(ErrCode::Value::ComponentIndexOutOfBounds);
     }
     if (Entry->Func == nullptr || !Entry->Func->getCompositeType().isFunc() ||
         !Entry->Func->getCompositeType()
@@ -524,8 +517,8 @@ Validator::validate(Span<const AST::Component::CoreModuleDecl> Decls,
     } else if (Decl.isType()) {
       const auto *T = Decl.getType();
       if (T == nullptr) {
-        spdlog::error(ErrCode::Value::InvalidTypeReference);
-        return Unexpect(ErrCode::Value::InvalidTypeReference);
+        spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+        return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
       }
       EXPECTED_TRY(validate(*T));
     } else if (Decl.isAlias()) {
@@ -551,10 +544,10 @@ Expect<void>
 Validator::validate(const AST::Component::CoreAlias &Alias) noexcept {
   const auto *Target = CompCtx.getScope(Alias.getComponentJump());
   if (Target == nullptr) {
-    spdlog::error(ErrCode::Value::InvalidIndex);
+    spdlog::error(ErrCode::Value::ComponentInvalidIndex);
     spdlog::error("    Outer alias count {} exceeds enclosing scopes."sv,
                   Alias.getComponentJump());
-    return Unexpect(ErrCode::Value::InvalidIndex);
+    return Unexpect(ErrCode::Value::ComponentInvalidIndex);
   }
   const auto *Entry = Target->getCoreType(Alias.getIndex());
   if (Entry == nullptr) {
@@ -564,9 +557,9 @@ Validator::validate(const AST::Component::CoreAlias &Alias) noexcept {
     return Unexpect(ErrCode::Value::ComponentTypeIndexOutOfBounds);
   }
   if (Entry->Mod != nullptr) {
-    spdlog::error(ErrCode::Value::InvalidTypeReference);
+    spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
     spdlog::error("    Module types cannot be aliased into module types."sv);
-    return Unexpect(ErrCode::Value::InvalidTypeReference);
+    return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
   }
   CompCtx.getTop().addCoreType(*Entry);
   return {};
@@ -604,16 +597,16 @@ Expect<void> Validator::validate(const AST::Component::InstanceDecl &Decl,
   if (Decl.isCoreType()) {
     const auto *T = Decl.getCoreType();
     if (T == nullptr) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     return validate(*T);
   }
   if (Decl.isType()) {
     const auto *T = Decl.getType();
     if (T == nullptr) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     return validate(*T);
   }
@@ -642,8 +635,8 @@ Expect<void> Validator::validate(const AST::Component::InstanceDecl &Decl,
     Exports.emplace(std::string(ED.getName()), Info);
     return {};
   }
-  spdlog::error(ErrCode::Value::InvalidTypeReference);
-  return Unexpect(ErrCode::Value::InvalidTypeReference);
+  spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+  return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
 }
 
 Expect<void> Validator::validate(const AST::Component::ComponentDecl &Decl,
@@ -710,10 +703,10 @@ Expect<void> Validator::validate(const AST::Component::ExternDesc &Desc,
     if (Desc.isEqType()) {
       const uint32_t Idx = Desc.getTypeIndex();
       if (Idx >= S.Values.size()) {
-        spdlog::error(ErrCode::Value::InvalidIndex);
+        spdlog::error(ErrCode::Value::ComponentInvalidIndex);
         spdlog::error("    Value index {} out of bounds (size {})."sv, Idx,
                       S.Values.size());
-        return Unexpect(ErrCode::Value::InvalidIndex);
+        return Unexpect(ErrCode::Value::ComponentInvalidIndex);
       }
       Out.Value = S.Values[Idx].Type;
       return {};
@@ -754,10 +747,10 @@ Expect<void> Validator::validate(const AST::Component::ExternDesc &Desc,
       return Unexpect(ErrCode::Value::ComponentTypeIndexOutOfBounds);
     }
     if (Entry->Comp == nullptr) {
-      spdlog::error(ErrCode::Value::InvalidTypeReference);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
       spdlog::error("    Type index {} is not a component type."sv,
                     Desc.getTypeIndex());
-      return Unexpect(ErrCode::Value::InvalidTypeReference);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     Out.Shape = Entry->Comp;
     return {};
@@ -782,8 +775,8 @@ Expect<void> Validator::validate(const AST::Component::ExternDesc &Desc,
     return {};
   }
   default:
-    spdlog::error(ErrCode::Value::InvalidTypeReference);
-    return Unexpect(ErrCode::Value::InvalidTypeReference);
+    spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+    return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
   }
 }
 

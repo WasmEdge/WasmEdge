@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -279,6 +280,36 @@ static const std::array<uint8_t, 50> Add128Wasm{
     0x64, 0x65, 0x00, 0x00, 0x0a, 0x0e, 0x01, 0x0c, 0x00, 0x20,
     0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x03, 0xfc, 0x13, 0x0b};
 
+// exit.wasm: exports "exit" (i32) -> (), which calls proc_exit.
+static const std::array<uint8_t, 77> ExitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x01, 0x7f, 0x00, 0x02, 0x24, 0x01, 0x16, 0x77, 0x61, 0x73,
+    0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f,
+    0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x09, 0x70, 0x72,
+    0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00, 0x00, 0x03, 0x02,
+    0x01, 0x00, 0x07, 0x08, 0x01, 0x04, 0x65, 0x78, 0x69, 0x74, 0x00,
+    0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b};
+
+// initialize_exit.wasm: exports "_initialize", which calls proc_exit(3), and
+// "run", which does nothing.
+static const std::array<uint8_t, 97> InitializeExitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+    0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x02, 0x24, 0x01, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+    0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00,
+    0x00, 0x03, 0x03, 0x02, 0x01, 0x01, 0x07, 0x15, 0x02, 0x0b, 0x5f,
+    0x69, 0x6e, 0x69, 0x74, 0x69, 0x61, 0x6c, 0x69, 0x7a, 0x65, 0x00,
+    0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a, 0x0b, 0x02, 0x06,
+    0x00, 0x41, 0x03, 0x10, 0x00, 0x0b, 0x02, 0x00, 0x0b};
+
+// component.wasm: a component that instantiates a core module of its own.
+static const std::array<uint8_t, 47> ComponentWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+    0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+    0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+
 std::string simplePath() {
   static std::string Path;
   if (Path.empty()) {
@@ -402,6 +433,32 @@ std::string add128Path() {
   if (Path.empty()) {
     Path = writeWasmToFile(Add128Wasm.data(), Add128Wasm.size(),
                            "wide_add128.wasm");
+  }
+  return Path;
+}
+
+std::string exitPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(ExitWasm.data(), ExitWasm.size(), "exit.wasm");
+  }
+  return Path;
+}
+
+std::string initializeExitPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(InitializeExitWasm.data(), InitializeExitWasm.size(),
+                           "initialize_exit.wasm");
+  }
+  return Path;
+}
+
+std::string componentPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(ComponentWasm.data(), ComponentWasm.size(),
+                           "component.wasm");
   }
   return Path;
 }
@@ -689,6 +746,27 @@ TEST(ValidateSubcommand, ValidAndInvalidModules) {
   std::filesystem::remove(MinPath.c_str());
 
   EXPECT_EQ(callValidate({parseTestPath().c_str()}), EXIT_SUCCESS);
+}
+
+TEST(ValidateSubcommand, Components) {
+  // (component (core instance (instantiate 0)))
+  const std::array<uint8_t, 14> InvalidComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+      0x00, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+
+  std::string PathStr = componentPath();
+  const char *Path = PathStr.c_str();
+
+  EXPECT_EQ(callValidate({"--enable-component", Path}), EXIT_SUCCESS);
+  EXPECT_EQ(callValidate({"--enable-all", Path}), EXIT_SUCCESS);
+  EXPECT_NE(callValidate({Path}), EXIT_SUCCESS);
+
+  std::string InvalidPath =
+      writeWasmToFile(InvalidComponentWasm.data(), InvalidComponentWasm.size(),
+                      "invalid_component.wasm");
+  EXPECT_EQ(callValidate({"--enable-component", InvalidPath.c_str()}),
+            EXIT_FAILURE);
+  std::filesystem::remove(InvalidPath.c_str());
 }
 
 TEST(ValidateSubcommand, DisableProposalFlags) {
@@ -1127,6 +1205,54 @@ TEST(InstantiateSubcommand, LinkedModules) {
   EXPECT_NE(callInstantiate({ConsPath.c_str()}), EXIT_SUCCESS);
 }
 
+TEST(InstantiateSubcommand, Components) {
+  // (component
+  //   (core module (func (export "f")))
+  //   (core instance (instantiate 0))
+  //   (func (export "f") (canon lift (core func 0 "f"))))
+  const std::array<uint8_t, 80> ProviderComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+      0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
+      0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+      0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
+  // (component (import "provider" (instance (export "f" (func)))))
+  const std::array<uint8_t, 39> ConsumerComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0e,
+      0x01, 0x42, 0x02, 0x01, 0x40, 0x00, 0x01, 0x00, 0x04, 0x00,
+      0x01, 0x66, 0x01, 0x00, 0x0a, 0x0d, 0x01, 0x00, 0x08, 0x70,
+      0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x05, 0x00};
+
+  std::string PathStr = componentPath();
+  const char *Path = PathStr.c_str();
+
+  EXPECT_EQ(callInstantiate({"--enable-component", Path}), EXIT_SUCCESS);
+  EXPECT_NE(callInstantiate({Path}), EXIT_SUCCESS);
+
+  std::string ProvPath =
+      writeWasmToFile(ProviderComponentWasm.data(),
+                      ProviderComponentWasm.size(), "provider_component.wasm");
+  std::string ConsPath =
+      writeWasmToFile(ConsumerComponentWasm.data(),
+                      ConsumerComponentWasm.size(), "consumer_component.wasm");
+  std::string ModArg = "provider:" + ProvPath;
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module", ModArg.c_str(),
+                             ConsPath.c_str()}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callInstantiate({"--enable-component", ConsPath.c_str()}),
+            EXIT_FAILURE);
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module", "badformat",
+                             ConsPath.c_str()}),
+            EXIT_FAILURE);
+  EXPECT_EQ(callInstantiate({"--enable-component", "--module",
+                             "provider:", ConsPath.c_str()}),
+            EXIT_FAILURE);
+  std::filesystem::remove(ProvPath.c_str());
+  std::filesystem::remove(ConsPath.c_str());
+}
+
 TEST(InstantiateSubcommand, ForbiddenPluginFlag) {
   EXPECT_EQ(callInstantiate(
                 {"--forbidden-plugin", "someplugin", simplePath().c_str()}),
@@ -1163,6 +1289,18 @@ TEST(RunSubcommand, ReactorMode) {
   EXPECT_NE(callRun({"--reactor", simplePath().c_str(), "no_such_func"}),
             EXIT_SUCCESS);
   EXPECT_NE(callRun({"--reactor", simplePath().c_str()}), EXIT_SUCCESS);
+
+  // The status passed to proc_exit becomes the exit code.
+  EXPECT_EQ(callRun({"--reactor", exitPath().c_str(), "exit", "0"}),
+            EXIT_SUCCESS);
+  EXPECT_EQ(callRun({"--reactor", exitPath().c_str(), "exit", "7"}), 7);
+  EXPECT_EQ(callRun({"--reactor", initializeExitPath().c_str(), "run"}), 3);
+  EXPECT_EQ(callRun({"--reactor", initializeExitPath().c_str(), "_initialize"}),
+            3);
+
+  // A trap still aborts.
+  EXPECT_EQ(callRun({"--reactor", trapPath().c_str(), "_start"}),
+            128 + SIGABRT);
 }
 
 TEST(RunSubcommand, ProposalFlags) {

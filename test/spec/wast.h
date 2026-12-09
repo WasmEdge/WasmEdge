@@ -43,12 +43,29 @@ enum class CommandType {
 
 enum class ActionType { Invoke, Get };
 
+// This is a component value of a script. It keeps the names of its fields,
+// cases, and flags, because the type of the function places them.
+struct ComponentConst {
+  // This is the kind of the value, such as "u32", "record", or "option".
+  std::string Type;
+  // This is the text of a scalar ("true" or "false" for a bool), the case of
+  // a variant or of an enum, or "Ok" or "Err" for a result.
+  std::string Text;
+  // These are the names of the fields of a record, in the order of Items, or
+  // the names of the flags that are set.
+  std::vector<std::string> Names;
+  // These are the elements, the fields, or the payload of the value.
+  std::vector<ComponentConst> Items;
+};
+
 struct Action {
   ActionType Type;
   std::optional<std::string_view> ModuleName;
   std::string FieldName;
   std::vector<ValVariant> Args;
   std::vector<ValType> ArgTypes;
+  // These are the arguments of an action in a component-model script.
+  std::vector<ComponentConst> CompArgs;
 };
 
 struct Result {
@@ -111,6 +128,8 @@ struct ScriptCommand {
   std::optional<Action> Act;
 
   std::vector<ResultOrEither> Expected;
+  // These are the expected values in a component-model script.
+  std::vector<ComponentConst> CompExpected;
 
   std::string_view ExpectedMessage;
 

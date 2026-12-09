@@ -179,7 +179,7 @@ set_source_files_properties(float_parse.cpp
 # directly, and it does not link them as a separate object library. The archive
 # is then complete on its own. Every consumer gets the runtime without a
 # dependency on wasmedgeWatTreeSitter by hand. The consumers are the C API
-# libraries, the spec tests, and wast2wat.
+# libraries and the spec tests.
 wasmedge_add_library(wasmedgeWat
   tree_sitter.cpp
   parser.cpp

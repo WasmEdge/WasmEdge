@@ -22,6 +22,7 @@ jobs:
   build_on_ubuntu:
     permissions:
       contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +35,11 @@ jobs:
       SCCACHE_IDLE_TIMEOUT: "0"
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
-    container: wasmedge/wasmedge:${{ matrix.docker_tag }}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Install dependencies - non-release
         if: ${{ !inputs.release }}
@@ -55,6 +60,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Use GCC
+        if: ${{ matrix.compiler == 'g++' }}
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:

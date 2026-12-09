@@ -46,14 +46,18 @@ jobs:
   static_analysis:
     permissions:
       contents: read
+      packages: read
     name: Run Static Code Analysis using Infer
     runs-on: ubuntu-latest
     container:
-      image: wasmedge/wasmedge:ubuntu-24.04-build-clang
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
     - name: Harden the runner (Audit all outbound calls)
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: audit
 

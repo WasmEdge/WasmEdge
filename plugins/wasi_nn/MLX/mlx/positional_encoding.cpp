@@ -6,7 +6,7 @@
 namespace WasmEdge::Host::WASINN::MLX {
 namespace mlx::core::nn {
 
-mx::array RoPE::forward(mx::array Input, int Offset) {
+mx::array RoPE::forward(const mx::array &Input, int Offset) {
   return mx::fast::rope(Input, Dims, Tranditional, Base, Scale, Offset);
 }
 

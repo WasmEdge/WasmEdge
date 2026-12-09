@@ -5399,6 +5399,8 @@ TEST(WasiTest, PathRenameDoesNotFollowSymlink) {
   writeFile(Root.Path / "dest_target", "dest_target_content");
   fs::create_symlink("dest_target", Root.Path / "dest_link", Error);
   ASSERT_FALSE(Error);
+  fs::create_directory_symlink("sub", Root.Path / "dirlink", Error);
+  ASSERT_FALSE(Error);
 
   WasmEdge::Host::WASI::Environ Env;
   Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
@@ -5415,6 +5417,47 @@ TEST(WasiTest, PathRenameDoesNotFollowSymlink) {
   EXPECT_FALSE(fs::is_symlink(Root.Path / "dest_link"));
   EXPECT_EQ(readFile(Root.Path / "dest_link"), "source_content");
   EXPECT_EQ(readFile(Root.Path / "dest_target"), "dest_target_content");
+
+  // A trailing slash does not make the rename follow a directory symlink.
+  auto Res = Env.pathRename(RootFd, "dirlink/"sv, RootFd, "moved_dir"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dirlink"));
+  EXPECT_TRUE(fs::is_directory(fs::symlink_status(Root.Path / "sub")));
+
+  Env.fini();
+}
+
+// path_rename with a trailing slash on either path moves a directory only.
+TEST(WasiTest, PathRenameTrailingSlash) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-rename-slash");
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directory(Root.Path / "dir", Error));
+  writeFile(Root.Path / "file", "f");
+  fs::create_directory_symlink("dir", Root.Path / "dirlink", Error);
+  ASSERT_FALSE(Error);
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto Res = Env.pathRename(RootFd, "file/"sv, RootFd, "moved"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  Res = Env.pathRename(RootFd, "file"sv, RootFd, "moved/"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_EQ(readFile(Root.Path / "file"), "f");
+  EXPECT_FALSE(fs::exists(Root.Path / "moved"));
+  Res = Env.pathRename(RootFd, "dirlink"sv, RootFd, "moved/"sv);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dirlink"));
+  EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "moved")));
+
+  ASSERT_TRUE(Env.pathRename(RootFd, "dir/"sv, RootFd, "moved/"sv));
+  EXPECT_TRUE(fs::is_directory(Root.Path / "moved"));
 
   Env.fini();
 }
@@ -5475,6 +5518,33 @@ TEST(WasiTest, PathCreateDirectoryDoesNotFollowSymlink) {
   Env.fini();
 }
 
+// path_open with CREAT and EXCL fails on a symlink, even when it dangles and
+// SYMLINK_FOLLOW is set.
+TEST(WasiTest, PathOpenExclusiveDoesNotFollowSymlink) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-excl-symlink");
+  std::error_code Error;
+  fs::create_symlink("newfile", Root.Path / "dangle", Error);
+  if (Error) {
+    GTEST_SKIP() << "cannot create symlinks in this environment";
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto Res = Env.pathOpen(
+      RootFd, "dangle"sv, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW,
+      __WASI_OFLAGS_CREAT | __WASI_OFLAGS_EXCL, __WASI_RIGHTS_FD_WRITE,
+      static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_EXIST);
+  EXPECT_TRUE(fs::is_symlink(Root.Path / "dangle"));
+  EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "newfile")));
+
+  Env.fini();
+}
+
 TEST(WasiTest, SymbolicLinkResolution) {
   namespace fs = std::filesystem;
   SymlinkTestRoot Root("wasmedge-wasi-symlink-resolution");
@@ -5487,7 +5557,7 @@ TEST(WasiTest, SymbolicLinkResolution) {
     GTEST_SKIP() << "cannot create symlinks in this environment";
   }
 
-  // Chains a1 -> a2 -> ... -> a7 -> target and b1 -> ... -> b8 -> target.
+  // Chains a1 -> a2 -> ... -> a40 -> target and b1 -> ... -> b41 -> target.
   const auto makeChain = [&](char Prefix, int Length) {
     for (int I = 1; I <= Length; ++I) {
       const auto Next =
@@ -5496,15 +5566,22 @@ TEST(WasiTest, SymbolicLinkResolution) {
       ASSERT_FALSE(Error);
     }
   };
-  makeChain('a', 7);
-  makeChain('b', 8);
+  makeChain('a', 40);
+  makeChain('b', 41);
+  fs::create_symlink("target", Root.Path / "filelink", Error);
+  ASSERT_FALSE(Error);
+  fs::create_symlink("missing", Root.Path / "dangle", Error);
+  ASSERT_FALSE(Error);
+  fs::create_directory_symlink("sub", Root.Path / "sublink", Error);
+  ASSERT_FALSE(Error);
 
   WasmEdge::Host::WASI::Environ Env;
   Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
   constexpr __wasi_fd_t RootFd = 3;
   __wasi_filestat_t Filestat{};
 
-  // At most 8 symlinks are followed in one resolution: the 8th fails with LOOP.
+  // At most 40 symlinks are followed in one resolution: the 41st fails with
+  // LOOP.
   {
     auto Res = Env.pathFilestatGet(RootFd, "a1"sv,
                                    __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
@@ -5559,6 +5636,97 @@ TEST(WasiTest, SymbolicLinkResolution) {
     EXPECT_EQ(Res.error(), __WASI_ERRNO_PERM);
   }
 #endif
+
+  // A trailing slash after a symlink needs a directory behind the link: a
+  // linked file is not reached, and a dangling link creates no target.
+  {
+    auto Res = Env.pathFilestatGet(RootFd, "filelink/"sv,
+                                   __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+    Res = Env.pathUnlinkFile(RootFd, "filelink/"sv);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOTDIR);
+    EXPECT_EQ(readFile(Root.Path / "target"), "t");
+
+    Res = Env.pathSymlink("target"sv, RootFd, "dangle/"sv);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+    EXPECT_FALSE(fs::exists(fs::symlink_status(Root.Path / "missing")));
+
+    Res = Env.pathFilestatGet(RootFd, "sublink/"sv,
+                              static_cast<__wasi_lookupflags_t>(0), Filestat);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(Filestat.filetype, __WASI_FILETYPE_DIRECTORY);
+  }
+
+  Env.fini();
+}
+
+// A symlink with an empty target names nothing, alone or before more path.
+TEST(WasiTest, SymbolicLinkEmptyTarget) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-symlink-empty");
+  std::error_code Error;
+  writeFile(Root.Path / "file", "f");
+  fs::create_symlink("", Root.Path / "empty", Error);
+  if (Error) {
+    GTEST_SKIP() << "cannot create an empty symlink in this environment";
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  __wasi_filestat_t Filestat{};
+
+  auto Res = Env.pathFilestatGet(RootFd, "empty"sv,
+                                 __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+  Res = Env.pathFilestatGet(RootFd, "empty/file"sv,
+                            __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, Filestat);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_NOENT);
+
+  Env.fini();
+}
+
+// `.` and `..` name the same directory with or without a trailing slash.
+TEST(WasiTest, DotComponentResolution) {
+  namespace fs = std::filesystem;
+  SymlinkTestRoot Root("wasmedge-wasi-dot-resolution");
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directory(Root.Path / "sub", Error));
+  writeFile(Root.Path / "in_root", "r");
+  writeFile(Root.Path / "sub" / "in_sub", "s");
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  __wasi_filestat_t Filestat{};
+
+  // Each path opens the directory that holds the marker file.
+  for (const auto &[Path, Marker] :
+       std::array<std::pair<std::string_view, std::string_view>, 7>{
+           {{"."sv, "in_root"sv},
+            {"./"sv, "in_root"sv},
+            {"./sub"sv, "in_sub"sv},
+            {"sub/."sv, "in_sub"sv},
+            {"sub/./"sv, "in_sub"sv},
+            {"sub/.."sv, "in_root"sv},
+            {"sub/../"sv, "in_root"sv}}}) {
+    SCOPED_TRACE(Path);
+    auto Fd = Env.pathOpen(
+        RootFd, Path, static_cast<__wasi_lookupflags_t>(0),
+        __WASI_OFLAGS_DIRECTORY,
+        __WASI_RIGHTS_PATH_OPEN | __WASI_RIGHTS_PATH_FILESTAT_GET |
+            __WASI_RIGHTS_FD_READDIR,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(Fd);
+    EXPECT_TRUE(Env.pathFilestatGet(
+        *Fd, Marker, static_cast<__wasi_lookupflags_t>(0), Filestat));
+    EXPECT_TRUE(Env.fdClose(*Fd));
+  }
 
   Env.fini();
 }

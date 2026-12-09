@@ -19,13 +19,18 @@ jobs:
   build_on_manylinux:
     permissions:
       contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    container: wasmedge/wasmedge:${{ matrix.docker_tag }}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
     steps:

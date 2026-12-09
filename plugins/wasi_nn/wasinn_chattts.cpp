@@ -44,6 +44,7 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     if (GraphRef.ChatTTSModule == nullptr) {
       spdlog::error(
           "[WASI-NN] ChatTTS backend: Can not find ChatTTS library."sv);
+      PyErr_Print();
       return WASINN::ErrNo::RuntimeError;
     }
   }
@@ -67,8 +68,16 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       return WASINN::ErrNo::RuntimeError;
     }
     PyObject *Value = PyObject_CallObject(LoadMethod, nullptr);
-    Py_XDECREF(Value);
     Py_XDECREF(LoadMethod);
+    const bool Loaded = Value != nullptr && PyObject_IsTrue(Value) == 1;
+    Py_XDECREF(Value);
+    if (!Loaded) {
+      spdlog::error("[WASI-NN] ChatTTS backend: Can not load models."sv);
+      PyErr_Print();
+      Py_XDECREF(GraphRef.Chat);
+      GraphRef.Chat = nullptr;
+      return WASINN::ErrNo::RuntimeError;
+    }
   }
 
   return WASINN::ErrNo::Success;

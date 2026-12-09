@@ -49,7 +49,7 @@ jobs:
     needs: lint
     steps:
     - name: Harden the runner (Audit all outbound calls)
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: audit
 
@@ -66,7 +66,7 @@ jobs:
         if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
           sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
         fi
-        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
           > /etc/apt/sources.list.d/riscv64-ports.sources
         apt-get update
 
@@ -153,7 +153,7 @@ jobs:
     needs: cross_compile
     steps:
     - name: Harden the runner (Audit all outbound calls)
-      uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
       with:
         egress-policy: audit
 
@@ -172,7 +172,7 @@ jobs:
         if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
           sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
         fi
-        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: riscv64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
           > /etc/apt/sources.list.d/riscv64-ports.sources
         apt-get update
 

@@ -221,14 +221,23 @@ TransformerBlock::TransformerBlock(const TextConfig &Config, int LayerIdx)
       std::make_shared<gemma3::RMSNorm>(Config.HiddenSize, Config.RmsNormEps));
 }
 
+namespace {
+// Clip float16 residuals to the float16 range.
+mx::array clipResidual(const mx::array &X) {
+  if (X.dtype() != mx::float16) {
+    return X;
+  }
+  const float Bound = 65504.0f;
+  return mx::astype(
+      mx::clip(mx::astype(X, mx::float32), mx::array(-Bound), mx::array(Bound)),
+      mx::float16);
+}
+} // namespace
+
 mx::array TransformerBlock::forward(
     const mx::array &Input, const std::optional<mx::array> &Mask,
     const std::optional<std::shared_ptr<vlm::BaseCache>> &Cache) {
-  auto X = Input;
-  // Clip the input to avoid overflow in float16, but it make more memory usage
-  // if (X.dtype() == mx::bfloat16) {
-  //   X = mx::clip(X, mx::array{-65504}, mx::array{65504});
-  // }
+  auto X = clipResidual(Input);
   mx::array R = std::dynamic_pointer_cast<Attention>(Submodules["self_attn"])
                     ->forward(std::dynamic_pointer_cast<gemma3::RMSNorm>(
                                   Submodules["input_layernorm"])
@@ -237,12 +246,7 @@ mx::array TransformerBlock::forward(
   mx::array H = std::dynamic_pointer_cast<gemma3::RMSNorm>(
                     Submodules["post_attention_layernorm"])
                     ->forward(R);
-  // if (H.dtype() == mx::bfloat16) {
-  //   H = mx::clip(astype(X, mx::float32) + astype(H, mx::float32),
-  //                mx::array{-65504}, mx::array{65504});
-  // } else {
-  H = X + H;
-  // }
+  H = clipResidual(X + H);
   R = std::dynamic_pointer_cast<MLP>(Submodules["mlp"])
           ->forward(std::dynamic_pointer_cast<gemma3::RMSNorm>(
                         Submodules["pre_feedforward_layernorm"])
@@ -250,13 +254,7 @@ mx::array TransformerBlock::forward(
   auto Out = std::dynamic_pointer_cast<gemma3::RMSNorm>(
                  Submodules["post_feedforward_layernorm"])
                  ->forward(R);
-  // if (Out.dtype() == mx::bfloat16) {
-  //   Out = clip(astype(H, mx::float32) + astype(Out, mx::float32),
-  //              mx::array{-65504}, mx::array{65504});
-  // } else {
-  Out = H + Out;
-  // }
-  return Out;
+  return clipResidual(H + Out);
 }
 
 Gemma3Model::Gemma3Model(const TextConfig &Config) : Config(Config) {

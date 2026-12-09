@@ -55,7 +55,7 @@ mx::array fromBytes(const Span<uint8_t> &Bytes) {
     return mx::array({0.0f});
   }
 
-  std::vector<int> Shape;
+  mx::Shape Shape;
   uint64_t ElemCnt = 1;
   for (size_t I = 0; I < DimBufLen; I += 4) {
     uint32_t Dim;

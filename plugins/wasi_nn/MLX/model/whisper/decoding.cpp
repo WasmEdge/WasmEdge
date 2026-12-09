@@ -635,8 +635,8 @@ DecodingTask::detectLanguage(const mx::array &AudioFeatures,
     LangProbs = Probabilities;
 
     if (!Options.Language) {
-      std::vector<int> Start = {0, SotIndex + 1};
-      std::vector<int> End = {Tokens.shape()[0], SotIndex + 2};
+      mx::Shape Start = {0, SotIndex + 1};
+      mx::Shape End = {Tokens.shape()[0], SotIndex + 2};
 
       Tokens = slice_update(Tokens, DetectedLanguageTokens, Start, End);
     }
@@ -742,8 +742,8 @@ std::vector<DecodingResult> DecodingTask::run(const mx::array &Mel) {
 
     // tokens = mx.broadcast_to(tokens, [n_audio, self.n_group,
     // len(self.initial_tokens)])
-    std::vector<int> NewShape = {NAudio, NGroup,
-                                 static_cast<int>(InitialTokens.size())};
+    mx::Shape NewShape = {NAudio, NGroup,
+                          static_cast<int>(InitialTokens.size())};
     Tokens = mx::broadcast_to(Tokens, NewShape);
 
     // tokens = tokens.reshape(n_audio * self.n_group, len(self.initial_tokens))
@@ -775,8 +775,8 @@ std::vector<DecodingResult> DecodingTask::run(const mx::array &Mel) {
       Decoder->finalize(TokensResult, SumLogprobs);
 
   // tokens[..., self.sample_begin:]
-  std::vector<int> SliceStart(FinalizedTokens.ndim(), 0);
-  std::vector<int> SliceEnd = FinalizedTokens.shape();
+  mx::Shape SliceStart(FinalizedTokens.ndim(), 0);
+  mx::Shape SliceEnd = FinalizedTokens.shape();
   SliceStart[FinalizedTokens.ndim() - 1] = SampleBegin;
   FinalizedTokens = mx::slice(FinalizedTokens, SliceStart, SliceEnd);
 

@@ -2543,6 +2543,68 @@ TEST(AOTAtomicRMW, IdempotentOutOfBoundsTraps) {
   VM.cleanup();
 }
 
+TEST(AOTMetering, RunsWithStatisticsOff) {
+  // Code compiled with instruction counting and gas measuring must run when
+  // the statistics are off at run time (issue #5776).
+  //
+  // (module
+  //   (func (param i32 i32) (result i32)
+  //     (i32.add (local.get 0) (local.get 1)))
+  //   (func (export "sum") (result i32)
+  //     (local i32 i32)
+  //     (loop
+  //       (local.set 1 (call 0 (local.get 1) (local.get 0)))
+  //       (local.set 0 (i32.add (local.get 0) (i32.const 1)))
+  //       (br_if 0 (i32.lt_u (local.get 0) (i32.const 10))))
+  //     (local.get 1)))
+  std::array<WasmEdge::Byte, 78> MeteringWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+      0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x03, 0x02,
+      0x00, 0x01, 0x07, 0x07, 0x01, 0x03, 0x73, 0x75, 0x6d, 0x00, 0x01, 0x0a,
+      0x29, 0x02, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b, 0x1f, 0x01,
+      0x02, 0x7f, 0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x10, 0x00, 0x21, 0x01,
+      0x20, 0x00, 0x41, 0x01, 0x6a, 0x21, 0x00, 0x20, 0x00, 0x41, 0x0a, 0x49,
+      0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b};
+
+  const ScopedTempFile Artifact("AOTMeteringTest", WASMEDGE_LIB_EXTENSION);
+  {
+    Configure Conf;
+    Conf.getStatisticsConfigure().setInstructionCounting(true);
+    Conf.getStatisticsConfigure().setCostMeasuring(true);
+    Conf.getCompilerConfigure().setOutputFormat(
+        CompilerConfigure::OutputFormat::Native);
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+
+    auto Module = LoaderEngine.parseModule(MeteringWasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(ValidatorEngine.validate(**Module));
+    auto Data = Compiler.compile(**Module);
+    ASSERT_TRUE(Data);
+    ASSERT_TRUE(
+        CodeGen.codegen(MeteringWasm, std::move(*Data), Artifact.get()));
+  }
+
+  Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Artifact.get()));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  const auto *Func = VM.getActiveModule()->findFuncExports("sum");
+  ASSERT_NE(Func, nullptr);
+  ASSERT_TRUE(Func->isCompiledFunction());
+  auto Res = VM.execute("sum");
+  ASSERT_TRUE(Res);
+  ASSERT_EQ(Res->size(), 1u);
+  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 45u);
+  EXPECT_EQ(VM.getStatistics().getInstrCount(), 0u);
+  EXPECT_EQ(VM.getStatistics().getTotalCost(), 0u);
+  VM.cleanup();
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

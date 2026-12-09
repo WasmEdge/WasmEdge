@@ -623,6 +623,11 @@ TEST(APICoreTest, ValType) {
 }
 
 TEST(APICoreTest, Value) {
+#if defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__) ||          \
+    defined(__s390x__) || (defined(__riscv) && __riscv_xlen == 64)
+  EXPECT_EQ(sizeof(WasmEdge_Value), 32U);
+  EXPECT_EQ(alignof(WasmEdge_Value), 16U);
+#endif
   std::vector<uint32_t> Vec = {1U, 2U, 3U};
   WasmEdge_Value Val = WasmEdge_ValueGenI32(INT32_MAX);
   EXPECT_EQ(WasmEdge_ValueGetI32(Val), INT32_MAX);
@@ -637,8 +642,9 @@ TEST(APICoreTest, Value) {
   EXPECT_EQ(WasmEdge_ValueGetF64(Val),
             -std::numeric_limits<double>::infinity());
   EXPECT_FALSE(WasmEdge_ValueIsNullRef(Val));
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||       \
-    (defined(__riscv) && __riscv_xlen == 64)
+#if !defined(_WIN64) &&                                                        \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||      \
+     (defined(__riscv) && __riscv_xlen == 64))
   Val = WasmEdge_ValueGenV128(static_cast<int128_t>(INT64_MAX) * 2 + 1);
   EXPECT_EQ(WasmEdge_ValueGetV128(Val),
             static_cast<int128_t>(INT64_MAX) * 2 + 1);
@@ -647,6 +653,8 @@ TEST(APICoreTest, Value) {
   int128_t V = {/* Low */ UINT64_MAX, /* High */ INT64_MAX};
   Val = WasmEdge_ValueGenV128(V);
   EXPECT_TRUE(0 == std::memcmp(&V, &Val, sizeof(V)));
+  EXPECT_EQ(WasmEdge_ValueGetV128(Val).Low, UINT64_MAX);
+  EXPECT_EQ(WasmEdge_ValueGetV128(Val).High, INT64_MAX);
   EXPECT_FALSE(WasmEdge_ValueIsNullRef(Val));
 #endif
   Val = WasmEdge_ValueGenFuncRef(nullptr);
@@ -2820,8 +2828,9 @@ TEST(APICoreTest, Instance) {
   Val = WasmEdge_ValueGenExternRef(nullptr);
   TabCxt = WasmEdge_TableInstanceCreateWithInit(TabType, Val);
   EXPECT_EQ(TabCxt, nullptr);
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||       \
-    (defined(__riscv) && __riscv_xlen == 64)
+#if !defined(_WIN64) &&                                                        \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||      \
+     (defined(__riscv) && __riscv_xlen == 64))
   Val = WasmEdge_ValueGenV128((static_cast<int128_t>(1) << 64) + 1);
 #else
   int128_t VTab = {/* Low */ 1, /* High */ 1};
@@ -3080,8 +3089,9 @@ TEST(APICoreTest, Instance) {
   Val = WasmEdge_ValueGenExternRef(nullptr);
   GlobVCxt = WasmEdge_GlobalInstanceCreate(GlobVType, Val);
   EXPECT_EQ(GlobVCxt, nullptr);
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||       \
-    (defined(__riscv) && __riscv_xlen == 64)
+#if !defined(_WIN64) &&                                                        \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) ||      \
+     (defined(__riscv) && __riscv_xlen == 64))
   Val = WasmEdge_ValueGenV128((static_cast<int128_t>(1) << 64) + 1);
 #else
   int128_t VGlob = {/* Low */ 1, /* High */ 1};

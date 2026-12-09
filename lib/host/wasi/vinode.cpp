@@ -19,7 +19,7 @@ namespace WASI {
 
 namespace {
 
-static inline constexpr const uint8_t kMaxNestedLinks = 8;
+static inline constexpr const uint8_t kMaxNestedLinks = 40;
 
 }
 
@@ -211,6 +211,9 @@ VINode::pathOpen(std::shared_ptr<VINode> Fd, std::string_view Path,
   const bool Write =
       (FsRightsBase & (__WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_ALLOCATE |
                        __WASI_RIGHTS_FD_FILESTAT_SET_SIZE)) != 0;
+  if ((OpenFlags & __WASI_OFLAGS_CREAT) && (OpenFlags & __WASI_OFLAGS_EXCL)) {
+    LookupFlags &= ~__WASI_LOOKUPFLAGS_SYMLINK_FOLLOW;
+  }
   EXPECTED_TRY(auto Buffer, resolvePath(Fd, Path, LookupFlags));
   VFS::Flags VFSFlags = static_cast<VFS::Flags>(0);
   if (Read) {
@@ -257,12 +260,21 @@ WasiExpect<void> VINode::pathRename(std::shared_ptr<VINode> Old,
   if (!New->can(__WASI_RIGHTS_PATH_RENAME_TARGET)) {
     return WasiUnexpect(__WASI_ERRNO_NOTCAPABLE);
   }
+  const bool DirectoryOnly = (!OldPath.empty() && OldPath.back() == '/') ||
+                             (!NewPath.empty() && NewPath.back() == '/');
   EXPECTED_TRY(auto OldBuffer,
                resolvePath(Old, OldPath, static_cast<__wasi_lookupflags_t>(0),
                            static_cast<VFS::Flags>(0), 0, false));
   EXPECTED_TRY(auto NewBuffer,
                resolvePath(New, NewPath, static_cast<__wasi_lookupflags_t>(0),
                            static_cast<VFS::Flags>(0), 0, false));
+  if (DirectoryOnly) {
+    __wasi_filestat_t Filestat{};
+    EXPECTED_TRY(Old->Node.pathFilestatGet(std::string(OldPath), Filestat));
+    if (Filestat.filetype != __WASI_FILETYPE_DIRECTORY) {
+      return WasiUnexpect(__WASI_ERRNO_NOTDIR);
+    }
+  }
 
   return INode::pathRename(Old->Node, std::string(OldPath), New->Node,
                            std::string(NewPath));
@@ -400,13 +412,14 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
 
       if (!Part.empty() && Part[0] == '.') {
         if (Part.size() == 1) {
-          if (LastPart) {
+          Path = Remain;
+          if (Path.empty()) {
+            Path = "."sv;
             if (ResolvedDepth) {
               *ResolvedDepth = static_cast<uint32_t>(PartFds.size());
             }
             return Buffer;
           }
-          Path = Remain;
           continue;
         }
         if (Part.size() == 2 && Part[1] == '.') {
@@ -416,7 +429,7 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
           Fd = std::move(PartFds.back());
           PartFds.pop_back();
           Path = Remain;
-          if (LastPart) {
+          if (Path.empty()) {
             Path = "."sv;
             if (ResolvedDepth) {
               *ResolvedDepth = static_cast<uint32_t>(PartFds.size());
@@ -449,7 +462,7 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
       }
 
       if (Filestat.filetype == __WASI_FILETYPE_SYMBOLIC_LINK) {
-        if (++LinkCount >= kMaxNestedLinks) {
+        if (++LinkCount > kMaxNestedLinks) {
           return WasiUnexpect(__WASI_ERRNO_LOOP);
         }
 
@@ -457,9 +470,12 @@ VINode::resolvePath(std::shared_ptr<VINode> &Fd, std::string_view &Path,
         __wasi_size_t NRead;
         EXPECTED_TRY(
             Fd->Node.pathReadlink(std::string(Part), NewBuffer, NRead));
+        if (NRead == 0) {
+          return WasiUnexpect(__WASI_ERRNO_NOENT);
+        }
         NewBuffer.resize(NRead);
         // Don't drop Buffer now because Path may referencing it.
-        if (!Remain.empty()) {
+        if (Slash != std::string_view::npos) {
           if (NewBuffer.back() != '/') {
             NewBuffer.push_back('/');
           }

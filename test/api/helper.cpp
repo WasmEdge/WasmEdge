@@ -69,7 +69,14 @@ std::pair<ValVariant, ValType> convToVal(const WasmEdge_Value &CVal) {
   std::copy_n(CVal.Type.Data, 8, R.begin());
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) || \
     (defined(__riscv) && __riscv_xlen == 64)
+#if defined(_WIN64)
+  return std::make_pair(
+      ValVariant((static_cast<WasmEdge::uint128_t>(CVal.Value.High) << 64) |
+                 CVal.Value.Low),
+      ValType(R));
+#else
   return std::make_pair(ValVariant(CVal.Value), ValType(R));
+#endif
 #else
   return std::make_pair(
       ValVariant(WasmEdge::uint128_t(CVal.Value.High, CVal.Value.Low)),
@@ -82,7 +89,13 @@ WasmEdge_Value convFromVal(const ValVariant &Val, const ValType &Type) {
   std::copy_n(Type.getRawData().cbegin(), 8, CVal.Type.Data);
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__s390x__) || \
     (defined(__riscv) && __riscv_xlen == 64)
+#if defined(_WIN64)
+  WasmEdge::uint128_t U128 = Val.get<WasmEdge::uint128_t>();
+  CVal.Value.Low = static_cast<uint64_t>(U128);
+  CVal.Value.High = static_cast<uint64_t>(U128 >> 64);
+#else
   CVal.Value = Val.get<WasmEdge::uint128_t>();
+#endif
 #else
   WasmEdge::uint128_t U128 = Val.get<WasmEdge::uint128_t>();
   CVal.Value.Low = U128.low();

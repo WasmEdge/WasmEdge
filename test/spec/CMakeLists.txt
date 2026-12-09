@@ -78,17 +78,4 @@ if(WASMEDGE_BUILD_WAT)
     PUBLIC
     wasmedgeWat
   )
-
-  add_executable(wast2wat EXCLUDE_FROM_ALL
-    wast2wat.cpp
-    wast_parser.cpp
-  )
-  wasmedge_setup_target(wast2wat)
-
-  target_link_libraries(wast2wat
-    PRIVATE
-    wasmedgeWat
-    wasmedgeCommon
-    std::filesystem
-  )
 endif()

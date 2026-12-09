@@ -5,6 +5,7 @@
 #include "common/errcode.h"
 #include "model/vlm_sampling.h"
 #include "spdlog/spdlog.h"
+#include <algorithm>
 #include <ctime>
 #include <memory>
 #include <mlx/array.h>
@@ -184,10 +185,10 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     // Put the keys/values in temporal order to preserve context
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
+    Idx = Keys.shape()[2];
 
-    // The largest size is MaxSize + S to ensure every token gets at least
-    // MaxSize context
-    int TrimSize = Idx - MaxSize;
+    // Keep MaxSize - 1 old keys.
+    int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
   }
@@ -323,8 +324,18 @@ mx::array createAdditiveCausalMask(int N, int Offset) {
   return mx::less(mx::expand_dims(Linds, 1), mx::expand_dims(Rinds, 0)) * -1e9;
 }
 
+mx::array createCausalMask(int N, int Offset, std::optional<int> WindowSize) {
+  mx::array RInds = mx::reshape(mx::arange(0, Offset + N), {1, Offset + N});
+  mx::array LInds = mx::reshape(mx::arange(Offset, Offset + N), {N, 1});
+  mx::array Mask = mx::greater_equal(LInds, RInds);
+  if (WindowSize.has_value()) {
+    Mask = mx::logical_and(Mask, mx::less(LInds, RInds + WindowSize.value()));
+  }
+  return Mask;
+}
+
 std::optional<mx::array> createAttentionMask(
-    mx::array H,
+    const mx::array &H,
     std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> Cache) {
   int T = H.shape()[1];
   std::optional<mx::array> Mask = std::nullopt;
@@ -487,6 +498,7 @@ std::vector<int> Module::generate(
   GenerationResult LastResponse;
   // auto Tic = std::chrono::system_clock::now().time_since_epoch();
   std::vector<int32_t> TokenList;
+  const std::vector<int> EosTokenIds = eosTokenIds();
   int N = 0;
   while (true) {
     // for statistic
@@ -496,7 +508,6 @@ std::vector<int> Module::generate(
     //   std::chrono::duration_cast<std::chrono::seconds>(Tic).count(); Tic =
     //   std::chrono::system_clock::now().time_since_epoch();
     // }
-    // TODO: if token = eos_token_id break
     auto Response = GenerationResult();
     N++;
     if (N >= MaxTokens) {
@@ -506,7 +517,8 @@ std::vector<int> Module::generate(
     mx::async_eval(NextY);
     // TODO: handle decoder_input_ids
     auto Token = Y.item<int>();
-    if (Token == 1 || Token == 106) {
+    if (std::find(EosTokenIds.begin(), EosTokenIds.end(), Token) !=
+        EosTokenIds.end()) {
       break;
     }
     TokenList.emplace_back(Token);

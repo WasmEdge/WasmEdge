@@ -297,6 +297,14 @@ mx::array Gemma3Model::forward(
                  "unexpected shape."sv);
     PaddingMask = std::nullopt;
   }
+  if (PaddingMask.has_value() && Cache.has_value() && N > 1) {
+    mx::array HasPadding =
+        mx::any(mx::equal(PaddingMask.value(), mx::array(0)));
+    if (HasPadding.item<bool>()) {
+      spdlog::warn("[WASI-NN] MLX backend: Padded tokens are cached; later "
+                   "decode steps will attend to them."sv);
+    }
+  }
   std::optional<mx::array> FullMask = std::nullopt;
   std::optional<mx::array> SlidingWindowMask = std::nullopt;
   if (!Mask.has_value()) {

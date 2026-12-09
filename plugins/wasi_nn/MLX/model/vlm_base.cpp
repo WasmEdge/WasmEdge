@@ -5,6 +5,7 @@
 #include "common/errcode.h"
 #include "model/vlm_sampling.h"
 #include "spdlog/spdlog.h"
+#include <algorithm>
 #include <ctime>
 #include <memory>
 #include <mlx/array.h>
@@ -497,6 +498,7 @@ std::vector<int> Module::generate(
   GenerationResult LastResponse;
   // auto Tic = std::chrono::system_clock::now().time_since_epoch();
   std::vector<int32_t> TokenList;
+  const std::vector<int> EosTokenIds = eosTokenIds();
   int N = 0;
   while (true) {
     // for statistic
@@ -506,7 +508,6 @@ std::vector<int> Module::generate(
     //   std::chrono::duration_cast<std::chrono::seconds>(Tic).count(); Tic =
     //   std::chrono::system_clock::now().time_since_epoch();
     // }
-    // TODO: if token = eos_token_id break
     auto Response = GenerationResult();
     N++;
     if (N >= MaxTokens) {
@@ -516,7 +517,8 @@ std::vector<int> Module::generate(
     mx::async_eval(NextY);
     // TODO: handle decoder_input_ids
     auto Token = Y.item<int>();
-    if (Token == 1 || Token == 106) {
+    if (std::find(EosTokenIds.begin(), EosTokenIds.end(), Token) !=
+        EosTokenIds.end()) {
       break;
     }
     TokenList.emplace_back(Token);

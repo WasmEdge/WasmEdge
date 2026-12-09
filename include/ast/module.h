@@ -35,7 +35,8 @@ public:
         MemorySec(Mod.MemorySec), GlobalSec(Mod.GlobalSec),
         ExportSec(Mod.ExportSec), StartSec(Mod.StartSec),
         ElementSec(Mod.ElementSec), CodeSec(Mod.CodeSec), DataSec(Mod.DataSec),
-        DataCountSec(Mod.DataCountSec), TagSec(Mod.TagSec), AOTSec(Mod.AOTSec),
+        DataCountSec(Mod.DataCountSec), TagSec(Mod.TagSec),
+        BranchHintSec(Mod.BranchHintSec), AOTSec(Mod.AOTSec),
         IntrSymbol(Mod.IntrSymbol), IsValidated(Mod.IsValidated) {
     auto &TypeVec = TypeSec.getContent();
     for (auto &TgType : TagSec.getContent()) {
@@ -109,6 +110,10 @@ public:
   DataCountSection &getDataCountSection() { return DataCountSec; }
   const TagSection &getTagSection() const { return TagSec; }
   TagSection &getTagSection() { return TagSec; }
+  const BranchHintSection &getBranchHintSection() const {
+    return BranchHintSec;
+  }
+  BranchHintSection &getBranchHintSection() { return BranchHintSec; }
   const AOTSection &getAOTSection() const { return AOTSec; }
   AOTSection &getAOTSection() { return AOTSec; }
 
@@ -161,6 +166,11 @@ private:
   DataSection DataSec;
   DataCountSection DataCountSec;
   TagSection TagSec;
+  /// @}
+
+  /// \name Data of code metadata.
+  /// @{
+  BranchHintSection BranchHintSec;
   /// @}
 
   /// \name Data of AOT.

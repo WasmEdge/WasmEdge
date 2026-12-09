@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -66,6 +67,80 @@ TEST(SectionTest, LoadCustomSection) {
       0xFFU, 0xEEU, 0xDDU, 0xCCU, 0xBBU, 0xAAU // Content
   };
   EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+}
+
+TEST(SectionTest, LoadBranchHintSection) {
+  auto HintSec = [](const std::vector<uint8_t> &Payload) {
+    std::string_view Name = "metadata.code.branch_hint";
+    std::vector<uint8_t> Sec = {0x00U,
+                                static_cast<uint8_t>(1 + Name.size() +
+                                                     Payload.size()),
+                                static_cast<uint8_t>(Name.size())};
+    Sec.insert(Sec.end(), Name.begin(), Name.end());
+    Sec.insert(Sec.end(), Payload.begin(), Payload.end());
+    return Sec;
+  };
+  auto Concat = [](std::vector<uint8_t> A, const std::vector<uint8_t> &B) {
+    A.insert(A.end(), B.begin(), B.end());
+    return A;
+  };
+  const std::vector<uint8_t> Valid = {
+      0x02U,                      // 2 functions
+      0x00U, 0x02U,               // Function 0, 2 hints
+      0x01U, 0x01U, 0x01U,        // Offset 1, size 1, likely
+      0x05U, 0x01U, 0x00U,        // Offset 5, size 1, unlikely
+      0x03U, 0x01U,               // Function 3, 1 hint
+      0x02U, 0x01U, 0x01U         // Offset 2, size 1, likely
+  };
+  const std::vector<uint8_t> EmptyCodeSec = {0x0AU, 0x01U, 0x00U};
+
+  // 1. Load the hints of a section before the code section.
+  auto Mod = Ldr.parseModule(prefixedVec(Concat(HintSec(Valid), EmptyCodeSec)));
+  ASSERT_TRUE(Mod);
+  auto Funcs = (*Mod)->getBranchHintSection().getContent();
+  ASSERT_EQ(Funcs.size(), 2U);
+  EXPECT_EQ(Funcs[0].FuncIdx, 0U);
+  ASSERT_EQ(Funcs[0].Hints.size(), 2U);
+  EXPECT_EQ(Funcs[0].Hints[0].Offset, 1U);
+  EXPECT_TRUE(Funcs[0].Hints[0].Likely);
+  EXPECT_EQ(Funcs[0].Hints[1].Offset, 5U);
+  EXPECT_FALSE(Funcs[0].Hints[1].Likely);
+  EXPECT_EQ(Funcs[1].FuncIdx, 3U);
+  ASSERT_EQ(Funcs[1].Hints.size(), 1U);
+  EXPECT_EQ(Funcs[1].Hints[0].Offset, 2U);
+  EXPECT_TRUE(Funcs[1].Hints[0].Likely);
+  EXPECT_EQ((*Mod)->getCustomSections().size(), 1U);
+
+  // 2. Ignore a misplaced or malformed section without failing the module.
+  const std::vector<std::vector<uint8_t>> Ignored = {
+      // After the code section.
+      Concat(EmptyCodeSec, HintSec(Valid)),
+      // Hint size is not 1.
+      HintSec({0x01U, 0x00U, 0x01U, 0x01U, 0x02U, 0x01U}),
+      // Hint value is not 0 or 1.
+      HintSec({0x01U, 0x00U, 0x01U, 0x01U, 0x01U, 0x02U}),
+      // Offsets are not increasing.
+      HintSec({0x01U, 0x00U, 0x02U, 0x05U, 0x01U, 0x01U, 0x05U, 0x01U, 0x00U}),
+      // Function indices are not increasing.
+      HintSec({0x02U, 0x03U, 0x00U, 0x03U, 0x00U}),
+      // Truncated hint.
+      HintSec({0x01U, 0x00U, 0x01U, 0x01U, 0x01U}),
+      // Trailing bytes.
+      HintSec({0x00U, 0x00U}),
+  };
+  for (const auto &Vec : Ignored) {
+    Mod = Ldr.parseModule(prefixedVec(Vec));
+    ASSERT_TRUE(Mod);
+    EXPECT_TRUE((*Mod)->getBranchHintSection().getContent().empty());
+    EXPECT_EQ((*Mod)->getCustomSections().size(), 1U);
+  }
+
+  // 3. Keep the first section and ignore a duplicated one.
+  Mod = Ldr.parseModule(
+      prefixedVec(Concat(HintSec(Valid), HintSec({0x01U, 0x07U, 0x00U}))));
+  ASSERT_TRUE(Mod);
+  EXPECT_EQ((*Mod)->getBranchHintSection().getContent().size(), 2U);
+  EXPECT_EQ((*Mod)->getCustomSections().size(), 2U);
 }
 
 TEST(SectionTest, LoadTypeSection) {

@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Tests of the wasmedge driver subcommands: parse, encode, wast, wast2json,
-/// wast2wat, validate, compile, instantiate, and run.
+/// Tests of the wasmedge driver subcommands: parse, encode, objdump, strip,
+/// wast, wast2json, wast2wat, validate, compile, instantiate, and run.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -79,6 +79,14 @@ int callEncode(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Encode, Args);
 }
 
+int callObjdump(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Objdump, Args);
+}
+
+int callStrip(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Strip, Args);
+}
+
 int callWast(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Wast, Args);
 }
@@ -117,15 +125,17 @@ struct ToolResult {
   std::string Stdout;
 };
 
-ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+ToolResult callToolCaptureStdout(WasmEdge::Driver::ToolType Type,
+                                 std::initializer_list<const char *> Args) {
   int Pipe[2];
   if (pipe(Pipe) != 0) {
     return {-1, {}};
   }
+  fflush(stdout);
   int SavedStdout = dup(STDOUT_FILENO);
   dup2(Pipe[1], STDOUT_FILENO);
   close(Pipe[1]);
-  int Ret = callParse(Args);
+  int Ret = callTool(Type, Args);
   fflush(stdout);
   dup2(SavedStdout, STDOUT_FILENO);
   close(SavedStdout);
@@ -137,6 +147,10 @@ ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
   }
   close(Pipe[0]);
   return {Ret, std::move(Output)};
+}
+
+ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+  return callToolCaptureStdout(WasmEdge::Driver::ToolType::Parse, Args);
 }
 
 ::testing::AssertionResult
@@ -373,6 +387,24 @@ static const std::array<uint8_t, 29> TagImportTestWasm{
 static const std::array<uint8_t, 20> TagSectionTestWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
     0x01, 0x60, 0x01, 0x7f, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00};
+
+// (module $m
+//   (@custom "first" (before first) "a")
+//   (type (;0;) (func))
+//   (@custom "dylink.0" (after type) "b")
+//   (func (;0;) (type 0))
+//   (@custom "component-type:x" (after code) "c")
+//   (@custom "producers" (after code) "de")
+// )
+static const std::array<uint8_t, 90> CustomSectionsWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x07, 0x05, 0x66,
+    0x69, 0x72, 0x73, 0x74, 0x61, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x00,
+    0x0a, 0x08, 0x64, 0x79, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x30, 0x62, 0x03,
+    0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x12, 0x10,
+    0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x74, 0x79,
+    0x70, 0x65, 0x3a, 0x78, 0x63, 0x00, 0x0c, 0x09, 0x70, 0x72, 0x6f, 0x64,
+    0x75, 0x63, 0x65, 0x72, 0x73, 0x64, 0x65, 0x00, 0x09, 0x04, 0x6e, 0x61,
+    0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d};
 
 // (module
 //   (type (;0;) (func (param i32 i32) (result i32)))
@@ -1111,6 +1143,189 @@ TEST(DriverToolTest, Encode) {
   EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
 #endif
   std::filesystem::remove(WatPath);
+}
+
+TEST(DriverToolTest, Objdump) {
+  // Test the objdump subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Section headers.
+  //   3.  Custom sections.
+
+  const std::string CustomPath =
+      writeWasmToFile(CustomSectionsWasm.data(), CustomSectionsWasm.size(),
+                      "custom_sections.wasm");
+
+  // Error handling.
+  {
+    EXPECT_NE(callObjdump({}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({""}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({nonExistPath().c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({CustomPath.c_str(), "extra-arg"}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({"--no-such-flag", CustomPath.c_str()}),
+              EXIT_SUCCESS);
+
+    // A file of another format, and a module with a truncated section.
+    std::string ElfPath =
+        writeWasmToFile(NotWasmBytes.data(), NotWasmBytes.size(), "elf.wasm");
+    EXPECT_NE(callObjdump({ElfPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(ElfPath);
+    std::string TruncatedPath = writeWasmToFile(
+        TruncatedWasm.data(), TruncatedWasm.size(), "trunc.wasm");
+    EXPECT_NE(callObjdump({TruncatedPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(TruncatedPath);
+  }
+
+  EXPECT_EQ(callObjdump({sectionsTestPath().c_str()}), EXIT_SUCCESS);
+  EXPECT_EQ(callObjdump({CustomPath.c_str()}), EXIT_SUCCESS);
+
+#if !WASMEDGE_OS_WINDOWS
+  // Section headers.
+  {
+    auto R = callToolCaptureStdout(WasmEdge::Driver::ToolType::Objdump,
+                                   {sectionsTestPath().c_str()});
+    ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_EQ(
+        R.Stdout,
+        "sections_test.wasm:  file format wasm 0x1\n"
+        "\n"
+        "Sections:\n"
+        "\n"
+        "     Type start=0x0000000a end=0x0000000e (size=0x00000004) count: 1\n"
+        " Function start=0x00000010 end=0x00000012 (size=0x00000002) count: 1\n"
+        "    Table start=0x00000014 end=0x00000019 (size=0x00000005) count: 1\n"
+        "   Memory start=0x0000001b end=0x0000001f (size=0x00000004) count: 1\n"
+        "    Start start=0x00000021 end=0x00000022 (size=0x00000001) start: 0\n"
+        "     Elem start=0x00000024 end=0x0000002f (size=0x0000000b) count: 2\n"
+        "DataCount start=0x00000031 end=0x00000032 (size=0x00000001) count: 2\n"
+        "     Code start=0x00000034 end=0x00000038 (size=0x00000004) count: 1\n"
+        "     Data start=0x0000003a end=0x00000046 (size=0x0000000c) count: "
+        "2\n");
+  }
+
+  // Custom sections.
+  {
+    auto R = callToolCaptureStdout(WasmEdge::Driver::ToolType::Objdump,
+                                   {CustomPath.c_str()});
+    ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_TRUE(containsAll(
+        R.Stdout,
+        {"   Custom start=0x0000000a end=0x00000011 (size=0x00000007) "
+         "\"first\"\n"
+         "     Type start=0x00000013 end=0x00000017 (size=0x00000004) "
+         "count: 1\n"
+         "   Custom start=0x00000019 end=0x00000023 (size=0x0000000a) "
+         "\"dylink.0\"\n",
+         "   Custom start=0x0000002f end=0x00000041 (size=0x00000012) "
+         "\"component-type:x\"\n"
+         "   Custom start=0x00000043 end=0x0000004f (size=0x0000000c) "
+         "\"producers\"\n"
+         "   Custom start=0x00000051 end=0x0000005a (size=0x00000009) "
+         "\"name\"\n"}));
+  }
+#endif
+  std::filesystem::remove(CustomPath);
+}
+
+TEST(DriverToolTest, Strip) {
+  // Test the strip subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Default sections.
+  //   3.  All flag.
+  //   4.  Delete flag.
+  //   5.  AOT section.
+
+  // The module has "first" at [8, 17), type, "dylink.0" at [23, 35), function,
+  // code, "component-type:x" at [45, 65), "producers", and "name" at [79, 90).
+  const std::string Input(CustomSectionsWasm.begin(), CustomSectionsWasm.end());
+  const std::string InPath = writeWasmToFile(
+      CustomSectionsWasm.data(), CustomSectionsWasm.size(), "strip_in.wasm");
+  const std::string OutPath = TestDataPath + "/strip_out.wasm";
+
+  // Error handling.
+  {
+    EXPECT_NE(callStrip({}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({InPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"", OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({InPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({nonExistPath().c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callStrip({InPath.c_str(), OutPath.c_str(), "extra-arg"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"--no-such-flag", InPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+
+    // A file of another format, and a module with a truncated section.
+    std::string ElfPath =
+        writeWasmToFile(NotWasmBytes.data(), NotWasmBytes.size(), "elf.wasm");
+    EXPECT_NE(callStrip({ElfPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(ElfPath);
+    std::string TruncatedPath = writeWasmToFile(
+        TruncatedWasm.data(), TruncatedWasm.size(), "trunc.wasm");
+    EXPECT_NE(callStrip({TruncatedPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(TruncatedPath);
+
+    std::string NoDirPath = TestDataPath + "/no_such_dir/strip_out.wasm";
+    EXPECT_NE(callStrip({InPath.c_str(), NoDirPath.c_str()}), EXIT_SUCCESS);
+  }
+
+  // Default sections.
+  {
+    EXPECT_EQ(callStrip({InPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              Input.substr(0, 8) + Input.substr(17, 48) + Input.substr(79));
+
+    // A module without custom sections keeps its bytes.
+    EXPECT_EQ(callStrip({sectionsTestPath().c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(SectionsTestWasm.begin(), SectionsTestWasm.end()));
+  }
+
+  // All flag.
+  {
+    EXPECT_EQ(callStrip({"--all", InPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              Input.substr(0, 8) + Input.substr(17, 6) + Input.substr(35, 10));
+  }
+
+  // Delete flag.
+  {
+    EXPECT_EQ(
+        callStrip({"--delete", "producers", InPath.c_str(), OutPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input.substr(0, 65) + Input.substr(79));
+    EXPECT_EQ(callStrip({"--delete", "first", "--delete", "name",
+                         InPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input.substr(0, 8) + Input.substr(17, 62));
+    EXPECT_EQ(
+        callStrip({"--delete", "absent", InPath.c_str(), OutPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input);
+  }
+
+  // AOT section.
+  {
+    // (module) with the custom section "wasmedge" of one byte.
+    std::array<uint8_t, 20> AOTWasm{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+                                    0x00, 0x00, 0x0a, 0x08, 0x77, 0x61, 0x73,
+                                    0x6d, 0x65, 0x64, 0x67, 0x65, 0x78};
+    std::string AOTPath =
+        writeWasmToFile(AOTWasm.data(), AOTWasm.size(), "strip_aot.wasm");
+    EXPECT_EQ(callStrip({AOTPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), std::string(AOTWasm.begin(), AOTWasm.end()));
+    EXPECT_EQ(callStrip({"--all", AOTPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(MinimalWasm.begin(), MinimalWasm.end()));
+    std::filesystem::remove(AOTPath);
+  }
+  std::filesystem::remove(InPath);
+  std::filesystem::remove(OutPath);
 }
 
 TEST(DriverToolTest, Wast) {

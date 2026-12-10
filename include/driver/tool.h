@@ -12,12 +12,16 @@
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
+#include "common/span.h"
+#include "common/types.h"
 #include "driver/options.h"
 #include "plugin/plugin.h"
 #include "po/argument_parser.h"
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace WasmEdge {
 namespace VM {
@@ -226,6 +230,44 @@ struct DriverEncodeOptions : public DriverProposalOptions,
   }
 };
 
+struct DriverObjdumpOptions : public DriverLoggingOptions {
+  DriverObjdumpOptions()
+      : WasmName(PO::Description("Wasm file"sv), PO::MetaVar("WASM"sv)) {}
+
+  PO::Option<std::string> WasmName;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WasmName);
+  }
+};
+
+struct DriverStripOptions : public DriverLoggingOptions {
+  DriverStripOptions()
+      : WasmName(PO::Description("Wasm file"sv), PO::MetaVar("WASM"sv)),
+        OutName(PO::Description("Wasm file of the output"sv),
+                PO::MetaVar("OUTPUT"sv)),
+        All(PO::Description("Remove every custom section."sv)),
+        Delete(PO::Description(
+                   "Remove only the custom sections of this name. Without "
+                   "an option, the `name`, `dylink.0`, `wasmedge`, and "
+                   "`component-type:` sections stay."sv),
+               PO::MetaVar("NAME"sv)) {}
+
+  PO::Option<std::string> WasmName;
+  PO::Option<std::string> OutName;
+  PO::Option<PO::Toggle> All;
+  PO::List<std::string> Delete;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WasmName)
+        .add_option(OutName)
+        .add_option("all"sv, All)
+        .add_option("delete"sv, Delete);
+  }
+};
+
 struct DriverWastOptions : public DriverProposalOptions,
                            public DriverLoggingOptions {
   DriverWastOptions()
@@ -282,6 +324,15 @@ struct DriverWast2WatOptions : public DriverLoggingOptions {
   }
 };
 
+/// A section of the binary of a WASM module: its id, the offset of its
+/// header, and the offset and the size of its content.
+struct BinarySection {
+  Byte Id;
+  uint64_t Offset;
+  uint64_t ContentOffset;
+  uint32_t ContentSize;
+};
+
 Configure createConfigure(const struct DriverToolOptions &Opt) noexcept;
 std::optional<RunMode> parseRunModeArg(std::string_view S) noexcept;
 std::optional<std::filesystem::path>
@@ -294,10 +345,14 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::VM &VM) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::ComponentVM &VM) noexcept;
+std::optional<std::vector<BinarySection>>
+scanSections(Span<const Byte> Data) noexcept;
 
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int EncodeTool(struct DriverEncodeOptions &Opt) noexcept;
+int ObjdumpTool(struct DriverObjdumpOptions &Opt) noexcept;
+int StripTool(struct DriverStripOptions &Opt) noexcept;
 int WastTool(struct DriverWastOptions &Opt) noexcept;
 int Wast2JsonTool(struct DriverWast2JsonOptions &Opt) noexcept;
 int Wast2WatTool(struct DriverWast2WatOptions &Opt) noexcept;

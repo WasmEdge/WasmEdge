@@ -6,14 +6,18 @@
 #include "common/spdlog.h"
 #include "driver/options.h"
 #include "driver/tool.h"
+#include "loader/filemgr.h"
 #include "vm/component_vm.h"
 #include "vm/vm.h"
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 using namespace std::literals;
 
@@ -252,6 +256,36 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
     }
   }
   return true;
+}
+
+std::optional<std::vector<BinarySection>>
+scanSections(Span<const Byte> Data) noexcept {
+  // The binary of a module starts with the magic and the version 1.
+  static constexpr std::array<Byte, 8> Preamble = {0x00U, 0x61U, 0x73U, 0x6DU,
+                                                   0x01U, 0x00U, 0x00U, 0x00U};
+  FileMgr Mgr;
+  if (Data.size() < Preamble.size() ||
+      !std::equal(Preamble.begin(), Preamble.end(), Data.begin()) ||
+      !Mgr.setCode(Data)) {
+    spdlog::error("The file is not the binary of a WASM module."sv);
+    return std::nullopt;
+  }
+  Mgr.seek(Preamble.size());
+
+  // A section is its id, the size of its content, and the content.
+  std::vector<BinarySection> Sections;
+  while (Mgr.getRemainSize() > 0) {
+    const uint64_t Offset = Mgr.getOffset();
+    const auto Id = Mgr.readByte();
+    const auto Size = Mgr.readU32();
+    if (!Id || !Size || *Size > Mgr.getRemainSize()) {
+      spdlog::error("Malformed section at offset {}."sv, Offset);
+      return std::nullopt;
+    }
+    Sections.push_back({*Id, Offset, Mgr.getOffset(), *Size});
+    Mgr.seek(Mgr.getOffset() + *Size);
+  }
+  return Sections;
 }
 
 } // namespace Driver

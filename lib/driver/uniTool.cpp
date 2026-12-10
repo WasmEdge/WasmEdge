@@ -30,6 +30,10 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       PO::Description("Wasmedge parse tool subcommand"sv));
   PO::SubCommand EncodeSubCommand(
       PO::Description("Wasmedge encode tool subcommand"sv));
+  PO::SubCommand ObjdumpSubCommand(
+      PO::Description("Wasmedge objdump tool subcommand"sv));
+  PO::SubCommand StripSubCommand(
+      PO::Description("Wasmedge strip tool subcommand"sv));
   PO::SubCommand WastSubCommand(
       PO::Description("Wasmedge wast tool subcommand"sv));
   PO::SubCommand Wast2JsonSubCommand(
@@ -44,6 +48,8 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   struct DriverCompilerOptions CompilerOptions;
   struct DriverToolOptions ParseOptions;
   struct DriverEncodeOptions EncodeOptions;
+  struct DriverObjdumpOptions ObjdumpOptions;
+  struct DriverStripOptions StripOptions;
   struct DriverWastOptions WastOptions;
   struct DriverWast2JsonOptions Wast2JsonOptions;
   struct DriverWast2WatOptions Wast2WatOptions;
@@ -63,6 +69,12 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       return true;
     case ToolType::Encode:
       EncodeOptions.addOptions(Parser);
+      return true;
+    case ToolType::Objdump:
+      ObjdumpOptions.addOptions(Parser);
+      return true;
+    case ToolType::Strip:
+      StripOptions.addOptions(Parser);
       return true;
     case ToolType::Wast:
       WastOptions.addOptions(Parser);
@@ -97,6 +109,8 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
     AddSubCommand(ToolSubCommand, "run"sv, ToolType::Tool);
     AddSubCommand(ParseSubCommand, "parse"sv, ToolType::Parse);
     AddSubCommand(EncodeSubCommand, "encode"sv, ToolType::Encode);
+    AddSubCommand(ObjdumpSubCommand, "objdump"sv, ToolType::Objdump);
+    AddSubCommand(StripSubCommand, "strip"sv, ToolType::Strip);
     AddSubCommand(WastSubCommand, "wast"sv, ToolType::Wast);
     AddSubCommand(Wast2JsonSubCommand, "wast2json"sv, ToolType::Wast2Json);
     AddSubCommand(Wast2WatSubCommand, "wast2wat"sv, ToolType::Wast2Wat);
@@ -134,6 +148,10 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       Selected = ToolType::Parse;
     } else if (EncodeSubCommand.is_selected()) {
       Selected = ToolType::Encode;
+    } else if (ObjdumpSubCommand.is_selected()) {
+      Selected = ToolType::Objdump;
+    } else if (StripSubCommand.is_selected()) {
+      Selected = ToolType::Strip;
     } else if (WastSubCommand.is_selected()) {
       Selected = ToolType::Wast;
     } else if (Wast2JsonSubCommand.is_selected()) {
@@ -158,6 +176,12 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   case ToolType::Encode:
     EncodeOptions.inheritLoggingOptions(ToolOptions);
     return EncodeTool(EncodeOptions);
+  case ToolType::Objdump:
+    ObjdumpOptions.inheritLoggingOptions(ToolOptions);
+    return ObjdumpTool(ObjdumpOptions);
+  case ToolType::Strip:
+    StripOptions.inheritLoggingOptions(ToolOptions);
+    return StripTool(StripOptions);
   case ToolType::Wast:
     WastOptions.inheritLoggingOptions(ToolOptions);
     return WastTool(WastOptions);

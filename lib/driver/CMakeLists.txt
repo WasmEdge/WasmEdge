@@ -11,6 +11,8 @@ set(SOURCES
   validateTool.cpp
   parseTool.cpp
   encodeTool.cpp
+  objdumpTool.cpp
+  stripTool.cpp
   wastTool.cpp
   wast2jsonTool.cpp
   wast2watTool.cpp

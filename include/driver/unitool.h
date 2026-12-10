@@ -22,6 +22,8 @@ enum class ToolType : char {
   Tool,
   Parse,
   Encode,
+  Objdump,
+  Strip,
   Wast,
   Wast2Json,
   Wast2Wat,

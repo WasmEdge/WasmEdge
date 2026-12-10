@@ -15,6 +15,10 @@
 #include <mutex>
 #include <utility>
 
+#if defined(SA_SIGINFO)
+#include <pthread.h>
+#endif
+
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
 #endif
@@ -23,9 +27,28 @@ namespace WasmEdge {
 
 namespace {
 
-thread_local Fault *localHandler = nullptr;
-
 #if defined(SA_SIGINFO)
+pthread_key_t FaultKey;
+std::once_flag FaultKeyOnce;
+std::atomic_bool FaultKeyReady{false};
+
+void ensureFaultKey() noexcept {
+  std::call_once(FaultKeyOnce, []() noexcept {
+    if (pthread_key_create(&FaultKey, nullptr) == 0) {
+      FaultKeyReady.store(true, std::memory_order_release);
+    }
+  });
+}
+
+Fault *currentFault() noexcept {
+  if (!FaultKeyReady.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
+  return static_cast<Fault *>(pthread_getspecific(FaultKey));
+}
+
+void setCurrentFault(Fault *F) noexcept { pthread_setspecific(FaultKey, F); }
+
 struct sigaction PrevFPE {};
 struct sigaction PrevBUS {};
 struct sigaction PrevSEGV {};
@@ -43,37 +66,45 @@ struct sigaction &previousAction(int Signal) noexcept {
   }
 }
 
+void unblockSignal(int Signal) noexcept {
+  sigset_t Set;
+  sigemptyset(&Set);
+  sigaddset(&Set, Signal);
+  pthread_sigmask(SIG_UNBLOCK, &Set, nullptr);
+}
+
 void forwardSignal(int Signal, siginfo_t *Siginfo, void *Context) noexcept {
   const struct sigaction &Prev = previousAction(Signal);
-  if ((Prev.sa_flags & SA_SIGINFO) != 0 && Prev.sa_sigaction != nullptr) {
-    Prev.sa_sigaction(Signal, Siginfo, Context);
+  const bool Info = (Prev.sa_flags & SA_SIGINFO) != 0;
+  const bool Sent = Siginfo == nullptr || Siginfo->si_code <= 0;
+  if (!Info && Prev.sa_handler == SIG_IGN && Sent) {
     return;
   }
-  if (Prev.sa_handler == SIG_IGN) {
-    return;
-  }
-  if (Prev.sa_handler == SIG_DFL) {
+  if (!Info && (Prev.sa_handler == SIG_DFL || Prev.sa_handler == SIG_IGN)) {
     sigaction(Signal, &Prev, nullptr);
-    std::raise(Signal);
+    if (Sent) {
+      std::raise(Signal);
+    }
     return;
   }
-  if (Prev.sa_handler != nullptr) {
+  sigset_t Mask = Prev.sa_mask;
+  pthread_sigmask(SIG_BLOCK, &Mask, nullptr);
+  if ((Prev.sa_flags & SA_NODEFER) != 0) {
+    unblockSignal(Signal);
+  }
+  if (Info && Prev.sa_sigaction != nullptr) {
+    Prev.sa_sigaction(Signal, Siginfo, Context);
+  } else if (Prev.sa_handler != nullptr) {
     Prev.sa_handler(Signal);
   }
 }
 
 void signalHandler(int Signal, siginfo_t *Siginfo, void *Context) {
-  if (localHandler == nullptr) {
+  if (currentFault() == nullptr) {
     forwardSignal(Signal, Siginfo, Context);
     return;
   }
-  {
-    // Unblock current signal
-    sigset_t Set;
-    sigemptyset(&Set);
-    sigaddset(&Set, Signal);
-    pthread_sigmask(SIG_UNBLOCK, &Set, nullptr);
-  }
+  unblockSignal(Signal);
   switch (Signal) {
   case SIGBUS:
   case SIGSEGV:
@@ -87,12 +118,12 @@ void signalHandler(int Signal, siginfo_t *Siginfo, void *Context) {
 }
 
 void enableHandler() noexcept {
-  struct sigaction Action{};
+  struct sigaction Action {};
   Action.sa_sigaction = &signalHandler;
   Action.sa_flags = SA_SIGINFO;
-  sigaction(SIGFPE, &Action, &PrevFPE);
-  sigaction(SIGBUS, &Action, &PrevBUS);
-  sigaction(SIGSEGV, &Action, &PrevSEGV);
+  for (int Signal : {SIGFPE, SIGBUS, SIGSEGV}) {
+    sigaction(Signal, &Action, &previousAction(Signal));
+  }
 }
 
 void disableHandler() noexcept {
@@ -107,6 +138,11 @@ void disableHandler() noexcept {
 }
 
 #elif WASMEDGE_OS_WINDOWS
+
+thread_local Fault *localHandler = nullptr;
+inline void ensureFaultKey() noexcept {}
+inline Fault *currentFault() noexcept { return localHandler; }
+inline void setCurrentFault(Fault *F) noexcept { localHandler = F; }
 
 winapi::LONG_ WASMEDGE_WINAPI_WINAPI_CC
 vectoredExceptionHandler(winapi::PEXCEPTION_POINTERS_ ExceptionInfo) {
@@ -174,20 +210,23 @@ void decreaseHandler() noexcept {
 } // namespace
 
 Fault::Fault() {
-  Prev = std::exchange(localHandler, this);
+  ensureFaultKey();
+  Prev = currentFault();
+  setCurrentFault(this);
   increaseHandler();
 }
 
 Fault::~Fault() noexcept {
   decreaseHandler();
-  localHandler = std::exchange(Prev, nullptr);
+  setCurrentFault(std::exchange(Prev, nullptr));
 }
 
 [[noreturn]] void Fault::emitFault(ErrCode Error) {
-  assuming(localHandler != nullptr);
-  auto Buffer = stackTrace(localHandler->StackTraceBuffer);
-  localHandler->StackTraceSize = Buffer.size();
-  longjmp(localHandler->Buffer, static_cast<int>(Error.operator uint32_t()));
+  Fault *const Local = currentFault();
+  assuming(Local != nullptr);
+  auto Buffer = stackTrace(Local->StackTraceBuffer);
+  Local->StackTraceSize = Buffer.size();
+  longjmp(Local->Buffer, static_cast<int>(Error.operator uint32_t()));
 }
 
 } // namespace WasmEdge

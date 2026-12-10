@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -35,9 +36,67 @@
 
 #if defined(SA_SIGINFO)
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace {
+
+#if defined(SA_SIGINFO)
+TEST(ThreadTest, FaultHandlerForwarding) {
+  EXPECT_EXIT(
+      {
+        void *Page =
+            mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (Page == MAP_FAILED) {
+          std::_Exit(2);
+        }
+        std::signal(SIGSEGV, SIG_IGN);
+        {
+          WasmEdge::Fault F;
+        }
+        alarm(3);
+        (void)*static_cast<volatile char *>(Page);
+        std::_Exit(3);
+      },
+      ::testing::KilledBySignal(SIGSEGV), "");
+
+  EXPECT_EXIT(
+      {
+        std::signal(SIGSEGV, SIG_IGN);
+        {
+          WasmEdge::Fault F;
+        }
+        std::raise(SIGSEGV);
+        std::_Exit(0);
+      },
+      ::testing::ExitedWithCode(0), "");
+
+  EXPECT_EXIT(
+      {
+        static int SawMask = 0;
+        static int SawNodefer = 0;
+        static int Called = 0;
+        struct sigaction Host {};
+        Host.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&Host.sa_mask);
+        sigaddset(&Host.sa_mask, SIGUSR1);
+        Host.sa_sigaction = [](int, siginfo_t *, void *) {
+          Called = 1;
+          sigset_t Cur;
+          sigprocmask(SIG_SETMASK, nullptr, &Cur);
+          SawMask = sigismember(&Cur, SIGUSR1);
+          SawNodefer = (sigismember(&Cur, SIGSEGV) == 0) ? 1 : 0;
+        };
+        sigaction(SIGSEGV, &Host, nullptr);
+        {
+          WasmEdge::Fault F;
+        }
+        std::raise(SIGSEGV);
+        std::_Exit((Called && SawMask && SawNodefer) ? 0 : 1);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 // See mt19937.c for source of this webassembly data.
 std::array<WasmEdge::Byte, 1481> MersenneTwister19937{

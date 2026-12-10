@@ -795,6 +795,20 @@ jobs:
         verify_shell_config "$tempdir" "0"
         bash utils/uninstall.sh -q -V -p "$tempdir"
 
+        printf "\n=== Test 8: Keep previous installation files (--remove-old no) ===\n"
+        tempdir="$(mktemp -d)" || exit 1
+        touch "$tempdir/old-install-marker" || exit 1
+        printf '# Please do not edit comments below this for uninstallation purpose\n#%s/old-install-marker\n' \
+          "$tempdir" > "$tempdir/env" || exit 1
+        python3 utils/install.py -v "$LATEST_VERSION" --no-modify-shell-profile --remove-old no -p "$tempdir" || exit 1
+        if [ ! -f "$tempdir/old-install-marker" ]; then
+          echo "Old installation file was removed with --remove-old no" >&2
+          exit 1
+        fi
+        "$tempdir/bin/wasmedge" --version | grep -F "version $LATEST_VERSION" || exit 1
+        rm -f "$tempdir/old-install-marker"
+        bash utils/uninstall.sh -q -V -p "$tempdir"
+
     - name: Test Plugin Installations
       shell: zsh {0}
       run: |

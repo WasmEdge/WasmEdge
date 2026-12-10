@@ -17,6 +17,9 @@
 #ifdef WASMEDGE_BUILD_FUZZING
 #include "driver/fuzzPO.h"
 #include "driver/fuzzTool.h"
+#ifdef WASMEDGE_BUILD_WAT
+#include "driver/fuzzWAT.h"
+#endif
 #endif
 
 #ifdef WASMEDGE_BUILD_WASI_NN_RPC
@@ -155,7 +158,12 @@ template <typename C>
 inline constexpr ::uint128_t to_uint128_t(C Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  return {/* Low */ static_cast<uint64_t>(Val),
+          /* High */ static_cast<uint64_t>(Val >> 64)};
+#else
   return Val;
+#endif
 #else
   return {/* Low */ Val.low(), /* High */ static_cast<uint64_t>(Val.high())};
 #endif
@@ -163,7 +171,12 @@ inline constexpr ::uint128_t to_uint128_t(C Val) noexcept {
 template <typename C> inline constexpr ::int128_t to_int128_t(C Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  return {/* Low */ static_cast<uint64_t>(Val),
+          /* High */ static_cast<int64_t>(Val >> 64)};
+#else
   return Val;
+#endif
 #else
   return {/* Low */ Val.low(), /* High */ Val.high()};
 #endif
@@ -175,7 +188,12 @@ template <typename C, typename T>
 inline constexpr C to_WasmEdge_128_t(T Val) noexcept {
 #if defined(__x86_64__) || defined(__aarch64__) ||                             \
     (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)
+#if defined(_WIN64)
+  const WasmEdge::uint128_t High = static_cast<uint64_t>(Val.High);
+  return static_cast<C>((High << 64) | Val.Low);
+#else
   return Val;
+#endif
 #else
   return C(Val.High, Val.Low);
 #endif
@@ -186,6 +204,41 @@ inline ValType genValType(const WasmEdge_ValType &T) noexcept {
   std::array<uint8_t, 8> R;
   std::copy_n(T.Data, 8, R.begin());
   return ValType(R);
+}
+
+// Helper function for checking a value type from the C API.
+inline bool isValType(const WasmEdge_ValType &T) noexcept {
+  const ValType VT = genValType(T);
+  return VT.isNumType() || VT.isRefType();
+}
+
+// Helper functions for checking the enumeration values from the C API.
+inline constexpr bool isProposal(const WasmEdge_Proposal Prop) noexcept {
+  return static_cast<uint32_t>(Prop) <
+         static_cast<uint32_t>(WasmEdge::Proposal::Max);
+}
+inline constexpr bool isStandard(const WasmEdge_Standard Std) noexcept {
+  return static_cast<uint32_t>(Std) <
+         static_cast<uint32_t>(WasmEdge::Standard::Max);
+}
+inline constexpr bool
+isHostRegistration(const WasmEdge_HostRegistration Host) noexcept {
+  return static_cast<uint32_t>(Host) <
+         static_cast<uint32_t>(WasmEdge::HostRegistration::Max);
+}
+inline constexpr bool isRunMode(const WasmEdge_RunMode Mode) noexcept {
+  return static_cast<uint32_t>(Mode) <=
+         static_cast<uint32_t>(WasmEdge_RunMode_LazyJIT);
+}
+inline constexpr bool
+isOptimizationLevel(const WasmEdge_CompilerOptimizationLevel Level) noexcept {
+  return static_cast<uint32_t>(Level) <=
+         static_cast<uint32_t>(WasmEdge_CompilerOptimizationLevel_Oz);
+}
+inline constexpr bool
+isOutputFormat(const WasmEdge_CompilerOutputFormat Format) noexcept {
+  return static_cast<uint32_t>(Format) <=
+         static_cast<uint32_t>(WasmEdge_CompilerOutputFormat_Wasm);
 }
 
 inline std::filesystem::path genPath(const char *Path) {
@@ -256,7 +309,8 @@ genParamPair(const WasmEdge_Value *Val, const uint32_t Len) {
       break;
     }
     default:
-      assumingUnreachable();
+      // The signature check of the executor rejects an unknown value type.
+      break;
     }
   }
   return {VVec, TVec};
@@ -488,6 +542,26 @@ private:
   void *Binding;
   void *Data;
 };
+
+#ifdef WASMEDGE_USE_LLVM
+// Compile the module bytes Data into the file OutputPath. The file entry point
+// and the buffer entry point share these stages: the parse, the validation,
+// the binary that the output embeds, the compilation, and the code
+// generation. Each entry point checks the compiler configuration first, so
+// that the file entry point does not read the file for a configuration that
+// the compiler does not support. Data must stay alive until the function
+// returns. The function is not noexcept, so that an exception of a stage
+// reaches the wrap() of the caller, which gives an error.
+WasmEdge::Expect<void> compileBytes(WasmEdge_CompilerContext &Cxt,
+                                    Span<const WasmEdge::Byte> Data,
+                                    const std::filesystem::path &OutputPath) {
+  EXPECTED_TRY(auto Input, Cxt.Load.parseCompileInput(Data));
+  EXPECTED_TRY(Cxt.Valid.validate(*Input.Module));
+  EXPECTED_TRY(auto Binary, Cxt.Load.compileBinary(Input));
+  EXPECTED_TRY(auto Compiled, Cxt.Compiler.compile(*Input.Module));
+  return Cxt.CodeGen.codegen(Binary, std::move(Compiled), OutputPath);
+}
+#endif
 
 } // namespace
 
@@ -762,7 +836,7 @@ WasmEdge_ValueGetExternRef(const WasmEdge_Value Val) noexcept {
       WasmEdge::ValVariant::wrap<WasmEdge::RefVariant>(
           to_WasmEdge_128_t<WasmEdge::uint128_t>(Val.Value))
           .get<WasmEdge::RefVariant>();
-  if (!Ref.getType().isExternRefType()) {
+  if (!genValType(Val.Type).isExternRefType()) {
     return nullptr;
   }
   return Ref.getPtr<void>();
@@ -892,11 +966,14 @@ WasmEdge_ResultGetCategory(const WasmEdge_Result Res) noexcept {
 
 WASMEDGE_CAPI_EXPORT const char *
 WasmEdge_ResultGetMessage(const WasmEdge_Result Res) noexcept {
-  if (WasmEdge_ResultGetCategory(Res) != WasmEdge_ErrCategory_WASM) {
-    return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefError].data();
+  if (WasmEdge_ResultGetCategory(Res) == WasmEdge_ErrCategory_WASM) {
+    if (auto Iter = WasmEdge::ErrCodeStr.find(
+            static_cast<WasmEdge::ErrCode::Value>(WasmEdge_ResultGetCode(Res)));
+        Iter != WasmEdge::ErrCodeStr.end()) {
+      return Iter->second.data();
+    }
   }
-  return WasmEdge::ErrCodeStr[static_cast<WasmEdge::ErrCode::Value>(
-                                  WasmEdge_ResultGetCode(Res))]
+  return WasmEdge::ErrCodeStr[WasmEdge::ErrCode::Value::UserDefinedError]
       .data();
 }
 
@@ -917,23 +994,39 @@ WasmEdge_ConfigureCreate(void) noexcept {
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureAddProposal(WasmEdge_ConfigureContext *Cxt,
                               const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
-    Cxt->Conf.addProposal(static_cast<WasmEdge::Proposal>(Prop));
+  if (Cxt && isProposal(Prop)) {
+    const auto Type = static_cast<WasmEdge::Proposal>(Prop);
+    const auto Implied = Cxt->Conf.addProposal(Type);
+    for (size_t I = 0; I < Implied.size(); I++) {
+      if (Implied.test(I)) {
+        spdlog::warn("Adding the {} proposal also adds the {} proposal."sv,
+                     WasmEdge::ProposalStr[Type],
+                     WasmEdge::ProposalStr[static_cast<WasmEdge::Proposal>(I)]);
+      }
+    }
   }
 }
 
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureRemoveProposal(WasmEdge_ConfigureContext *Cxt,
                                  const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
-    Cxt->Conf.removeProposal(static_cast<WasmEdge::Proposal>(Prop));
+  if (Cxt && isProposal(Prop)) {
+    const auto Type = static_cast<WasmEdge::Proposal>(Prop);
+    const auto Implied = Cxt->Conf.removeProposal(Type);
+    for (size_t I = 0; I < Implied.size(); I++) {
+      if (Implied.test(I)) {
+        spdlog::warn("Removing the {} proposal also removes the {} proposal."sv,
+                     WasmEdge::ProposalStr[Type],
+                     WasmEdge::ProposalStr[static_cast<WasmEdge::Proposal>(I)]);
+      }
+    }
   }
 }
 
 WASMEDGE_CAPI_EXPORT bool
 WasmEdge_ConfigureHasProposal(const WasmEdge_ConfigureContext *Cxt,
                               const enum WasmEdge_Proposal Prop) noexcept {
-  if (Cxt) {
+  if (Cxt && isProposal(Prop)) {
     return Cxt->Conf.hasProposal(static_cast<WasmEdge::Proposal>(Prop));
   }
   return false;
@@ -942,7 +1035,7 @@ WasmEdge_ConfigureHasProposal(const WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetWASMStandard(WasmEdge_ConfigureContext *Cxt,
                                   const enum WasmEdge_Standard Std) noexcept {
-  if (Cxt) {
+  if (Cxt && isStandard(Std)) {
     Cxt->Conf.setWASMStandard(static_cast<WasmEdge::Standard>(Std));
   }
 }
@@ -950,7 +1043,7 @@ WasmEdge_ConfigureSetWASMStandard(WasmEdge_ConfigureContext *Cxt,
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureAddHostRegistration(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     Cxt->Conf.addHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
   }
@@ -959,7 +1052,7 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureAddHostRegistration(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureRemoveHostRegistration(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     Cxt->Conf.removeHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
   }
@@ -968,9 +1061,25 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureRemoveHostRegistration(
 WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureHasHostRegistration(
     const WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Host)) {
     return Cxt->Conf.hasHostRegistration(
         static_cast<WasmEdge::HostRegistration>(Host));
+  }
+  return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
+                               const bool IsEnable) noexcept {
+  if (Cxt) {
+    Cxt->Conf.setEnableWAT(IsEnable);
+  }
+}
+
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_ConfigureIsEnableWAT(const WasmEdge_ConfigureContext *Cxt) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.isEnableWAT();
   }
   return false;
 }
@@ -987,6 +1096,22 @@ WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxMemoryPage(
     const WasmEdge_ConfigureContext *Cxt) noexcept {
   if (Cxt) {
     return Cxt->Conf.getRuntimeConfigure().getMaxMemoryPage();
+  }
+  return 0;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetMaxTableSize(WasmEdge_ConfigureContext *Cxt,
+                                  const uint64_t Size) noexcept {
+  if (Cxt) {
+    Cxt->Conf.getRuntimeConfigure().setMaxTableSize(Size);
+  }
+}
+
+WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxTableSize(
+    const WasmEdge_ConfigureContext *Cxt) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.getRuntimeConfigure().getMaxTableSize();
   }
   return 0;
 }
@@ -1010,7 +1135,7 @@ WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_ConfigureGetMaxStackSize(
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetRunMode(WasmEdge_ConfigureContext *Cxt,
                              const enum WasmEdge_RunMode Mode) noexcept {
-  if (Cxt) {
+  if (Cxt && isRunMode(Mode)) {
     Cxt->Conf.getRuntimeConfigure().setRunMode(
         static_cast<WasmEdge::RunMode>(Mode));
   }
@@ -1066,7 +1191,7 @@ WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureIsForceInterpreter(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureCompilerSetOptimizationLevel(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_CompilerOptimizationLevel Level) noexcept {
-  if (Cxt) {
+  if (Cxt && isOptimizationLevel(Level)) {
     Cxt->Conf.getCompilerConfigure().setOptimizationLevel(
         static_cast<WasmEdge::CompilerConfigure::OptimizationLevel>(Level));
   }
@@ -1085,7 +1210,7 @@ WasmEdge_ConfigureCompilerGetOptimizationLevel(
 WASMEDGE_CAPI_EXPORT void WasmEdge_ConfigureCompilerSetOutputFormat(
     WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_CompilerOutputFormat Format) noexcept {
-  if (Cxt) {
+  if (Cxt && isOutputFormat(Format)) {
     Cxt->Conf.getCompilerConfigure().setOutputFormat(
         static_cast<WasmEdge::CompilerConfigure::OutputFormat>(Format));
   }
@@ -1423,6 +1548,10 @@ WASMEDGE_CAPI_EXPORT WasmEdge_FunctionTypeContext *WasmEdge_FunctionTypeCreate(
     const WasmEdge_ValType *ParamList, const uint32_t ParamLen,
     const WasmEdge_ValType *ReturnList, const uint32_t ReturnLen) noexcept {
   try {
+    if (!std::all_of(ParamList, ParamList + ParamLen, isValType) ||
+        !std::all_of(ReturnList, ReturnList + ReturnLen, isValType)) {
+      return nullptr;
+    }
     auto *Cxt = new WasmEdge::AST::FunctionType;
     if (ParamLen > 0) {
       Cxt->getParamTypes().resize(ParamLen);
@@ -1565,7 +1694,7 @@ WasmEdge_MemoryTypeDelete(WasmEdge_MemoryTypeContext *Cxt) noexcept {
 
 WASMEDGE_CAPI_EXPORT const WasmEdge_FunctionTypeContext *
 WasmEdge_TagTypeGetFunctionType(const WasmEdge_TagTypeContext *Cxt) noexcept {
-  if (Cxt) {
+  if (Cxt && fromTagTypeCxt(Cxt)->hasDefType()) {
     const auto &CompType = fromTagTypeCxt(Cxt)->getDefType().getCompositeType();
     if (CompType.isFunc()) {
       return toFuncTypeCxt(&CompType.getFuncType());
@@ -1582,12 +1711,15 @@ WASMEDGE_CAPI_EXPORT WasmEdge_GlobalTypeContext *
 WasmEdge_GlobalTypeCreate(const WasmEdge_ValType ValType,
                           const enum WasmEdge_Mutability Mut) noexcept {
   try {
-    return toGlobTypeCxt(new WasmEdge::AST::GlobalType(
-        genValType(ValType), static_cast<WasmEdge::ValMut>(Mut)));
+    if (isValType(ValType) &&
+        (Mut == WasmEdge_Mutability_Const || Mut == WasmEdge_Mutability_Var)) {
+      return toGlobTypeCxt(new WasmEdge::AST::GlobalType(
+          genValType(ValType), static_cast<WasmEdge::ValMut>(Mut)));
+    }
   } catch (...) {
     handleCAPIError();
-    return nullptr;
   }
+  return nullptr;
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_ValType
@@ -1954,25 +2086,9 @@ WasmEdge_CompilerCompile(WasmEdge_CompilerContext *Cxt [[maybe_unused]],
 #ifdef WASMEDGE_USE_LLVM
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        std::filesystem::path InputPath = genPath(InPath);
-        std::filesystem::path OutputPath = genPath(OutPath);
-        std::vector<WasmEdge::Byte> Data;
-        std::unique_ptr<WasmEdge::AST::Module> Module;
-        return Cxt->Compiler.checkConfigure()
-            .and_then([&]() noexcept { return Cxt->Load.loadFile(InputPath); })
-            .and_then([&](auto Result) noexcept {
-              Data = std::move(Result);
-              return Cxt->Load.parseModule(Data);
-            })
-            .and_then([&](auto Result) noexcept {
-              Module = std::move(Result);
-              return Cxt->Valid.validate(*Module.get());
-            })
-            .and_then(
-                [&]() noexcept { return Cxt->Compiler.compile(*Module.get()); })
-            .and_then([&](auto Result) noexcept {
-              return Cxt->CodeGen.codegen(Data, std::move(Result), OutputPath);
-            });
+        EXPECTED_TRY(Cxt->Compiler.checkConfigure());
+        EXPECTED_TRY(auto Data, Cxt->Load.loadFile(genPath(InPath)));
+        return compileBytes(*Cxt, Data, genPath(OutPath));
       },
       EmptyThen, Cxt);
 #else
@@ -1995,18 +2111,9 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_CompilerCompileFromBytes(
 #ifdef WASMEDGE_USE_LLVM
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        std::filesystem::path OutputPath = genPath(OutPath);
-        auto Data = genSpan(Bytes.Buf, Bytes.Length);
-        std::unique_ptr<WasmEdge::AST::Module> Module;
-        return Cxt->Load.parseModule(Data)
-            .and_then([&](auto Result) noexcept {
-              Module = std::move(Result);
-              return Cxt->Valid.validate(*Module);
-            })
-            .and_then([&]() noexcept { return Cxt->Compiler.compile(*Module); })
-            .and_then([&](auto Result) noexcept {
-              return Cxt->CodeGen.codegen(Data, std::move(Result), OutputPath);
-            });
+        EXPECTED_TRY(Cxt->Compiler.checkConfigure());
+        return compileBytes(*Cxt, genSpan(Bytes.Buf, Bytes.Length),
+                            genPath(OutPath));
       },
       EmptyThen, Cxt);
 #else
@@ -2788,6 +2895,21 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_FunctionInstanceDelete(
 WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
 WasmEdge_TableInstanceCreate(
     const WasmEdge_TableTypeContext *TabType) noexcept {
+  return WasmEdge_TableInstanceCreateWithSizeLimit(
+      TabType, WasmEdge::getMaxAddress(WasmEdge::AddressType::I64));
+}
+
+WASMEDGE_CAPI_EXPORT extern WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
+                                     const WasmEdge_Value Value) noexcept {
+  return WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
+      TabType, Value, WasmEdge::getMaxAddress(WasmEdge::AddressType::I64));
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithSizeLimit(
+    const WasmEdge_TableTypeContext *TabType,
+    const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
       const AST::TableType &TType = *fromTabTypeCxt(TabType);
@@ -2795,9 +2917,16 @@ WasmEdge_TableInstanceCreate(
         spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
         return nullptr;
       }
+      if (!TType.getRefType().isAbsHeapType()) {
+        // The null reference of a defined type has no type out of a module.
+        spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
+        return nullptr;
+      }
       auto TabInst =
-          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(TType);
-      if (TabInst->getSize() != TType.getLimit().getMin()) {
+          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
+              TType, SizeLimit);
+      if (TabInst->getSize() !=
+          std::min(TType.getLimit().getMin(), SizeLimit)) {
         spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
         return nullptr;
       }
@@ -2809,35 +2938,35 @@ WasmEdge_TableInstanceCreate(
   return nullptr;
 }
 
-WASMEDGE_CAPI_EXPORT extern WasmEdge_TableInstanceContext *
-WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
-                                     const WasmEdge_Value Value) noexcept {
+WASMEDGE_CAPI_EXPORT WasmEdge_TableInstanceContext *
+WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
+    const WasmEdge_TableTypeContext *TabType, const WasmEdge_Value Value,
+    const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
-      // Comparison of the value types needs the module instance to retrieve the
-      // function type index after applying the typed function reference
-      // proposal. It's impossible to do this without refactoring. Therefore
-      // simply match the FuncRef and ExternRef here.
+      // A reference matches by its value. The new table is out of any module.
       const AST::TableType &TType = *fromTabTypeCxt(TabType);
       WasmEdge::ValType GotType = genValType(Value.Type);
+      auto Val = WasmEdge::ValVariant(
+                     to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value))
+                     .get<WasmEdge::RefVariant>();
       if (!GotType.isRefType() ||
-          TType.getRefType().isFuncRefType() != GotType.isFuncRefType()) {
+          (!Val.isNull() && !WasmEdge::Runtime::Matcher::matchRef(
+                                nullptr, TType.getRefType(), Val, GotType))) {
         spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
         spdlog::error(
             WasmEdge::ErrInfo::InfoMismatch(TType.getRefType(), GotType));
         return nullptr;
       }
-      auto Val = WasmEdge::ValVariant(
-                     to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value))
-                     .get<WasmEdge::RefVariant>();
       if (!TType.getRefType().isNullableRefType() && Val.isNull()) {
         spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
         return nullptr;
       }
       auto TabInst =
-          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(TType,
-                                                                       Val);
-      if (TabInst->getSize() != TType.getLimit().getMin()) {
+          std::make_unique<WasmEdge::Runtime::Instance::TableInstance>(
+              TType, Val, SizeLimit);
+      if (TabInst->getSize() !=
+          std::min(TType.getLimit().getMin(), SizeLimit)) {
         spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
         return nullptr;
       }
@@ -2874,22 +3003,21 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceSetData(
     const uint64_t Offset) noexcept {
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        // Comparison of the value types needs the module instance to retrieve
-        // the function type index after applying the typed function reference
-        // proposal. It's impossible to do this without refactoring. Therefore
-        // simply match the FuncRef and ExternRef here.
+        // A reference matches by its value in the module defining the table.
         WasmEdge::ValType ExpType =
             fromTabCxt(Cxt)->getTableType().getRefType();
         WasmEdge::ValType GotType = genValType(Data.Type);
+        auto Val = WasmEdge::ValVariant(
+                       to_WasmEdge_128_t<WasmEdge::uint128_t>(Data.Value))
+                       .get<WasmEdge::RefVariant>();
         if (!GotType.isRefType() ||
-            ExpType.isFuncRefType() != GotType.isFuncRefType()) {
+            (!Val.isNull() &&
+             !WasmEdge::Runtime::Matcher::matchRef(fromTabCxt(Cxt)->getModule(),
+                                                   ExpType, Val, GotType))) {
           spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
           spdlog::error(WasmEdge::ErrInfo::InfoMismatch(ExpType, GotType));
           return Unexpect(WasmEdge::ErrCode::Value::RefTypeMismatch);
         }
-        auto Val = WasmEdge::ValVariant(
-                       to_WasmEdge_128_t<WasmEdge::uint128_t>(Data.Value))
-                       .get<WasmEdge::RefVariant>();
         if (!ExpType.isNullableRefType() && Val.isNull()) {
           // If this table is not a nullable ref type, the data should not be
           // null.
@@ -2935,10 +3063,24 @@ WasmEdge_TableInstanceDelete(WasmEdge_TableInstanceContext *Cxt) noexcept {
 WASMEDGE_CAPI_EXPORT WasmEdge_MemoryInstanceContext *
 WasmEdge_MemoryInstanceCreate(
     const WasmEdge_MemoryTypeContext *MemType) noexcept {
+  return WasmEdge_MemoryInstanceCreateWithPageLimit(
+      MemType, WasmEdge::Runtime::Instance::MemoryInstance::kPageLimit64);
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_MemoryInstanceContext *
+WasmEdge_MemoryInstanceCreateWithPageLimit(
+    const WasmEdge_MemoryTypeContext *MemType,
+    const uint64_t PageLimit) noexcept {
   try {
     if (MemType) {
-      return toMemCxt(new WasmEdge::Runtime::Instance::MemoryInstance(
-          *fromMemTypeCxt(MemType)));
+      auto MemInst =
+          std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+              *fromMemTypeCxt(MemType), PageLimit);
+      if (MemInst->getDataPtr() == nullptr) {
+        spdlog::error(WasmEdge::ErrCode::Value::AllocationFailed);
+        return nullptr;
+      }
+      return toMemCxt(MemInst.release());
     }
   } catch (...) {
     handleCAPIError();
@@ -3049,29 +3191,28 @@ WasmEdge_GlobalInstanceCreate(const WasmEdge_GlobalTypeContext *GlobType,
                               const WasmEdge_Value Value) noexcept {
   try {
     if (GlobType) {
-      // Comparison of the value types needs the module instance to retrieve the
-      // function type index after applying the typed function reference
-      // proposal. It's impossible to do this without refactoring. Therefore
-      // simply match the FuncRef and ExternRef here.
+      // A reference matches by its value. The new global is out of any module.
       const AST::GlobalType &GType = *fromGlobTypeCxt(GlobType);
       WasmEdge::ValType ExpType = GType.getValType();
       WasmEdge::ValType GotType = genValType(Value.Type);
+      WasmEdge::ValVariant Val =
+          to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value);
       if (ExpType.isRefType()) {
+        const auto &Ref = Val.get<WasmEdge::RefVariant>();
         if (!GotType.isRefType() ||
-            ExpType.isFuncRefType() != GotType.isFuncRefType()) {
-          spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
+            (!Ref.isNull() && !WasmEdge::Runtime::Matcher::matchRef(
+                                  nullptr, ExpType, Ref, GotType))) {
+          spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           spdlog::error(WasmEdge::ErrInfo::InfoMismatch(ExpType, GotType));
           return nullptr;
         }
       } else {
         if (ExpType != GotType) {
-          spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
+          spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           return nullptr;
         }
       }
 
-      WasmEdge::ValVariant Val =
-          to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value);
       if (ExpType.isRefType()) {
         // Reference type case.
         if (!ExpType.isNullableRefType() &&
@@ -3121,23 +3262,23 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceSetValue(
           return Unexpect(WasmEdge::ErrCode::Value::SetValueToConst);
         }
 
-        // Comparison of the value types needs the module instance to retrieve
-        // the function type index after applying the typed function reference
-        // proposal. It's impossible to do this without refactoring. Therefore
-        // simply match the FuncRef and ExternRef here.
+        // A reference matches by its value in the module defining the global.
         WasmEdge::ValType ExpType = GlobType.getValType();
         WasmEdge::ValType GotType = genValType(Value.Type);
+        WasmEdge::ValVariant Val =
+            to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value);
         if (ExpType.isRefType()) {
+          const auto &Ref = Val.get<WasmEdge::RefVariant>();
           if (!GotType.isRefType() ||
-              ExpType.isFuncRefType() != GotType.isFuncRefType()) {
+              (!Ref.isNull() &&
+               !WasmEdge::Runtime::Matcher::matchRef(
+                   fromGlobCxt(Cxt)->getModule(), ExpType, Ref, GotType))) {
             spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
             spdlog::error(WasmEdge::ErrInfo::InfoMismatch(ExpType, GotType));
             return Unexpect(WasmEdge::ErrCode::Value::RefTypeMismatch);
           }
         }
 
-        WasmEdge::ValVariant Val =
-            to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value);
         if (ExpType.isRefType()) {
           // Reference type case.
           if (!ExpType.isNullableRefType() &&
@@ -3150,8 +3291,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceSetValue(
         } else {
           // Number type case.
           if (ExpType != GotType) {
-            spdlog::error(WasmEdge::ErrCode::Value::SetValueErrorType);
-            return Unexpect(WasmEdge::ErrCode::Value::SetValueErrorType);
+            spdlog::error(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
+            return Unexpect(WasmEdge::ErrCode::Value::SetValueTypeMismatch);
           }
         }
         fromGlobCxt(Cxt)->setValue(Val);
@@ -3674,7 +3815,7 @@ WASMEDGE_CAPI_EXPORT WasmEdge_ModuleInstanceContext *
 WasmEdge_VMGetImportModuleContext(
     const WasmEdge_VMContext *Cxt,
     const enum WasmEdge_HostRegistration Reg) noexcept {
-  if (Cxt) {
+  if (Cxt && isHostRegistration(Reg)) {
     return toModCxt(
         Cxt->VM.getImportModule(static_cast<WasmEdge::HostRegistration>(Reg)));
   }
@@ -3880,6 +4021,18 @@ WasmEdge_Driver_FuzzPO(const uint8_t *Data, size_t Size) noexcept {
     return EXIT_FAILURE;
   }
 }
+
+#ifdef WASMEDGE_BUILD_WAT
+WASMEDGE_CAPI_EXPORT extern "C" int
+WasmEdge_Driver_FuzzWAT(const uint8_t *Data, size_t Size) noexcept {
+  try {
+    return WasmEdge::Driver::FuzzWAT(Data, Size);
+  } catch (...) {
+    handleCAPIError();
+    return EXIT_FAILURE;
+  }
+}
+#endif
 #endif
 
 // <<<<<<<< WasmEdge Driver functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

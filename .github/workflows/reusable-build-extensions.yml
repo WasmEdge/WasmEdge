@@ -45,7 +45,7 @@ jobs:
       ubuntu_latest: ${{ steps.readfile.outputs.ubuntu_latest }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -121,20 +121,21 @@ jobs:
        || needs.prepare.outputs.ubuntu2004_cuda12 != '[]' }}
     permissions:
       contents: write # Required by reusable-build-extensions-on-linux.yml
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-20.04-build-clang-plugins-deps'
+            docker_tag: 'ubuntu-20.04:latest-plugins@sha256:1fd3b94ae9ee50155d8aac65ccc1fee20b51142eb4a30f62e555020abd37b412'
             asset_tag: 'ubuntu20.04_x86_64'
             plugins: ${{ needs.prepare.outputs.ubuntu2004_x86_64 }}
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-20.04-build-gcc-cuda11'
+            docker_tag: 'ubuntu-20.04:latest-cuda11@sha256:cb5aa2de5e0fba84978fe96bfa04b4e81a23ff8382ca9f57a7e38f4a059a1fda'
             asset_tag: 'ubuntu20.04_x86_64'
             plugins: ${{ needs.prepare.outputs.ubuntu2004_cuda11 }}
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-20.04-build-gcc-cuda12'
+            docker_tag: 'ubuntu-20.04:latest-cuda12@sha256:b6217ff368694d63bd0e5561f19d1e47421395aa299f9232fb993ccb5936f3a1'
             asset_tag: 'ubuntu20.04_x86_64'
             plugins: ${{ needs.prepare.outputs.ubuntu2004_cuda12 }}
     name: ${{ matrix.asset_tag }}
@@ -155,17 +156,20 @@ jobs:
        && needs.prepare.outputs.ubuntu_latest != '[]' }}
     permissions:
       contents: write # Required by reusable-build-extensions-on-linux.yml
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-24.04-build-clang-plugins-deps'
+            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763'
             asset_tag: 'ubuntu24.04-clang'
+            use_gcc: false
             plugins: ${{ needs.prepare.outputs.ubuntu_latest }}
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-24.04-build-gcc-plugins-deps'
+            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763'
             asset_tag: 'ubuntu24.04-gcc'
+            use_gcc: true
             plugins: ${{ needs.prepare.outputs.ubuntu_latest }}
     name: ${{ matrix.asset_tag }}
     uses: ./.github/workflows/reusable-build-extensions-on-linux.yml
@@ -176,6 +180,7 @@ jobs:
       plugins: ${{ matrix.plugins }}
       version: ${{ inputs.version }}
       release: false
+      use_gcc: ${{ matrix.use_gcc }}
     secrets: inherit
 
   build_on_macos:
@@ -212,16 +217,17 @@ jobs:
        || needs.prepare.outputs.manylinux_2_28_aarch64 != '[]' }}
     permissions:
       contents: write # Required by reusable-build-extensions-on-linux.yml
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'manylinux_2_28_x86_64-plugins-deps'
+            docker_tag: 'manylinux_2_28:latest-plugins@sha256:27c84ab02619660f755dcbf2c5cb210a76e9bd8b694a1e74f447b5720bd39d97'
             asset_tag: 'manylinux_2_28_x86_64'
             plugins: ${{ needs.prepare.outputs.manylinux_2_28_x86_64 }}
           - runner: 'ubuntu-24.04-arm'
-            docker_tag: 'manylinux_2_28_aarch64-plugins-deps'
+            docker_tag: 'manylinux_2_28:latest-plugins-arm@sha256:c61ba67ab373087c40b15688fdc0b36bd6bb5e444a9413088eea2f49d49c59f8'
             asset_tag: 'manylinux_2_28_aarch64'
             plugins: ${{ needs.prepare.outputs.manylinux_2_28_aarch64 }}
     name: ${{ matrix.asset_tag }}

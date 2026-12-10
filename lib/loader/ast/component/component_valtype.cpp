@@ -23,7 +23,7 @@ Loader::loadNameAttributes(std::string &Name,
   // Error messages will be handled in the parent scope.
   EXPECTED_TRY(auto B, FMgr.readByte());
   if (B > 0x02) {
-    return Unexpect(ErrCode::Value::MalformedName);
+    return Unexpect(ErrCode::Value::ComponentMalformedName);
   }
   EXPECTED_TRY(Name, FMgr.readName());
   if (B == 0x02) {
@@ -31,23 +31,23 @@ Loader::loadNameAttributes(std::string &Name,
     for (uint32_t I = 0; I < Cnt; ++I) {
       EXPECTED_TRY(auto Opt, FMgr.readByte());
       if (Opt > 0x02) {
-        return Unexpect(ErrCode::Value::MalformedName);
+        return Unexpect(ErrCode::Value::ComponentMalformedName);
       }
       EXPECTED_TRY(auto Value, FMgr.readName());
       // Each kind of attribute may occur at most once.
       if (Opt == 0x00) {
         if (!Implements.empty()) {
-          return Unexpect(ErrCode::Value::ComponentImplementsDuplicate);
+          return Unexpect(ErrCode::Value::ComponentDuplicateImplements);
         }
         Implements.push_back(std::move(Value));
       } else if (Opt == 0x01) {
         if (!VersionSuffixes.empty()) {
-          return Unexpect(ErrCode::Value::ComponentVersionSuffixDuplicate);
+          return Unexpect(ErrCode::Value::ComponentDuplicateVersionSuffix);
         }
         VersionSuffixes.push_back(std::move(Value));
       } else {
         if (!ExternalIds.empty()) {
-          return Unexpect(ErrCode::Value::ComponentExternalIdDuplicate);
+          return Unexpect(ErrCode::Value::ComponentDuplicateExternalId);
         }
         ExternalIds.push_back(std::move(Value));
       }

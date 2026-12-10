@@ -43,6 +43,8 @@
 #define OWN
 #endif
 
+struct wasm_tag_t;
+
 namespace {
 
 // Make wasm::own<wasm::ValType> from WasmEdge::ValType (ref type). Returns
@@ -76,6 +78,16 @@ make_valtype_from_wasmedge(const WasmEdge::ValType &vt) {
     }
   }
   return make_reftype_from_wasmedge(vt);
+}
+
+// Whether a value of the kind can be used for the type. A reference type takes
+// either reference kind, because WASM_REF_VAL, WASM_INIT_VAL, and the wasm::Val
+// constructors only build the EXTERNREF kind.
+bool is_valkind_matched(wasm::ValKind type, wasm::ValKind val) {
+  if (wasm::is_ref(type)) {
+    return val == wasm::ValKind::EXTERNREF || val == wasm::ValKind::FUNCREF;
+  }
+  return val == type;
 }
 
 // WasmEdge::ValMut to wasm::Mutability conversion.
@@ -332,8 +344,15 @@ public:
       }
 
       // Get the results.
+      bool kinds_match = true;
       if (!trap) {
         for (size_t i = 0; i < Rets.size(); ++i) {
+          if (!is_valkind_matched(
+                  make_valtype_from_wasmedge(rtypes[i])->kind(),
+                  static_cast<wasm::ValKind>(returns.data[i].kind))) {
+            kinds_match = false;
+            break;
+          }
           Rets[i] = conv_cval_to_wasmedge(returns.data[i], rtypes[i], nullptr);
         }
       }
@@ -342,6 +361,9 @@ public:
       }
       if (trap) {
         wasm_trap_delete(trap);
+        return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
+      }
+      if (!kinds_match) {
         return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
       }
     } else {
@@ -367,6 +389,10 @@ public:
         return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
       }
       for (size_t i = 0; i < Rets.size(); ++i) {
+        if (!is_valkind_matched(make_valtype_from_wasmedge(rtypes[i])->kind(),
+                                returns[i].kind())) {
+          return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
+        }
         Rets[i] = conv_cppval_to_wasmedge(returns[i], rtypes[i], nullptr);
       }
     }
@@ -414,6 +440,7 @@ enum class wasm_category_enum : uint8_t {
   GLOBAL,
   TABLE,
   MEMORY,
+  TAG,
   INSTANCE
 };
 
@@ -440,6 +467,9 @@ template <> struct wasm_category_val<wasm_table_t> {
 template <> struct wasm_category_val<wasm_memory_t> {
   static const auto value = wasm_category_enum::MEMORY;
 };
+template <> struct wasm_category_val<wasm_tag_t> {
+  static const auto value = wasm_category_enum::TAG;
+};
 template <> struct wasm_category_val<wasm_instance_t> {
   static const auto value = wasm_category_enum::INSTANCE;
 };
@@ -461,6 +491,7 @@ public:
     } else {
       const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
       addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig));
+      FuncCount++;
     }
   }
   void aliasGlobal(std::string_view name,
@@ -478,12 +509,18 @@ public:
     importMemory(mi);
     exportMemory(name, MemCount++);
   }
+  void aliasTag(std::string_view name,
+                WasmEdge::Runtime::Instance::TagInstance *ti) {
+    importTag(ti);
+    exportTag(name, TagCount++);
+  }
 
 private:
   uint32_t FuncCount = 0;
   uint32_t GlobCount = 0;
   uint32_t TabCount = 0;
   uint32_t MemCount = 0;
+  uint32_t TagCount = 0;
 };
 
 } // namespace
@@ -776,7 +813,10 @@ struct wasm_table_t : public wasm::Table, public wasm_ref_base_t<wasm_table_t> {
         inst(new WasmEdge::Runtime::Instance::TableInstance(
             WasmEdge::AST::TableType(
                 conv_reftype_to_wasmedge(tt.element()->kind()), tt.limits().min,
-                tt.limits().max))) {
+                tt.limits().max),
+            store->engine->exec.getConfigure()
+                .getRuntimeConfigure()
+                .getMaxTableSize())) {
     if (inst->getTableType().getRefType().isFuncRefType()) {
       if (r && static_cast<const wasm_ref_t *>(r)->category ==
                    wasm_category_enum::FUNC) {
@@ -814,7 +854,10 @@ struct wasm_memory_t : public wasm::Memory,
   wasm_memory_t(wasm::Store *s, const wasm::MemoryType &mt) noexcept
       : wasm_ref_base_t<wasm_memory_t>(s), owned(true),
         inst(new WasmEdge::Runtime::Instance::MemoryInstance(
-            WasmEdge::AST::MemoryType(mt.limits().min, mt.limits().max))) {}
+            WasmEdge::AST::MemoryType(mt.limits().min, mt.limits().max),
+            store->engine->exec.getConfigure()
+                .getRuntimeConfigure()
+                .getMaxMemoryPage())) {}
   // Non-owning view (wasm_instance_exports).
   wasm_memory_t(wasm::Store *s,
                 WasmEdge::Runtime::Instance::MemoryInstance *mi) noexcept
@@ -827,6 +870,16 @@ struct wasm_memory_t : public wasm::Memory,
   const wasm::ExternKind mkind = wasm::ExternKind::MEMORY;
   bool owned;
   WasmEdge::Runtime::Instance::MemoryInstance *inst;
+};
+
+// wasm_tag_t implementation. wasm.h declares no wasm_tag_t, so this is a
+// non-owning extern view for wasm_instance_exports and tag imports.
+struct wasm_tag_t : public wasm::Extern, public wasm_ref_base_t<wasm_tag_t> {
+  wasm_tag_t(wasm::Store *s,
+             WasmEdge::Runtime::Instance::TagInstance *ti) noexcept
+      : wasm_ref_base_t<wasm_tag_t>(s), inst(ti) {}
+  const wasm::ExternKind mkind = wasm::ExternKind::TAG;
+  WasmEdge::Runtime::Instance::TagInstance *inst;
 };
 
 // wasm_instance_t implementation.
@@ -1136,6 +1189,21 @@ retrieve_funcinst(const wasm::Ref *ref) {
   return nullptr;
 }
 
+// Whether a wasm::Ref can be stored as the reference type `vt` of the module
+// `mod`. A function reference type takes a function of a matching type.
+bool is_ref_matched(const wasm::Ref *ref, const WasmEdge::ValType &vt,
+                    const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
+  if (!vt.isFuncRefType()) {
+    return WasmEdge::Runtime::Matcher::matchRef(
+        mod, vt, WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref)));
+  }
+  if (auto *inst = retrieve_funcinst(ref)) {
+    return WasmEdge::Runtime::Matcher::matchRef(mod, vt,
+                                                WasmEdge::RefVariant(inst));
+  }
+  return !ref && vt.isNullableRefType();
+}
+
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
 // and a function whose type does not match becomes a null funcref.
@@ -1144,15 +1212,10 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
-    if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex) {
-      WasmEdge::Span<const WasmEdge::AST::SubType *const> gottypes;
-      if (inst->getModule()) {
-        gottypes = inst->getModule()->getTypeList();
-      }
-      if (!mod || !WasmEdge::AST::TypeMatcher::matchType(
-                      mod->getTypeList(), vt, gottypes, inst->getDefType())) {
-        inst = nullptr;
-      }
+    if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex &&
+        !WasmEdge::Runtime::Matcher::matchRef(mod, vt,
+                                              WasmEdge::RefVariant(inst))) {
+      inst = nullptr;
     }
     if (inst) {
       return WasmEdge::RefVariant(inst);
@@ -1880,12 +1943,27 @@ WASMEDGE_CAPI_EXPORT OWN wasm_trap_t *wasm_func_call(const wasm_func_t *func,
             .release());
   }
 
-  std::vector<WasmEdge::ValVariant> params(ptypes.size());
-  if (args && args->data) {
-    for (size_t i = 0; i < ptypes.size() && i < args->size; ++i) {
-      params[i] = conv_cval_to_wasmedge(args->data[i], ptypes[i],
-                                        func->inst->getModule());
+  const size_t args_size = (args && args->data) ? args->size : 0;
+  if (args_size != ptypes.size()) {
+    return static_cast<wasm_trap_t *>(
+        buildTrap(func->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                  lookupFuncIdx(func->inst))
+            .release());
+  }
+  for (size_t i = 0; i < ptypes.size(); ++i) {
+    if (!is_valkind_matched(make_valtype_from_wasmedge(ptypes[i])->kind(),
+                            static_cast<wasm::ValKind>(args->data[i].kind))) {
+      return static_cast<wasm_trap_t *>(
+          buildTrap(func->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                    lookupFuncIdx(func->inst))
+              .release());
     }
+  }
+
+  std::vector<WasmEdge::ValVariant> params(ptypes.size());
+  for (size_t i = 0; i < ptypes.size(); ++i) {
+    params[i] = conv_cval_to_wasmedge(args->data[i], ptypes[i],
+                                      func->inst->getModule());
   }
 
   auto res = func->store->engine->exec.invoke(func->inst, params, ptypes);
@@ -2662,27 +2740,27 @@ wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
   const auto &importvec = static_cast<const wasm_module_t *>(this)
                               ->ast->getImportSection()
                               .getContent();
-  size_t impfunc = 0;
-  size_t imptable = 0;
-  size_t impmemory = 0;
-  size_t impglobal = 0;
-  size_t imptag = 0;
+  std::vector<const WasmEdge::AST::ImportDesc *> impfuncs;
+  std::vector<const WasmEdge::AST::ImportDesc *> imptables;
+  std::vector<const WasmEdge::AST::ImportDesc *> impmemories;
+  std::vector<const WasmEdge::AST::ImportDesc *> impglobals;
+  std::vector<const WasmEdge::AST::ImportDesc *> imptags;
   for (size_t i = 0; i < importvec.size(); ++i) {
     switch (importvec[i].getExternalType()) {
     case WasmEdge::ExternalType::Function:
-      ++impfunc;
+      impfuncs.push_back(&importvec[i]);
       break;
     case WasmEdge::ExternalType::Table:
-      ++imptable;
+      imptables.push_back(&importvec[i]);
       break;
     case WasmEdge::ExternalType::Memory:
-      ++impmemory;
+      impmemories.push_back(&importvec[i]);
       break;
     case WasmEdge::ExternalType::Global:
-      ++impglobal;
+      impglobals.push_back(&importvec[i]);
       break;
     case WasmEdge::ExternalType::Tag:
-      ++imptag;
+      imptags.push_back(&importvec[i]);
       break;
     default:
       assumingUnreachable();
@@ -2700,11 +2778,13 @@ wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
     auto extidx = exportvec[i].getExternalIndex();
     wasm::own<wasm::ExternType> type;
     switch (exportvec[i].getExternalType()) {
-      // The real index = external_index - import_num.
+      // For local definitions, the real index = external_index - import_num.
     case WasmEdge::ExternalType::Function: {
-      auto typeidx = static_cast<const wasm_module_t *>(this)
-                         ->ast->getFunctionSection()
-                         .getContent()[extidx - impfunc];
+      auto typeidx = extidx < impfuncs.size()
+                         ? impfuncs[extidx]->getExternalFuncTypeIdx()
+                         : static_cast<const wasm_module_t *>(this)
+                               ->ast->getFunctionSection()
+                               .getContent()[extidx - impfuncs.size()];
       const auto &functype = static_cast<const wasm_module_t *>(this)
                                  ->ast->getTypeSection()
                                  .getContent()[typeidx]
@@ -2714,32 +2794,42 @@ wasm::ownvec<wasm::ExportType> wasm::Module::exports() const {
       break;
     }
     case WasmEdge::ExternalType::Table: {
-      const auto &tabletype = static_cast<const wasm_module_t *>(this)
-                                  ->ast->getTableSection()
-                                  .getContent()[extidx - imptable]
-                                  .getTableType();
+      const auto &tabletype = extidx < imptables.size()
+                                  ? imptables[extidx]->getExternalTableType()
+                                  : static_cast<const wasm_module_t *>(this)
+                                        ->ast->getTableSection()
+                                        .getContent()[extidx - imptables.size()]
+                                        .getTableType();
       type = make_tabletype_from_wasmedge(tabletype);
       break;
     }
     case WasmEdge::ExternalType::Memory: {
-      const auto &memorytype = static_cast<const wasm_module_t *>(this)
-                                   ->ast->getMemorySection()
-                                   .getContent()[extidx - impmemory];
+      const auto &memorytype =
+          extidx < impmemories.size()
+              ? impmemories[extidx]->getExternalMemoryType()
+              : static_cast<const wasm_module_t *>(this)
+                    ->ast->getMemorySection()
+                    .getContent()[extidx - impmemories.size()];
       type = make_memorytype_from_wasmedge(memorytype);
       break;
     }
     case WasmEdge::ExternalType::Global: {
-      const auto &globaltype = static_cast<const wasm_module_t *>(this)
-                                   ->ast->getGlobalSection()
-                                   .getContent()[extidx - impglobal]
-                                   .getGlobalType();
+      const auto &globaltype =
+          extidx < impglobals.size()
+              ? impglobals[extidx]->getExternalGlobalType()
+              : static_cast<const wasm_module_t *>(this)
+                    ->ast->getGlobalSection()
+                    .getContent()[extidx - impglobals.size()]
+                    .getGlobalType();
       type = make_globaltype_from_wasmedge(globaltype);
       break;
     }
     case WasmEdge::ExternalType::Tag: {
-      const auto &tag = static_cast<const wasm_module_t *>(this)
-                            ->ast->getTagSection()
-                            .getContent()[extidx - imptag];
+      const auto &tag = extidx < imptags.size()
+                            ? imptags[extidx]->getExternalTagType()
+                            : static_cast<const wasm_module_t *>(this)
+                                  ->ast->getTagSection()
+                                  .getContent()[extidx - imptags.size()];
       type = make_tagtype_from_wasmedge(tag.getDefType());
       break;
     }
@@ -2865,8 +2955,20 @@ wasm::own<wasm::Trap> wasm::Func::call(const wasm::vec<wasm::Val> &args,
                      lookupFuncIdx(self->inst));
   }
 
+  if (args.size() != ptypes.size()) {
+    return buildTrap(self->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                     lookupFuncIdx(self->inst));
+  }
+  for (size_t i = 0; i < ptypes.size(); ++i) {
+    if (!is_valkind_matched(make_valtype_from_wasmedge(ptypes[i])->kind(),
+                            args[i].kind())) {
+      return buildTrap(self->store, WasmEdge::ErrCode::Value::FuncSigMismatch,
+                       lookupFuncIdx(self->inst));
+    }
+  }
+
   std::vector<WasmEdge::ValVariant> params(ptypes.size());
-  for (size_t i = 0; i < ptypes.size() && i < args.size(); ++i) {
+  for (size_t i = 0; i < ptypes.size(); ++i) {
     params[i] =
         conv_cppval_to_wasmedge(args[i], ptypes[i], self->inst->getModule());
   }
@@ -2896,7 +2998,8 @@ void wasm::Global::destroy() {
 wasm::own<wasm::Global> wasm::Global::make(wasm::Store *store,
                                            const wasm::GlobalType *type,
                                            const wasm::Val &val) {
-  if (store && type) {
+  if (store && type &&
+      is_valkind_matched(type->content()->kind(), val.kind())) {
     return wasm::make_own(new (std::nothrow) wasm_global_t(store, *type, val));
   }
   return nullptr;
@@ -2921,12 +3024,24 @@ void wasm::Global::set(const wasm::Val &val) {
   // Replace the kept init value here. If the value type is a reference, this
   // will help to keep the reference count.
   auto *global = static_cast<wasm_global_t *>(this);
-  if (!make_valtype_from_wasmedge(global->inst->getGlobalType().getValType())) {
+  const auto &gt = global->inst->getGlobalType();
+  if (gt.getValMut() != WasmEdge::ValMut::Var) {
+    return;
+  }
+  auto vt = make_valtype_from_wasmedge(gt.getValType());
+  if (!vt || !is_valkind_matched(vt->kind(), val.kind())) {
+    return;
+  }
+  auto value =
+      conv_cppval_to_wasmedge(val, gt.getValType(), global->inst->getModule());
+  if (gt.getValType().isRefType() &&
+      !WasmEdge::Runtime::Matcher::matchRef(
+          global->inst->getModule(), gt.getValType(),
+          value.get<WasmEdge::RefVariant>())) {
     return;
   }
   global->keepval = val.copy();
-  global->inst->getValue() = conv_cppval_to_wasmedge(
-      val, global->inst->getGlobalType().getValType(), nullptr);
+  global->inst->getValue() = value;
 }
 
 // <<<<<<<< wasm::Global functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -2943,9 +3058,12 @@ wasm::own<wasm::Table> wasm::Table::make(wasm::Store *store,
   if (store && type) {
     auto table =
         wasm::make_own(new (std::nothrow) wasm_table_t(store, *type, init));
-    if (table && static_cast<wasm_table_t *>(table.get())->inst->getSize() !=
-                     type->limits().min) {
-      return nullptr;
+    if (table) {
+      const auto *inst = static_cast<wasm_table_t *>(table.get())->inst;
+      if (inst->getSize() !=
+          std::min<uint64_t>(type->limits().min, inst->getSizeLimit())) {
+        return nullptr;
+      }
     }
     return table;
   }
@@ -2981,6 +3099,10 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
 
 bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
+  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
+                      inst->getModule())) {
+    return false;
+  }
   if (inst->getTableType().getRefType().isExternRefType()) {
     // For the externref of the element type, set the ref.
     if (inst->setRefAddr(static_cast<uint32_t>(index),
@@ -2988,14 +3110,9 @@ bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
       return true;
     }
   } else if (inst->getTableType().getRefType().isFuncRefType()) {
-    // Funcref slot: ref was produced via wasm_func_as_ref, so we can recover
-    // the wasm_func_t through the wasm::Func subobject.
     if (ref) {
-      auto *cfunc =
-          static_cast<const wasm_func_t *>(static_cast<const wasm::Func *>(
-              static_cast<const wasm::Extern *>(ref)));
-      if (cfunc->inst &&
-          inst->setRefAddr(index, WasmEdge::RefVariant(cfunc->inst))) {
+      auto *finst = retrieve_funcinst(ref);
+      if (finst && inst->setRefAddr(index, WasmEdge::RefVariant(finst))) {
         return true;
       }
     } else {
@@ -3014,9 +3131,13 @@ wasm::Table::size_t wasm::Table::size() const {
 }
 
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
+  auto *inst = static_cast<wasm_table_t *>(this)->inst;
+  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
+                      inst->getModule())) {
+    return false;
+  }
   size_t orig = size();
-  if (static_cast<wasm_table_t *>(this)->inst->growTable(
-          static_cast<uint32_t>(delta))) {
+  if (inst->growTable(static_cast<uint32_t>(delta))) {
     for (size_t i = orig; i < orig + delta; ++i) {
       set(i, ref);
     }
@@ -3037,7 +3158,14 @@ void wasm::Memory::destroy() {
 wasm::own<wasm::Memory> wasm::Memory::make(wasm::Store *store,
                                            const wasm::MemoryType *type) {
   if (store && type) {
-    return wasm::make_own(new (std::nothrow) wasm_memory_t(store, *type));
+    auto memory =
+        wasm::make_own(new (std::nothrow) wasm_memory_t(store, *type));
+    if (memory &&
+        static_cast<wasm_memory_t *>(memory.get())->inst->getDataPtr() ==
+            nullptr) {
+      return nullptr;
+    }
+    return memory;
   }
   return nullptr;
 }
@@ -3107,6 +3235,13 @@ wasm::own<wasm::ExternType> wasm::Extern::type() const {
     return table()->type();
   case wasm::ExternKind::MEMORY:
     return memory()->type();
+  case wasm::ExternKind::TAG: {
+    const auto *tag = static_cast<const wasm_tag_t *>(this);
+    if (!tag->inst || !tag->inst->getTagType().hasDefType()) {
+      return nullptr;
+    }
+    return make_tagtype_from_wasmedge(tag->inst->getTagType().getDefType());
+  }
   default:
     assumingUnreachable();
   }
@@ -3202,6 +3337,14 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
         return nullptr;
       }
       modinst->aliasMemory(name, cmem->inst);
+      break;
+    }
+    case wasm::ExternKind::TAG: {
+      auto *ctag = static_cast<const wasm_tag_t *>(ext);
+      if (!ctag->inst) {
+        return nullptr;
+      }
+      modinst->aliasTag(name, ctag->inst);
       break;
     }
     default:
@@ -3305,6 +3448,15 @@ wasm::ownvec<wasm::Extern> wasm::Instance::exports() const {
       v[i] = wasm::own<wasm::Extern>(
           static_cast<wasm::Extern *>(static_cast<wasm::Memory *>(
               new (std::nothrow) wasm_memory_t(self->store, mi))));
+      break;
+    }
+    case WasmEdge::ExternalType::Tag: {
+      auto *ti = self->modinst->findTagExports(entry.name);
+      if (!ti) {
+        return wasm::ownvec<wasm::Extern>::make();
+      }
+      v[i] = wasm::own<wasm::Extern>(static_cast<wasm::Extern *>(
+          new (std::nothrow) wasm_tag_t(self->store, ti)));
       break;
     }
     default:

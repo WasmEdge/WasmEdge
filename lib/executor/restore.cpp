@@ -5,6 +5,7 @@
 
 #include "loader/filemgr.h"
 #include "loader/loader.h"
+#include "runtime/matcher.h"
 
 #include <algorithm>
 #include <array>
@@ -170,28 +171,11 @@ private:
 };
 
 Expect<TypeCode> bottomType(const ValType &Type, const ModuleInstance &Owner) {
-  auto Heap = Type.getHeapTypeCode();
-  if (Heap == TypeCode::TypeIndex) {
-    const auto Def = Owner.getType(Type.getTypeIndex());
-    if (!Def) {
-      return Unexpect(Mismatch);
-    }
-    Heap = (*Def)->getCompositeType().isFunc() ? TypeCode::FuncRef
-                                               : TypeCode::AnyRef;
+  if (Type.getHeapTypeCode() == TypeCode::TypeIndex &&
+      !Owner.getType(Type.getTypeIndex())) {
+    return Unexpect(Mismatch);
   }
-  switch (Heap) {
-  case TypeCode::FuncRef:
-  case TypeCode::NullFuncRef:
-    return TypeCode::NullFuncRef;
-  case TypeCode::ExternRef:
-  case TypeCode::NullExternRef:
-    return TypeCode::NullExternRef;
-  case TypeCode::ExnRef:
-  case TypeCode::NullExnRef:
-    return TypeCode::NullExnRef;
-  default:
-    return TypeCode::NullRef;
-  }
+  return AST::TypeMatcher::getBottomHeapType(Owner.getTypeList(), Type);
 }
 
 Expect<RefVariant> readRef(Reader &R, const ValType &Type,
@@ -216,19 +200,12 @@ Expect<RefVariant> readRef(Reader &R, const ValType &Type,
     if (FuncIdx >= Functions.size() || Functions[FuncIdx] == nullptr) {
       return Unexpect(Malformed);
     }
-    const auto *Func = Functions[FuncIdx];
-    const auto *FuncOwner = Func->getModule();
-    if (Type.getHeapTypeCode() == TypeCode::TypeIndex &&
-        !Owner.getType(Type.getTypeIndex())) {
+    const RefVariant Ref(ValType(TypeCode::Ref, TypeCode::FuncRef),
+                         Functions[FuncIdx]);
+    if (!Runtime::Matcher::matchRef(&Owner, Type, Ref)) {
       return Unexpect(Mismatch);
     }
-    if (FuncOwner == nullptr ||
-        !AST::TypeMatcher::matchType(Owner.getTypeList(), Type,
-                                     FuncOwner->getTypeList(),
-                                     Func->getDefType())) {
-      return Unexpect(Mismatch);
-    }
-    return RefVariant(Func->getDefType(), Func);
+    return Ref;
   }
   case kRefMissing:
     return Unexpect(Unsupported);
@@ -454,6 +431,7 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     }
     if (Type != Live.getRefType() || !sameLimit(Limit, Live.getLimit()) ||
         (Live.getLimit().hasMax() && Size > Live.getLimit().getMax()) ||
+        Size > TabMap.Instances[I]->getSizeLimit() ||
         Size > getMaxAddress(Live.getLimit().getAddrType())) {
       return Unexpect(Mismatch);
     }
@@ -581,6 +559,28 @@ Expect<void> restore(const RestoreRequest &Req) noexcept {
     }
     Grown.emplace_back(&Instance, Memory.Pages - Old);
   }
+  std::vector<std::pair<Runtime::Instance::TableInstance *, uint64_t>>
+      GrownTables;
+  for (auto &Table : Plan.Tables) {
+    auto &Instance = *Table.Instance;
+    const auto Old = Instance.getSize();
+    const auto Size = Table.Refs.size();
+    if (Size <= Old) {
+      continue;
+    }
+    if (!Instance.growTable(Size - Old)) {
+      for (auto &[Grew, Count] : GrownTables) {
+        const auto Shrunk = Grew->shrinkTable(Count);
+        assuming(Shrunk);
+      }
+      for (auto &[Grew, Pages] : Grown) {
+        const auto Shrunk = Grew->shrinkPage(Pages);
+        assuming(Shrunk);
+      }
+      return Unexpect(ErrCode::Value::CoredumpAllocationFailed);
+    }
+    GrownTables.emplace_back(&Instance, Size - Old);
+  }
   for (auto &Memory : Plan.Memories) {
     auto &Instance = *Memory.Instance;
     const auto Old = Instance.getPageSize();
@@ -603,9 +603,10 @@ Expect<void> restore(const RestoreRequest &Req) noexcept {
     auto &Instance = *Table.Instance;
     const auto Old = Instance.getSize();
     const auto Size = Table.Refs.size();
-    const auto Resized = Size < Old ? Instance.shrinkTable(Old - Size)
-                                    : Instance.growTable(Size - Old);
-    assuming(Resized);
+    if (Size < Old) {
+      const auto Shrunk = Instance.shrinkTable(Old - Size);
+      assuming(Shrunk);
+    }
     const auto Written = Instance.setRefs(Table.Refs, 0, 0, Size);
     assuming(Written);
   }

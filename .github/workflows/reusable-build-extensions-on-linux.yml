@@ -22,6 +22,10 @@ on:
       release:
         type: boolean
         default: false
+      use_gcc:
+        description: 'Build with GCC instead of the image default compiler'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
     if: ${{ inputs.plugins != '[]' }}
     permissions:
       contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +43,10 @@ jobs:
     name: ${{ matrix.plugin }} (${{ inputs.asset_tag }})
     runs-on: ${{ inputs.runner }}
     container:
-      image: wasmedge/wasmedge:${{ inputs.docker_tag }}
+      image: ghcr.io/wasmedge/devcontainer/${{ inputs.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
       # Required for mounting debugfs
       # Tests of wasm_bpf also require privileges
       options: --privileged
@@ -55,7 +63,7 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -65,6 +73,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Use GCC
+        if: ${{ inputs.use_gcc }}
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -134,6 +147,13 @@ jobs:
             build/test/plugins/wasi_nn/wasinn_*_fixtures
             build/test/plugins/wasmedge_stablediffusion/stableDiffusion/sd-v1-5-fp16.safetensors
           key: ml-fixtures-${{ matrix.dir == 'wasi_nn' && (contains(matrix.plugin, 'bitnet') && 'wasi_nn-bitnet' || matrix.plugin) || matrix.dir }}-${{ hashFiles(format('test/plugins/{0}/CMakeLists.txt', matrix.dir)) }}
+      - if: ${{ matrix.dir == 'wasmedge_stablediffusion' }}
+        name: Check that the packaged ${{ matrix.plugin }} loads
+        shell: bash
+        run: |
+          bash .github/scripts/check_plugin_package.sh \
+            ${{ steps.var.outputs.artifact }} build/lib/api \
+            ${{ contains(matrix.plugin, 'cuda') && '--no-load' || '' }}
       - if: ${{ !inputs.release && matrix.plugin == 'wasm_bpf' }}
         name: Prepare test env
         shell: bash

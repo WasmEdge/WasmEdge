@@ -160,14 +160,14 @@ struct ResultTy {
 
 /// AST Component::OwnTy node. (One type of DefValType)
 struct OwnTy {
-  uint32_t Idx;
+  uint32_t Idx = 0;
 };
 
 // borrow ::= i:<typeidx> => (borrow i)
 
 /// AST Component::BorrowTy node. (One type of DefValType)
 struct BorrowTy {
-  uint32_t Idx;
+  uint32_t Idx = 0;
 };
 
 // stream ::= t?:<valtype>? => (stream t?) 🔀
@@ -356,12 +356,29 @@ public:
       : ParamList(std::move(P)), Result(R) {}
 
   Span<const LabelValType> getParamList() const noexcept { return ParamList; }
+  /// The value types of the parameters, in order.
+  std::vector<ComponentValType> getParamValTypes() const noexcept {
+    std::vector<ComponentValType> Types;
+    Types.reserve(ParamList.size());
+    for (const auto &P : ParamList) {
+      Types.push_back(P.getValType());
+    }
+    return Types;
+  }
   void setParamList(std::vector<LabelValType> &&P) noexcept {
     ParamList = std::move(P);
   }
 
   const std::optional<ComponentValType> &getResult() const noexcept {
     return Result;
+  }
+  /// The value type of the result as a list; empty for none.
+  std::vector<ComponentValType> getResultValTypes() const noexcept {
+    std::vector<ComponentValType> Types;
+    if (Result.has_value()) {
+      Types.push_back(*Result);
+    }
+    return Types;
   }
   void setResult(std::optional<ComponentValType> R) noexcept { Result = R; }
 

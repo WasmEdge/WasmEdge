@@ -3,8 +3,6 @@
 
 #include "vm/vm.h"
 
-#include "plugin_modules.h"
-
 #include "ast/module.h"
 #include "common/errcode.h"
 #include "common/types.h"
@@ -50,9 +48,6 @@ std::vector<Runtime::Instance::ModuleInstance *> VM::collectModuleInstances() {
 
 Expect<std::filesystem::path> VM::snapshot(const std::filesystem::path &Path) {
   std::unique_lock Lock(Mutex);
-  if (ActiveCompInst) {
-    return Unexpect(ErrCode::Value::CoredumpUnsupported);
-  }
   const auto Modules = collectModuleInstances();
   const std::vector<const Runtime::Instance::ModuleInstance *> Sources(
       Modules.begin(), Modules.end());
@@ -64,9 +59,6 @@ Expect<std::filesystem::path> VM::snapshot(const std::filesystem::path &Path) {
 
 Expect<void> VM::restore(const std::filesystem::path &Path) {
   std::unique_lock Lock(Mutex);
-  if (ActiveCompInst) {
-    return Unexpect(ErrCode::Value::CoredumpUnsupported);
-  }
   const auto Modules = collectModuleInstances();
   return Coredump::restore({Modules, Path});
 }
@@ -120,23 +112,15 @@ void VM::unsafeLoadBuiltInHosts() {
 }
 
 void VM::unsafeLoadPlugInHosts() {
-  // Load the official plugin modules and mock them if not found.
+  // Load the modules of the installed plugins. The executor stands in for the
+  // imports of uninstalled official plugins.
   cleanupModInstContainer(PlugInModInsts);
-  PlugInModInsts = loadOfficialPluginModules();
-
-  // Load the other non-official plugins.
   for (const auto &Plugin : Plugin::Plugin::plugins()) {
     if (Conf.isForbiddenPlugins(Plugin.name())) {
       continue;
     }
-    if (isOfficialPlugin(Plugin.name())) {
-      continue;
-    }
     for (const auto &Module : Plugin.modules()) {
       PlugInModInsts.push_back(Module.create());
-    }
-    for (const auto &Component : Plugin.components()) {
-      PlugInCompInsts.push_back(Component.create());
     }
   }
 }
@@ -152,9 +136,6 @@ void VM::unsafeRegisterPlugInHosts() {
   // Register all created module instances from plugins.
   for (auto &It : PlugInModInsts) {
     ExecutorEngine.registerModule(StoreRef, *(It.get()));
-  }
-  for (auto &It : PlugInCompInsts) {
-    ExecutorEngine.registerComponent(StoreRef, *(It.get()));
   }
 }
 
@@ -177,10 +158,10 @@ Expect<void> VM::unsafeRegisterModule(std::string_view Name,
 Expect<void> VM::unsafeRegisterModule(std::string_view Name,
                                       const AST::Module &Module) {
 #ifdef WASMEDGE_USE_LLVM
-  if (LazyEngine) {
-    // The lazy JIT engine needs to own the AST module and hook the compiled
-    // executable into it, so register an owned copy instead of mutating the
-    // caller's module.
+  if (LazyEngine || Conf.getRuntimeConfigure().getRunMode() == RunMode::JIT) {
+    // JIT hooks the compiled executable into the AST module, and lazy JIT
+    // also shares its ownership, so register an owned copy instead of
+    // mutating the caller's module.
     return unsafeRegisterModule(Name, std::make_shared<AST::Module>(Module));
   }
 #endif
@@ -199,13 +180,7 @@ Expect<void> VM::unsafeRegisterModule(std::string_view Name,
   unsafeRevertStageToValidated();
   // Validate module.
   EXPECTED_TRY(ValidatorEngine.validate(*Module));
-
-#ifdef WASMEDGE_USE_LLVM
-  if (LazyEngine && !Module->getSymbol()) {
-    EXPECTED_TRY(auto Exec, LazyEngine->prepare(Module));
-    EXPECTED_TRY(LoaderEngine.loadExecutable(*Module, std::move(Exec)));
-  }
-#endif
+  EXPECTED_TRY(unsafeLoadJITExecutable(Module));
 
   // Instantiate and register module.
   EXPECTED_TRY(auto ModInst,
@@ -273,61 +248,63 @@ Expect<void> VM::unsafeUnregisterModule(std::string_view Name) {
   return {};
 }
 
-VM::WasmUnitKind
-VM::unsafeStoreWasmUnit(std::variant<std::unique_ptr<AST::Component::Component>,
-                                     std::unique_ptr<AST::Module>> &&Unit) {
-  if (auto *M = std::get_if<std::unique_ptr<AST::Module>>(&Unit)) {
-    Mod = std::move(*M);
-    return WasmUnitKind::Module;
-  }
-  Comp = std::move(std::get<std::unique_ptr<AST::Component::Component>>(Unit));
-  return WasmUnitKind::Component;
-}
-
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 VM::unsafeRunWasmFile(const std::filesystem::path &Path, std::string_view Func,
                       Span<const ValVariant> Params,
                       Span<const ValType> ParamTypes) {
-  unsafeRevertStageToValidated();
   // Load wasm unit.
-  EXPECTED_TRY(auto ComponentOrModule, LoaderEngine.parseWasmUnit(Path));
-  if (unsafeStoreWasmUnit(std::move(ComponentOrModule)) ==
-      WasmUnitKind::Component) {
-    return unsafeRunWasmFile(*Comp, Func, Params, ParamTypes);
-  }
-  return unsafeRunWasmFile(*Mod, Func, Params, ParamTypes);
+  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Path));
+  unsafeStoreModule(std::move(Module));
+  return unsafeRunWasmFile(Mod, Func, Params, ParamTypes);
 }
 
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 VM::unsafeRunWasmFile(Span<const Byte> Code, std::string_view Func,
                       Span<const ValVariant> Params,
                       Span<const ValType> ParamTypes) {
-  unsafeRevertStageToValidated();
   // Load wasm unit.
-  EXPECTED_TRY(auto ComponentOrModule, LoaderEngine.parseWasmUnit(Code));
-  if (unsafeStoreWasmUnit(std::move(ComponentOrModule)) ==
-      WasmUnitKind::Component) {
-    return unsafeRunWasmFile(*Comp, Func, Params, ParamTypes);
-  }
-  return unsafeRunWasmFile(*Mod, Func, Params, ParamTypes);
-}
-
-Expect<std::vector<std::pair<ValVariant, ValType>>>
-VM::unsafeRunWasmFile(const AST::Component::Component &Component,
-                      std::string_view, Span<const ValVariant>,
-                      Span<const ValType>) {
-  unsafeRevertStageToValidated();
-  EXPECTED_TRY(ValidatorEngine.validate(Component));
-  spdlog::error("component execution is not done yet."sv);
-  return Unexpect(ErrCode::Value::RuntimeError);
+  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Code));
+  unsafeStoreModule(std::move(Module));
+  return unsafeRunWasmFile(Mod, Func, Params, ParamTypes);
 }
 
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 VM::unsafeRunWasmFile(const AST::Module &Module, std::string_view Func,
                       Span<const ValVariant> Params,
                       Span<const ValType> ParamTypes) {
+#ifdef WASMEDGE_USE_LLVM
+  if (Conf.getRuntimeConfigure().getRunMode() == RunMode::JIT) {
+    // JIT hooks the compiled executable into the AST module, so run an owned
+    // copy instead of mutating the caller's module.
+    return unsafeRunWasmFile(std::make_shared<AST::Module>(Module), Func,
+                             Params, ParamTypes);
+  }
+#endif
   unsafeRevertStageToValidated();
   EXPECTED_TRY(ValidatorEngine.validate(Module));
+  return unsafeInstantiateAndExecute(Module, Func, Params, ParamTypes);
+}
+
+Expect<std::vector<std::pair<ValVariant, ValType>>>
+VM::unsafeRunWasmFile(std::shared_ptr<AST::Module> Module,
+                      std::string_view Func, Span<const ValVariant> Params,
+                      Span<const ValType> ParamTypes) {
+  unsafeRevertStageToValidated();
+  EXPECTED_TRY(ValidatorEngine.validate(*Module));
+  if (Module == Mod) {
+    Stage = VMStage::Validated;
+  }
+  if (Conf.getRuntimeConfigure().getRunMode() == RunMode::JIT) {
+    EXPECTED_TRY(unsafeLoadJITExecutable(Module));
+  }
+  return unsafeInstantiateAndExecute(*Module, Func, Params, ParamTypes);
+}
+
+Expect<std::vector<std::pair<ValVariant, ValType>>>
+VM::unsafeInstantiateAndExecute(const AST::Module &Module,
+                                std::string_view Func,
+                                Span<const ValVariant> Params,
+                                Span<const ValType> ParamTypes) {
 #ifdef WASMEDGE_USE_LLVM
   if (LazyEngine) {
     // This one-shot path takes no shared ownership of the module, so it is
@@ -345,6 +322,9 @@ VM::unsafeRunWasmFile(const AST::Module &Module, std::string_view Func,
   }
 #endif
   ActiveModInst = std::move(NewModInst);
+  if (&Module == Mod.get()) {
+    Stage = VMStage::Instantiated;
+  }
 
   // Get module instance.
   if (ActiveModInst) {
@@ -403,23 +383,20 @@ VM::asyncRunWasmFile(const AST::Module &Module, std::string_view Func,
 
 Expect<void> VM::unsafeLoadWasm(const std::filesystem::path &Path) {
   // If loading does not succeed, the previous status will be preserved.
-  EXPECTED_TRY(auto ComponentOrModule, LoaderEngine.parseWasmUnit(Path));
-  unsafeStoreWasmUnit(std::move(ComponentOrModule));
-  Stage = VMStage::Loaded;
+  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Path));
+  unsafeStoreModule(std::move(Module));
   return {};
 }
 
 Expect<void> VM::unsafeLoadWasm(Span<const Byte> Code) {
   // If loading does not succeed, the previous status will be preserved.
-  EXPECTED_TRY(auto ComponentOrModule, LoaderEngine.parseWasmUnit(Code));
-  unsafeStoreWasmUnit(std::move(ComponentOrModule));
-  Stage = VMStage::Loaded;
+  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Code));
+  unsafeStoreModule(std::move(Module));
   return {};
 }
 
 Expect<void> VM::unsafeLoadWasm(const AST::Module &Module) {
-  Mod = std::make_shared<AST::Module>(Module);
-  Stage = VMStage::Loaded;
+  unsafeStoreModule(std::make_shared<AST::Module>(Module));
   return {};
 }
 
@@ -430,28 +407,26 @@ Expect<void> VM::unsafeValidate() {
     return Unexpect(ErrCode::Value::WrongVMWorkflow);
   }
 
-  if (Mod) {
-    EXPECTED_TRY(ValidatorEngine.validate(*Mod.get()));
-  } else if (Comp) {
-    EXPECTED_TRY(ValidatorEngine.validate(*Comp.get()));
-  } else {
+  if (!Mod) {
     spdlog::error(ErrCode::Value::WrongVMWorkflow);
     return Unexpect(ErrCode::Value::WrongVMWorkflow);
   }
+  EXPECTED_TRY(ValidatorEngine.validate(*Mod.get()));
   Stage = VMStage::Validated;
   return {};
 }
 
-Expect<void> VM::unsafeLoadJITExecutable() {
+Expect<void>
+VM::unsafeLoadJITExecutable(const std::shared_ptr<AST::Module> &Module) {
   if ((Conf.getRuntimeConfigure().getRunMode() != RunMode::JIT &&
        Conf.getRuntimeConfigure().getRunMode() != RunMode::LazyJIT) ||
-      Mod->getSymbol()) {
+      Module->getSymbol()) {
     return {};
   }
 #ifdef WASMEDGE_USE_LLVM
   if (LazyEngine) {
-    EXPECTED_TRY(auto Exec, LazyEngine->prepare(Mod));
-    EXPECTED_TRY(LoaderEngine.loadExecutable(*Mod, std::move(Exec)));
+    EXPECTED_TRY(auto Exec, LazyEngine->prepare(Module));
+    EXPECTED_TRY(LoaderEngine.loadExecutable(*Module, std::move(Exec)));
     return {};
   }
   LLVM::Compiler Compiler(Conf);
@@ -464,7 +439,7 @@ Expect<void> VM::unsafeLoadJITExecutable() {
         }
         return ErrCode::Value::Success;
       })
-      .and_then([&]() { return Compiler.compile(*Mod); })
+      .and_then([&]() { return Compiler.compile(*Module); })
       .map_error([](uint32_t Err) {
         if (Err != ErrCode::Value::Success) {
           spdlog::error("Compilation failed. Error code: {}, use "
@@ -485,8 +460,8 @@ Expect<void> VM::unsafeLoadJITExecutable() {
         }
         return ErrCode::Value::Success;
       })
-      .and_then([&](auto Module) {
-        return LoaderEngine.loadExecutable(*Mod, std::move(Module));
+      .and_then([&](auto Exec) {
+        return LoaderEngine.loadExecutable(*Module, std::move(Exec));
       })
       .map_error([](uint32_t Err) {
         if (Err != ErrCode::Value::Success) {
@@ -511,7 +486,7 @@ Expect<void> VM::unsafeInstantiate() {
     return Unexpect(ErrCode::Value::WrongVMWorkflow);
   }
   if (Mod) {
-    EXPECTED_TRY(unsafeLoadJITExecutable());
+    EXPECTED_TRY(unsafeLoadJITExecutable(Mod));
     EXPECTED_TRY(auto NewModInst,
                  ExecutorEngine.instantiateModule(StoreRef, *Mod));
 
@@ -527,12 +502,6 @@ Expect<void> VM::unsafeInstantiate() {
 #endif
     ActiveModInst = std::move(NewModInst);
 
-    Stage = VMStage::Instantiated;
-    return {};
-  }
-  if (Comp) {
-    EXPECTED_TRY(ActiveCompInst,
-                 ExecutorEngine.instantiateComponent(StoreRef, *Comp));
     Stage = VMStage::Instantiated;
     return {};
   }
@@ -567,33 +536,6 @@ VM::unsafeExecute(std::string_view ModName, std::string_view Func,
   return unsafeExecute(FindModInst, Func, Params, ParamTypes);
 }
 
-Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-VM::unsafeExecuteComponent(std::string_view Func,
-                           Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
-  if (unlikely(!ActiveCompInst)) {
-    spdlog::error(ErrCode::Value::WrongInstanceAddress);
-    spdlog::error(ErrInfo::InfoExecuting("When invoking"sv, Func));
-    return Unexpect(ErrCode::Value::WrongInstanceAddress);
-  }
-  return unsafeExecuteComponent(ActiveCompInst.get(), Func, Params, ParamTypes);
-}
-
-Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-VM::unsafeExecuteComponent(std::string_view CompName, std::string_view Func,
-                           Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
-  // Find module instance by name.
-  const auto *FindCompInst = StoreRef.findComponent(CompName);
-  if (unlikely(!FindCompInst)) {
-    spdlog::error(ErrCode::Value::WrongInstanceAddress);
-    spdlog::error(ErrInfo::InfoExecuting(CompName, Func));
-    return Unexpect(ErrCode::Value::WrongInstanceAddress);
-  }
-  // Execute function and return values using the component instance.
-  return unsafeExecuteComponent(FindCompInst, Func, Params, ParamTypes);
-}
-
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 VM::unsafeExecute(const Runtime::Instance::ModuleInstance *ModInst,
                   std::string_view Func, Span<const ValVariant> Params,
@@ -614,26 +556,6 @@ VM::unsafeExecute(const Runtime::Instance::ModuleInstance *ModInst,
       .map_error([&ModInst, &Func](auto E) {
         if (E != ErrCode::Value::Terminated) {
           spdlog::error(ErrInfo::InfoExecuting(ModInst->getModuleName(), Func));
-        }
-        return E;
-      });
-}
-
-Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-VM::unsafeExecuteComponent(const Runtime::Instance::ComponentInstance *CompInst,
-                           std::string_view Func,
-                           Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
-  // Find exported function by name.
-  Runtime::Instance::Component::FunctionInstance *FuncInst =
-      CompInst->findFunction(Func);
-
-  // Execute function.
-  return ExecutorEngine.invoke(FuncInst, Params, ParamTypes)
-      .map_error([&CompInst, &Func](auto E) {
-        if (E != ErrCode::Value::Terminated) {
-          spdlog::error(
-              ErrInfo::InfoExecuting(CompInst->getComponentName(), Func));
         }
         return E;
       });
@@ -665,49 +587,15 @@ VM::asyncExecute(std::string_view ModName, std::string_view Func,
           std::vector(ParamTypes.begin(), ParamTypes.end())};
 }
 
-Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
-VM::asyncExecuteComponent(std::string_view Func,
-                          Span<const ComponentValVariant> Params,
-                          Span<const ComponentValType> ParamTypes) {
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> (
-      VM::*FPtr)(std::string_view, Span<const ComponentValVariant>,
-                 Span<const ComponentValType>) = &VM::executeComponent;
-  return {FPtr, *this, std::string(Func),
-          std::vector(Params.begin(), Params.end()),
-          std::vector(ParamTypes.begin(), ParamTypes.end())};
-}
-
-Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
-VM::asyncExecuteComponent(std::string_view CompName, std::string_view Func,
-                          Span<const ComponentValVariant> Params,
-                          Span<const ComponentValType> ParamTypes) {
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> (
-      VM::*FPtr)(std::string_view, std::string_view,
-                 Span<const ComponentValVariant>,
-                 Span<const ComponentValType>) = &VM::executeComponent;
-  return {FPtr,
-          *this,
-          std::string(CompName),
-          std::string(Func),
-          std::vector(Params.begin(), Params.end()),
-          std::vector(ParamTypes.begin(), ParamTypes.end())};
-}
-
 void VM::unsafeCleanup() {
   if (Mod) {
     Mod.reset();
-  }
-  if (Comp) {
-    Comp.reset();
   }
   if (ActiveModInst) {
     auto *RawMod = ActiveModInst.release();
     if (RawMod) {
       RawMod->terminate();
     }
-  }
-  if (ActiveCompInst) {
-    ActiveCompInst.reset();
   }
   StoreRef.reset();
   cleanupModInstContainer(RegModInsts);
@@ -730,21 +618,6 @@ VM::unsafeGetFunctionList() const {
   std::vector<std::pair<std::string, const AST::FunctionType &>> Map;
   if (ActiveModInst) {
     ActiveModInst->getFuncExports([&](const auto &FuncExports) {
-      Map.reserve(FuncExports.size());
-      for (auto &&Func : FuncExports) {
-        const auto &FuncType = (Func.second)->getFuncType();
-        Map.emplace_back(Func.first, FuncType);
-      }
-    });
-  }
-  return Map;
-}
-
-std::vector<std::pair<std::string, const AST::Component::FuncType &>>
-VM::unsafeGetComponentFunctionList() const {
-  std::vector<std::pair<std::string, const AST::Component::FuncType &>> Map;
-  if (ActiveCompInst) {
-    ActiveCompInst->getFuncExports([&](const auto &FuncExports) {
       Map.reserve(FuncExports.size());
       for (auto &&Func : FuncExports) {
         const auto &FuncType = (Func.second)->getFuncType();

@@ -22,6 +22,7 @@ jobs:
   build_on_ubuntu:
     permissions:
       contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +35,11 @@ jobs:
       SCCACHE_IDLE_TIMEOUT: "0"
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
-    container: wasmedge/wasmedge:${{ matrix.docker_tag }}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Install dependencies - non-release
         if: ${{ !inputs.release }}
@@ -55,6 +60,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Use GCC
+        if: ${{ matrix.compiler == 'g++' }}
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -104,6 +114,7 @@ jobs:
           cmake --build build --target wasmedge-fuzzpo
           cmake --build build --target wasmedge-fuzztool
           cmake --build build --target wasmedge-fuzzcomponent
+          cmake --build build --target wasmedge-fuzzwat
       - name: Test
         if: ${{ !matrix.coverage && !matrix.fuzzing && matrix.tests }}
         run: |
@@ -112,6 +123,25 @@ jobs:
           ./tools/wasmedge/wasmedge -v
           ctest
           cd -
+      - name: Check the build without the WAT loader
+        if: ${{ matrix.no_wat }}
+        run: |
+          # The build must not find or fetch tree-sitter, and libwasmedge must
+          # not hold the tree-sitter runtime. The runtime symbols are hidden,
+          # so the check reads the full symbol table, and not only the
+          # exported symbols.
+          if [ -e build/_deps/treesitter-src ]; then
+            echo "::error::The build without WAT fetched tree-sitter"
+            exit 1
+          fi
+          if grep '^TREESITTER_FOUND' build/CMakeCache.txt; then
+            echo "::error::The build without WAT looked for tree-sitter"
+            exit 1
+          fi
+          if nm build/lib/api/libwasmedge.so | grep ' ts_parser_'; then
+            echo "::error::libwasmedge holds tree-sitter symbols"
+            exit 1
+          fi
       - name: Check symbol exposure
         if: ${{ !matrix.coverage && !matrix.fuzzing }}
         run: |

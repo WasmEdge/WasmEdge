@@ -36,7 +36,7 @@ float compressionRatio(const std::string &Text) {
 
 // Language detection implementation
 std::pair<mx::array, std::vector<std::map<std::string, float>>>
-detectLanguage(std::shared_ptr<Whisper> Model, const mx::array &Mel,
+detectLanguage(const std::shared_ptr<Whisper> &Model, const mx::array &Mel,
                std::shared_ptr<Tokenizer> Tokenizer) {
 
   if (!Tokenizer) {
@@ -178,8 +178,9 @@ GreedyDecoder::finalize(const mx::array &Tokens, const mx::array &SumLogprobs) {
 }
 
 // SuppressBlank implementation
-SuppressBlank::SuppressBlank(std::shared_ptr<whisper::Tokenizer> Tokenizer,
-                             int SampleBegin, int NVocab)
+SuppressBlank::SuppressBlank(
+    const std::shared_ptr<whisper::Tokenizer> &Tokenizer, int SampleBegin,
+    int NVocab)
     : SampleBegin(SampleBegin), Mask(mx::zeros({NVocab}, mx::float32)) {
   Name = "SuppressBlank";
   std::vector<float> MaskVec(NVocab, 0.0f);
@@ -404,7 +405,7 @@ std::vector<int> MaximumLikelihoodRanker::rank(
 }
 
 // DecodingTask implementation - Constructor and helper methods
-DecodingTask::DecodingTask(std::shared_ptr<Whisper> Model,
+DecodingTask::DecodingTask(const std::shared_ptr<Whisper> &Model,
                            const DecodingOptions &Options)
     : Model(Model), Options(verifyOptions(Options)) {
 
@@ -635,8 +636,8 @@ DecodingTask::detectLanguage(const mx::array &AudioFeatures,
     LangProbs = Probabilities;
 
     if (!Options.Language) {
-      std::vector<int> Start = {0, SotIndex + 1};
-      std::vector<int> End = {Tokens.shape()[0], SotIndex + 2};
+      mx::Shape Start = {0, SotIndex + 1};
+      mx::Shape End = {Tokens.shape()[0], SotIndex + 2};
 
       Tokens = slice_update(Tokens, DetectedLanguageTokens, Start, End);
     }
@@ -742,8 +743,8 @@ std::vector<DecodingResult> DecodingTask::run(const mx::array &Mel) {
 
     // tokens = mx.broadcast_to(tokens, [n_audio, self.n_group,
     // len(self.initial_tokens)])
-    std::vector<int> NewShape = {NAudio, NGroup,
-                                 static_cast<int>(InitialTokens.size())};
+    mx::Shape NewShape = {NAudio, NGroup,
+                          static_cast<int>(InitialTokens.size())};
     Tokens = mx::broadcast_to(Tokens, NewShape);
 
     // tokens = tokens.reshape(n_audio * self.n_group, len(self.initial_tokens))
@@ -775,8 +776,8 @@ std::vector<DecodingResult> DecodingTask::run(const mx::array &Mel) {
       Decoder->finalize(TokensResult, SumLogprobs);
 
   // tokens[..., self.sample_begin:]
-  std::vector<int> SliceStart(FinalizedTokens.ndim(), 0);
-  std::vector<int> SliceEnd = FinalizedTokens.shape();
+  mx::Shape SliceStart(FinalizedTokens.ndim(), 0);
+  mx::Shape SliceEnd = FinalizedTokens.shape();
   SliceStart[FinalizedTokens.ndim() - 1] = SampleBegin;
   FinalizedTokens = mx::slice(FinalizedTokens, SliceStart, SliceEnd);
 
@@ -864,7 +865,7 @@ std::vector<DecodingResult> DecodingTask::run(const mx::array &Mel) {
 
 // Main decode function
 std::variant<DecodingResult, std::vector<DecodingResult>>
-decode(std::shared_ptr<Whisper> Model, const mx::array &Mel,
+decode(const std::shared_ptr<Whisper> &Model, const mx::array &Mel,
        const DecodingOptions &Options) {
   auto MelArray = Mel;
   if (Mel.ndim() == 2) {

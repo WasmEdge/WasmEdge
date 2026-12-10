@@ -88,12 +88,17 @@ private:
 class Gemma3Model : public nn::Module {
 public:
   Gemma3Model(const TextConfig &Config);
+  // Mask: explicit attention mask applied to every layer as-is. When absent,
+  // causal masks are built per layer type (global / sliding window).
+  // KeyPaddingMask: optional (B, L) mask for the current input tokens
+  // (non-zero = real token, 0 = padding), combined with the causal masks.
   mx::array forward(
       const mx::array &Inputs,
       const std::optional<mx::array> &InputsEmbeds = std::nullopt,
       const std::optional<mx::array> &Mask = std::nullopt,
       const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache =
-          std::nullopt);
+          std::nullopt,
+      const std::optional<mx::array> &KeyPaddingMask = std::nullopt);
   std::vector<std::shared_ptr<TransformerBlock>> Layers;
   TextConfig Config;
 };
@@ -112,7 +117,8 @@ public:
       const std::optional<mx::array> &InputsEmbeds = std::nullopt,
       const std::optional<mx::array> &Mask = std::nullopt,
       const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache =
-          std::nullopt);
+          std::nullopt,
+      const std::optional<mx::array> &KeyPaddingMask = std::nullopt);
   std::unordered_map<std::string, mx::array>
   sanitize(const std::unordered_map<std::string, mx::array> &Weights);
   int headDim() const override;

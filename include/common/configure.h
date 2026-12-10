@@ -116,10 +116,14 @@ public:
   /// and the native stack of compiled code.
   static constexpr uint64_t DefaultInterpreterStackSize = UINT64_C(8) << 20;
   static constexpr uint64_t DefaultCompiledStackSize = UINT64_C(512) << 10;
+  /// Maximum numbers of memories and tables in a module, imports included.
+  static constexpr uint32_t DefaultMaxMemoryCount = 100;
+  static constexpr uint32_t DefaultMaxTableCount = 100;
 
   RuntimeConfigure() noexcept = default;
   RuntimeConfigure(const RuntimeConfigure &RHS) noexcept
       : MaxMemPage(RHS.MaxMemPage.load(std::memory_order_relaxed)),
+        MaxTableSize(RHS.MaxTableSize.load(std::memory_order_relaxed)),
         MaxStackSize(RHS.MaxStackSize.load(std::memory_order_relaxed)),
         Mode(RHS.Mode.load(std::memory_order_relaxed)),
         EnableCoredump(RHS.EnableCoredump.load(std::memory_order_relaxed)),
@@ -132,6 +136,14 @@ public:
 
   uint64_t getMaxMemoryPage() const noexcept {
     return MaxMemPage.load(std::memory_order_relaxed);
+  }
+
+  void setMaxTableSize(const uint64_t Size) noexcept {
+    MaxTableSize.store(Size, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxTableSize() const noexcept {
+    return MaxTableSize.load(std::memory_order_relaxed);
   }
 
   void setMaxStackSize(const uint64_t Size) noexcept {
@@ -176,6 +188,7 @@ public:
 
 private:
   std::atomic<uint64_t> MaxMemPage = 65536;
+  std::atomic<uint64_t> MaxTableSize = 10000000;
   // Max stack bytes per execution: heap stack (interpreter) or native stack
   // (compiled). 0 selects the engine default.
   std::atomic<uint64_t> MaxStackSize = 0;
@@ -259,28 +272,27 @@ public:
   Configure(const Configure &RHS) noexcept
       : Proposals(RHS.Proposals), Hosts(RHS.Hosts),
         ForbiddenPlugins(RHS.ForbiddenPlugins), CompilerConf(RHS.CompilerConf),
-        RuntimeConf(RHS.RuntimeConf), StatisticsConf(RHS.StatisticsConf) {}
+        RuntimeConf(RHS.RuntimeConf), StatisticsConf(RHS.StatisticsConf),
+        EnableWAT(RHS.isEnableWAT()) {}
 
-  void addProposal(const Proposal Type) noexcept {
+  /// Add a proposal and the proposals it depends on. Returns the proposals
+  /// added implicitly.
+  std::bitset<static_cast<uint8_t>(Proposal::Max)>
+  addProposal(const Proposal Type) noexcept {
     std::unique_lock Lock(Mutex);
+    const auto Prev = Proposals;
     unsafeAddProposal(Type);
+    return (Prev ^ Proposals).reset(static_cast<uint8_t>(Type));
   }
 
-  void removeProposal(const Proposal Type) noexcept {
+  /// Remove a proposal and the proposals depending on it. Returns the
+  /// proposals removed implicitly.
+  std::bitset<static_cast<uint8_t>(Proposal::Max)>
+  removeProposal(const Proposal Type) noexcept {
     std::unique_lock Lock(Mutex);
-    if (Type == Proposal::FunctionReferences &&
-        Proposals.test(static_cast<uint8_t>(Proposal::GC))) {
-      // Proposal dependency: GC depends FunctionReferences.
-      return;
-    }
-    if (Type == Proposal::ReferenceTypes &&
-        (Proposals.test(static_cast<uint8_t>(Proposal::GC)) ||
-         Proposals.test(static_cast<uint8_t>(Proposal::FunctionReferences)))) {
-      // Proposal dependency: GC and FunctionReferences depend on
-      // ReferenceTypes.
-      return;
-    }
-    Proposals.reset(static_cast<uint8_t>(Type));
+    const auto Prev = Proposals;
+    unsafeRemoveProposal(Type);
+    return (Prev ^ Proposals).reset(static_cast<uint8_t>(Type));
   }
 
   void setWASMStandard(const Standard Std) noexcept {
@@ -349,6 +361,21 @@ public:
     return ForbiddenPlugins.find(PluginName) != ForbiddenPlugins.end();
   }
 
+  /// The WebAssembly text format loader is experimental. The loader reads
+  /// WAT text only when this flag is on. The default is off, and
+  /// setWASMStandard does not change it. An empty input is a binary module.
+  /// A build without the WAT loader keeps the flag, but it reads only the
+  /// binary format.
+  void setEnableWAT(bool IsEnableWAT) noexcept {
+    std::unique_lock Lock(Mutex);
+    EnableWAT = IsEnableWAT;
+  }
+
+  bool isEnableWAT() const noexcept {
+    std::shared_lock Lock(Mutex);
+    return EnableWAT;
+  }
+
   bool hasHostRegistration(const HostRegistration Host) const noexcept {
     std::shared_lock Lock(Mutex);
     return Hosts.test(static_cast<uint8_t>(Host));
@@ -389,16 +416,14 @@ public:
       if (unlikely(!hasProposal(Proposal::SignExtensionOperators))) {
         return Proposal::SignExtensionOperators;
       }
-    } else if ((Code >= OpCode::Ref__null && Code <= OpCode::Ref__func) ||
-               (Code >= OpCode::Table__init && Code <= OpCode::Table__copy) ||
+    } else if ((Code >= OpCode::Table__init && Code <= OpCode::Table__copy) ||
                (Code >= OpCode::Memory__init && Code <= OpCode::Memory__fill)) {
-      // These instructions are for ReferenceTypes or BulkMemoryOperations
-      // proposal.
-      if (unlikely(!hasProposal(Proposal::ReferenceTypes)) &&
-          unlikely(!hasProposal(Proposal::BulkMemoryOperations))) {
-        return Proposal::ReferenceTypes;
+      // These instructions are for BulkMemoryOperations proposal.
+      if (unlikely(!hasProposal(Proposal::BulkMemoryOperations))) {
+        return Proposal::BulkMemoryOperations;
       }
     } else if (Code == OpCode::Select_t ||
+               (Code >= OpCode::Ref__null && Code <= OpCode::Ref__func) ||
                (Code >= OpCode::Table__get && Code <= OpCode::Table__set) ||
                (Code >= OpCode::Table__grow && Code <= OpCode::Table__fill)) {
       // These instructions are for ReferenceTypes proposal.
@@ -423,7 +448,7 @@ public:
       if (unlikely(!hasProposal(Proposal::TailCall))) {
         return Proposal::TailCall;
       }
-    } else if (Code >= OpCode::I32__atomic__load &&
+    } else if (Code >= OpCode::Memory__atomic__notify &&
                Code <= OpCode::I64__atomic__rmw32__cmpxchg_u) {
       // These instructions are for Thread proposal.
       if (!hasProposal(Proposal::Threads)) {
@@ -463,14 +488,46 @@ private:
 
   void unsafeAddProposal(const Proposal Type) noexcept {
     Proposals.set(static_cast<uint8_t>(Type));
-    // Proposal dependency: FunctionReferences depends on ReferenceTypes.
-    if (Type == Proposal::FunctionReferences) {
-      Proposals.set(static_cast<uint8_t>(Proposal::ReferenceTypes));
-    }
-    // Proposal dependency: GC depends on FunctionReferences and ReferenceTypes.
-    if (Type == Proposal::GC) {
+    // Proposal dependency: adding a proposal adds the proposals it depends on.
+    switch (Type) {
+    case Proposal::GC:
       Proposals.set(static_cast<uint8_t>(Proposal::FunctionReferences));
+      [[fallthrough]];
+    case Proposal::FunctionReferences:
+    case Proposal::ExceptionHandling:
       Proposals.set(static_cast<uint8_t>(Proposal::ReferenceTypes));
+      [[fallthrough]];
+    case Proposal::ReferenceTypes:
+      Proposals.set(static_cast<uint8_t>(Proposal::BulkMemoryOperations));
+      break;
+    case Proposal::RelaxSIMD:
+      Proposals.set(static_cast<uint8_t>(Proposal::SIMD));
+      break;
+    default:
+      break;
+    }
+  }
+
+  void unsafeRemoveProposal(const Proposal Type) noexcept {
+    Proposals.reset(static_cast<uint8_t>(Type));
+    // Proposal dependency: removing a proposal removes the proposals depending
+    // on it.
+    switch (Type) {
+    case Proposal::BulkMemoryOperations:
+      Proposals.reset(static_cast<uint8_t>(Proposal::ReferenceTypes));
+      [[fallthrough]];
+    case Proposal::ReferenceTypes:
+      Proposals.reset(static_cast<uint8_t>(Proposal::ExceptionHandling));
+      Proposals.reset(static_cast<uint8_t>(Proposal::FunctionReferences));
+      [[fallthrough]];
+    case Proposal::FunctionReferences:
+      Proposals.reset(static_cast<uint8_t>(Proposal::GC));
+      break;
+    case Proposal::SIMD:
+      Proposals.reset(static_cast<uint8_t>(Proposal::RelaxSIMD));
+      break;
+    default:
+      break;
     }
   }
 
@@ -486,6 +543,7 @@ private:
   CompilerConfigure CompilerConf;
   RuntimeConfigure RuntimeConf;
   StatisticsConfigure StatisticsConf;
+  bool EnableWAT = false;
 };
 
 } // namespace WasmEdge

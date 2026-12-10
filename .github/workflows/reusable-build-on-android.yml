@@ -18,13 +18,17 @@ jobs:
   build_on_android:
     permissions:
       contents: write
+      packages: read
     name: Build on Android
     runs-on: ubuntu-latest
     container:
-      image: wasmedge/wasmedge:latest
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 

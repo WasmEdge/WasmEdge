@@ -244,6 +244,12 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::MultiTables);
   }
+  // The number of tables is limited.
+  if (Checker.getTables().size() > RuntimeConfigure::DefaultMaxTableCount) {
+    spdlog::error(ErrCode::Value::TooManyTables);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(ErrCode::Value::TooManyTables);
+  }
 
   // Multiple memories are for the MultiMemories proposal.
   if (Checker.getMemories().size() > 1 &&
@@ -252,6 +258,12 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     spdlog::error(ErrInfo::InfoProposal(Proposal::MultiMemories));
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::MultiMemories);
+  }
+  // The number of memories is limited.
+  if (Checker.getMemories().size() > RuntimeConfigure::DefaultMaxMemoryCount) {
+    spdlog::error(ErrCode::Value::TooManyMemories);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(ErrCode::Value::TooManyMemories);
   }
 
   // Set the validated flag.
@@ -270,11 +282,11 @@ Validator::validate(const AST::SubType &Type, uint32_t OwnTypeIdx,
     if (VT.isRefType() && VT.getHeapTypeCode() == TypeCode::TypeIndex &&
         (VT.getTypeIndex() >= TypeVec.size() ||
          TypeVec[VT.getTypeIndex()] == nullptr)) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error(ErrInfo::InfoForbidIndex(
           ErrInfo::IndexCategory::FunctionType, VT.getTypeIndex(),
           static_cast<uint32_t>(TypeVec.size())));
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
     return {};
   };
@@ -315,14 +327,21 @@ Validator::validate(const AST::SubType &Type, uint32_t OwnTypeIdx,
   }
 
   for (const auto &Index : Type.getSuperTypeIndices()) {
+    if (unlikely(Index >= TypeVec.size())) {
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
+      spdlog::error(
+          ErrInfo::InfoForbidIndex(ErrInfo::IndexCategory::DefinedType, Index,
+                                   static_cast<uint32_t>(TypeVec.size())));
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
+    }
     // A super type must be previously defined (smaller index than this sub
-    // type), so OwnTypeIdx is the exclusive bound, subsuming the range check.
+    // type).
     if (unlikely(Index >= OwnTypeIdx)) {
-      spdlog::error(ErrCode::Value::InvalidSubType);
+      spdlog::error(ErrCode::Value::InvalidForwardTypeUse);
       spdlog::error("    Super type index {} must be smaller than the sub type "
                     "index {}."sv,
                     Index, OwnTypeIdx);
-      return Unexpect(ErrCode::Value::InvalidSubType);
+      return Unexpect(ErrCode::Value::InvalidForwardTypeUse);
     }
 
     EXPECTED_TRY(
@@ -452,13 +471,13 @@ Expect<void> Validator::validate(const AST::TableSegment &TabSeg) {
   } else {
     // No init expression. Check that the reference type is nullable.
     if (!TabSeg.getTableType().getRefType().isNullableRefType()) {
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(
           ValType(TypeCode::RefNull,
                   TabSeg.getTableType().getRefType().getHeapTypeCode(),
                   TabSeg.getTableType().getRefType().getTypeIndex()),
           TabSeg.getTableType().getRefType()));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
   }
   // Validate table type.
@@ -514,10 +533,10 @@ Expect<void> Validator::validate(const AST::ElementSegment &ElemSeg) {
                                      TableVec[ElemSeg.getIdx()].second,
                                      ElemSeg.getRefType())) {
       // Reference type does not match.
-      spdlog::error(ErrCode::Value::TypeCheckFailed);
+      spdlog::error(ErrCode::Value::TypeMismatch);
       spdlog::error(ErrInfo::InfoMismatch(TableVec[ElemSeg.getIdx()].second,
                                           ElemSeg.getRefType()));
-      return Unexpect(ErrCode::Value::TypeCheckFailed);
+      return Unexpect(ErrCode::Value::TypeMismatch);
     }
     // Check table initialization is a const expression.
     return validateConstExpr(ElemSeg.getExpr().getInstrs(),
@@ -599,16 +618,16 @@ Expect<void> Validator::validate(const AST::ImportDesc &ImpDesc) {
     const auto TId = ImpDesc.getExternalFuncTypeIdx();
     // Function type index must exist in context and be valid.
     if (TId >= Checker.getTypes().size()) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error(ErrInfo::InfoForbidIndex(
           ErrInfo::IndexCategory::FunctionType, TId,
           static_cast<uint32_t>(Checker.getTypes().size())));
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
     if (!Checker.getTypes()[TId]->getCompositeType().isFunc()) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error("    Defined type index {} is not a function type."sv, TId);
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
     Checker.addFunc(TId, true);
     return {};
@@ -723,6 +742,13 @@ Expect<void> Validator::validate(const AST::ExportDesc &ExpDesc) {
           static_cast<uint32_t>(Checker.getGlobals().size())));
       return Unexpect(ErrCode::Value::InvalidGlobalIdx);
     }
+    // Mutable global exports are for the ImportExportMutGlobals proposal.
+    if (Checker.getGlobals()[Id].second == ValMut::Var &&
+        unlikely(!Conf.hasProposal(Proposal::ImportExportMutGlobals))) {
+      spdlog::error(ErrCode::Value::MalformedMutability);
+      spdlog::error(ErrInfo::InfoProposal(Proposal::ImportExportMutGlobals));
+      return Unexpect(ErrCode::Value::MalformedMutability);
+    }
     return {};
   default:
     return {};
@@ -787,18 +813,18 @@ Expect<void> Validator::validate(const AST::FunctionSection &FuncSec) {
   // Check whether the function type ID is valid in context.
   for (auto &TId : FuncVec) {
     if (TId >= TypeVec.size()) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error(
           ErrInfo::InfoForbidIndex(ErrInfo::IndexCategory::FunctionType, TId,
                                    static_cast<uint32_t>(TypeVec.size())));
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Type_Function));
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
     if (!TypeVec[TId]->getCompositeType().isFunc()) {
-      spdlog::error(ErrCode::Value::InvalidFuncTypeIdx);
+      spdlog::error(ErrCode::Value::InvalidTypeIdx);
       spdlog::error("    Defined type index {} is not a function type."sv, TId);
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Type_Function));
-      return Unexpect(ErrCode::Value::InvalidFuncTypeIdx);
+      return Unexpect(ErrCode::Value::InvalidTypeIdx);
     }
     Checker.addFunc(TId);
   }
@@ -926,9 +952,9 @@ Expect<void> Validator::validate(const AST::ExportSection &ExportSec) {
     auto Result = ExportNames.emplace(ExportDesc.getExternalName());
     if (!Result.second) {
       // Duplicated export name.
-      spdlog::error(ErrCode::Value::DupExportName);
+      spdlog::error(ErrCode::Value::DuplicateExportName);
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Desc_Export));
-      return Unexpect(ErrCode::Value::DupExportName);
+      return Unexpect(ErrCode::Value::DuplicateExportName);
     }
     EXPECTED_TRY(validate(ExportDesc).map_error([](auto E) {
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Desc_Export));
@@ -976,10 +1002,11 @@ Expect<void> Validator::validateConstExpr(AST::InstrView Instrs,
     // Only these instructions are accepted.
     switch (Instr.getOpCode()) {
     case OpCode::Global__get: {
-      // For the initialization case, global indices must be imported globals.
+      // For the initialization case, global indices must be imported globals
+      // unless the ExtendedConst proposal is enabled.
       auto GlobIdx = Instr.getTargetIndex();
       uint32_t ValidGlobalSize = Checker.getNumImportGlobals();
-      if (Conf.hasProposal(Proposal::FunctionReferences)) {
+      if (Conf.hasProposal(Proposal::ExtendedConst)) {
         ValidGlobalSize = static_cast<uint32_t>(Checker.getGlobals().size());
       }
       if (GlobIdx >= ValidGlobalSize) {

@@ -187,6 +187,23 @@ public:
   }
 
   // ==========================================================================
+  // Core sub type registry: index is the identity, which an alias keeps.
+  // ==========================================================================
+
+  /// Add a rec type of the top scope with its type indices as registry ids.
+  /// The caller checked that every index names a sub type of the scope.
+  Span<const AST::SubType>
+  addCoreRecType(Span<const AST::SubType> RecType) noexcept;
+
+  /// The registry and its depth table, as the core validation reads them.
+  const std::vector<const AST::SubType *> &getCoreSubTypes() const noexcept {
+    return CoreSubTypes;
+  }
+  std::vector<uint32_t> &getCoreSubTypeDepths() noexcept {
+    return CoreSubTypeDepths;
+  }
+
+  // ==========================================================================
   // Storage the checker owns. Every view holds raw pointers into it.
   // ==========================================================================
 
@@ -345,7 +362,7 @@ public:
   /// component defines when lowered into it, else an i32 handle.
   ValType flattenBorrow(const Scope *Home, const ResourceMap *Remap,
                         uint32_t Idx, bool IsLower) const noexcept;
-  /// True iff the type transitively contains a list or string.
+  /// True iff the type contains a string, a map, or a list of no fixed length.
   bool needsMemory(const QualValType &Q) noexcept;
   /// Flatten a function type lifted from or lowered into this component; the
   /// flags report which side needs a memory.
@@ -364,6 +381,9 @@ public:
     OwnedRemaps.clear();
     ComposedRemaps.clear();
     OwnedCoreTypes.clear();
+    OwnedCoreRecTypes.clear();
+    CoreSubTypes.clear();
+    CoreSubTypeDepths.clear();
     TypeSizes.clear();
     TypeDepths.clear();
     ElemLayouts.clear();
@@ -416,6 +436,9 @@ private:
            const ResourceMap *>
       ComposedRemaps;
   std::vector<std::unique_ptr<AST::SubType>> OwnedCoreTypes;
+  std::deque<std::vector<AST::SubType>> OwnedCoreRecTypes;
+  std::vector<const AST::SubType *> CoreSubTypes;
+  std::vector<uint32_t> CoreSubTypeDepths;
   std::unordered_map<const void *, uint64_t> TypeSizes;
   std::unordered_map<const void *, uint64_t> TypeDepths;
   std::unordered_map<const void *, std::pair<uint64_t, uint64_t>> ElemLayouts;

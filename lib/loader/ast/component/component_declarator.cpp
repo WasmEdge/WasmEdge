@@ -158,8 +158,8 @@ Expect<void> Loader::loadDecl(AST::Component::InstanceDecl &Decl) {
     return {};
   }
   default:
-    return logLoadError(ErrCode::Value::MalformedDefType, FMgr.getLastOffset(),
-                        ASTNodeAttr::Comp_Decl_Instance);
+    return logLoadError(ErrCode::Value::ComponentMalformedDefinedType,
+                        FMgr.getLastOffset(), ASTNodeAttr::Comp_Decl_Instance);
   }
 }
 

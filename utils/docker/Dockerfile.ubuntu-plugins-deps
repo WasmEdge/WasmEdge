@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=wasmedge/wasmedge:latest
+ARG BASE_IMAGE=wasmedge/wasmedge:latest@sha256:7f010e4e74c83a416485abfa2ec571ab6d8075c92b9737520c0ea435f9b3089d
 ARG UBUNTU_VER=20
 FROM ${BASE_IMAGE} AS base
 
@@ -73,7 +73,7 @@ COPY wasi-nn/install-libpiper.sh .
 RUN [ "/bin/bash", "install-libpiper.sh" ]
 
 COPY wasi-nn/install-chattts.sh .
-RUN [ "/bin/bash", "install-chattts.sh" ]
+RUN if [ "${UBUNTU_VER}" = "24" ]; then bash install-chattts.sh; fi
 
 ### cleanup
 FROM deps-all AS clean-apt

@@ -396,8 +396,9 @@ WasmEdge_VMValidate(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// After validating a WASM module in the VM context, you can call this function
 /// to instantiate it. You can then call `WasmEdge_VMExecute` to invoke
 /// the exported function in this WASM module.
-/// After calling this function, a new anonymous module instance owned by the VM
-/// is instantiated, and the old one will be destroyed.
+/// After this function succeeds, the validated unit is instantiated as the
+/// anonymous active instance owned by the VM, and the old active instance is
+/// released. If it fails, the old active instance stays.
 ///
 /// This function is thread-safe.
 ///

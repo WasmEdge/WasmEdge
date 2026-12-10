@@ -37,35 +37,35 @@ else()
   set(GTEST_BOTH_LIBRARIES "gtest_main")
 endif()
 
+set(WASMEDGE_UNIT_TEST_DIRS
+  common
+  component
+  executor
+  host/wasi
+  loader
+  po
+  runtime
+  validator
+  vm
+)
 if(WASMEDGE_USE_LLVM)
-  add_subdirectory(aot)
-  add_subdirectory(llvm)
-  add_subdirectory(mixcall)
+  list(APPEND WASMEDGE_UNIT_TEST_DIRS llvm)
 endif()
-add_subdirectory(common)
-add_subdirectory(spec)
-add_subdirectory(loader)
-add_subdirectory(executor)
-add_subdirectory(validator)
-add_subdirectory(component)
-add_subdirectory(thread)
+if(WASMEDGE_BUILD_WAT)
+  list(APPEND WASMEDGE_UNIT_TEST_DIRS wat)
+endif()
 if(WASMEDGE_BUILD_SHARED_LIB)
-  add_subdirectory(api)
-  add_subdirectory(driver)
-  add_subdirectory(externref)
+  list(APPEND WASMEDGE_UNIT_TEST_DIRS api driver)
 endif()
+foreach(Dir ${WASMEDGE_UNIT_TEST_DIRS})
+  add_subdirectory(${Dir})
+  set_property(DIRECTORY ${Dir} PROPERTY LABELS unit)
+endforeach()
+add_subdirectory(spec)
+set_property(DIRECTORY spec PROPERTY LABELS spec)
 if(WASMEDGE_BUILD_PLUGINS)
   add_subdirectory(plugins)
 endif()
-add_subdirectory(host/socket)
-add_subdirectory(host/wasi)
-add_subdirectory(host/mock)
-add_subdirectory(expected)
-add_subdirectory(span)
-add_subdirectory(po)
-add_subdirectory(instance)
-add_subdirectory(errinfo)
-add_subdirectory(vm)
 
 if(WASMEDGE_BUILD_COVERAGE)
   include(ProcessorCount)
@@ -73,7 +73,10 @@ if(WASMEDGE_BUILD_COVERAGE)
   if(PROCESSOR_COUNT EQUAL 0)
     set(PROCESSOR_COUNT 1)
   endif()
-  set(GCOVR_ADDITIONAL_ARGS --gcov-ignore-parse-errors negative_hits.warn_once_per_file)
+  set(GCOVR_ADDITIONAL_ARGS
+    --gcov-ignore-parse-errors negative_hits.warn_once_per_file
+    --exclude-throw-branches
+  )
   setup_target_for_coverage_gcovr_html(
     NAME coverage
     EXECUTABLE ctest -j ${PROCESSOR_COUNT} --output-on-failure
@@ -82,6 +85,7 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
   setup_target_for_coverage_gcovr_xml(
     NAME codecov
@@ -90,5 +94,6 @@ if(WASMEDGE_BUILD_COVERAGE)
     EXCLUDE
     "${PROJECT_SOURCE_DIR}/thirdparty/*"
     "${PROJECT_SOURCE_DIR}/test/*"
+    "${FETCHCONTENT_BASE_DIR}/*"
   )
 endif()

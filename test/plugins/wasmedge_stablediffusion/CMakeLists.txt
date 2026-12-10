@@ -1,5 +1,14 @@
 wasmedge_add_executable(wasmedgeStableDiffusionTests
-  wasmedge_stablediffusion.cpp
+  WasmEdgeStableDiffusionTest.cpp
+  SDAbiTest.cpp
+  SDAdapterCheckTest.cpp
+  SDContractTest.cpp
+  SDFuncTest.cpp
+  SDGuestFileTest.cpp
+  SDImageTest.cpp
+  SDRequestTest.cpp
+  SDSessionTest.cpp
+  SdcppAdapterTest.cpp
 )
 
 add_dependencies(wasmedgeStableDiffusionTests
@@ -12,8 +21,17 @@ target_include_directories(wasmedgeStableDiffusionTests
     $<TARGET_PROPERTY:wasmedgePluginWasmEdgeStableDiffusion,INCLUDE_DIRECTORIES>
 )
 
+FetchContent_GetProperties(stable-diffusion)
+target_include_directories(wasmedgeStableDiffusionTests
+  SYSTEM
+  PRIVATE
+  "${stable-diffusion_SOURCE_DIR}/include"
+  "${stable-diffusion_SOURCE_DIR}/thirdparty"
+)
+
 target_link_libraries(wasmedgeStableDiffusionTests
   PRIVATE
+  wasmedgePluginWasmEdgeStableDiffusionCore
   ${GTEST_BOTH_LIBRARIES}
 )
 

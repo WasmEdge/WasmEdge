@@ -101,9 +101,8 @@ Expect<void> Loader::loadModule(AST::Module &Mod,
       EXPECTED_TRY(loadSection(Mod.getDataSection()).map_error(ReportError));
       break;
     case 0x0C:
-      // This section is for BulkMemoryOperations or ReferenceTypes proposal.
-      if (!Conf.hasProposal(Proposal::BulkMemoryOperations) &&
-          !Conf.hasProposal(Proposal::ReferenceTypes)) {
+      // This section is for BulkMemoryOperations proposal.
+      if (!Conf.hasProposal(Proposal::BulkMemoryOperations)) {
         return logNeedProposal(ErrCode::Value::MalformedSection,
                                Proposal::BulkMemoryOperations,
                                FMgr.getLastOffset(), ASTNodeAttr::Module);
@@ -129,8 +128,7 @@ Expect<void> Loader::loadModule(AST::Module &Mod,
     Offset = FMgr.getOffset();
   }
 
-  setTagFunctionType(Mod.getTagSection(), Mod.getImportSection(),
-                     Mod.getTypeSection());
+  AST::linkTagTypes(Mod);
 
   // Verify that the function section and code section match.
   if (Mod.getFunctionSection().getContent().size() !=

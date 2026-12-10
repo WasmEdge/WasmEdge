@@ -145,7 +145,7 @@ Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
     auto logIllegalOpCode = [this, &Offset,
                              &SizeBound]() -> Unexpected<ErrCode> {
       if (SizeBound.has_value() && FMgr.getOffset() > SizeBound.value()) {
-        return logLoadError(ErrCode::Value::ENDCodeExpected, Offset,
+        return logLoadError(ErrCode::Value::EndOpCodeExpected, Offset,
                             ASTNodeAttr::Instruction);
       } else {
         return logLoadError(ErrCode::Value::IllegalOpCode, Offset,
@@ -185,26 +185,7 @@ Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
     if (Code == OpCode::End) {
       // Post process the End instruction.
       if (BlockStack.size() > 0) {
-        Instrs.back().setExprLast(false);
-        const auto &[BackOp, Pos] = BlockStack.back();
-        if (BackOp == OpCode::Block || BackOp == OpCode::Loop ||
-            BackOp == OpCode::If) {
-          Instrs.back().setTryBlockLast(false);
-          Instrs[Pos].setJumpEnd(Cnt - Pos);
-          if (BackOp == OpCode::If) {
-            if (Instrs[Pos].getJumpElse() == 0) {
-              // For an if block without an else branch, set the else jump to
-              // the end jump.
-              Instrs[Pos].setJumpElse(Cnt - Pos);
-            } else {
-              const uint32_t ElsePos = Pos + Instrs[Pos].getJumpElse();
-              Instrs[ElsePos].setJumpEnd(Cnt - ElsePos);
-            }
-          }
-        } else if (BackOp == OpCode::Try_table) {
-          Instrs.back().setTryBlockLast(true);
-          Instrs[Pos].getTryCatch().JumpEnd = Cnt - Pos;
-        }
+        AST::closeBlock(Instrs, BlockStack.back().second);
         BlockStack.pop_back();
       } else {
         Instrs.back().setExprLast(true);
@@ -279,7 +260,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     uint8_t C = 0;
     EXPECTED_TRY(readU8(C));
     if (C != UINT8_C(0)) {
-      return logLoadError(ErrCode::Value::ExpectedZeroByte,
+      return logLoadError(ErrCode::Value::ZeroByteExpected,
                           FMgr.getLastOffset(), ASTNodeAttr::Instruction);
     }
     Dst = 0;
@@ -397,7 +378,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     EXPECTED_TRY(readU32(Instr.getSourceIndex()));
     if ((Instr.getSourceIndex() > 0 || FMgr.getOffset() - SrcIdxOffset > 1) &&
         !Conf.hasProposal(Proposal::ReferenceTypes)) {
-      return logNeedProposal(ErrCode::Value::ExpectedZeroByte,
+      return logNeedProposal(ErrCode::Value::ZeroByteExpected,
                              Proposal::ReferenceTypes, FMgr.getLastOffset(),
                              ASTNodeAttr::Instruction);
     }

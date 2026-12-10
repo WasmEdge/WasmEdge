@@ -8,11 +8,9 @@
 
 ![WasmEdge Logo](/docs/wasmedge-runtime-logo.png)
 
-# [🤩 WasmEdge は、手元のデバイスで LLM を実行するための、最も簡単で最速の方法です。 🤩](https://llamaedge.com/docs/intro)
-
 <a href="https://trendshift.io/repositories/2481" target="_blank"><img src="https://trendshift.io/api/badge/repositories/2481" alt="WasmEdge%2FWasmEdge | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
-WasmEdge は、軽量・高性能・拡張可能な WebAssembly ランタイムであり、[最速の Wasm VM](https://ieeexplore.ieee.org/document/9214403) です。また、[CNCF](https://www.cncf.io/) 傘下の公式サンドボックスプロジェクトでもあります。[LlamaEdge](https://github.com/LlamaEdge/LlamaEdge) は、生成 AI モデル（例えば、[LLM](https://llamaedge.com/docs/intro)、[speech-to-text](https://llamaedge.com/docs/user-guide/speech-to-text/quick-start-whisper)、[text-to-image](https://llamaedge.com/docs/user-guide/text-to-image/quick-start-sd)、[TTS](https://github.com/LlamaEdge/whisper-api-server)）を動かすために WasmEdge 上に構築されたアプリケーションフレームワークであり、GPU も活用しながら、サーバー、一般的な PC、エッジデバイスなどの環境で実行できます。その他の [ユースケース](https://wasmedge.org/docs/start/usage/use-cases/) には、エッジクラウド上のマイクロサービス、サーバーレス SaaS API、アプリケーション拡張用の埋め込み関数、スマートコントラクト、スマートデバイスなどが含まれます。
+WasmEdge は、軽量・高性能・拡張可能な WebAssembly ランタイムであり、[最速の Wasm VM](https://ieeexplore.ieee.org/document/9214403) です。また、[CNCF](https://www.cncf.io/) 傘下の公式サンドボックスプロジェクトでもあります。その [ユースケース](https://wasmedge.org/docs/start/usage/use-cases/) には、エッジクラウド上のマイクロサービス、サーバーレス SaaS API、アプリケーション拡張用の埋め込み関数、スマートコントラクト、スマートデバイスなどが含まれます。
 
 [![build](https://github.com/WasmEdge/WasmEdge/actions/workflows/build.yml/badge.svg)](https://github.com/WasmEdge/WasmEdge/actions/workflows/build.yml?query=event%3Apush++branch%3Amaster)
 [![codecov](https://codecov.io/gh/WasmEdge/WasmEdge/branch/master/graph/badge.svg)](https://codecov.io/gh/WasmEdge/WasmEdge)
@@ -27,7 +25,6 @@ WasmEdge は、軽量・高性能・拡張可能な WebAssembly ランタイム�
 🚀 WasmEdge の [インストール](https://wasmedge.org/docs/start/install) \
 👷🏻‍♂️ WasmEdge の [ビルド](https://wasmedge.org/docs/category/build-wasmedge-from-source) と [開発への参加](https://wasmedge.org/docs/contribute/) \
 ⌨️ CLI または [Docker](https://wasmedge.org/docs/start/getting-started/quick_start_docker) から、単体で実行可能な Wasm プログラムまたは [JavaScript プログラム](https://wasmedge.org/docs/category/develop-wasm-apps-in-javascript) を [実行](https://wasmedge.org/docs/category/running-with-wasmedge) \
-🤖 [LlamaEdge](https://github.com/LlamaEdge/LlamaEdge) 経由でオープンソース LLM と [チャット](https://llamaedge.com/docs/intro)  \
 🔌 [Go](https://wasmedge.org/docs/category/go-sdk-for-embedding-wasmedge)、[Rust](https://wasmedge.org/docs/category/rust-sdk-for-embedding-wasmedge)、[C](https://wasmedge.org/docs/category/c-sdk-for-embedding-wasmedge) アプリに Wasm 関数を組み込む \
 🛠 [Kubernetes](https://wasmedge.org/docs/category/deploy-wasmedge-apps-in-kubernetes)、[データストリーミングフレームワーク](https://wasmedge.org/docs/embed/use-case/yomo)、[ブロックチェーン](https://medium.com/ethereum-on-steroids/running-ethereum-smart-contracts-in-a-substrate-blockchain-56fbc27fc95a) を使用して Wasm ランタイムを管理し、オーケストレーションする \
 📚 **[公式ドキュメントをチェック](https://wasmedge.org/docs/)**

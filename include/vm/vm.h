@@ -64,15 +64,18 @@ public:
 
   /// ======= Functions can be called before the instantiated stage. =======
   /// Register wasm modules and host modules.
+
   Expect<void> registerModule(std::string_view Name,
                               const std::filesystem::path &Path) {
     std::unique_lock Lock(Mutex);
     return unsafeRegisterModule(Name, Path);
   }
+
   Expect<void> registerModule(std::string_view Name, Span<const Byte> Code) {
     std::unique_lock Lock(Mutex);
     return unsafeRegisterModule(Name, Code);
   }
+
   Expect<void> registerModule(std::string_view Name,
                               const AST::Module &Module) {
     std::unique_lock Lock(Mutex);
@@ -96,6 +99,13 @@ public:
   }
 
   /// Rapidly load, validate, instantiate, and run wasm function.
+  /// A path or bytecode is stored in the VM, so the stage follows the stored
+  /// unit: loaded once stored, validated once it passes validation, and
+  /// instantiated once the new instance is active, even if the function call
+  /// then fails. A caller-owned AST module is not stored, so the stage keeps
+  /// describing the previously loaded unit and never advances.
+  /// An active module instance stays callable until a new instance replaces
+  /// it, so it survives a failed load, validation, or instantiation.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   runWasmFile(const std::filesystem::path &Path, std::string_view Func,
               Span<const ValVariant> Params = {},
@@ -132,17 +142,9 @@ public:
                    Span<const ValType> ParamTypes = {});
 
   /// Let runtimeTool check which arguments should be prepared.
-  bool holdsModule() {
-    if (ActiveModInst) {
-      return true;
-    }
-    return false;
-  }
-  bool holdsComponent() {
-    if (ActiveCompInst) {
-      return true;
-    }
-    return false;
+  bool holdsModule() const {
+    std::shared_lock Lock(Mutex);
+    return static_cast<bool>(ActiveModInst);
   }
 
   /// Load given wasm file, wasm bytecode, or wasm module.
@@ -164,20 +166,6 @@ public:
   Expect<void> validate() {
     std::unique_lock Lock(Mutex);
     return unsafeValidate();
-  }
-
-  /// Force-set the VM stage to Validated for a loaded component without
-  /// actually running validation. Only used in spec tests and will be removed
-  /// when component-model is fully supported.
-  /// Returns failure if no component is loaded.
-  Expect<void> forceValidateForComponent() {
-    std::unique_lock Lock(Mutex);
-    if (Stage < VMStage::Loaded || !Comp) {
-      return Unexpect(ErrCode::Value::WrongVMWorkflow);
-    }
-    Comp->setIsValidated();
-    Stage = VMStage::Validated;
-    return {};
   }
 
   /// ======= Functions can be called after the validated stage. =======
@@ -205,24 +193,6 @@ public:
     return unsafeExecute(ModName, Func, Params, ParamTypes);
   }
 
-  /// Execute a component function with the given input.
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  executeComponent(std::string_view Func,
-                   Span<const ComponentValVariant> Params = {},
-                   Span<const ComponentValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
-    return unsafeExecuteComponent(Func, Params, ParamTypes);
-  }
-
-  /// Execute a function of a registered component with the given input.
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  executeComponent(std::string_view CompName, std::string_view Func,
-                   Span<const ComponentValVariant> Params = {},
-                   Span<const ComponentValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
-    return unsafeExecuteComponent(CompName, Func, Params, ParamTypes);
-  }
-
   /// Asynchronously execute Wasm with the given input.
   Async<Expect<std::vector<std::pair<ValVariant, ValType>>>>
   asyncExecute(std::string_view Func, Span<const ValVariant> Params = {},
@@ -235,19 +205,6 @@ public:
                Span<const ValVariant> Params = {},
                Span<const ValType> ParamTypes = {});
 
-  /// Asynchronously execute a component function with the given input.
-  Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
-  asyncExecuteComponent(std::string_view Func,
-                        Span<const ComponentValVariant> Params = {},
-                        Span<const ComponentValType> ParamTypes = {});
-
-  /// Asynchronously execute a function of a registered component with the given
-  /// input.
-  Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
-  asyncExecuteComponent(std::string_view ModName, std::string_view Func,
-                        Span<const ComponentValVariant> Params = {},
-                        Span<const ComponentValType> ParamTypes = {});
-
   /// Stop execution
   void stop() noexcept { ExecutorEngine.stop(); }
 
@@ -256,8 +213,8 @@ public:
   /// included only through state imported by a VM-owned module.
   Expect<std::filesystem::path>
   snapshot(const std::filesystem::path &Path = {});
-  /// Restore the same ordered VM-owned module set. Component instances and
-  /// restoring dropped segments to live segments are unsupported.
+  /// Restore the same ordered VM-owned module set. Restoring dropped segments
+  /// to live segments is unsupported.
   Expect<void> restore(const std::filesystem::path &Path);
 
   /// ======= Functions which are stageless. =======
@@ -272,13 +229,6 @@ public:
   getFunctionList() const {
     std::shared_lock Lock(Mutex);
     return unsafeGetFunctionList();
-  }
-
-  /// Get list of callable component functions and corresponding function types.
-  std::vector<std::pair<std::string, const AST::Component::FuncType &>>
-  getComponentFunctionList() const {
-    std::shared_lock Lock(Mutex);
-    return unsafeGetComponentFunctionList();
   }
 
   /// Get pre-registered module instance by configuration.
@@ -296,6 +246,7 @@ public:
 
   /// Getter for the store set in the VM.
   Runtime::StoreManager &getStoreManager() noexcept { return StoreRef; }
+
   const Runtime::StoreManager &getStoreManager() const noexcept {
     return StoreRef;
   }
@@ -369,9 +320,15 @@ private:
                     Span<const ValVariant> Params = {},
                     Span<const ValType> ParamTypes = {});
   Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeRunWasmFile(const AST::Component::Component &Component,
-                    std::string_view Func, Span<const ValVariant> Params = {},
+  unsafeRunWasmFile(std::shared_ptr<AST::Module> Module, std::string_view Func,
+                    Span<const ValVariant> Params = {},
                     Span<const ValType> ParamTypes = {});
+
+  /// Instantiate the validated module as the active one and execute.
+  Expect<std::vector<std::pair<ValVariant, ValType>>>
+  unsafeInstantiateAndExecute(const AST::Module &Module, std::string_view Func,
+                              Span<const ValVariant> Params,
+                              Span<const ValType> ParamTypes);
 
   Expect<void> unsafeLoadWasm(const std::filesystem::path &Path);
   Expect<void> unsafeLoadWasm(Span<const Byte> Code);
@@ -381,10 +338,11 @@ private:
 
   Expect<void> unsafeInstantiate();
 
-  /// In JIT or lazy JIT mode, compile and attach an executable to the loaded
-  /// module if it does not carry one yet. Eager JIT compilation failures fall
-  /// back to the interpreter; without LLVM support this only logs a warning.
-  Expect<void> unsafeLoadJITExecutable();
+  /// In JIT or lazy JIT mode, compile and attach an executable to the module
+  /// if it does not carry one yet. Eager JIT compilation failures fall back
+  /// to the interpreter; without LLVM support this only logs a warning.
+  Expect<void>
+  unsafeLoadJITExecutable(const std::shared_ptr<AST::Module> &Module);
 
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   unsafeExecute(std::string_view Func, Span<const ValVariant> Params = {},
@@ -394,23 +352,10 @@ private:
                 Span<const ValVariant> Params = {},
                 Span<const ValType> ParamTypes = {});
 
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  unsafeExecuteComponent(std::string_view Func,
-                         Span<const ComponentValVariant> Params = {},
-                         Span<const ComponentValType> ParamTypes = {});
-
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  unsafeExecuteComponent(std::string_view Comp, std::string_view Func,
-                         Span<const ComponentValVariant> Params = {},
-                         Span<const ComponentValType> ParamTypes = {});
-
   void unsafeCleanup();
 
   std::vector<std::pair<std::string, const AST::FunctionType &>>
   unsafeGetFunctionList() const;
-
-  std::vector<std::pair<std::string, const AST::Component::FuncType &>>
-  unsafeGetComponentFunctionList() const;
 
   Runtime::Instance::ModuleInstance *
   unsafeGetImportModule(const HostRegistration Type) const;
@@ -418,13 +363,13 @@ private:
   const Runtime::Instance::ModuleInstance *unsafeGetActiveModule() const;
 
   enum class VMStage : uint8_t { Inited, Loaded, Validated, Instantiated };
-  enum class WasmUnitKind : uint8_t { Module, Component };
 
-  /// Store a parsed wasm unit into the matching slot and report its kind.
-  /// The slot for the other kind keeps its previous content.
-  WasmUnitKind
-  unsafeStoreWasmUnit(std::variant<std::unique_ptr<AST::Component::Component>,
-                                   std::unique_ptr<AST::Module>> &&Unit);
+  /// Store a module as the wasm unit held by the VM, and set the stage to
+  /// Loaded.
+  void unsafeStoreModule(std::shared_ptr<AST::Module> Module) {
+    Mod = std::move(Module);
+    Stage = VMStage::Loaded;
+  }
 
   /// Registering a module or running another wasm unit resets the active
   /// instantiation in the store, so the stage falls back to Validated and
@@ -436,6 +381,7 @@ private:
   }
 
   void unsafeInitVM();
+
   void unsafeLoadBuiltInHosts();
   void unsafeLoadPlugInHosts();
   void unsafeRegisterBuiltInHosts();
@@ -446,12 +392,6 @@ private:
   unsafeExecute(const Runtime::Instance::ModuleInstance *ModInst,
                 std::string_view Func, Span<const ValVariant> Params = {},
                 Span<const ValType> ParamTypes = {});
-
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  unsafeExecuteComponent(const Runtime::Instance::ComponentInstance *CompInst,
-                         std::string_view Func,
-                         Span<const ComponentValVariant> Params = {},
-                         Span<const ComponentValType> ParamTypes = {});
 
   /// \name VM environment.
   /// @{
@@ -478,10 +418,8 @@ private:
   /// @{
   /// Loaded AST module.
   std::shared_ptr<AST::Module> Mod;
-  std::unique_ptr<AST::Component::Component> Comp;
   /// Active module instance.
   std::unique_ptr<Runtime::Instance::ModuleInstance> ActiveModInst;
-  std::unique_ptr<Runtime::Instance::ComponentInstance> ActiveCompInst;
   /// Registered module instances by user.
   std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>> RegModInsts;
   /// Built-in module instances mapped to the configurations. For WASI.
@@ -491,8 +429,6 @@ private:
   /// Loaded module instances from plug-ins.
   std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>>
       PlugInModInsts;
-  std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-      PlugInCompInsts;
   /// Self-owned store (nullptr if an outside store is assigned in constructor).
   std::unique_ptr<Runtime::StoreManager> Store;
   /// Reference to the store.

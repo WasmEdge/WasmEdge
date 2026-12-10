@@ -9,8 +9,8 @@ on:
     branches:
       - master
     paths:
-      - ".github/scripts/wasi-testsuite-adapter.py"
       - ".github/workflows/wasi-testsuite.yml"
+      - ".github/requirements/wasi-testsuite.txt"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
       - "thirdparty/wasi/**"
@@ -18,8 +18,8 @@ on:
     branches:
       - master
     paths:
-      - ".github/scripts/wasi-testsuite-adapter.py"
       - ".github/workflows/wasi-testsuite.yml"
+      - ".github/requirements/wasi-testsuite.txt"
       - "lib/host/wasi/**"
       - "include/host/wasi/**"
       - "thirdparty/wasi/**"
@@ -30,7 +30,7 @@ permissions:
 jobs:
   test:
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +38,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -73,12 +73,12 @@ jobs:
 
       - name: Install dependency on Windows
         if: matrix.os == 'windows-2025'
-        uses: crazy-max/ghaction-chocolatey@dfdcf5bba9c0a16358a21c13a06ec5c89024b3ac # v4.1.0
+        uses: crazy-max/ghaction-chocolatey@643cbda1037b5d642c6a9e3929b929dbf6a859eb # v4.2.0
         with:
           args: install --no-progress ninja vswhere
       - name: Upgrade dependency on Windows
         if: matrix.os == 'windows-2025'
-        uses: crazy-max/ghaction-chocolatey@dfdcf5bba9c0a16358a21c13a06ec5c89024b3ac # v4.1.0
+        uses: crazy-max/ghaction-chocolatey@643cbda1037b5d642c6a9e3929b929dbf6a859eb # v4.2.0
         with:
           args: upgrade --no-progress llvm
       - name: Install Windows SDK
@@ -121,8 +121,8 @@ jobs:
 
       - name: Install wasi testsuite dependencies
         working-directory: wasi-testsuite/test-runner
-        run: pip install -r requirements.txt
+        run: pip install --require-hashes -r ../../WasmEdge/.github/requirements/wasi-testsuite.txt
 
       - name: Test Wasi testsuite
         working-directory: wasi-testsuite
-        run: python3 test-runner/wasi_test_runner.py -t ./tests/assemblyscript/testsuite/ ./tests/c/testsuite/ ./tests/rust/testsuite/ -r ../WasmEdge/.github/scripts/wasi-testsuite-adapter.py
+        run: python3 test-runner/wasi_test_runner.py -t ./tests/assemblyscript/testsuite/wasm32-wasip1 ./tests/c/testsuite/wasm32-wasip1 ./tests/rust/testsuite/wasm32-wasip1 -r adapters/wasmedge.py

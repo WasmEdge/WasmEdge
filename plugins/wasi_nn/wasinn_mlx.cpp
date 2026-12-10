@@ -21,7 +21,7 @@
 
 #include <simdjson.h>
 
-#include "host/wasi/vfs_io.h"
+#include "host/filesystem.h"
 #endif
 
 namespace WasmEdge::Host::WASINN::MLX {
@@ -55,7 +55,7 @@ mx::array fromBytes(const Span<uint8_t> &Bytes) {
     return mx::array({0.0f});
   }
 
-  std::vector<int> Shape;
+  mx::Shape Shape;
   uint64_t ElemCnt = 1;
   for (size_t I = 0; I < DimBufLen; I += 4) {
     uint32_t Dim;
@@ -382,7 +382,7 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       return ErrNo::InvalidArgument;
     }
     std::string ModelFilePath;
-    if (BinModel.substr(0, 8) == "preload:"sv) {
+    if (Env.isPreloaded(WeightData) && BinModel.substr(0, 8) == "preload:"sv) {
       ModelFilePath = BinModel.substr(8);
     } else {
       if (GraphRef.EnableDebugLog) {
@@ -392,17 +392,13 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       }
       // Write model to file.
       // TODO: handle different model format.
-      ModelFilePath = uniqueModelFileName(Idx);
-      WasmEdge::FStream::OFStream TempFile(
-          ModelFilePath, std::ios_base::out | std::ios_base::binary,
-          Env.getEnv());
-      if (!TempFile) {
+      auto &TempModel = GraphRef.TempModels.emplace_back();
+      if (!TempModel.create(WeightData, ".safetensors"sv)) {
         spdlog::error(
             "[WASI-NN] MLX backend: Failed to create the temporary file. "sv);
         return ErrNo::InvalidArgument;
       }
-      TempFile.write(BinModel.data(), BinModel.size());
-      TempFile.close();
+      ModelFilePath = TempModel.path();
       if (GraphRef.EnableDebugLog) {
         spdlog::info(
             "[WASI-NN][Debug] MLX backend: Write model into a tmpfile...Done"sv);
@@ -479,7 +475,7 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
 
   // Load tokenizer.
   if (!TokenizerPath.empty()) {
-    auto Bytes = loadBytesFromFile(TokenizerPath, Env.getEnv());
+    auto Bytes = loadBytesFromFile(TokenizerPath, Env.getFileSystem());
     if (Bytes.empty()) {
       spdlog::error("[WASI-NN] MLX backend: Load tokenizer failed."sv);
       return ErrNo::InvalidArgument;
@@ -679,6 +675,12 @@ Expect<WASINN::ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
     TokenListSize = Result.TokenList.size();
   } else if (GraphRef.ModelArch == "vlm") {
     auto &Input = std::get<VLMInput>(CxtRef.Inputs);
+    if (Input.Mask.size() > 0 &&
+        !mx::any(mx::not_equal(Input.Mask, mx::array(0))).item<bool>()) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: The attention mask has no unmasked tokens."sv);
+      return ErrNo::InvalidArgument;
+    }
     std::map<std::string, std::variant<mx::array, int, float, std::string>>
         Kwargs;
     Kwargs.insert({"input_ids", Input.Prompt});

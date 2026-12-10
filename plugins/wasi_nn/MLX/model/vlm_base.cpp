@@ -5,6 +5,7 @@
 #include "common/errcode.h"
 #include "model/vlm_sampling.h"
 #include "spdlog/spdlog.h"
+#include <algorithm>
 #include <ctime>
 #include <memory>
 #include <mlx/array.h>
@@ -65,14 +66,14 @@ std::tuple<mx::array, mx::array> KVCache::fetch() const {
 
 void KVCache::update(const mx::array &NewKeys, const mx::array &NewValues) {
   int Prev = Offset;
-  std::vector<int> NewShape = NewKeys.shape();
+  mx::Shape NewShape = NewKeys.shape();
   int NewLen = NewShape[2];
 
   if (Keys.size() == 0 || (Prev + NewLen) > Keys.shape()[2]) {
     int NSteps = (Step + NewLen - 1) / Step;
     int NewCapacity = NSteps * Step;
-    std::vector<int> KShape = {1, NKVHeads, NewCapacity, KHeadDim};
-    std::vector<int> VShape = {1, NKVHeads, NewCapacity, VHeadDim};
+    mx::Shape KShape = {1, NKVHeads, NewCapacity, KHeadDim};
+    mx::Shape VShape = {1, NKVHeads, NewCapacity, VHeadDim};
     mx::array NewK = mx::zeros(KShape, NewKeys.dtype());
     mx::array NewV = mx::zeros(VShape, NewValues.dtype());
     if (Keys.size() != 0) {
@@ -93,8 +94,8 @@ void KVCache::update(const mx::array &NewKeys, const mx::array &NewValues) {
   // self.keys[..., prev : self.offset, :] = keys
   // self.values[..., prev : self.offset, :] = values
   auto End = NewKeys.shape();
-  std::vector<int> Start(End.size(), 0);
-  std::vector<int> Stride(End.size(), 1);
+  mx::Shape Start(End.size(), 0);
+  mx::Shape Stride(End.size(), 1);
   Start[End.size() - 2] = Prev;
   End[End.size() - 2] = Offset;
   Keys = mx::slice_update(Keys, NewKeys, Start, End, Stride);
@@ -184,10 +185,10 @@ RotatingKVCache::updateConcat(const mx::array &NewKeys,
     // Put the keys/values in temporal order to preserve context
     Keys = temporalOrder(Keys);
     Values = temporalOrder(Values);
+    Idx = Keys.shape()[2];
 
-    // The largest size is MaxSize + S to ensure every token gets at least
-    // MaxSize context
-    int TrimSize = Idx - MaxSize;
+    // Keep MaxSize - 1 old keys.
+    int TrimSize = Idx - MaxSize + 1;
     Keys = trim(TrimSize, Keys, NewKeys);
     Values = trim(TrimSize, Values, NewValues);
   }
@@ -201,7 +202,7 @@ std::tuple<mx::array, mx::array>
 RotatingKVCache::updateInPlace(const mx::array &NewKeys,
                                const mx::array &NewValues) {
   // May not have hit the max size yet, so potentially keep growing the cache
-  std::vector<int> KeysShape = NewKeys.shape();
+  mx::Shape KeysShape = NewKeys.shape();
   int B = KeysShape[0];
   int NKVHeads = KeysShape[1];
   int S = KeysShape[2];
@@ -212,8 +213,8 @@ RotatingKVCache::updateInPlace(const mx::array &NewKeys,
   if (Keys.size() == 0 ||
       (Prev >= Keys.shape()[2] && Keys.shape()[2] < MaxSize)) {
     int NewSize = std::min(Step, MaxSize - Prev);
-    std::vector<int> KShape = {B, NKVHeads, NewSize, KHeadDim};
-    std::vector<int> VShape = {B, NKVHeads, NewSize, VHeadDim};
+    mx::Shape KShape = {B, NKVHeads, NewSize, KHeadDim};
+    mx::Shape VShape = {B, NKVHeads, NewSize, VHeadDim};
 
     mx::array NewK = mx::zeros(KShape, NewKeys.dtype());
     mx::array NewV = mx::zeros(VShape, NewValues.dtype());
@@ -242,10 +243,10 @@ RotatingKVCache::updateInPlace(const mx::array &NewKeys,
   }
 
   // Assign
-  std::vector<int> KeysEnd = Keys.shape();
-  std::vector<int> Start(KeysEnd.size(), 0);
-  std::vector<int> ValuesEnd = Values.shape();
-  std::vector<int> Stride(KeysEnd.size(), 1);
+  mx::Shape KeysEnd = Keys.shape();
+  mx::Shape Start(KeysEnd.size(), 0);
+  mx::Shape ValuesEnd = Values.shape();
+  mx::Shape Stride(KeysEnd.size(), 1);
   Start[Start.size() - 2] = Idx;
   KeysEnd[KeysEnd.size() - 2] = Idx + S;
   ValuesEnd[KeysEnd.size() - 2] = Idx + S;
@@ -323,8 +324,18 @@ mx::array createAdditiveCausalMask(int N, int Offset) {
   return mx::less(mx::expand_dims(Linds, 1), mx::expand_dims(Rinds, 0)) * -1e9;
 }
 
+mx::array createCausalMask(int N, int Offset, std::optional<int> WindowSize) {
+  mx::array RInds = mx::reshape(mx::arange(0, Offset + N), {1, Offset + N});
+  mx::array LInds = mx::reshape(mx::arange(Offset, Offset + N), {N, 1});
+  mx::array Mask = mx::greater_equal(LInds, RInds);
+  if (WindowSize.has_value()) {
+    Mask = mx::logical_and(Mask, mx::less(LInds, RInds + WindowSize.value()));
+  }
+  return Mask;
+}
+
 std::optional<mx::array> createAttentionMask(
-    mx::array H,
+    const mx::array &H,
     std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> Cache) {
   int T = H.shape()[1];
   std::optional<mx::array> Mask = std::nullopt;
@@ -443,7 +454,7 @@ std::vector<int> Module::generate(
   }
 
   auto Step = [&](mx::array Y) -> std::tuple<mx::array, mx::array> {
-    std::vector<int> NewShape = Y.shape();
+    mx::Shape NewShape = Y.shape();
     NewShape.insert(NewShape.begin(), 1);
     // TODO: handle decoder_input_ids
     auto Outputs = std::dynamic_pointer_cast<vlm::LanguageModel>(
@@ -487,6 +498,7 @@ std::vector<int> Module::generate(
   GenerationResult LastResponse;
   // auto Tic = std::chrono::system_clock::now().time_since_epoch();
   std::vector<int32_t> TokenList;
+  const std::vector<int> EosTokenIds = eosTokenIds();
   int N = 0;
   while (true) {
     // for statistic
@@ -496,7 +508,6 @@ std::vector<int> Module::generate(
     //   std::chrono::duration_cast<std::chrono::seconds>(Tic).count(); Tic =
     //   std::chrono::system_clock::now().time_since_epoch();
     // }
-    // TODO: if token = eos_token_id break
     auto Response = GenerationResult();
     N++;
     if (N >= MaxTokens) {
@@ -506,7 +517,8 @@ std::vector<int> Module::generate(
     mx::async_eval(NextY);
     // TODO: handle decoder_input_ids
     auto Token = Y.item<int>();
-    if (Token == 1 || Token == 106) {
+    if (std::find(EosTokenIds.begin(), EosTokenIds.end(), Token) !=
+        EosTokenIds.end()) {
       break;
     }
     TokenList.emplace_back(Token);

@@ -102,32 +102,6 @@ Executor::registerModule(Runtime::StoreManager &StoreMgr,
   });
 }
 
-/// Instantiate a Component. See "include/executor/executor.h".
-Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-Executor::instantiateComponent(Runtime::StoreManager &StoreMgr,
-                               const AST::Component::Component &Comp) {
-  return instantiate(StoreMgr, Comp);
-}
-
-/// Register a named Component. See "include/executor/executor.h".
-Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-Executor::registerComponent(Runtime::StoreManager &StoreMgr,
-                            const AST::Component::Component &Comp,
-                            std::string_view Name) {
-  return instantiate(StoreMgr, Comp, Name);
-}
-
-/// Register an instantiated Component. See "include/executor/executor.h".
-Expect<void> Executor::registerComponent(
-    Runtime::StoreManager &StoreMgr,
-    const Runtime::Instance::ComponentInstance &CompInst) {
-  return StoreMgr.registerComponent(&CompInst).map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Component));
-    return E;
-  });
-}
-
 /// Register a host function which will be invoked before calling a
 /// host function.
 Expect<void> Executor::registerPreHostFunction(
@@ -158,17 +132,22 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
   const auto &FuncType = FuncInst->getFuncType();
   const auto &PTypes = FuncType.getParamTypes();
   const auto &RTypes = FuncType.getReturnTypes();
-  // The defined type list may be empty if the function is an independent
-  // function instance, that is, the module instance will be nullptr. In this
-  // case, all value types are number types or abstract heap types.
-  //
-  // If a function belongs to a component instance, its type should already be
-  // converted, so the type list is not needed.
-  WasmEdge::Span<const WasmEdge::AST::SubType *const> TypeList = {};
-  if (FuncInst->getModule()) {
-    TypeList = FuncInst->getModule()->getTypeList();
+  // A number matches by its type, and a reference by its value as it is seen
+  // by the type passed with it. The null references are checked below.
+  bool IsMatched =
+      Params.size() == PTypes.size() && ParamTypes.size() == PTypes.size();
+  for (uint32_t I = 0; IsMatched && I < PTypes.size(); ++I) {
+    if (!PTypes[I].isRefType()) {
+      IsMatched = ParamTypes[I].getCode() == PTypes[I].getCode();
+    } else {
+      const auto &Ref = Params[I].get<RefVariant>();
+      IsMatched = ParamTypes[I].isRefType() &&
+                  (Ref.isNull() ||
+                   Runtime::Matcher::matchRef(FuncInst->getModule(), PTypes[I],
+                                              Ref, ParamTypes[I]));
+    }
   }
-  if (!AST::TypeMatcher::matchTypes(TypeList, ParamTypes, PTypes)) {
+  if (!IsMatched) {
     spdlog::error(ErrCode::Value::FuncSigMismatch);
     spdlog::error(ErrInfo::InfoMismatch(
         PTypes, RTypes, std::vector(ParamTypes.begin(), ParamTypes.end()),
@@ -177,12 +156,12 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
   }
 
   // Check the reference value validation.
-  for (uint32_t I = 0; I < ParamTypes.size(); ++I) {
-    if (ParamTypes[I].isRefType() && (!ParamTypes[I].isNullableRefType() &&
-                                      Params[I].get<RefVariant>().isNull())) {
+  for (uint32_t I = 0; I < PTypes.size(); ++I) {
+    if (PTypes[I].isRefType() && (!PTypes[I].isNullableRefType() &&
+                                  Params[I].get<RefVariant>().isNull())) {
       spdlog::error(ErrCode::Value::NonNullRequired);
       spdlog::error("    Cannot pass a null reference as argument of {}."sv,
-                    ParamTypes[I]);
+                    PTypes[I]);
       return Unexpect(ErrCode::Value::NonNullRequired);
     }
   }
@@ -191,7 +170,9 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
 
   // Call runFunction.
   EXPECTED_TRY(runFunction(StackMgr, *FuncInst, Params).map_error([](auto E) {
-    if (E != ErrCode::Value::Terminated) {
+    // An unwinding component thread is not a failure of the call.
+    if (E != ErrCode::Value::Terminated &&
+        E != ErrCode::Value::ComponentAsyncAborted) {
       dumpStackTrace(
           Span<const StackTraceEntry>{StackTrace}.first(StackTraceSize));
     }
@@ -204,18 +185,21 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
     auto Val = StackMgr.pop();
     const auto &RType = RTypes[RTypes.size() - I - 1];
     if (RType.isRefType()) {
-      // For the reference type cases of the return values, they should be
+      // For the reference type cases of the return values, the types should be
       // transformed into abstract heap types due to the opaque of type indices.
-      ValType RefType = Val.get<RefVariant>().getType();
-      if (RefType.isExternalized()) {
-        // First handle the forced externalized value type case.
+      const auto &Ref = Val.get<RefVariant>();
+      ValType RefType = Ref.getType();
+      if (!Ref.isNull() && RType.isExternRefType()) {
+        // The declared type tells that the reference is seen from outside.
         RefType = ValType(TypeCode::Ref, TypeCode::ExternRef);
+      } else if (!Ref.isNull() && RefType.isExternRefType()) {
+        // A reference to a host object is an any reference.
+        RefType = ValType(TypeCode::Ref, TypeCode::AnyRef);
       }
       if (!RefType.isAbsHeapType()) {
         // The instance must not be nullptr because the null references are
         // already dynamic typed into the top abstract heap type.
-        auto *Inst =
-            Val.get<RefVariant>().getPtr<Runtime::Instance::CompositeBase>();
+        auto *Inst = Ref.getPtr<Runtime::Instance::CompositeBase>();
         assuming(Inst);
         // The ModInst may be nullptr only in the independent host function
         // instance. Therefore the module instance here must not be nullptr
@@ -226,7 +210,9 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
         RefType =
             ValType(RefType.getCode(), DefType->getCompositeType().expand());
       }
-      Val.get<RefVariant>().setType(RefType);
+      if (!Ref.isNull()) {
+        RefType.toNonNullableRef();
+      }
       // Should use the value type from the reference here due to the dynamic
       // typing rule of the null references.
       Returns[RTypes.size() - I - 1] = std::make_pair(Val, RefType);
@@ -253,75 +239,6 @@ Executor::asyncInvoke(const Runtime::Instance::FunctionInstance *FuncInst,
       Span<const ValType>) = &Executor::invoke;
   return {FPtr, *this, FuncInst, std::vector(Params.begin(), Params.end()),
           std::vector(ParamTypes.begin(), ParamTypes.end())};
-}
-
-/// Invoke component function. See "include/executor/executor.h".
-Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-Executor::invoke(const Runtime::Instance::Component::FunctionInstance *FuncInst,
-                 Span<const ComponentValVariant> Params,
-                 Span<const ComponentValType> ParamTypes) {
-  if (unlikely(FuncInst == nullptr)) {
-    spdlog::error(ErrCode::Value::FuncNotFound);
-    return Unexpect(ErrCode::Value::FuncNotFound);
-  }
-
-  // Matching arguments and function type.
-  // TODO: COMPONENT - type matching.
-  const auto &ExpectedFuncType = FuncInst->getFuncType();
-  const size_t ExpectedArity = ExpectedFuncType.getParamList().size();
-  if (Params.size() != ParamTypes.size() || ParamTypes.size() < ExpectedArity) {
-    spdlog::error(ErrCode::Value::FuncSigMismatch);
-    spdlog::error("    expected {} argument(s), got {}"sv, ExpectedArity,
-                  ParamTypes.size());
-    return Unexpect(ErrCode::Value::FuncSigMismatch);
-  }
-
-  // Convert the component params into core WASM params.
-  auto *ReallocFuncInst = FuncInst->getAllocFunction();
-  auto *MemInst = FuncInst->getMemoryInstance();
-  EXPECTED_TRY(auto CoreWASMArgs,
-               convValsToCoreWASM(Params, ParamTypes, ReallocFuncInst, MemInst,
-                                  FuncInst->getComponentInstance(),
-                                  FuncInst->getStringEncoding()));
-
-  // Call runFunction.
-  auto *CoreFuncInst = FuncInst->getLowerFunction();
-  assuming(CoreFuncInst);
-  const auto &CoreFuncType = CoreFuncInst->getFuncType();
-  // TODO: COMPONENT - check the ABI types between core functype and args.
-  EXPECTED_TRY(auto CoreWASMReturns, invoke(CoreFuncInst, CoreWASMArgs,
-                                            CoreFuncType.getParamTypes()));
-
-  // Get return values.
-  std::vector<ComponentValType> ReturnTypes;
-  if (const auto &R = FuncInst->getFuncType().getResult(); R.has_value()) {
-    ReturnTypes.push_back(*R);
-  }
-  EXPECTED_TRY(auto Returns,
-               convValsToComponent(CoreWASMReturns, ReturnTypes, MemInst,
-                                   FuncInst->getComponentInstance(),
-                                   FuncInst->getStringEncoding()));
-  assuming(Returns.size() == ReturnTypes.size());
-
-  // CanonicalABI.md L3367-3372: after a sync lift completes (post
-  // task.return_), invoke the optional post-return with the ORIGINAL flat
-  // core return values as parameters. This is how Preview 2 components free
-  // buffers allocated for indirect-result / list / string returns.
-  //
-  // TODO: spec L3370 also gates this region with `may_leave = False`;
-  // WasmEdge doesn't model may_leave yet (deferred along with async).
-  // In practice sync Preview 2 post-return implementations don't re-enter.
-  if (auto *PostReturnInst = FuncInst->getPostReturnFunction()) {
-    std::vector<ValVariant> PRArgs;
-    PRArgs.reserve(CoreWASMReturns.size());
-    for (const auto &P : CoreWASMReturns) {
-      PRArgs.push_back(P.first);
-    }
-    EXPECTED_TRY(invoke(PostReturnInst, PRArgs,
-                        PostReturnInst->getFuncType().getParamTypes()));
-  }
-
-  return Returns;
 }
 
 } // namespace Executor

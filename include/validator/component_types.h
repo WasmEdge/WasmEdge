@@ -77,6 +77,8 @@ struct CoreShape {
 struct CoreTypeEntry {
   const AST::SubType *Func = nullptr;
   const CoreShape *Mod = nullptr;
+  // Registry id of the sub type, which an alias keeps; unset for a moduletype.
+  uint32_t SubTypeId = 0;
 };
 
 // ===========================================================================
@@ -323,7 +325,8 @@ class Context;
 class Matcher {
 public:
   /// MVP subtype relation: structural equality modulo resource identity. The
-  /// error is the most specific reason, ArgTypeMismatch when none applies.
+  /// error is the most specific reason, ComponentTypeMismatch when none
+  /// applies.
   static Expect<void> matchValType(Context &Ctx, const QualValType &Sub,
                                    const QualValType &Sup,
                                    ResourceMap &Subst) noexcept;

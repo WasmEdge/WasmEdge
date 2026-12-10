@@ -11,6 +11,7 @@ on:
       - "[0-9]+.[0-9]+.x"
     paths:
       - ".github/extensions.paths-filter.yml"
+      - ".github/scripts/check_plugin_package.sh"
       - ".github/workflows/build-extensions.yml"
       - ".github/workflows/matrix-extensions.json"
       - ".github/workflows/reusable-build-extensions**"
@@ -42,6 +43,7 @@ on:
       - "[0-9]+.[0-9]+.x"
     paths:
       - ".github/extensions.paths-filter.yml"
+      - ".github/scripts/check_plugin_package.sh"
       - ".github/workflows/build-extensions.yml"
       - ".github/workflows/matrix-extensions.json"
       - ".github/workflows/reusable-build-extensions**"
@@ -84,7 +86,7 @@ jobs:
       version: ${{ steps.prep.outputs.version }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -116,7 +118,7 @@ jobs:
       wasi_nn_rpc: ${{ steps.filter.outputs.wasi_nn_rpc }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -130,16 +132,17 @@ jobs:
 
   test_wasi_nn_ggml_rpc:
     permissions:
-      contents: write
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: g++
-            docker_tag: ubuntu-24.04-build-gcc-plugins-deps
+            docker_tag: ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763
             build_type: Release
           - name: clang++
-            docker_tag: ubuntu-24.04-build-clang-plugins-deps
+            docker_tag: ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763
             build_type: Release
     name: WASI-NN GGML RPC (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -151,10 +154,13 @@ jobs:
        || needs.filter.outputs['wasi_nn-ggml'] == 'true'
        || needs.filter.outputs.wasi_nn_rpc == 'true' }}
     container:
-      image: wasmedge/wasmedge:${{ matrix.docker_tag }}
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -164,6 +170,11 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Use GCC
+        if: ${{ matrix.name == 'g++' }}
+        run: |
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
       - name: Restore ML model fixtures
         id: ml-fixtures
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -186,7 +197,7 @@ jobs:
             -DWASMEDGE_PLUGIN_WASI_NN_BACKEND=GGML \
             -DWASMEDGE_BUILD_WASI_NN_RPC=ON
           cmake --build build_rpc
-          export test_bin=wasiNNTests
+          export test_bin=wasmedgeWasiNNTests
           export WASI_NN_RPC_TEST_URI=unix:///tmp/wasi_nn_rpc.sock
           export WASMEDGE_PLUGIN_PATH=build_rpc/plugins/wasi_nn
           build_rpc/tools/wasmedge/wasi_nn_rpcserver \
@@ -195,7 +206,7 @@ jobs:
           RPC_SERVER_PID=$!
           sleep 3
           # The test binary consumes $WASI_NN_RPC_TEST_URI
-          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNTest.GGMLBackendWithRPC)
+          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNGGMLTest.BackendWithRPC)
           kill -9 "$RPC_SERVER_PID"
 
           # Restart the server for the compute single test
@@ -204,7 +215,7 @@ jobs:
             --nn-preload default:GGML:AUTO:build_rpc/test/plugins/wasi_nn/wasinn_ggml_fixtures/stories260K.gguf &
           RPC_SERVER_PID=$!
           sleep 3
-          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNTest.GGMLBackendComputeSingleWithRPC)
+          (cd ${nnrpc_test_dir} && ./${test_bin} --gtest_filter=WasiNNGGMLTest.BackendComputeSingleWithRPC)
           kill -9 "$RPC_SERVER_PID"
       - name: Save ML model fixtures
         if: ${{ github.ref == 'refs/heads/master' && steps.ml-fixtures.outputs.cache-hit != 'true' }}
@@ -215,14 +226,14 @@ jobs:
 
   build_windows_wasi_nn:
     permissions:
-      contents: write
+      contents: read
     name: WASI-NN (Windows Server 2025)
     runs-on: windows-2025
     env:
       output_dir: build/plugins/wasi_nn
       test_dir: build/test/plugins/wasi_nn
       tar_names: wasi_nn-ggml
-      test_bin: wasiNNTests
+      test_bin: wasmedgeWasiNNTests
       output_bin: wasmedgePluginWasiNN.dll
     needs: [ get_version, filter ]
     if: >-
@@ -232,7 +243,7 @@ jobs:
        || needs.filter.outputs['wasi_nn-ggml'] == 'true' }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -313,6 +324,7 @@ jobs:
   build_plugins:
     permissions:
       contents: write
+      packages: read
     name: Plugins
     needs: get_version
     uses: ./.github/workflows/reusable-build-extensions.yml

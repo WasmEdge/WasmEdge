@@ -212,6 +212,21 @@ struct DriverEncodeOptions : public DriverProposalOptions,
   }
 };
 
+struct DriverWastOptions : public DriverProposalOptions,
+                           public DriverLoggingOptions {
+  DriverWastOptions()
+      : WastNames(PO::Description("Wast files to run"sv), PO::MetaVar("WAST"sv),
+                  PO::OneOrMore()) {}
+
+  PO::List<std::string> WastNames;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WastNames);
+    addProposalOptions(Parser);
+  }
+};
+
 struct DriverWast2WatOptions : public DriverLoggingOptions {
   DriverWast2WatOptions()
       : WastName(PO::Description(
@@ -250,6 +265,7 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int EncodeTool(struct DriverEncodeOptions &Opt) noexcept;
+int WastTool(struct DriverWastOptions &Opt) noexcept;
 int Wast2WatTool(struct DriverWast2WatOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;

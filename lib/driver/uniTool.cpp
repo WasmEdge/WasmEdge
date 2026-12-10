@@ -30,6 +30,8 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       PO::Description("Wasmedge parse tool subcommand"sv));
   PO::SubCommand EncodeSubCommand(
       PO::Description("Wasmedge encode tool subcommand"sv));
+  PO::SubCommand WastSubCommand(
+      PO::Description("Wasmedge wast tool subcommand"sv));
   PO::SubCommand Wast2WatSubCommand(
       PO::Description("Wasmedge wast2wat tool subcommand"sv));
   PO::SubCommand InstantiateSubCommand(
@@ -40,6 +42,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   struct DriverCompilerOptions CompilerOptions;
   struct DriverToolOptions ParseOptions;
   struct DriverEncodeOptions EncodeOptions;
+  struct DriverWastOptions WastOptions;
   struct DriverWast2WatOptions Wast2WatOptions;
   struct DriverToolOptions InstantiateOptions;
   struct DriverToolOptions ValidateOptions;
@@ -57,6 +60,9 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       return true;
     case ToolType::Encode:
       EncodeOptions.addOptions(Parser);
+      return true;
+    case ToolType::Wast:
+      WastOptions.addOptions(Parser);
       return true;
     case ToolType::Wast2Wat:
       Wast2WatOptions.addOptions(Parser);
@@ -85,6 +91,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
     AddSubCommand(ToolSubCommand, "run"sv, ToolType::Tool);
     AddSubCommand(ParseSubCommand, "parse"sv, ToolType::Parse);
     AddSubCommand(EncodeSubCommand, "encode"sv, ToolType::Encode);
+    AddSubCommand(WastSubCommand, "wast"sv, ToolType::Wast);
     AddSubCommand(Wast2WatSubCommand, "wast2wat"sv, ToolType::Wast2Wat);
     AddSubCommand(InstantiateSubCommand, "instantiate"sv,
                   ToolType::Instantiate);
@@ -120,6 +127,8 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       Selected = ToolType::Parse;
     } else if (EncodeSubCommand.is_selected()) {
       Selected = ToolType::Encode;
+    } else if (WastSubCommand.is_selected()) {
+      Selected = ToolType::Wast;
     } else if (Wast2WatSubCommand.is_selected()) {
       Selected = ToolType::Wast2Wat;
     } else if (InstantiateSubCommand.is_selected()) {
@@ -140,6 +149,9 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   case ToolType::Encode:
     EncodeOptions.inheritLoggingOptions(ToolOptions);
     return EncodeTool(EncodeOptions);
+  case ToolType::Wast:
+    WastOptions.inheritLoggingOptions(ToolOptions);
+    return WastTool(WastOptions);
   case ToolType::Wast2Wat:
     Wast2WatOptions.inheritLoggingOptions(ToolOptions);
     return Wast2WatTool(Wast2WatOptions);

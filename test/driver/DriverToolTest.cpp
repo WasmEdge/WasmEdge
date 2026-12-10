@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Tests of the wasmedge driver subcommands: parse, encode, wast2wat, validate,
-/// compile, instantiate, and run.
+/// Tests of the wasmedge driver subcommands: parse, encode, wast, wast2wat,
+/// validate, compile, instantiate, and run.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -77,6 +77,10 @@ int callParse(std::initializer_list<const char *> Args) {
 
 int callEncode(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Encode, Args);
+}
+
+int callWast(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Wast, Args);
 }
 
 int callWast2Wat(std::initializer_list<const char *> Args) {
@@ -1067,6 +1071,105 @@ TEST(DriverToolTest, Encode) {
   EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
 #endif
   std::filesystem::remove(WatPath);
+}
+
+TEST(DriverToolTest, Wast) {
+  // Test the wast subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Passing script.
+  //   3.  Failing scripts.
+  //   4.  Script list.
+  //   5.  Proposal flags.
+
+  // A script with a module, the assertions, and the registered modules.
+  const std::string PassPath = writeTextToFile(
+      "(module $m\n"
+      "  (func (export \"add\") (param i32 i32) (result i32)\n"
+      "    (i32.add (local.get 0) (local.get 1)))\n"
+      "  (func (export \"trap\") unreachable))\n"
+      "(assert_return (invoke \"add\" (i32.const 1) (i32.const 2))\n"
+      "  (i32.const 3))\n"
+      "(assert_trap (invoke \"trap\") \"unreachable\")\n"
+      "(assert_invalid (module (func (result i32))) \"type mismatch\")\n"
+      "(assert_malformed (module quote \"(typo)\") \"unexpected token\")\n"
+      "(assert_unlinkable (module (import \"n\" \"f\" (func)))\n"
+      "  \"unknown import\")\n"
+      "(register \"m\" $m)\n"
+      "(module\n"
+      "  (import \"m\" \"add\" (func $add (param i32 i32) (result i32)))\n"
+      "  (import \"spectest\" \"print_i32\" (func $print (param i32)))\n"
+      "  (func (export \"run\") (result i32)\n"
+      "    (call $print (i32.const 1))\n"
+      "    (call $add (i32.const 3) (i32.const 4))))\n"
+      "(assert_return (invoke \"run\") (i32.const 7))\n",
+      "wast_pass.wast");
+  const std::string FailPath = writeTextToFile(
+      "(module (func (export \"one\") (result i32) (i32.const 1)))\n"
+      "(assert_return (invoke \"one\") (i32.const 2))\n",
+      "wast_fail.wast");
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callWast({}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({""}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({nonExistPath().c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--no-such-flag", PassPath.c_str()}), EXIT_SUCCESS);
+
+    // A script with an unclosed command does not run.
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast({BadPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+  }
+
+  // Passing script.
+  EXPECT_EQ(callWast({PassPath.c_str()}), EXIT_SUCCESS);
+
+  // Failing scripts.
+  {
+    EXPECT_NE(callWast({FailPath.c_str()}), EXIT_SUCCESS);
+
+    // An assertion takes the error of its phase only.
+    std::string PhasePath =
+        writeTextToFile("(assert_trap (module (import \"n\" \"f\" (func))) "
+                        "\"unknown import\")\n",
+                        "wast_phase.wast");
+    EXPECT_NE(callWast({PhasePath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(PhasePath);
+  }
+
+  // Script list.
+  {
+    EXPECT_EQ(callWast({PassPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({PassPath.c_str(), FailPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({FailPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({nonExistPath().c_str(), PassPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Proposal flags.
+  {
+    std::string WidePath = writeTextToFile(
+        "(module (func (export \"wide\") (param i64 i64 i64 i64) "
+        "(result i64 i64) (i64.add128 (local.get 0) (local.get 1) "
+        "(local.get 2) (local.get 3))))\n"
+        "(assert_return (invoke \"wide\" (i64.const 1) (i64.const 0) "
+        "(i64.const 2) (i64.const 0)) (i64.const 3) (i64.const 0))\n",
+        "wast_wide.wast");
+    EXPECT_NE(callWast({WidePath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--enable-wide-arithmetic", WidePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--enable-all", WidePath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--wasm-1", PassPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(WidePath);
+  }
+#else
+  // A build without the WAT loader cannot read a script.
+  EXPECT_NE(callWast({PassPath.c_str()}), EXIT_SUCCESS);
+#endif
+  std::filesystem::remove(PassPath);
+  std::filesystem::remove(FailPath);
 }
 
 TEST(DriverToolTest, Wast2Wat) {

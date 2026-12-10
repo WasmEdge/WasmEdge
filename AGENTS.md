@@ -28,7 +28,7 @@ implementation-only areas such as `lib/wasi_nn_rpc/`.
 |--------|---------|
 | `loader/` | Parses core modules and components into ASTs, and serializes or prints a module AST |
 | `wat/` | Experimental WAT text format parser (`.wat` text into a module AST) |
-| `wast/` | WAST script parser (`.wast` scripts into their commands); built with the WAT parser |
+| `wast/` | WAST script parser (`.wast` scripts into their commands; built with the WAT parser) and script runner |
 | `validator/` | Validates core modules and in-progress Component Model support |
 | `executor/` | Interprets instructions and handles instantiation/invocation paths for core modules and components |
 | `vm/` | Orchestrates the full pipeline (load → validate → instantiate → execute): `VM` for core modules, `ComponentVM` for components |

@@ -14,66 +14,19 @@
 
 #pragma once
 
-#include "hostfunc.h"
 #include "spectest.h"
-#include "vm/component_vm.h"
-#include "vm/vm.h"
+#include "wast/vmcontext.h"
 
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
 namespace WasmEdge {
-
-/// The execution context on a VM, in the run mode of its configuration. A
-/// core module runs on the VM, and a component runs on the component VM.
-class SpecTestVMContext {
-public:
-  SpecTestVMContext(const Configure &Conf);
-  virtual ~SpecTestVMContext() = default;
-
-  void shareModules(
-      SpecTestVMContext &Parent,
-      const std::vector<std::pair<std::string, std::string>> &SharedModules);
-  virtual Expect<SpecTest::WasmUnit>
-  parse(std::string_view Source, WAST::ModuleType Type, const Configure &Conf);
-  Expect<void> validate(SpecTest::WasmUnit &Unit);
-  Expect<void> instantiate(const std::string &ModName,
-                           SpecTest::WasmUnit &Unit);
-  Expect<void> registerAlias(const std::string &ModName,
-                             const std::string &Alias);
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  invoke(const std::string &ModName, const std::string &Field,
-         const std::vector<ValVariant> &Params,
-         const std::vector<ValType> &ParamTypes);
-  Expect<std::pair<ValVariant, ValType>> get(const std::string &ModName,
-                                             const std::string &Field);
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
-  invokeComponent(const std::string &ModName, const std::string &Field,
-                  const std::vector<ComponentValVariant> &Params);
-  const Runtime::Instance::ComponentFunctionInstance *
-  findComponentFunction(const std::string &ModName, const std::string &Field);
-
-private:
-  // The name in the store of the component instance that an action calls.
-  const std::string &getCompName(const std::string &ModName) const;
-
-  WasmEdge::SpecTestModule SpecTestMod;
-  WasmEdge::VM::VM VM;
-  // A component runs on the component VM, over a core executor of its own.
-  WasmEdge::VM::ComponentVM CompVM;
-  // The store name of the latest anonymous component, and the count of them.
-  std::string ActiveCompName;
-  uint32_t ActiveCompCount = 0;
-};
 
 #ifdef WASMEDGE_USE_LLVM
 /// The execution context on a VM that loads a module file through the AOT
 /// compiler, in the output format of its configuration.
-class SpecTestAOTContext : public SpecTestVMContext {
+class SpecTestAOTContext : public WAST::VMContext {
 public:
   SpecTestAOTContext(const Configure &Conf);
 
@@ -91,7 +44,7 @@ private:
 };
 #endif
 
-/// Set the callbacks of the spec test S to run on SpecTestVMContext contexts
+/// Set the callbacks of the spec test S to run on WAST::VMContext contexts
 /// with the configuration Conf.
 void setVMCallbacks(SpecTest &S, const Configure &Conf);
 

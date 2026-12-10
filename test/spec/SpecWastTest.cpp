@@ -443,7 +443,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 
@@ -469,7 +469,7 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result funcref) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastBareRefTypedFunc",
                     R"wast((module (type $t (func)) (func $f (type $t))
@@ -477,13 +477,13 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result (ref $t)) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(runWastScript("wasmedgeWastBareRefExtern",
                                         R"wast((module
   (func (export "f") (param externref) (result externref) (local.get 0)))
 (assert_return (invoke "f" (ref.extern 1)) (ref))
 )wast"),
-                          "compareResults");
+                          "assert_return mismatch");
 
   // A reference result matches by the hierarchy and the runtime heap type of
   // the value, not by the declared type. A null matches its own hierarchy only.
@@ -538,7 +538,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 

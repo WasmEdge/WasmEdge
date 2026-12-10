@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-//===-- wasmedge/test/spec/hostfunc.h - Spec test host functions ----------===//
+//===-- wasmedge/wast/hostfunc.h - Host module of the scripts -------------===//
 //
 // Part of the WasmEdge Project.
 //
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// This file parses and runs tests of Wasm test suites extracted by wast2json.
+/// This file contains the host module "spectest", which the WebAssembly
+/// scripts of the test suites import.
 /// Test Suites: https://github.com/WebAssembly/spec/tree/master/test/core
-/// wast2json: https://webassembly.github.io/wabt/doc/wast2json.1.html
 ///
 //===----------------------------------------------------------------------===//
 
@@ -20,7 +20,11 @@
 #include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
 
+#include <cstdint>
+#include <memory>
+
 namespace WasmEdge {
+namespace WAST {
 
 class SpecTestPrint : public Runtime::HostFunction<SpecTestPrint> {
 public:
@@ -106,4 +110,5 @@ public:
   ~SpecTestModule() noexcept override = default;
 };
 
+} // namespace WAST
 } // namespace WasmEdge

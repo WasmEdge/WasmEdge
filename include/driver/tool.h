@@ -108,7 +108,11 @@ struct DriverToolOptions : public DriverProposalOptions,
                 "the module name to export and `path` is the WASM file path."sv),
             PO::MetaVar("MODULES"sv)),
         ForbiddenPlugins(PO::Description("List of plugins to ignore."sv),
-                         PO::MetaVar("NAMES"sv)) {}
+                         PO::MetaVar("NAMES"sv)),
+        WatName(PO::Description(
+                    "Wat file of the output. The default is the standard "
+                    "output."sv),
+                PO::MetaVar("WAT"sv), PO::DefaultValue(std::string())) {}
 
   PO::Option<std::string> SoName;
   PO::List<std::string> Args;
@@ -130,6 +134,7 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<uint64_t> StackLim;
   PO::List<std::string> LinkedModules;
   PO::List<std::string> ForbiddenPlugins;
+  PO::Option<std::string> WatName;
 
 private:
   void addGlobalOptions(PO::ArgumentParser &Parser) noexcept {
@@ -152,6 +157,11 @@ public:
     Parser.add_option("enable-component"sv, PropComponent)
         .add_option("enable-wat"sv, EnableWAT)
         .add_option(SoName);
+  }
+
+  void addPrinterOptions(PO::ArgumentParser &Parser) noexcept {
+    addParserOptions(Parser);
+    Parser.add_option(WatName);
   }
 
   void addLinkerOptions(PO::ArgumentParser &Parser) noexcept {

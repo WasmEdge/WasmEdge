@@ -58,6 +58,12 @@ int callTool(WasmEdge::Driver::ToolType Type,
                                    Type);
 }
 
+std::string readFile(const std::string &Path) {
+  std::ifstream Ifs(Path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(Ifs),
+                     std::istreambuf_iterator<char>());
+}
+
 int callParse(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Parse, Args);
 }
@@ -630,6 +636,7 @@ TEST(DriverToolTest, Parse) {
   //   7.  Forbidden plugin flag.
   //   8.  Extra section modules.
   //   9.  Malformed name section.
+  //   10. Output file.
 
   // Error handling.
   {
@@ -652,7 +659,8 @@ TEST(DriverToolTest, Parse) {
 
     EXPECT_NE(callParse({"--no-such-flag", parseTestPath().c_str()}),
               EXIT_SUCCESS);
-    EXPECT_NE(callParse({parseTestPath().c_str(), "extra-arg"}), EXIT_SUCCESS);
+    EXPECT_NE(callParse({parseTestPath().c_str(), "out.wat", "extra-arg"}),
+              EXIT_SUCCESS);
   }
 
   // Valid modules.
@@ -799,9 +807,32 @@ TEST(DriverToolTest, Parse) {
 #if !WASMEDGE_OS_WINDOWS
     auto R = callParseCaptureStdout({OversizedPath.c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(containsAll(R.Stdout, {"func[0] size=2 <f>"}));
+    EXPECT_TRUE(containsAll(R.Stdout, {"(func $f (;0;) (type 0))"}));
 #endif
     std::filesystem::remove(OversizedPath);
+  }
+
+  // Output file.
+  {
+    std::string OutPath = TestDataPath + "/parse_out.wat";
+    EXPECT_EQ(callParse({sectionsTestPath().c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module\n"
+                                 "  (type (;0;) (func))\n"
+                                 "  (table (;0;) 2 3 funcref)\n"
+                                 "  (memory (;0;) 1 2)\n"
+                                 "  (start 0)\n"
+                                 "  (elem (;0;) (i32.const 0) func 0)\n"
+                                 "  (elem (;1;) func 0)\n"
+                                 "  (func (;0;) (type 0))\n"
+                                 "  (data (;0;) (i32.const 0) \"ab\")\n"
+                                 "  (data (;1;) \"cd\")\n"
+                                 ")\n");
+    std::filesystem::remove(OutPath);
+
+    std::string BadPath = TestDataPath + "/no_such_dir/parse_out.wat";
+    EXPECT_NE(callParse({sectionsTestPath().c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
   }
 }
 
@@ -809,33 +840,39 @@ TEST(DriverToolTest, Parse) {
 TEST(DriverToolTest, ParseOutput) {
   // Test the output of the parse subcommand.
   //
-  //   1.  Section headers.
-  //   2.  Name annotations.
+  //   1.  Module fields.
+  //   2.  Identifiers of the name section.
   //   3.  Imports and exports.
   //   4.  Global init expressions.
-  //   5.  Minimal module empty counts.
+  //   5.  Minimal module.
   //   6.  Table memory start element data.
   //   7.  Imported tag type.
   //   8.  Tag section.
 
-  // Section headers.
+  // Module fields.
   {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
         R.Stdout,
-        {"file format wasm 0x1", "Section Details:", "Type[4]:", "Import[5]:",
-         "Function[4]:", "Global[6]:", "Export[12]:", "Code[4]:", "Custom:"}));
+        {"(module\n",
+         "  (type $swap_type (;0;) (func (param i32 i32) (result i32 i32)))\n",
+         "  (type (;1;) (func (param i32)))\n", "  (type (;2;) (func))\n",
+         "  (func $nop_func (;1;) (type 2)\n    nop\n  )\n",
+         "  (func $add_func (;2;) (type 3) (param i32 i32) (result i32)\n"
+         "    local.get 0\n    local.get 1\n    i32.add\n  )\n",
+         "    call $imported_func\n  )\n)\n"}));
   }
 
-  // Name annotations.
+  // Identifiers of the name section.
   {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
-        R.Stdout, {"<imported_func>", "<nop_func>", "<add_func>", "<swap_func>",
-                   "<call_import>", "<imported_g_mut>", "<imported_g_const>",
-                   "<g_i32>", "<g_f64>", "<g_mut_local>", "- name: \"name\""}));
+        R.Stdout, {"$imported_func", "$nop_func", "$add_func", "$swap_func",
+                   "$call_import", "$imported_g_mut", "$imported_g_const",
+                   "$g_i32", "$g_f64", "$g_mut_local", "$swap_type"}));
+    EXPECT_TRUE(containsNone(R.Stdout, {"(@custom"}));
   }
 
   // Imports and exports.
@@ -843,10 +880,18 @@ TEST(DriverToolTest, ParseOutput) {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
-        R.Stdout, {"<- env.log", "<- env.memory", "<- env.table",
-                   "<- env.g_mut", "<- env.g_const", "-> \"nop_func\"",
-                   "-> \"add_func\"", "-> \"swap_func\"", "-> \"call_import\"",
-                   "-> \"memory\"", "-> \"table\"", "-> \"g_i32\""}));
+        R.Stdout,
+        {"(import \"env\" \"log\" (func $imported_func (;0;) (type 1)))",
+         "(import \"env\" \"memory\" (memory (;0;) 1 10))",
+         "(import \"env\" \"table\" (table (;0;) 1 funcref))",
+         "(import \"env\" \"g_mut\" (global $imported_g_mut (;0;) (mut i32)))",
+         "(import \"env\" \"g_const\" (global $imported_g_const (;1;) i32))",
+         "(export \"nop_func\" (func $nop_func))",
+         "(export \"add_func\" (func $add_func))",
+         "(export \"swap_func\" (func $swap_func))",
+         "(export \"call_import\" (func $call_import))",
+         "(export \"memory\" (memory 0))", "(export \"table\" (table 0))",
+         "(export \"g_i32\" (global $g_i32))"}));
   }
 
   // Global init expressions.
@@ -854,23 +899,20 @@ TEST(DriverToolTest, ParseOutput) {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(
-        containsAll(R.Stdout, {"init i32=42", "init i64=100",
-                               "init f32=", "init f64=", "init global.get 1"}));
+        containsAll(R.Stdout, {"i32 i32.const 42)", "i64 i64.const 100)",
+                               "f32 f32.const 0x1.91eb86p+1 (;=3.14;))",
+                               "f64 f64.const 0x1.5be76c8b43958p+1 (;=2.718;))",
+                               "i32 global.get $imported_g_const)"}));
   }
 
-  // Minimal module empty counts.
+  // Minimal module.
   {
     std::string Path = writeWasmToFile(MinimalWasm.data(), MinimalWasm.size(),
                                        "minimal_out.wasm");
     auto R = callParseCaptureStdout({Path.c_str()});
     std::filesystem::remove(Path.c_str());
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(
-        containsAll(R.Stdout, {"file format wasm 0x1", "Section Details:"}));
-    EXPECT_TRUE(containsNone(R.Stdout, {"Type[", "Import[", "Function[",
-                                        "Global[", "Export[", "Code[", "Table[",
-                                        "Memory[", "Start:", "Element[",
-                                        "DataCount section", "Data[", "Tag["}));
+    EXPECT_EQ(R.Stdout, "(module)\n");
   }
 
   // Table memory start element data.
@@ -879,37 +921,29 @@ TEST(DriverToolTest, ParseOutput) {
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
         R.Stdout,
-        {"Table[1]:", " - table[0] type=ref_null func initial=2 max=3",
-         "Memory[1]:", " - memory[0] pages: initial=1 max=2",
-         "Start:", " - func[0]"}));
-    EXPECT_TRUE(containsAll(
-        R.Stdout, {"Element[2]:",
-                   " - segment[0] flags=0 table=0 type=ref func count=1"
-                   " - init i32=0",
-                   "  - elem[0] = func[0]",
-                   " - segment[1] flags=1 passive type=ref func count=1",
-                   "DataCount section: 2"}));
-    EXPECT_TRUE(containsAll(
-        R.Stdout, {"Data[2]:", " - segment[0] memory=0 size=2 - init i32=0",
-                   " - segment[1] passive size=2"}));
+        {"  (table (;0;) 2 3 funcref)\n", "  (memory (;0;) 1 2)\n",
+         "  (start 0)\n", "  (elem (;0;) (i32.const 0) func 0)\n",
+         "  (elem (;1;) func 0)\n", "  (func (;0;) (type 0))\n",
+         "  (data (;0;) (i32.const 0) \"ab\")\n", "  (data (;1;) \"cd\")\n"}));
   }
 
   // Imported tag type.
   {
     auto R = callParseCaptureStdout({tagImportTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(
-        containsAll(R.Stdout, {"Import[1]:", " - tag[0] sig=0 <- env.tag"}));
+    EXPECT_TRUE(containsAll(
+        R.Stdout,
+        {"  (import \"env\" \"tag\" (tag (;0;) (type 0) (param i32)))\n"}));
   }
 
   // Tag section.
   {
     auto R = callParseCaptureStdout({tagSectionTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(containsAll(R.Stdout, {"Tag[1]:", " - tag[0] sig=0"}));
     EXPECT_TRUE(
-        containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
-                                "DataCount section", "Data["}));
+        containsAll(R.Stdout, {"  (tag (;0;) (type 0) (param i32))\n"}));
+    EXPECT_TRUE(containsNone(
+        R.Stdout, {"(table", "(memory", "(start", "(elem", "(data"}));
   }
 }
 #endif

@@ -47,7 +47,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       CompilerOptions.addOptions(Parser);
       return true;
     case ToolType::Parse:
-      ParseOptions.addParserOptions(Parser);
+      ParseOptions.addPrinterOptions(Parser);
       return true;
     case ToolType::Instantiate:
       InstantiateOptions.addLinkerOptions(Parser);

@@ -195,6 +195,45 @@ public:
         .add_option("reactor"sv, Reactor);
   }
 };
+
+struct DriverEncodeOptions : public DriverProposalOptions,
+                             public DriverLoggingOptions {
+  DriverEncodeOptions()
+      : WatName(PO::Description("Wat file"sv), PO::MetaVar("WAT"sv)),
+        WasmName(PO::Description("Wasm file"sv), PO::MetaVar("WASM"sv)) {}
+
+  PO::Option<std::string> WatName;
+  PO::Option<std::string> WasmName;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WatName).add_option(WasmName);
+    addProposalOptions(Parser);
+  }
+};
+
+struct DriverWast2WatOptions : public DriverLoggingOptions {
+  DriverWast2WatOptions()
+      : WastName(PO::Description(
+                     "Wast file, or directory to search for the wast files"sv),
+                 PO::MetaVar("WAST"sv)),
+        WatDir(PO::Description("Directory of the output wat files"sv),
+               PO::MetaVar("WAT_DIR"sv)),
+        KeepGoing(PO::Description(
+            "Skip the wast files that fail to parse, and do not report them "
+            "as a failure."sv)) {}
+
+  PO::Option<std::string> WastName;
+  PO::Option<std::string> WatDir;
+  PO::Option<PO::Toggle> KeepGoing;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WastName).add_option(WatDir).add_option("keep-going"sv,
+                                                              KeepGoing);
+  }
+};
+
 Configure createConfigure(const struct DriverToolOptions &Opt) noexcept;
 std::optional<RunMode> parseRunModeArg(std::string_view S) noexcept;
 std::optional<std::filesystem::path>
@@ -210,6 +249,8 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
 
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
+int EncodeTool(struct DriverEncodeOptions &Opt) noexcept;
+int Wast2WatTool(struct DriverWast2WatOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;
 

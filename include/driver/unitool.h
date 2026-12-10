@@ -23,6 +23,7 @@ enum class ToolType : char {
   Parse,
   Encode,
   Wast,
+  Wast2Json,
   Wast2Wat,
   Validate,
   Instantiate

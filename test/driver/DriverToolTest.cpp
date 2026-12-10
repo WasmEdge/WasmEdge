@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Tests of the wasmedge driver subcommands: parse, encode, wast, wast2wat,
-/// validate, compile, instantiate, and run.
+/// Tests of the wasmedge driver subcommands: parse, encode, wast, wast2json,
+/// wast2wat, validate, compile, instantiate, and run.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -81,6 +81,10 @@ int callEncode(std::initializer_list<const char *> Args) {
 
 int callWast(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Wast, Args);
+}
+
+int callWast2Json(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Wast2Json, Args);
 }
 
 int callWast2Wat(std::initializer_list<const char *> Args) {
@@ -1170,6 +1174,229 @@ TEST(DriverToolTest, Wast) {
 #endif
   std::filesystem::remove(PassPath);
   std::filesystem::remove(FailPath);
+}
+
+TEST(DriverToolTest, Wast2Json) {
+  // Test the wast2json subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Commands and module files.
+  //   3.  Values.
+  //   4.  Threads and module instances.
+  //   5.  Commands without a JSON form.
+
+  const std::string OutDir = TestDataPath + "/json_out";
+  const std::string JsonPath = OutDir + "/unit.json";
+  std::error_code Error;
+  std::filesystem::remove_all(OutDir, Error);
+  std::filesystem::create_directories(OutDir);
+  // The text module is the one of the provider module.
+  const std::string ScriptPath = writeTextToFile(
+      "(module $m\n"
+      "  (type (;0;) (func (param i32 i32) (result i32)))\n"
+      "  (export \"add\" (func 0))\n"
+      "  (func (;0;) (type 0) (param i32 i32) (result i32)\n"
+      "    local.get 0\n"
+      "    local.get 1\n"
+      "    i32.add))\n"
+      "(register \"m\" $m)\n"
+      "(assert_return (invoke $m \"add\" (i32.const 1) (i32.const -1))\n"
+      "  (i32.const 0))\n"
+      "(assert_trap (invoke \"add\" (i32.const 0) (i32.const 0)) \"a\\\"b\")\n"
+      "(assert_malformed (module quote \"(typo)\") \"unexpected token\")\n"
+      "(assert_invalid (module (func (result i32))) \"type mismatch\")\n"
+      "(assert_trap (module (func unreachable) (start 0)) \"unreachable\")\n"
+      "(module binary \"\\00asm\\01\\00\\00\\00\")\n"
+      "(invoke \"add\" (i32.const 1) (i32.const 2))\n"
+      "(get $m \"g\")\n",
+      "json_unit.wast");
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callWast2Json({}), EXIT_SUCCESS);
+    EXPECT_NE(callWast2Json({ScriptPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast2Json({"", JsonPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast2Json({ScriptPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callWast2Json({nonExistPath().c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(
+        callWast2Json({ScriptPath.c_str(), JsonPath.c_str(), "extra-arg"}),
+        EXIT_SUCCESS);
+    EXPECT_NE(
+        callWast2Json({"--no-such-flag", ScriptPath.c_str(), JsonPath.c_str()}),
+        EXIT_SUCCESS);
+
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast2Json({BadPath.c_str(), JsonPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+
+    std::string NoDirPath = TestDataPath + "/no_such_dir/unit.json";
+    EXPECT_NE(callWast2Json({ScriptPath.c_str(), NoDirPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Commands and module files.
+  {
+    EXPECT_EQ(callWast2Json({ScriptPath.c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(JsonPath),
+              "{\"source_filename\": \"json_unit.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"module\", \"line\": 1, \"name\": \"$m\", "
+              "\"filename\": \"unit.0.wasm\", \"module_type\": \"binary\"},\n"
+              "  {\"type\": \"register\", \"line\": 8, \"name\": \"$m\", "
+              "\"as\": \"m\"},\n"
+              "  {\"type\": \"assert_return\", \"line\": 9, \"action\": "
+              "{\"type\": \"invoke\", \"module\": \"$m\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"4294967295\"}]}, "
+              "\"expected\": [{\"type\": \"i32\", \"value\": \"0\"}]},\n"
+              "  {\"type\": \"assert_trap\", \"line\": 11, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"0\"}, "
+              "{\"type\": \"i32\", \"value\": \"0\"}]}, "
+              "\"text\": \"a\\\"b\"},\n"
+              "  {\"type\": \"assert_malformed\", \"line\": 12, "
+              "\"filename\": \"unit.1.wat\", \"module_type\": \"text\", "
+              "\"text\": \"unexpected token\"},\n"
+              "  {\"type\": \"assert_invalid\", \"line\": 13, "
+              "\"filename\": \"unit.2.wat\", \"module_type\": \"text\", "
+              "\"text\": \"type mismatch\"},\n"
+              "  {\"type\": \"assert_uninstantiable\", \"line\": 14, "
+              "\"filename\": \"unit.3.wasm\", \"module_type\": \"binary\", "
+              "\"text\": \"unreachable\"},\n"
+              "  {\"type\": \"module\", \"line\": 15, "
+              "\"filename\": \"unit.4.wasm\", \"module_type\": \"binary\"},\n"
+              "  {\"type\": \"action\", \"line\": 16, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"2\"}]}},\n"
+              "  {\"type\": \"action\", \"line\": 17, \"action\": "
+              "{\"type\": \"get\", \"module\": \"$m\", \"field\": \"g\"}}]}\n");
+
+    // A text module is a binary, and the text of an assertion on the form
+    // or on the validity of a module stays text.
+    EXPECT_EQ(readFile(OutDir + "/unit.0.wasm"),
+              std::string(ProviderWasm.begin(), ProviderWasm.end()));
+    EXPECT_EQ(readFile(OutDir + "/unit.1.wat"), "(typo)");
+    EXPECT_EQ(readFile(OutDir + "/unit.2.wat"), "(module (func (result i32)))");
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.3.wasm"));
+    EXPECT_EQ(readFile(OutDir + "/unit.4.wasm"),
+              std::string(MinimalWasm.begin(), MinimalWasm.end()));
+    EXPECT_FALSE(std::filesystem::exists(OutDir + "/unit.5.wasm"));
+  }
+
+  // Values.
+  {
+    std::string ValuePath = writeTextToFile(
+        "(assert_return (invoke \"f\" (i64.const -1) (f32.const 1) "
+        "(f64.const -0) (v128.const i32x4 1 2 3 4) (ref.null func) "
+        "(ref.extern 7) (ref.host 8) (ref.null extern))\n"
+        "  (f32.const nan:canonical) (f64.const nan:arithmetic)\n"
+        "  (v128.const f64x2 nan:canonical 1) (v128.const i8x16 1 2 3 4 5 6 "
+        "7 8 9 10 11 12 13 14 15 255)\n"
+        "  (ref.null) (ref) (ref.func) (ref.extern 3) (ref.null any) "
+        "(ref.struct))\n"
+        "(assert_return (invoke \"g\") (either (i32.const 1) (i32.const 2)))\n",
+        "json_value.wast");
+    EXPECT_EQ(callWast2Json({ValuePath.c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(JsonPath),
+              "{\"source_filename\": \"json_value.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"assert_return\", \"line\": 1, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": ["
+              "{\"type\": \"i64\", \"value\": \"18446744073709551615\"}, "
+              "{\"type\": \"f32\", \"value\": \"1065353216\"}, "
+              "{\"type\": \"f64\", \"value\": \"9223372036854775808\"}, "
+              "{\"type\": \"v128\", \"lane_type\": \"i32\", "
+              "\"value\": [\"1\", \"2\", \"3\", \"4\"]}, "
+              "{\"type\": \"funcref\", \"value\": \"null\"}, "
+              "{\"type\": \"externref\", \"value\": \"7\"}, "
+              "{\"type\": \"anyref\", \"value\": \"8\"}, "
+              "{\"type\": \"externref\", \"value\": \"null\"}]}, "
+              "\"expected\": ["
+              "{\"type\": \"f32\", \"value\": \"nan:canonical\"}, "
+              "{\"type\": \"f64\", \"value\": \"nan:arithmetic\"}, "
+              "{\"type\": \"v128\", \"lane_type\": \"f64\", "
+              "\"value\": [\"nan:canonical\", \"4607182418800017408\"]}, "
+              "{\"type\": \"v128\", \"lane_type\": \"i8\", "
+              "\"value\": [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", "
+              "\"8\", \"9\", \"10\", \"11\", \"12\", \"13\", \"14\", \"15\", "
+              "\"255\"]}, "
+              "{\"type\": \"ref\", \"value\": \"null\"}, "
+              "{\"type\": \"ref\"}, "
+              "{\"type\": \"funcref\"}, "
+              "{\"type\": \"externref\", \"value\": \"3\"}, "
+              "{\"type\": \"anyref\", \"value\": \"null\"}, "
+              "{\"type\": \"structref\"}]},\n"
+              "  {\"type\": \"assert_return\", \"line\": 5, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"g\", \"args\": []}, "
+              "\"either\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"2\"}]}]}\n");
+    std::filesystem::remove(ValuePath);
+  }
+
+  // Threads and module instances.
+  {
+    std::string ThreadPath = writeTextToFile(
+        "(module definition $d (memory 1))\n"
+        "(module instance $i $d)\n"
+        "(thread $t (shared (module $i))\n"
+        "  (register \"i\" $i)\n"
+        "  (assert_exception (invoke \"f\")))\n"
+        "(wait $t)\n"
+        "(assert_exhaustion (invoke \"f\") \"call stack exhausted\")\n",
+        "json_thread.wast");
+    EXPECT_EQ(callWast2Json({ThreadPath.c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(JsonPath),
+              "{\"source_filename\": \"json_thread.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"module_definition\", \"line\": 1, "
+              "\"name\": \"$d\", \"filename\": \"unit.0.wasm\", "
+              "\"module_type\": \"binary\"},\n"
+              "  {\"type\": \"module_instance\", \"line\": 2, "
+              "\"name\": \"$i\", \"definition\": \"$d\"},\n"
+              "  {\"type\": \"thread\", \"line\": 3, \"name\": \"$t\", "
+              "\"shared\": [{\"module\": \"$i\"}], \"commands\": ["
+              "{\"type\": \"register\", \"line\": 4, \"name\": \"$i\", "
+              "\"as\": \"i\"}, "
+              "{\"type\": \"assert_exception\", \"line\": 5, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": []}}]},\n"
+              "  {\"type\": \"wait\", \"line\": 6, \"thread\": \"$t\"},\n"
+              "  {\"type\": \"assert_exhaustion\", \"line\": 7, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": []}, "
+              "\"text\": \"call stack exhausted\"}]}\n");
+    std::filesystem::remove(ThreadPath);
+  }
+
+  // Commands without a JSON form.
+  {
+    std::string EitherPath =
+        writeTextToFile("(assert_return (invoke \"f\") (i32.const 0) "
+                        "(either (i32.const 1) (i32.const 2)))\n",
+                        "json_either.wast");
+    EXPECT_NE(callWast2Json({EitherPath.c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(EitherPath);
+
+    std::string InstancePath = writeTextToFile(
+        "(module definition $d (import \"n\" \"f\" (func)))\n"
+        "(assert_unlinkable (module instance $d) \"unknown import\")\n",
+        "json_instance.wast");
+    EXPECT_NE(callWast2Json({InstancePath.c_str(), JsonPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(InstancePath);
+  }
+#else
+  // A build without the WAT loader cannot read a script.
+  EXPECT_NE(callWast2Json({ScriptPath.c_str(), JsonPath.c_str()}),
+            EXIT_SUCCESS);
+#endif
+  std::filesystem::remove(ScriptPath);
+  std::filesystem::remove_all(OutDir, Error);
 }
 
 TEST(DriverToolTest, Wast2Wat) {

@@ -12,6 +12,7 @@ set(SOURCES
   parseTool.cpp
   encodeTool.cpp
   wastTool.cpp
+  wast2jsonTool.cpp
   wast2watTool.cpp
   instantiateTool.cpp
   toolConfig.cpp

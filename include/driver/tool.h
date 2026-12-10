@@ -227,6 +227,25 @@ struct DriverWastOptions : public DriverProposalOptions,
   }
 };
 
+struct DriverWast2JsonOptions : public DriverProposalOptions,
+                                public DriverLoggingOptions {
+  DriverWast2JsonOptions()
+      : WastName(PO::Description("Wast file"sv), PO::MetaVar("WAST"sv)),
+        JsonName(PO::Description(
+                     "Json file of the output. The module files of the script "
+                     "go to its directory."sv),
+                 PO::MetaVar("JSON"sv)) {}
+
+  PO::Option<std::string> WastName;
+  PO::Option<std::string> JsonName;
+
+  void addOptions(PO::ArgumentParser &Parser) noexcept {
+    addLoggingOptions(Parser);
+    Parser.add_option(WastName).add_option(JsonName);
+    addProposalOptions(Parser);
+  }
+};
+
 struct DriverWast2WatOptions : public DriverLoggingOptions {
   DriverWast2WatOptions()
       : WastName(PO::Description(
@@ -266,6 +285,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int EncodeTool(struct DriverEncodeOptions &Opt) noexcept;
 int WastTool(struct DriverWastOptions &Opt) noexcept;
+int Wast2JsonTool(struct DriverWast2JsonOptions &Opt) noexcept;
 int Wast2WatTool(struct DriverWast2WatOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;

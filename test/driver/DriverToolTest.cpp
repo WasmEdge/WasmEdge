@@ -660,6 +660,7 @@ TEST(DriverToolTest, Parse) {
   //   8.  Extra section modules.
   //   9.  Malformed name section.
   //   10. Output file.
+  //   11. Output form flags.
 
   // Error handling.
   {
@@ -856,6 +857,41 @@ TEST(DriverToolTest, Parse) {
     std::string BadPath = TestDataPath + "/no_such_dir/parse_out.wat";
     EXPECT_NE(callParse({sectionsTestPath().c_str(), BadPath.c_str()}),
               EXIT_SUCCESS);
+  }
+
+  // Output form flags.
+  {
+    std::string OutPath = TestDataPath + "/parse_form.wat";
+    EXPECT_EQ(
+        callParse({"--skeleton", sectionsTestPath().c_str(), OutPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module\n"
+                                 "  (type (;0;) (func))\n"
+                                 "  (table (;0;) 2 3 funcref)\n"
+                                 "  (memory (;0;) 1 2)\n"
+                                 "  (start 0)\n"
+                                 "  (elem (;0;) (i32.const 0) ...)\n"
+                                 "  (elem (;1;) ...)\n"
+                                 "  (func (;0;) (type 0) ...)\n"
+                                 "  (data (;0;) (i32.const 0) ...)\n"
+                                 "  (data (;1;) ...)\n"
+                                 ")\n");
+
+    EXPECT_EQ(callParse({"--fold-instructions", "--name-unnamed",
+                         providerPath().c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              "(module\n"
+              "  (type $#type0 (;0;) (func (param i32 i32) (result i32)))\n"
+              "  (export \"add\" (func $#func0))\n"
+              "  (func $#func0 (;0;) (type $#type0) (param $#local0 i32) "
+              "(param $#local1 i32) (result i32)\n"
+              "    (i32.add\n"
+              "      (local.get $#local0)\n"
+              "      (local.get $#local1))\n"
+              "  )\n"
+              ")\n");
+    std::filesystem::remove(OutPath);
   }
 }
 

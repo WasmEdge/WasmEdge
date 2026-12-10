@@ -46,6 +46,9 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept {
 
   // Print the module in the text format.
   Loader::Printer Printer;
+  Printer.setSkeleton(Opt.Skeleton.value());
+  Printer.setFoldInstructions(Opt.FoldInstructions.value());
+  Printer.setNameUnnamed(Opt.NameUnnamed.value());
   auto Text = Printer.printModule(**Res);
   if (!Text) {
     spdlog::error("Failed to print WASM module."sv);

@@ -112,7 +112,15 @@ struct DriverToolOptions : public DriverProposalOptions,
         WatName(PO::Description(
                     "Wat file of the output. The default is the standard "
                     "output."sv),
-                PO::MetaVar("WAT"sv), PO::DefaultValue(std::string())) {}
+                PO::MetaVar("WAT"sv), PO::DefaultValue(std::string())),
+        Skeleton(PO::Description(
+            "Print only the outline of the module, with `...` in place of "
+            "the function bodies and of the contents of the segments and of "
+            "the custom sections."sv)),
+        FoldInstructions(
+            PO::Description("Print the instructions in the folded form."sv)),
+        NameUnnamed(PO::Description(
+            "Print an identifier for each index that has no name."sv)) {}
 
   PO::Option<std::string> SoName;
   PO::List<std::string> Args;
@@ -135,6 +143,9 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::List<std::string> LinkedModules;
   PO::List<std::string> ForbiddenPlugins;
   PO::Option<std::string> WatName;
+  PO::Option<PO::Toggle> Skeleton;
+  PO::Option<PO::Toggle> FoldInstructions;
+  PO::Option<PO::Toggle> NameUnnamed;
 
 private:
   void addGlobalOptions(PO::ArgumentParser &Parser) noexcept {
@@ -161,7 +172,10 @@ public:
 
   void addPrinterOptions(PO::ArgumentParser &Parser) noexcept {
     addParserOptions(Parser);
-    Parser.add_option(WatName);
+    Parser.add_option(WatName)
+        .add_option("skeleton"sv, Skeleton)
+        .add_option("fold-instructions"sv, FoldInstructions)
+        .add_option("name-unnamed"sv, NameUnnamed);
   }
 
   void addLinkerOptions(PO::ArgumentParser &Parser) noexcept {

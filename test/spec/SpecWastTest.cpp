@@ -16,6 +16,10 @@
 
 #include "common/configure.h"
 #include "common/filesystem.h"
+#include "loader/print.h"
+#include "loader/serialize.h"
+#include "wast/parser.h"
+#include "wat/parser.h"
 
 #include "spectest.h"
 #include "vmcontext.h"
@@ -31,6 +35,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -48,6 +53,41 @@ TEST_P(SpecWastTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
   setVMCallbacks(TWast, Config);
   TWast.run(Proposal, UnitName);
+}
+
+// Print the text modules of Commands, and convert each printed text again. A
+// printed text must give the binary of the module that it prints.
+void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
+                      const Configure &Conf) {
+  const Loader::Serializer Ser;
+  for (const auto &Cmd : Commands) {
+    printTextModules(Cmd.SubCommands, Conf);
+    if (Cmd.ModType != WAST::ModuleType::Text || Cmd.ModuleSource.empty()) {
+      continue;
+    }
+    // A module of an assertion can be malformed, and then it has no AST.
+    const auto Mod = WAT::parseWat(Cmd.ModuleSource, Conf);
+    if (!Mod) {
+      continue;
+    }
+    Loader::Printer Printer;
+    const auto Text = Printer.printModule(*Mod);
+    ASSERT_TRUE(Text) << "line " << Cmd.Line;
+    const auto Printed = WAT::parseWat(*Text, Conf);
+    ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
+    EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
+        << "line " << Cmd.Line << '\n'
+        << *Text;
+  }
+}
+
+TEST_P(SpecWastTest, PrintModules) {
+  const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
+  const auto Script =
+      WAST::parseWast(u8path("testSuites"sv) / u8path(Proposal) /
+                      u8path(UnitName) / u8path(UnitName + ".wast"));
+  ASSERT_TRUE(Script);
+  printTextModules(Script->Commands, Config);
 }
 
 INSTANTIATE_TEST_SUITE_P(

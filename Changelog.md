@@ -1,4 +1,4 @@
-### 0.18.2-rc.1 (2026-12-04)
+### 0.18.2-rc.2 (2026-12-11)
 
 Fixed issues:
 
@@ -13,11 +13,12 @@ Fixed issues:
   * Made the compare and the enqueue of `memory.atomic.wait` atomic against `memory.atomic.notify`. (#5612)
 * [AOT]
   * Popped the address operand of the atomic store instructions. (#5593)
+  * Ran the code compiled with the instruction counting or the gas measuring when the statistics are disabled, which trapped on its first call. (#5779)
 * [VM]
   * Kept the tag types valid in the module copied by the VM, which dangled after the caller released its module. (#5661)
 * [CAPI]
   * Returned `NULL` from `WasmEdge_TagTypeGetFunctionType()` for a tag without a defined type. (#5661)
-  * Checked the null and the unsupported inputs (#5561), and corrected `wasm_val_vec_copy()` (#5496), the re-exported imports in `wasm_module_exports()` (#5695), and the function imports that follow a host function of the same module name in `wasm_instance_new()` (#5712) in the WASM C API.
+  * Checked the null and the unsupported inputs (#5561), and corrected `wasm_val_vec_copy()` (#5496), the re-exported imports in `wasm_module_exports()` (#5695), the function imports that follow a host function of the same module name in `wasm_instance_new()` (#5712), and the empty result of `wasm_instance_exports()` for the modules which export a tag (#5739) in the WASM C API.
 * [WASI]
   * Corrected `poll_oneoff` blocking on a failed subscription, its stale `epoll` registrations, and its overwritten subscription errors. (#5626)
   * Accepted the `guest::host[::readonly]` form of the preopened directories for the paths with colons, such as the Windows drive paths, and rejected the unknown preopen modes instead of binding them read-write. (#5628)
@@ -45,18 +46,20 @@ CI:
   * Updated the Windows runners to LLVM 23.1.6, which the STL of Visual Studio 18.12 needs (#5642), pinned CMake 4.4.5 in the Ubuntu 20.04 test jobs (#5602), and ran the Windows tests with ctest 4.5.1 (#5642) to avoid the slow ctest 4.5.0.
   * Added the linking check of the Debian static library. (#5633)
   * Unlinked the Homebrew fmt in the macOS plug-in builds, so that the plug-ins link the fmt fetched with WasmEdge statically instead of depending on the Homebrew fmt library. (#5743)
+  * Installed `libtbb-dev` in the Debian testing job, which the CMake package of the system BLAKE3 needs. (#5770)
 * [dependabot]
   * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.5 (#5504, #5506, #5570, #5662, #5713)
-  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.23.0 (#5507, #5525, #5571, #5663)
+  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.24.0 (#5507, #5525, #5571, #5663, #5763)
   * ci(dependabot): bump cachix/install-nix-action from 31.11.2 to 32.1.0 (#5511, #5629, #5664, #5714)
   * ci(dependabot): bump actions/setup-python from 7.0.0 to 7.1.0 (#5505)
+  * ci(dependabot): bump crazy-max/ghaction-chocolatey from 4.1.0 to 4.2.0 (#5785)
   * ci(dependabot): bump docker/login-action from 4.6.0 to 4.8.0 in the docker group (#5503, #5569)
 
 Thank all the contributors who made this release possible!
 
 ama2in9, Ebel Thomas Seiko, Fayez Bast, hydai, Shen-Ta Hsieh(BestSteve), SHIVA SHARMA, Tuhin Mondal, Yi Huang, Yi-Ying He
 
-If you want to build from source, please use WasmEdge-0.18.2-rc.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.18.2-rc.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.18.1 (2026-10-23)
 

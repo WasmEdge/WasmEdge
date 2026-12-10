@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace WasmEdge {
-namespace Wast {
+namespace WAST {
 
 using namespace std::literals;
 
@@ -698,5 +698,5 @@ Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
   return Script;
 }
 
-} // namespace Wast
+} // namespace WAST
 } // namespace WasmEdge

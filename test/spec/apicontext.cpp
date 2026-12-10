@@ -159,7 +159,7 @@ void setCallbacks(SpecTest &S, const Configure &Conf) {
     delete static_cast<ContextT *>(Ctx);
   };
   S.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type, const Configure &ParseConf) {
+                 WAST::ModuleType Type, const Configure &ParseConf) {
     return static_cast<ContextT *>(Ctx)->parse(Source, Type, ParseConf);
   };
   S.onValidate = [](SpecTest::ContextHandle Ctx, SpecTest::WasmUnit &Unit) {
@@ -200,12 +200,12 @@ void SpecTestAPIContext::shareModules(
 }
 
 Expect<SpecTest::WasmUnit> SpecTestAPIContext::parse(std::string_view Source,
-                                                     Wast::ModuleType Type,
+                                                     WAST::ModuleType Type,
                                                      const Configure &) {
   WasmEdge_ASTModuleContext *ASTMod = nullptr;
   WasmEdge_Result Res;
-  if (Type == Wast::ModuleType::BinaryFile ||
-      Type == Wast::ModuleType::TextFile) {
+  if (Type == WAST::ModuleType::BinaryFile ||
+      Type == WAST::ModuleType::TextFile) {
     Res = WasmEdge_LoaderParseFromFile(LoadCxt, &ASTMod,
                                        std::string(Source).c_str());
   } else {
@@ -345,11 +345,11 @@ SpecTestAPIAOTContext::~SpecTestAPIAOTContext() {
 }
 
 Expect<SpecTest::WasmUnit> SpecTestAPIAOTContext::parse(std::string_view Source,
-                                                        Wast::ModuleType Type,
+                                                        WAST::ModuleType Type,
                                                         const Configure &Conf) {
   // A buffer or an inline text has no compilation step.
-  if (Type != Wast::ModuleType::BinaryFile &&
-      Type != Wast::ModuleType::TextFile) {
+  if (Type != WAST::ModuleType::BinaryFile &&
+      Type != WAST::ModuleType::TextFile) {
     return SpecTestAPIVMContext::parse(Source, Type, Conf);
   }
   // Parse and validate the file first, so that those errors come in their

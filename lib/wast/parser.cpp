@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-#include "wast_parser.h"
+#include "wast/parser.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "wat/lexical.h"
@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace WasmEdge {
-namespace Wast {
+namespace WAST {
 
 namespace {
 using namespace WasmEdge::WAT; // Node, Cursor, Tree, Parser
@@ -1061,5 +1061,5 @@ Expect<WastScript> parseWast(const std::filesystem::path &Path) {
   return Conv.convert(T, std::move(Source));
 }
 
-} // namespace Wast
+} // namespace WAST
 } // namespace WasmEdge

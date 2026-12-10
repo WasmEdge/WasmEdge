@@ -28,6 +28,7 @@ implementation-only areas such as `lib/wasi_nn_rpc/`.
 |--------|---------|
 | `loader/` | Parses core modules and components into ASTs |
 | `wat/` | Experimental WAT text format parser (`.wat` text into a module AST) |
+| `wast/` | WAST script parser (`.wast` scripts into their commands); built with the WAT parser |
 | `validator/` | Validates core modules and in-progress Component Model support |
 | `executor/` | Interprets instructions and handles instantiation/invocation paths for core modules and components |
 | `vm/` | Orchestrates the full pipeline (load → validate → instantiate → execute): `VM` for core modules, `ComponentVM` for components |
@@ -112,7 +113,7 @@ each tree still keeps its own copy.
 | `WASMEDGE_BUILD_EXAMPLE` | OFF | Build `examples/plugin/get-string` |
 | `WASMEDGE_BUILD_WASI_NN_RPC` | OFF | Build WASI-NN RPC support/server; requires shared library |
 | `WASMEDGE_USE_LLVM` | ON | LLVM-based AOT/JIT compilation |
-| `WASMEDGE_BUILD_WAT` | ON | Build the experimental WAT text format loader; it uses or fetches the tree-sitter runtime |
+| `WASMEDGE_BUILD_WAT` | ON | Build the experimental WAT text format loader and the WAST script parser; they use or fetch the tree-sitter runtime |
 | `WASMEDGE_BUILD_SHARED_LIB` | ON | Build shared library |
 | `WASMEDGE_BUILD_STATIC_LIB` | OFF | Build static library |
 | `WASMEDGE_USE_CXX11_ABI` | — | Deprecated; warns and has no effect (the cxx11 ABI is always used) |

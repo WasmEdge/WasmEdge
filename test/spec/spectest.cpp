@@ -27,7 +27,7 @@
 #include "runtime/instance/composite.h"
 #include "runtime/instance/module.h"
 #ifdef WASMEDGE_BUILD_WAT
-#include "wast_parser.h"
+#include "wast/parser.h"
 #include "wat/parser.h"
 #include "wat/wat_util.h"
 #endif
@@ -64,9 +64,9 @@ constexpr uint64_t CanonicalNaN64 = UINT64_C(0x7FF8000000000000);
 // Match the bits of a float against a NaN pattern that is not None. A
 // canonical NaN is CanonicalBits with any sign, and an arithmetic one is quiet.
 template <typename BitsT>
-bool matchNaN(BitsT Got, Wast::Result::NaNPattern NaN, BitsT CanonicalBits) {
+bool matchNaN(BitsT Got, WAST::Result::NaNPattern NaN, BitsT CanonicalBits) {
   constexpr BitsT SignMask = static_cast<BitsT>(~BitsT{0} >> 1);
-  if (NaN == Wast::Result::NaNPattern::Canonical) {
+  if (NaN == WAST::Result::NaNPattern::Canonical) {
     return (Got & SignMask) == CanonicalBits;
   }
   return (Got & CanonicalBits) == CanonicalBits;
@@ -76,7 +76,7 @@ bool matchNaN(BitsT Got, Wast::Result::NaNPattern NaN, BitsT CanonicalBits) {
 // matches any NaN of that pattern, and the other lanes match bit for bit.
 template <typename BitsT>
 bool compareFloatLanes(const uint128_t &GotV, const uint128_t &ExpV,
-                       const std::vector<Wast::Result::NaNPattern> &LaneNaN,
+                       const std::vector<WAST::Result::NaNPattern> &LaneNaN,
                        BitsT CanonicalBits) {
   constexpr size_t LaneCount = sizeof(uint128_t) / sizeof(BitsT);
   BitsT GotBits[LaneCount], ExpBits[LaneCount];
@@ -88,8 +88,8 @@ bool compareFloatLanes(const uint128_t &GotV, const uint128_t &ExpV,
   }
   for (size_t I = 0; I < LaneCount; ++I) {
     const auto NaN =
-        I < LaneNaN.size() ? LaneNaN[I] : Wast::Result::NaNPattern::None;
-    if (NaN == Wast::Result::NaNPattern::None
+        I < LaneNaN.size() ? LaneNaN[I] : WAST::Result::NaNPattern::None;
+    if (NaN == WAST::Result::NaNPattern::None
             ? GotBits[I] != ExpBits[I]
             : !matchNaN(GotBits[I], NaN, CanonicalBits)) {
       return false;
@@ -298,7 +298,7 @@ uint32_t decodeCodepoint(std::string_view Str) {
 // Make the component value of the constant Const. The type Ty, read in
 // TypeInst, places the fields, the cases, and the flags that Const names.
 ComponentValVariant
-makeComponentValue(const Wast::ComponentConst &Const,
+makeComponentValue(const WAST::ComponentConst &Const,
                    const ComponentValType *Ty,
                    const Runtime::Instance::ComponentInstance *TypeInst) {
   const std::string_view Type = Const.Type;
@@ -493,7 +493,7 @@ makeComponentValue(const Wast::ComponentConst &Const,
 // Make the component values of the constants Consts, for the arguments and
 // for the expected results. The types Types are read in TypeInst.
 std::vector<ComponentValVariant>
-makeComponentValues(const std::vector<Wast::ComponentConst> &Consts,
+makeComponentValues(const std::vector<WAST::ComponentConst> &Consts,
                     Span<const ComponentValType> Types,
                     const Runtime::Instance::ComponentInstance *TypeInst) {
   std::vector<ComponentValVariant> Values;
@@ -571,13 +571,13 @@ void SpecTest::runFile(const std::filesystem::path &Path, const Configure &Conf,
   // a corrupt test unit behind a green result.
 #ifdef WASMEDGE_BUILD_WAT
   const auto Script =
-      IsWast ? Wast::parseWast(Path) : Wast::parseJson(Path, !IsComp);
+      IsWast ? WAST::parseWast(Path) : WAST::parseJson(Path, !IsComp);
 #else
   // The WAST parser uses the WAT parser, so a build without the WAT loader
   // runs only the JSON scripts.
   const auto Script =
-      IsWast ? Expect<Wast::WastScript>(Unexpect(ErrCode::Value::IllegalPath))
-             : Wast::parseJson(Path, !IsComp);
+      IsWast ? Expect<WAST::WastScript>(Unexpect(ErrCode::Value::IllegalPath))
+             : WAST::parseJson(Path, !IsComp);
 #endif
   if (Script && Script->Commands.empty()) {
     ADD_FAILURE_AT(u8string(Path).c_str(), 1)
@@ -592,7 +592,7 @@ void SpecTest::runFile(const std::filesystem::path &Path, const Configure &Conf,
   onFini(RootCtx);
 }
 
-bool SpecTest::compareResult(const Wast::Result &Expected,
+bool SpecTest::compareResult(const WAST::Result &Expected,
                              const std::pair<ValVariant, ValType> &Got) const {
   const auto Code = Expected.Type.getCode();
   // For a reference type, getCode() gives only Ref or RefNull. The heap kind
@@ -628,7 +628,7 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
     if (Got.second.getCode() != TypeCode::F32) {
       return false;
     }
-    if (Expected.NaN != Wast::Result::NaNPattern::None) {
+    if (Expected.NaN != WAST::Result::NaNPattern::None) {
       return matchNaN(Got.first.get<uint32_t>(), Expected.NaN, CanonicalNaN32);
     }
     return Got.first.get<uint32_t>() == Expected.Value.get<uint32_t>();
@@ -641,7 +641,7 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
     if (Got.second.getCode() != TypeCode::F64) {
       return false;
     }
-    if (Expected.NaN != Wast::Result::NaNPattern::None) {
+    if (Expected.NaN != WAST::Result::NaNPattern::None) {
       return matchNaN(Got.first.get<uint64_t>(), Expected.NaN, CanonicalNaN64);
     }
     return Got.first.get<uint64_t>() == Expected.Value.get<uint64_t>();
@@ -700,7 +700,7 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
 }
 
 bool SpecTest::compareResults(
-    const std::vector<Wast::ResultOrEither> &Expected,
+    const std::vector<WAST::ResultOrEither> &Expected,
     const std::vector<std::pair<ValVariant, ValType>> &Got) const {
   if (Expected.size() != Got.size()) {
     return false;
@@ -815,7 +815,7 @@ bool SpecTest::stringContains(std::string_view Expected,
   return true;
 }
 
-void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
+void SpecTest::executeCommands(Span<const WAST::ScriptCommand> Commands,
                                const Configure &Conf, bool IsComponent,
                                ContextHandle RootCtx, std::string TestFile) {
   // The state of the script.
@@ -844,7 +844,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // The position of the command Cmd in Commands. It identifies a command,
   // also when two commands are on one line.
-  auto CmdIndex = [&Commands](const Wast::ScriptCommand &Cmd) {
+  auto CmdIndex = [&Commands](const WAST::ScriptCommand &Cmd) {
     return static_cast<size_t>(&Cmd - Commands.data());
   };
 
@@ -869,7 +869,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Give the store name "\xFF#<command index>" of a module command, the target
   // of the unnamed actions. An anonymous module with no register has no name.
-  auto EnterModule = [&](const Wast::ScriptCommand &Cmd) -> std::string {
+  auto EnterModule = [&](const WAST::ScriptCommand &Cmd) -> std::string {
     std::string ModName;
     if (Cmd.ModuleName || RegisteredAnonCmds.count(CmdIndex(Cmd)) != 0) {
       ModName = std::string(RunnerPrefix) + "#" + std::to_string(CmdIndex(Cmd));
@@ -880,7 +880,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Bind the id of the command Cmd to the store name ModName after a
   // successful instantiation.
-  auto BindModule = [&](const Wast::ScriptCommand &Cmd,
+  auto BindModule = [&](const WAST::ScriptCommand &Cmd,
                         const std::string &ModName) {
     if (Cmd.ModuleName) {
       Bindings[std::string(*Cmd.ModuleName)] = ModName;
@@ -888,7 +888,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   };
 
   // This lambda resolves the module name of an action.
-  auto GetModuleName = [&](const Wast::Action &Act) -> std::string {
+  auto GetModuleName = [&](const WAST::Action &Act) -> std::string {
     if (Act.ModuleName) {
       return StoreName(*Act.ModuleName);
     }
@@ -899,10 +899,10 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Give the source of the command Cmd for onParse. A file source is the full
   // path in UTF-8, and ResolvedPaths keeps the string of the view.
-  auto ResolveSource = [&](const Wast::ScriptCommand &Cmd)
-      -> std::pair<std::string_view, Wast::ModuleType> {
-    if (Cmd.ModType == Wast::ModuleType::TextFile ||
-        Cmd.ModType == Wast::ModuleType::BinaryFile) {
+  auto ResolveSource = [&](const WAST::ScriptCommand &Cmd)
+      -> std::pair<std::string_view, WAST::ModuleType> {
+    if (Cmd.ModType == WAST::ModuleType::TextFile ||
+        Cmd.ModType == WAST::ModuleType::BinaryFile) {
       auto Path = u8path(TestFile).parent_path() / u8path(Cmd.ModuleSource);
       ResolvedPaths.push_back(u8string(Path));
       return {ResolvedPaths.back(), Cmd.ModType};
@@ -931,12 +931,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   // Parse a module in the format that the script declares. A loader with WAT
   // input finds the format from the bytes, which can look like the other one.
   auto ParseSource = [&](std::string_view Source,
-                         Wast::ModuleType Type) -> Expect<WasmUnit> {
+                         WAST::ModuleType Type) -> Expect<WasmUnit> {
 #ifdef WASMEDGE_BUILD_WAT
-    const bool IsFile = Type == Wast::ModuleType::TextFile ||
-                        Type == Wast::ModuleType::BinaryFile;
+    const bool IsFile = Type == WAST::ModuleType::TextFile ||
+                        Type == WAST::ModuleType::BinaryFile;
     const bool IsText =
-        Type == Wast::ModuleType::TextFile || Type == Wast::ModuleType::Text;
+        Type == WAST::ModuleType::TextFile || Type == WAST::ModuleType::Text;
     std::string FileBytes;
     if (IsFile) {
       // A fixture that cannot be read is an error, and not an empty module.
@@ -985,7 +985,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Store the unit Unit as the latest definition, and also under the id of
   // the command Cmd if it has one.
-  auto AddDefinition = [&](const Wast::ScriptCommand &Cmd, WasmUnit &&Unit) {
+  auto AddDefinition = [&](const WAST::ScriptCommand &Cmd, WasmUnit &&Unit) {
     if (!HasInstanceCmd) {
       return;
     }
@@ -999,7 +999,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
   // Find the definition of the module instance Cmd, the latest one if Cmd has
   // no definition id. A missing one is reported, and the result is then null.
   auto FindDefinition =
-      [&](const Wast::ScriptCommand &Cmd,
+      [&](const WAST::ScriptCommand &Cmd,
           std::string_view What) -> std::shared_ptr<WasmUnit> {
     const std::string DefName(Cmd.DefinitionName.value_or(""sv));
     auto Def = Definitions.find(DefName);
@@ -1016,10 +1016,10 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Run the action Act. An invoke calls a function, and a get reads a
   // global. The value of a get is the one value of the result list.
-  auto RunAction = [&](const Wast::Action &Act)
+  auto RunAction = [&](const WAST::Action &Act)
       -> Expect<std::vector<std::pair<ValVariant, ValType>>> {
     const auto ModName = GetModuleName(Act);
-    if (Act.Type == Wast::ActionType::Get) {
+    if (Act.Type == WAST::ActionType::Get) {
       EXPECTED_TRY(auto Value, onGet(RootCtx, ModName, Act.FieldName));
       return std::vector<std::pair<ValVariant, ValType>>{std::move(Value)};
     }
@@ -1028,12 +1028,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Run the action Act of a component script. The types of the function place
   // the names in its arguments and in Consts, which Expected gets as values.
-  auto RunCompAction = [&](const Wast::Action &Act,
-                           const std::vector<Wast::ComponentConst> &Consts = {},
+  auto RunCompAction = [&](const WAST::Action &Act,
+                           const std::vector<WAST::ComponentConst> &Consts = {},
                            std::vector<ComponentValVariant> *Expected = nullptr)
       -> Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> {
     // A component exports no global.
-    if (Act.Type == Wast::ActionType::Get) {
+    if (Act.Type == WAST::ActionType::Get) {
       return Unexpect(ErrCode::Value::WrongInstanceAddress);
     }
     const auto ModName = GetModuleName(Act);
@@ -1054,7 +1054,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Run the action Act of a core script or of a component script only for
   // its error.
-  auto RunActionForError = [&](const Wast::Action &Act) -> Expect<void> {
+  auto RunActionForError = [&](const WAST::Action &Act) -> Expect<void> {
     if (IsComponent) {
       EXPECTED_TRY(RunCompAction(Act));
     } else {
@@ -1065,7 +1065,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Run the action of an assertion that expects the action to fail, and give
   // the error. A failure of the assertion is reported, and gives no error.
-  auto RunFailingAction = [&](const Wast::ScriptCommand &Cmd,
+  auto RunFailingAction = [&](const WAST::ScriptCommand &Cmd,
                               std::string_view What) -> std::optional<ErrCode> {
     auto Res = RunActionForError(*Cmd.Act);
     if (Res) {
@@ -1073,7 +1073,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       return std::nullopt;
     }
     // A get cannot trap, so a get that fails never satisfies the assertion.
-    if (Cmd.Act->Type == Wast::ActionType::Get) {
+    if (Cmd.Act->Type == WAST::ActionType::Get) {
       ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
           << What
           << " get failed: " << WasmEdge::ErrCodeStr[Res.error().getEnum()];
@@ -1086,7 +1086,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Check that the error E of the assertion What comes from one of the phases
   // Phases, and that its text is in the expected message of Cmd.
-  auto ExpectError = [this, &TestFile](const Wast::ScriptCommand &Cmd,
+  auto ExpectError = [this, &TestFile](const WAST::ScriptCommand &Cmd,
                                        const ErrCode &E,
                                        std::initializer_list<WasmPhase> Phases,
                                        std::string_view What) {
@@ -1110,7 +1110,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Give the unit that the assertion Cmd instantiates: its definition, or its
   // module after onParse and onValidate. A failure is reported and gives null.
-  auto AssertionUnit = [&](const Wast::ScriptCommand &Cmd,
+  auto AssertionUnit = [&](const WAST::ScriptCommand &Cmd,
                            std::string_view What) -> std::shared_ptr<WasmUnit> {
     if (Cmd.InstanceOperand) {
       return FindDefinition(Cmd, What);
@@ -1140,7 +1140,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
 
   // Instantiate the unit of the assertion Cmd, and check that it fails in the
   // phase Phase: the instantiation for a link error, the execution for a trap.
-  auto ExpectInstantiationError = [&](const Wast::ScriptCommand &Cmd,
+  auto ExpectInstantiationError = [&](const WAST::ScriptCommand &Cmd,
                                       WasmPhase Phase, std::string_view What) {
     auto Unit = AssertionUnit(Cmd, What);
     if (!Unit) {
@@ -1159,12 +1159,12 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     std::optional<size_t> LastAnonCmd;
     for (const auto &Cmd : Commands) {
       HasInstanceCmd |=
-          Cmd.Type == Wast::CommandType::ModuleInstance || Cmd.InstanceOperand;
-      if (Cmd.Type == Wast::CommandType::Module ||
-          Cmd.Type == Wast::CommandType::ModuleInstance) {
+          Cmd.Type == WAST::CommandType::ModuleInstance || Cmd.InstanceOperand;
+      if (Cmd.Type == WAST::CommandType::Module ||
+          Cmd.Type == WAST::CommandType::ModuleInstance) {
         LastAnonCmd = Cmd.ModuleName ? std::nullopt
                                      : std::optional<size_t>(CmdIndex(Cmd));
-      } else if (Cmd.Type == Wast::CommandType::Register && !Cmd.ModuleName &&
+      } else if (Cmd.Type == WAST::CommandType::Register && !Cmd.ModuleName &&
                  LastAnonCmd) {
         RegisteredAnonCmds.insert(*LastAnonCmd);
       }
@@ -1177,14 +1177,14 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
     // A build without the WAT loader cannot load a text module, so it skips
     // the commands of a text module.
     if (!Cmd.ModuleSource.empty() &&
-        (Cmd.ModType == Wast::ModuleType::Text ||
-         Cmd.ModType == Wast::ModuleType::TextFile ||
-         Cmd.ModType == Wast::ModuleType::Quote)) {
+        (Cmd.ModType == WAST::ModuleType::Text ||
+         Cmd.ModType == WAST::ModuleType::TextFile ||
+         Cmd.ModType == WAST::ModuleType::Quote)) {
       continue;
     }
 #endif
     switch (Cmd.Type) {
-    case Wast::CommandType::Module: {
+    case WAST::CommandType::Module: {
       const auto ModName = EnterModule(Cmd);
 
       auto [Source, Type] = ResolveSource(Cmd);
@@ -1220,7 +1220,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       AddDefinition(Cmd, std::move(*ParseRes));
       break;
     }
-    case Wast::CommandType::ModuleDefinition: {
+    case WAST::CommandType::ModuleDefinition: {
       // A definition creates no instance, so it does not change the target of
       // the actions that do not name a module.
 
@@ -1248,7 +1248,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       AddDefinition(Cmd, std::move(*ParseRes));
       break;
     }
-    case Wast::CommandType::ModuleInstance: {
+    case WAST::CommandType::ModuleInstance: {
       auto Def = FindDefinition(Cmd, "module instance"sv);
       if (!Def) {
         break;
@@ -1263,7 +1263,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       BindModule(Cmd, ModName);
       break;
     }
-    case Wast::CommandType::Register: {
+    case WAST::CommandType::Register: {
       // Add the register name to the instance now, so that no earlier import
       // sees the name. A module can take more than one name.
       if (Cmd.RegisterName.find(RunnerPrefix) != std::string_view::npos) {
@@ -1282,7 +1282,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::Action: {
+    case WAST::CommandType::Action: {
       if (!Cmd.Act) {
         break;
       }
@@ -1294,7 +1294,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertReturn: {
+    case WAST::CommandType::AssertReturn: {
       if (!Cmd.Act) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "assert_return has no action";
@@ -1323,7 +1323,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
           << TestFile << ":" << Cmd.Line << ": assert_return mismatch";
       break;
     }
-    case Wast::CommandType::AssertTrap: {
+    case WAST::CommandType::AssertTrap: {
       if (Cmd.Act) {
         if (auto Err = RunFailingAction(Cmd, "assert_trap"sv)) {
           ExpectError(Cmd, *Err, {WasmPhase::Execution}, "assert_trap");
@@ -1338,7 +1338,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertExhaustion: {
+    case WAST::CommandType::AssertExhaustion: {
       if (!Cmd.Act) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "assert_exhaustion has no action";
@@ -1350,9 +1350,9 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertInvalid: {
-      if (IsComponent && Cmd.ModType != Wast::ModuleType::BinaryFile &&
-          Cmd.ModType != Wast::ModuleType::Binary) {
+    case WAST::CommandType::AssertInvalid: {
+      if (IsComponent && Cmd.ModType != WAST::ModuleType::BinaryFile &&
+          Cmd.ModType != WAST::ModuleType::Binary) {
         break;
       }
 
@@ -1364,8 +1364,8 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       // Run onParse.
       auto ParseRes = ParseSource(Source, Type);
       if (!ParseRes) {
-        if (Type == Wast::ModuleType::Text ||
-            Type == Wast::ModuleType::TextFile) {
+        if (Type == WAST::ModuleType::Text ||
+            Type == WAST::ModuleType::TextFile) {
           ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
               << "assert_invalid text module failed to parse: "
               << WasmEdge::ErrCodeStr[ParseRes.error().getEnum()];
@@ -1387,9 +1387,9 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertMalformed: {
-      if (IsComponent && Cmd.ModType != Wast::ModuleType::BinaryFile &&
-          Cmd.ModType != Wast::ModuleType::Binary) {
+    case WAST::CommandType::AssertMalformed: {
+      if (IsComponent && Cmd.ModType != WAST::ModuleType::BinaryFile &&
+          Cmd.ModType != WAST::ModuleType::Binary) {
         break;
       }
 
@@ -1409,11 +1409,11 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertUnlinkable:
-    case Wast::CommandType::AssertUninstantiable: {
+    case WAST::CommandType::AssertUnlinkable:
+    case WAST::CommandType::AssertUninstantiable: {
       // An unlinkable module fails in the instantiation, at the import matching
       // or the segment bounds. An uninstantiable module traps in the execution.
-      if (Cmd.Type == Wast::CommandType::AssertUnlinkable) {
+      if (Cmd.Type == WAST::CommandType::AssertUnlinkable) {
         ExpectInstantiationError(Cmd, WasmPhase::Instantiation,
                                  "assert_unlinkable"sv);
       } else {
@@ -1422,7 +1422,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::AssertException: {
+    case WAST::CommandType::AssertException: {
       if (IsComponent) {
         ADD_FAILURE_AT(TestFile.c_str(), Cmd.Line)
             << "assert_exception not supported for components";
@@ -1440,7 +1440,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
       }
       break;
     }
-    case Wast::CommandType::Thread: {
+    case WAST::CommandType::Thread: {
       if (!onInit) {
         break;
       }
@@ -1485,7 +1485,7 @@ void SpecTest::executeCommands(Span<const Wast::ScriptCommand> Commands,
           }));
       break;
     }
-    case Wast::CommandType::Wait: {
+    case WAST::CommandType::Wait: {
       if (Cmd.ThreadName) {
         auto It = ThreadMap.find(std::string(*Cmd.ThreadName));
         if (It != ThreadMap.end()) {

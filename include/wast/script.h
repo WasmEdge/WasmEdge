@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+//===-- wasmedge/wast/script.h - WAST script definitions ------------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// The commands, the actions, and the expected results of a WebAssembly
+/// script (.wast).
+///
+//===----------------------------------------------------------------------===//
 #pragma once
 
 #include "common/types.h"
@@ -14,7 +25,7 @@
 #include <vector>
 
 namespace WasmEdge {
-namespace Wast {
+namespace WAST {
 
 /// Make the opaque host reference that a spec test names by a number. The
 /// offset keeps the pointer of reference 0 away from null.
@@ -158,5 +169,5 @@ struct WastScript {
   WastScript &operator=(const WastScript &) = delete;
 };
 
-} // namespace Wast
+} // namespace WAST
 } // namespace WasmEdge

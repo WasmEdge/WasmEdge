@@ -49,7 +49,7 @@ void setCallbacks(SpecTest &S, const Configure &Conf) {
     delete static_cast<ContextT *>(Ctx);
   };
   S.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type, const Configure &ParseConf) {
+                 WAST::ModuleType Type, const Configure &ParseConf) {
     return static_cast<ContextT *>(Ctx)->parse(Source, Type, ParseConf);
   };
   S.onValidate = [](SpecTest::ContextHandle Ctx, SpecTest::WasmUnit &Unit) {
@@ -110,11 +110,11 @@ void SpecTestVMContext::shareModules(
 // For a file type, Source is the UTF-8 path of the file. Otherwise, Source
 // holds the bytes of a binary module or of a text module.
 Expect<SpecTest::WasmUnit> SpecTestVMContext::parse(std::string_view Source,
-                                                    Wast::ModuleType Type,
+                                                    WAST::ModuleType Type,
                                                     const Configure &Conf) {
   Loader::Loader Ld(Conf);
-  if (Type == Wast::ModuleType::BinaryFile ||
-      Type == Wast::ModuleType::TextFile) {
+  if (Type == WAST::ModuleType::BinaryFile ||
+      Type == WAST::ModuleType::TextFile) {
     return Ld.parseWasmUnit(u8path(Source));
   }
   EXPECTED_TRY(
@@ -236,11 +236,11 @@ SpecTestAOTContext::SpecTestAOTContext(const Configure &Conf)
     : SpecTestVMContext(Conf), CompileConf(Conf) {}
 
 Expect<SpecTest::WasmUnit> SpecTestAOTContext::parse(std::string_view Source,
-                                                     Wast::ModuleType Type,
+                                                     WAST::ModuleType Type,
                                                      const Configure &Conf) {
   // A buffer or an inline text has no compilation step.
-  if (Type != Wast::ModuleType::BinaryFile &&
-      Type != Wast::ModuleType::TextFile) {
+  if (Type != WAST::ModuleType::BinaryFile &&
+      Type != WAST::ModuleType::TextFile) {
     return SpecTestVMContext::parse(Source, Type, Conf);
   }
   EXPECTED_TRY(auto Unit, compile(std::string(Source)));

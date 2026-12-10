@@ -49,16 +49,9 @@ foreach(PROPOSAL ${WASMEDGE_SPECTEST_FOLDERS})
   wasmedge_copy_spec_testsuite(${PROPOSAL})
 endforeach()
 
-set(WASMEDGE_TESTSPEC_SOURCES
+wasmedge_add_library(wasmedgeTestSpec
   spectest.cpp
   json_parser.cpp
-)
-if(WASMEDGE_BUILD_WAT)
-  list(APPEND WASMEDGE_TESTSPEC_SOURCES wast_parser.cpp)
-endif()
-
-wasmedge_add_library(wasmedgeTestSpec
-  ${WASMEDGE_TESTSPEC_SOURCES}
 )
 
 target_link_libraries(wasmedgeTestSpec
@@ -71,12 +64,12 @@ target_link_libraries(wasmedgeTestSpec
   ${GTEST_BOTH_LIBRARIES}
 )
 
-# The WAST runner and the tests of the WAT loader need wasmedgeWat. A test
+# The WAST runner needs wasmedgeWast, which also brings wasmedgeWat. A test
 # that links wasmedgeTestSpec gets the WASMEDGE_BUILD_WAT macro with it.
 if(WASMEDGE_BUILD_WAT)
   target_link_libraries(wasmedgeTestSpec
     PUBLIC
-    wasmedgeWat
+    wasmedgeWast
   )
 endif()
 

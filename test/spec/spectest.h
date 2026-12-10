@@ -27,7 +27,7 @@
 #include "common/filesystem.h"
 #include "common/span.h"
 #include "common/types.h"
-#include "wast.h"
+#include "wast/script.h"
 
 #include <cstdint>
 #include <functional>
@@ -100,7 +100,7 @@ public:
   // a file path.
   using ParseCallback = Expect<WasmUnit>(ContextHandle Ctx,
                                          std::string_view Source,
-                                         Wast::ModuleType Type,
+                                         WAST::ModuleType Type,
                                          const Configure &Conf);
   std::function<ParseCallback> onParse;
 
@@ -155,10 +155,10 @@ public:
   std::function<CompFunctionCallback> onCompFunction;
 
   // The comparison of the results and of the error messages.
-  bool compareResult(const Wast::Result &Expected,
+  bool compareResult(const WAST::Result &Expected,
                      const std::pair<ValVariant, ValType> &Got) const;
   bool
-  compareResults(const std::vector<Wast::ResultOrEither> &Expected,
+  compareResults(const std::vector<WAST::ResultOrEither> &Expected,
                  const std::vector<std::pair<ValVariant, ValType>> &Got) const;
   bool compareResult(const ComponentValVariant &Expected,
                      const ComponentValVariant &Got) const;
@@ -174,7 +174,7 @@ public:
 
 private:
   // Run the WAST commands or JSON commands of the parser on a context.
-  void executeCommands(Span<const Wast::ScriptCommand> Commands,
+  void executeCommands(Span<const WAST::ScriptCommand> Commands,
                        const Configure &Conf, bool IsComponent,
                        ContextHandle RootCtx, std::string TestFile);
 

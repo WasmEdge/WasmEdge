@@ -179,7 +179,7 @@ set_source_files_properties(float_parse.cpp
 # directly, and it does not link them as a separate object library. The archive
 # is then complete on its own. Every consumer gets the runtime without a
 # dependency on wasmedgeWatTreeSitter by hand. The consumers are the C API
-# libraries and the spec tests.
+# libraries, the WAST script parser, and the spec tests.
 wasmedge_add_library(wasmedgeWat
   tree_sitter.cpp
   parser.cpp
@@ -207,7 +207,7 @@ target_compile_definitions(wasmedgeWat
 )
 
 # The public header wat/tree_sitter.h includes the api.h header of the
-# runtime. The WAST script parser of the spec tests uses that header.
+# runtime. The WAST script parser uses that header.
 target_include_directories(wasmedgeWat
   PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}

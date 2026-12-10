@@ -39,7 +39,7 @@ public:
       SpecTestVMContext &Parent,
       const std::vector<std::pair<std::string, std::string>> &SharedModules);
   virtual Expect<SpecTest::WasmUnit>
-  parse(std::string_view Source, Wast::ModuleType Type, const Configure &Conf);
+  parse(std::string_view Source, WAST::ModuleType Type, const Configure &Conf);
   Expect<void> validate(SpecTest::WasmUnit &Unit);
   Expect<void> instantiate(const std::string &ModName,
                            SpecTest::WasmUnit &Unit);
@@ -78,7 +78,7 @@ public:
   SpecTestAOTContext(const Configure &Conf);
 
   Expect<SpecTest::WasmUnit> parse(std::string_view Source,
-                                   Wast::ModuleType Type,
+                                   WAST::ModuleType Type,
                                    const Configure &Conf) override;
 
 private:

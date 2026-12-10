@@ -59,6 +59,11 @@ void Printer::printSegment(const AST::ElementSegment &Seg, uint32_t Idx) {
     break;
   }
 
+  if (IsSkeleton) {
+    Out += " ...)"sv;
+    return;
+  }
+
   // Element list: func funcidx* | reftype elemexpr*. The func form holds
   // only ref.func items of the type (ref func), as the serializer encodes it.
   const auto InitExprs = Seg.getInitExprs();
@@ -99,24 +104,38 @@ Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
     CurLocalNames = &It->second;
   }
 
-  // Type use, with the names of the parameters.
+  // Type use, with the identifiers of the parameters.
   uint32_t LocalIdx = 0;
-  if (DefIdx < Funcs.size()) {
-    printTypeUse(Funcs[DefIdx], true, CurLocalNames);
-    if (const auto *FuncType = getFuncType(Funcs[DefIdx])) {
-      LocalIdx = static_cast<uint32_t>(FuncType->getParamTypes().size());
-    }
-  }
-
-  // Locals: the text has one token for each local.
   uint64_t LocalCnt = 0;
   for (const auto &Locals : Seg.getLocals()) {
     LocalCnt += Locals.first;
   }
+  if (DefIdx < Funcs.size()) {
+    CurFuncType = getFuncType(Funcs[DefIdx]);
+    if (CurFuncType != nullptr) {
+      LocalIdx = static_cast<uint32_t>(CurFuncType->getParamTypes().size());
+    }
+    CurLocalCount = LocalIdx + LocalCnt;
+    printTypeUse(Funcs[DefIdx], true, true);
+  }
+
+  // The fields of the printer for the function are for its text only.
+  auto Leave = [this]() {
+    CurLocalNames = nullptr;
+    CurLocalCount = 0;
+    CurFuncType = nullptr;
+  };
+  if (IsSkeleton) {
+    Out += " ...)"sv;
+    Leave();
+    return {};
+  }
+
+  // Locals: the text has one token for each local.
   if (LocalCnt > MaxLocals) {
     spdlog::error(ErrCode::Value::TooManyLocals);
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
-    CurLocalNames = nullptr;
+    Leave();
     return Unexpect(ErrCode::Value::TooManyLocals);
   }
   Indent++;
@@ -127,8 +146,7 @@ Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
     bool IsOpen = false;
     for (const auto &Locals : Seg.getLocals()) {
       for (uint32_t I = 0; I < Locals.first; I++) {
-        printParam("local"sv, Locals.second, getName(CurLocalNames, LocalIdx++),
-                   IsOpen);
+        printParam("local"sv, Locals.second, true, LocalIdx++, IsOpen);
       }
     }
     if (IsOpen) {
@@ -147,7 +165,7 @@ Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
     startLine();
   }
   Out += ')';
-  CurLocalNames = nullptr;
+  Leave();
   return {};
 }
 
@@ -165,6 +183,10 @@ void Printer::printSegment(const AST::DataSegment &Seg, uint32_t Idx) {
       Out += ')';
     }
     printWrappedExpr(Seg.getExpr(), "offset"sv);
+  }
+  if (IsSkeleton) {
+    Out += " ...)"sv;
+    return;
   }
   Out += ' ';
   printString(Seg.getData());

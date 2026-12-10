@@ -52,6 +52,7 @@ wasmedge_add_library(wasmedgeLoader
   serialize/serial_type.cpp
   print/print_description.cpp
   print/print_expression.cpp
+  print/print_fold.cpp
   print/print_instruction.cpp
   print/print_module.cpp
   print/print_section.cpp

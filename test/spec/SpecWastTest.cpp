@@ -55,8 +55,8 @@ TEST_P(SpecWastTest, TestSuites) {
   TWast.run(Proposal, UnitName);
 }
 
-// Print the text modules of Commands, and convert each printed text again. A
-// printed text must give the binary of the module that it prints.
+// Print the text modules of Commands in the plain form and in the folded form
+// with made identifiers. Each text must give the binary of its module.
 void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
                       const Configure &Conf) {
   const Loader::Serializer Ser;
@@ -70,14 +70,22 @@ void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
     if (!Mod) {
       continue;
     }
-    Loader::Printer Printer;
-    const auto Text = Printer.printModule(*Mod);
-    ASSERT_TRUE(Text) << "line " << Cmd.Line;
-    const auto Printed = WAT::parseWat(*Text, Conf);
-    ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
-    EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
-        << "line " << Cmd.Line << '\n'
-        << *Text;
+    // The identifier of a segment needs the proposals that give it one.
+    const bool HasSegmentIds =
+        Conf.hasProposal(Proposal::BulkMemoryOperations) ||
+        Conf.hasProposal(Proposal::ReferenceTypes);
+    for (const bool IsFolded : {false, true}) {
+      Loader::Printer Printer;
+      Printer.setFoldInstructions(IsFolded);
+      Printer.setNameUnnamed(IsFolded && HasSegmentIds);
+      const auto Text = Printer.printModule(*Mod);
+      ASSERT_TRUE(Text) << "line " << Cmd.Line;
+      const auto Printed = WAT::parseWat(*Text, Conf);
+      ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
+      EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
+          << "line " << Cmd.Line << '\n'
+          << *Text;
+    }
   }
 }
 

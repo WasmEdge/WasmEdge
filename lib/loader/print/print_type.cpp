@@ -114,10 +114,11 @@ void Printer::printType(const AST::SubType &SType, uint32_t Idx) {
     uint32_t FieldIdx = 0;
     for (const auto &FType : CType.getFieldTypes()) {
       Out += " (field "sv;
-      if (const auto *Name = getName(FieldMap, FieldIdx++)) {
-        printName(*Name);
+      if (IsNameUnnamed || getName(FieldMap, FieldIdx) != nullptr) {
+        printIndex(FieldMap, "field"sv, CType.getFieldTypes().size(), FieldIdx);
         Out += ' ';
       }
+      FieldIdx++;
       printType(FType);
       Out += ')';
     }
@@ -139,13 +140,12 @@ void Printer::printType(const AST::SubType &SType, uint32_t Idx) {
 }
 
 // Print function type. See "include/loader/print.h".
-void Printer::printType(const AST::FunctionType &Type,
-                        const NameMap *ParamNames) {
+void Printer::printType(const AST::FunctionType &Type, bool WithIds) {
   // Function type: (param id? valtype)* (result valtype*)?
   bool IsOpen = false;
   uint32_t Idx = 0;
   for (const auto &VType : Type.getParamTypes()) {
-    printParam("param"sv, VType, getName(ParamNames, Idx++), IsOpen);
+    printParam("param"sv, VType, WithIds, Idx++, IsOpen);
   }
   if (IsOpen) {
     Out += ')';
@@ -206,14 +206,14 @@ void Printer::printType(const AST::TagType &Type) {
 
 // Print one parameter or local. See "include/loader/print.h".
 void Printer::printParam(std::string_view Keyword, const ValType &Type,
-                         const std::string *Name, bool &IsOpen) {
-  if (Name != nullptr) {
+                         bool WithId, uint32_t Idx, bool &IsOpen) {
+  if (WithId && (IsNameUnnamed || getName(CurLocalNames, Idx) != nullptr)) {
     if (IsOpen) {
       Out += ')';
       IsOpen = false;
     }
     fmt::format_to(std::back_inserter(Out), " ({} "sv, Keyword);
-    printName(*Name);
+    printIndex(CurLocalNames, "local"sv, CurLocalCount, Idx);
     Out += ' ';
     printValType(Type);
     Out += ')';
@@ -228,15 +228,14 @@ void Printer::printParam(std::string_view Keyword, const ValType &Type,
 }
 
 // Print type use. See "include/loader/print.h".
-void Printer::printTypeUse(uint32_t TypeIdx, bool WithClauses,
-                           const NameMap *ParamNames) {
+void Printer::printTypeUse(uint32_t TypeIdx, bool WithClauses, bool WithIds) {
   // Type use: (type typeidx) (param id? valtype)* (result valtype*)?
   Out += " (type "sv;
   printIndex(IndexSpace::Type, TypeIdx);
   Out += ')';
   if (WithClauses) {
     if (const auto *FuncType = getFuncType(TypeIdx)) {
-      printType(*FuncType, ParamNames);
+      printType(*FuncType, WithIds);
     }
   }
 }

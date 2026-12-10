@@ -91,7 +91,8 @@ void Printer::printInstruction(const AST::Instruction &Instr) {
     printIndex(Space, Idx);
   };
 
-  // Print OpCode. The type of a reference test or cast gives its nullability.
+  // Print OpCode. The type of a reference test or cast gives its nullability,
+  // and a block of a function body can have the identifier of its label.
   switch (Code) {
   case OpCode::Ref__test:
   case OpCode::Ref__test_null:
@@ -100,6 +101,15 @@ void Printer::printInstruction(const AST::Instruction &Instr) {
   case OpCode::Ref__cast:
   case OpCode::Ref__cast_null:
     Out += "ref.cast"sv;
+    break;
+  case OpCode::Block:
+  case OpCode::Loop:
+  case OpCode::If:
+  case OpCode::Try_table:
+    Out += OpCodeStr[Code];
+    if (IsInBody && IsNameUnnamed) {
+      fmt::format_to(std::back_inserter(Out), " $#label{}"sv, LabelDepth);
+    }
     break;
   default:
     Out += OpCodeStr[Code];
@@ -236,7 +246,8 @@ void Printer::printInstruction(const AST::Instruction &Instr) {
     }
     PrintIdx(IndexSpace::Type, Instr.getTargetIndex());
     Out += ' ';
-    printIndex(FieldMap, Instr.getSourceIndex());
+    printIndex(FieldMap, "field"sv, getFieldCount(Instr.getTargetIndex()),
+               Instr.getSourceIndex());
     return;
   }
   case OpCode::Array__new_fixed:
@@ -281,7 +292,7 @@ void Printer::printInstruction(const AST::Instruction &Instr) {
   case OpCode::Local__set:
   case OpCode::Local__tee:
     Out += ' ';
-    printIndex(CurLocalNames, Instr.getTargetIndex());
+    printIndex(CurLocalNames, "local"sv, CurLocalCount, Instr.getTargetIndex());
     return;
   case OpCode::Global__get:
   case OpCode::Global__set:

@@ -25,6 +25,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace WasmEdge {
 namespace Loader {
@@ -36,6 +38,14 @@ public:
 
   /// Print a WASM module in the text format.
   Expect<std::string> printModule(const AST::Module &Mod);
+
+  /// Print only the outline of a module: "..." is in place of the body of a
+  /// function, and of the content of a segment or of a custom section.
+  void setSkeleton(bool IsOn) noexcept { IsSkeleton = IsOn; }
+  /// Print the instructions in the folded form.
+  void setFoldInstructions(bool IsOn) noexcept { IsFolded = IsOn; }
+  /// Give an identifier to each index that has no name.
+  void setNameUnnamed(bool IsOn) noexcept { IsNameUnnamed = IsOn; }
 
 private:
   /// The index spaces that the name section gives names to.
@@ -51,6 +61,26 @@ private:
     Max
   };
   using NameMap = std::unordered_map<uint32_t, std::string>;
+
+  /// An instruction of the folded form, with the indices of the instructions
+  /// that give its operands.
+  struct FoldedInstr {
+    std::string Text;
+    std::vector<uint32_t> Operands;
+    uint32_t ResultCnt = 0;
+  };
+  /// An open block of the folded form, with the instructions of its body. An
+  /// if also has its condition, and its first branch after an else.
+  struct FoldedBlock {
+    OpCode Code = OpCode::Block;
+    uint32_t ParamCnt = 0;
+    uint32_t ResultCnt = 0;
+    bool HasElse = false;
+    std::string Text;
+    std::vector<uint32_t> Instrs;
+    std::vector<uint32_t> Condition;
+    std::vector<uint32_t> Then;
+  };
 
   /// \name Print functions for WASM sections.
   /// @{
@@ -84,14 +114,14 @@ private:
   void printValType(const ValType &Type);
   void printLimit(const AST::Limit &Lim);
   void printType(const AST::SubType &SType, uint32_t Idx);
-  void printType(const AST::FunctionType &Type,
-                 const NameMap *ParamNames = nullptr);
+  void printType(const AST::FunctionType &Type, bool WithIds = false);
   void printType(const AST::TableType &Type);
   void printType(const AST::MemoryType &Type);
   void printType(const AST::GlobalType &Type);
   void printType(const AST::FieldType &Type);
   void printType(const AST::TagType &Type);
   void printExpression(const AST::Expression &Expr, bool IsBody = false);
+  void printFoldedExpression(const AST::Expression &Expr, bool IsBody);
   void printInstruction(const AST::Instruction &Instr);
   /// @}
 
@@ -106,18 +136,23 @@ private:
   void printName(std::string_view Name);
   /// Print the identifier and the index comment of a definition.
   void printId(IndexSpace Space, uint32_t Idx);
-  /// Print the identifier of the index Idx, or the index if it has no name.
+  /// Print the identifier of the index Idx, or the index if it has none: the
+  /// name in Map, or one made of Kind if each index under Bound gets one.
   void printIndex(IndexSpace Space, uint32_t Idx);
-  void printIndex(const NameMap *Map, uint32_t Idx);
+  void printIndex(const NameMap *Map, std::string_view Kind, uint64_t Bound,
+                  uint32_t Idx);
   /// Print a label index. In a function body, a comment gives its block.
   void printLabel(uint32_t Idx);
-  /// Print one parameter or local. A run of unnamed ones shares a clause,
-  /// and IsOpen tells if that clause is open.
-  void printParam(std::string_view Keyword, const ValType &Type,
-                  const std::string *Name, bool &IsOpen);
-  /// Print a typeuse. WithClauses adds the parameters and the results.
-  void printTypeUse(uint32_t TypeIdx, bool WithClauses,
-                    const NameMap *ParamNames = nullptr);
+  /// Open the label of a block instruction of a function body, and print
+  /// the comment that gives its depth if the label has no identifier.
+  void openLabel();
+  /// Print one parameter or local, with the identifier of the local Idx if
+  /// WithId. IsOpen tells if the clause of the ones without one is open.
+  void printParam(std::string_view Keyword, const ValType &Type, bool WithId,
+                  uint32_t Idx, bool &IsOpen);
+  /// Print a typeuse. WithClauses adds the parameters and the results, and
+  /// WithIds the identifiers of the parameters of the function in print.
+  void printTypeUse(uint32_t TypeIdx, bool WithClauses, bool WithIds = false);
   void printBlockType(const BlockType &Type);
   /// Print Expr as one folded instruction, or in a (Keyword ...) clause.
   void printWrappedExpr(const AST::Expression &Expr, std::string_view Keyword);
@@ -128,6 +163,16 @@ private:
   uint64_t getIndexCount(IndexSpace Space) const noexcept;
   /// Give the count of the parameters and the locals of a defined function.
   uint64_t getLocalCount(uint32_t FuncIdx) const noexcept;
+  /// Give the count of the fields of the struct type TypeIdx, or zero.
+  uint64_t getFieldCount(uint32_t TypeIdx) const noexcept;
+  /// Give the counts of the parameters and of the results of a block type.
+  std::pair<uint32_t, uint32_t>
+  getBlockArity(const BlockType &Type) const noexcept;
+  /// Give the counts of the operands and of the results of the instruction
+  /// Instr in the open blocks Blocks.
+  std::pair<uint32_t, uint32_t>
+  getArity(const AST::Instruction &Instr,
+           Span<const FoldedBlock> Blocks) const noexcept;
   /// Give the name of the index Idx in Map, or null if it has none.
   const std::string *getName(const NameMap *Map, uint32_t Idx) const noexcept;
   const NameMap *getNameMap(IndexSpace Space) const noexcept {
@@ -158,8 +203,20 @@ private:
   std::array<NameMap, static_cast<size_t>(IndexSpace::Max)> Names;
   std::unordered_map<uint32_t, NameMap> LocalNames;
   std::unordered_map<uint32_t, NameMap> FieldNames;
-  /// The local names of the function in print, or null.
+  /// The local names, the count of the parameters and the locals, and the
+  /// type of the function in print, or null and zero.
   const NameMap *CurLocalNames = nullptr;
+  uint64_t CurLocalCount = 0;
+  const AST::FunctionType *CurFuncType = nullptr;
+  /// The type indices of the functions and of the tags.
+  std::vector<uint32_t> FuncTypes;
+  std::vector<uint32_t> TagTypes;
+  /// The instructions of the folded form of the expression in print.
+  std::vector<FoldedInstr> FoldedInstrs;
+  /// The options of the form of the text.
+  bool IsSkeleton = false;
+  bool IsFolded = false;
+  bool IsNameUnnamed = false;
 
   /// The text does not indent deeper than this level, which bounds its size
   /// for deeply nested blocks.
@@ -167,6 +224,9 @@ private:
   /// A function with more locals does not print, because the text has one
   /// token for each local.
   static inline constexpr uint64_t MaxLocals = 50000;
+  /// An instruction takes at most this count of instructions as its
+  /// operands, which bounds the search for them.
+  static inline constexpr size_t MaxFoldedOperands = 1000;
   /// @}
 };
 

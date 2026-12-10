@@ -29,6 +29,10 @@ void Printer::printSection(const AST::CustomSection &Sec,
   } else {
     fmt::format_to(std::back_inserter(Out), " (after {}) "sv, Place);
   }
+  if (IsSkeleton) {
+    Out += "...)"sv;
+    return;
+  }
   printString(Sec.getContent());
   Out += ')';
 }

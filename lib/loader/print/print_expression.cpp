@@ -16,6 +16,10 @@ namespace Loader {
 void Printer::printExpression(const AST::Expression &Expr, bool IsBody) {
   // Expression: instr*, without the End at its end. A function body has one
   // instruction on each line, and a constant expression is on one line.
+  if (IsFolded) {
+    printFoldedExpression(Expr, IsBody);
+    return;
+  }
   const auto Instrs = Expr.getInstrs();
   size_t Count = Instrs.size();
   if (Count > 0 && Instrs[Count - 1].getOpCode() == OpCode::End) {
@@ -42,8 +46,7 @@ void Printer::printExpression(const AST::Expression &Expr, bool IsBody) {
     case OpCode::Loop:
     case OpCode::If:
     case OpCode::Try_table:
-      LabelDepth++;
-      fmt::format_to(std::back_inserter(Out), " ;; label = @{}"sv, LabelDepth);
+      openLabel();
       Indent++;
       break;
     case OpCode::Else:
@@ -80,10 +83,28 @@ void Printer::printWrappedExpr(const AST::Expression &Expr,
 
 // Print label index. See "include/loader/print.h".
 void Printer::printLabel(uint32_t Idx) {
-  // The label of the function body itself has no depth to give.
+  // The label of the function body itself has no identifier and no depth.
+  if (IsInBody && IsNameUnnamed && Idx < LabelDepth) {
+    fmt::format_to(std::back_inserter(Out), " $#label{}"sv,
+                   LabelDepth - Idx - 1);
+    return;
+  }
   fmt::format_to(std::back_inserter(Out), " {}"sv, Idx);
   if (IsInBody && Idx < LabelDepth) {
     fmt::format_to(std::back_inserter(Out), " (;@{};)"sv, LabelDepth - Idx);
+  }
+}
+
+// Open label of block instruction. See "include/loader/print.h".
+void Printer::openLabel() {
+  // A block out of a function body, in a constant expression, has no label
+  // comment, because the expression is on one line.
+  if (!IsInBody) {
+    return;
+  }
+  LabelDepth++;
+  if (!IsNameUnnamed) {
+    fmt::format_to(std::back_inserter(Out), " ;; label = @{}"sv, LabelDepth);
   }
 }
 

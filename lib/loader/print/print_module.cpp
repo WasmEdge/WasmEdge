@@ -23,11 +23,24 @@ Expect<std::string> Printer::printModule(const AST::Module &Mod) {
   Out.clear();
   Indent = 1;
   ImportCounts.fill(0);
+  FuncTypes.clear();
+  TagTypes.clear();
   for (const auto &Desc : Mod.getImportSection().getContent()) {
     const auto Type = static_cast<size_t>(Desc.getExternalType());
     if (Type < ImportCounts.size()) {
       ++ImportCounts[Type];
     }
+    if (Desc.getExternalType() == ExternalType::Function) {
+      FuncTypes.push_back(Desc.getExternalFuncTypeIdx());
+    } else if (Desc.getExternalType() == ExternalType::Tag) {
+      TagTypes.push_back(Desc.getExternalTagType().getTypeIdx());
+    }
+  }
+  for (const uint32_t TypeIdx : Mod.getFunctionSection().getContent()) {
+    FuncTypes.push_back(TypeIdx);
+  }
+  for (const auto &Type : Mod.getTagSection().getContent()) {
+    TagTypes.push_back(Type.getTypeIdx());
   }
   readNames();
 
@@ -153,22 +166,32 @@ void Printer::printName(std::string_view Name) {
 
 // Print identifier of definition. See "include/loader/print.h".
 void Printer::printId(IndexSpace Space, uint32_t Idx) {
-  if (const auto *Name = getName(getNameMap(Space), Idx)) {
+  if (IsNameUnnamed || getName(getNameMap(Space), Idx) != nullptr) {
     Out += ' ';
-    printName(*Name);
+    printIndex(Space, Idx);
   }
   fmt::format_to(std::back_inserter(Out), " (;{};)"sv, Idx);
 }
 
 // Print index. See "include/loader/print.h".
 void Printer::printIndex(IndexSpace Space, uint32_t Idx) {
-  printIndex(getNameMap(Space), Idx);
+  // The kinds of the index spaces, which make the identifiers of the indices
+  // without a name.
+  static constexpr std::array<std::string_view,
+                              static_cast<size_t>(IndexSpace::Max)>
+      Kinds = {"type"sv,   "func"sv, "table"sv, "memory"sv,
+               "global"sv, "tag"sv,  "elem"sv,  "data"sv};
+  printIndex(getNameMap(Space), Kinds[static_cast<size_t>(Space)],
+             getIndexCount(Space), Idx);
 }
 
 // Print index with name map. See "include/loader/print.h".
-void Printer::printIndex(const NameMap *Map, uint32_t Idx) {
+void Printer::printIndex(const NameMap *Map, std::string_view Kind,
+                         uint64_t Bound, uint32_t Idx) {
   if (const auto *Name = getName(Map, Idx)) {
     printName(*Name);
+  } else if (IsNameUnnamed && Idx < Bound) {
+    fmt::format_to(std::back_inserter(Out), "$#{}{}"sv, Kind, Idx);
   } else {
     fmt::format_to(std::back_inserter(Out), "{}"sv, Idx);
   }
@@ -237,6 +260,17 @@ uint64_t Printer::getLocalCount(uint32_t FuncIdx) const noexcept {
     Count += Locals.first;
   }
   return Count;
+}
+
+// Get field count of struct type. See "include/loader/print.h".
+uint64_t Printer::getFieldCount(uint32_t TypeIdx) const noexcept {
+  const auto Types = CurMod->getTypeSection().getContent();
+  if (TypeIdx < Types.size() &&
+      Types[TypeIdx].getCompositeType().getContentTypeCode() ==
+          TypeCode::Struct) {
+    return Types[TypeIdx].getCompositeType().getFieldTypes().size();
+  }
+  return 0;
 }
 
 // Get name of index. See "include/loader/print.h".
@@ -318,15 +352,8 @@ Expect<void> Printer::readNameSubsection(uint8_t Id, Span<const Byte> Data) {
     return ReadIndirectNameMap(
         LocalNames, [this](uint32_t Idx) { return getLocalCount(Idx); });
   case 0x0A:
-    return ReadIndirectNameMap(FieldNames, [this](uint32_t Idx) -> uint64_t {
-      const auto Types = CurMod->getTypeSection().getContent();
-      if (Idx < Types.size() &&
-          Types[Idx].getCompositeType().getContentTypeCode() ==
-              TypeCode::Struct) {
-        return Types[Idx].getCompositeType().getFieldTypes().size();
-      }
-      return 0;
-    });
+    return ReadIndirectNameMap(
+        FieldNames, [this](uint32_t Idx) { return getFieldCount(Idx); });
   default:
     break;
   }
@@ -370,16 +397,16 @@ Expect<void> Printer::readNameSubsection(uint8_t Id, Span<const Byte> Data) {
 // Read name map. See "include/loader/print.h".
 Expect<Printer::NameMap> Printer::readNameMap(FileMgr &Mgr,
                                               uint64_t Bound) const {
-  // An identifier names one index, so only the first index of a name keeps
-  // it. An empty name and a name of an index out of Bound give no identifier.
+  // Only the first index of a name keeps it. An empty name, a name of an index
+  // out of Bound, and a name in the form of a made identifier give none.
   NameMap Map;
   std::unordered_set<std::string> Used;
   EXPECTED_TRY(uint32_t Count, Mgr.readU32());
   for (uint32_t I = 0; I < Count; ++I) {
     EXPECTED_TRY(uint32_t Idx, Mgr.readU32());
     EXPECTED_TRY(std::string Name, Mgr.readName());
-    if (Idx < Bound && !Name.empty() && Map.find(Idx) == Map.end() &&
-        Used.insert(Name).second) {
+    if (Idx < Bound && !Name.empty() && !(IsNameUnnamed && Name[0] == '#') &&
+        Map.find(Idx) == Map.end() && Used.insert(Name).second) {
       Map.emplace(Idx, std::move(Name));
     }
   }

@@ -843,4 +843,210 @@ TEST(PrintModuleTest, PrintNameSection) {
                 Body + ")\n");
 }
 
+TEST(PrintModuleTest, PrintSkeleton) {
+  // 13. Test print the outline of a module.
+  //
+  //   1.  Print "..." in place of the body of a function, and of the content
+  //       of a segment and of a custom section.
+
+  using WasmEdge::OpCode;
+  using WasmEdge::TypeCode;
+
+  WasmEdge::AST::Module Module =
+      createFuncModule({WasmEdge::AST::Instruction(OpCode::Nop)});
+  Module.getTypeSection().setStartOffset(20);
+  Module.getCodeSection().getContent()[0].getLocals() = {{1, TypeCode::I32}};
+  WasmEdge::AST::ElementSegment Active;
+  Active.setRefType(WasmEdge::ValType(TypeCode::Ref, TypeCode::FuncRef));
+  Active.getExpr() = createExpr({createI32Const(0)});
+  Active.getInitExprs() = {createExpr({createInstr(OpCode::Ref__func, 0)})};
+  WasmEdge::AST::ElementSegment Declarative = Active;
+  Declarative.setMode(WasmEdge::AST::ElementSegment::ElemMode::Declarative);
+  Module.getElementSection().getContent() = {Active, Declarative};
+  WasmEdge::AST::DataSegment Data;
+  Data.getExpr() = createExpr({createI32Const(8)});
+  Data.getData() = {'h', 'i'};
+  WasmEdge::AST::DataSegment Passive;
+  Passive.setMode(WasmEdge::AST::DataSegment::DataMode::Passive);
+  Module.getDataSection().getContent() = {Data, Passive};
+  WasmEdge::AST::CustomSection Sec;
+  Sec.setName("c");
+  Sec.setStartOffset(10);
+  Sec.getContent() = {0x00U};
+  Module.getCustomSections() = {Sec};
+
+  WasmEdge::Loader::Printer Skeleton;
+  Skeleton.setSkeleton(true);
+  EXPECT_EQ(*Skeleton.printModule(Module),
+            "(module\n"
+            "  (@custom \"c\" (before first) ...)\n"
+            "  (type (;0;) (func))\n"
+            "  (elem (;0;) (i32.const 0) ...)\n"
+            "  (elem (;1;) declare ...)\n"
+            "  (func (;0;) (type 0) ...)\n"
+            "  (data (;0;) (i32.const 8) ...)\n"
+            "  (data (;1;) ...)\n"
+            ")\n");
+}
+
+TEST(PrintModuleTest, PrintFoldedForm) {
+  // 14. Test print the instructions in the folded form.
+  //
+  //   1.  Print an instruction with the instructions that give its operands.
+  //   2.  Print the blocks, and an if with its condition and its branches.
+  //   3.  Print an instruction that takes a part of the results of another
+  //       one without operands.
+  //   4.  Print a constant expression on one line.
+  //   5.  Print a deep chain of operands.
+
+  using WasmEdge::OpCode;
+  using WasmEdge::TypeCode;
+
+  WasmEdge::Loader::Printer Folded;
+  Folded.setFoldInstructions(true);
+  const WasmEdge::AST::Instruction Drop(OpCode::Drop);
+  const WasmEdge::AST::Instruction End(OpCode::End);
+
+  {
+    WasmEdge::AST::Module Module = createFuncModule(
+        {createI32Const(1), createI32Const(2), createInstr(OpCode::Call, 1),
+         Drop, WasmEdge::AST::Instruction(OpCode::Block), End,
+         createI32Const(0), WasmEdge::AST::Instruction(OpCode::If),
+         WasmEdge::AST::Instruction(OpCode::Nop),
+         WasmEdge::AST::Instruction(OpCode::Else), createInstr(OpCode::Call, 2),
+         WasmEdge::AST::Instruction(OpCode::I32__add), Drop, End,
+         createInstr(OpCode::Call, 2), Drop});
+    Module.getTypeSection().getContent().push_back(
+        createFuncType({TypeCode::I32, TypeCode::I32}, {TypeCode::I32}));
+    Module.getTypeSection().getContent().push_back(
+        createFuncType({}, {TypeCode::I32, TypeCode::I32}));
+    Module.getFunctionSection().getContent() = {0x00U, 0x01U, 0x02U};
+    Module.getCodeSection().getContent().resize(3);
+    Module.getCodeSection().getContent()[1].getExpr() = createExpr({});
+    Module.getCodeSection().getContent()[2].getExpr() = createExpr({});
+    WasmEdge::AST::GlobalSegment Global;
+    Global.getGlobalType() =
+        WasmEdge::AST::GlobalType(TypeCode::I32, WasmEdge::ValMut::Const);
+    Global.getExpr() =
+        createExpr({createI32Const(1), createI32Const(2),
+                    WasmEdge::AST::Instruction(OpCode::I32__add)});
+    Module.getGlobalSection().getContent() = {Global};
+    EXPECT_EQ(*Folded.printModule(Module),
+              "(module\n"
+              "  (type (;0;) (func))\n"
+              "  (type (;1;) (func (param i32 i32) (result i32)))\n"
+              "  (type (;2;) (func (result i32 i32)))\n"
+              "  (global (;0;) i32 (i32.add (i32.const 1) (i32.const 2)))\n"
+              "  (func (;0;) (type 0)\n"
+              "    (drop\n"
+              "      (call 1\n"
+              "        (i32.const 1)\n"
+              "        (i32.const 2)))\n"
+              "    (block ;; label = @1\n"
+              "    )\n"
+              "    (if ;; label = @1\n"
+              "      (i32.const 0)\n"
+              "      (then\n"
+              "        (nop))\n"
+              "      (else\n"
+              "        (drop\n"
+              "          (i32.add\n"
+              "            (call 2)))))\n"
+              "    (call 2)\n"
+              "    (drop)\n"
+              "  )\n"
+              "  (func (;1;) (type 1) (param i32 i32) (result i32))\n"
+              "  (func (;2;) (type 2) (result i32 i32))\n"
+              ")\n");
+  }
+
+  {
+    // Each instruction takes the one before it, so the form has the depth of
+    // the count of the instructions.
+    std::vector<WasmEdge::AST::Instruction> Instrs = {createI32Const(0)};
+    Instrs.insert(Instrs.end(), 50000,
+                  WasmEdge::AST::Instruction(OpCode::I32__eqz));
+    Instrs.push_back(Drop);
+    const auto Text = Folded.printModule(createFuncModule(std::move(Instrs)));
+    ASSERT_TRUE(Text);
+    EXPECT_EQ(Text->substr(0, 63), "(module\n"
+                                   "  (type (;0;) (func))\n"
+                                   "  (func (;0;) (type 0)\n"
+                                   "    (drop\n");
+    EXPECT_EQ(Text->substr(Text->size() - 20),
+              std::string(13, ')') + "\n  )\n)\n");
+  }
+}
+
+TEST(PrintModuleTest, PrintNameUnnamed) {
+  // 15. Test print an identifier for each index.
+  //
+  //   1.  Print the identifiers of the indices without a name, and of the
+  //       labels of the blocks.
+  //   2.  Print the index that is out of range, and the label of the function
+  //       body.
+  //   3.  Print the made identifier in place of a name of its form.
+
+  using WasmEdge::OpCode;
+  using WasmEdge::TypeCode;
+
+  WasmEdge::AST::Instruction Br(OpCode::Br);
+  Br.getJump().TargetIndex = 0;
+  WasmEdge::AST::Instruction BrOut(OpCode::Br);
+  BrOut.getJump().TargetIndex = 1;
+  WasmEdge::AST::Module Module;
+  Module.getTypeSection().getContent() = {createFuncType({TypeCode::I32}, {})};
+  WasmEdge::AST::ImportDesc Func;
+  Func.setModuleName("env");
+  Func.setExternalName("f");
+  Func.setExternalType(WasmEdge::ExternalType::Function);
+  Func.setExternalFuncTypeIdx(0);
+  Module.getImportSection().getContent() = {Func};
+  Module.getFunctionSection().getContent() = {0x00U};
+  Module.getMemorySection().getContent() = {WasmEdge::AST::MemoryType(1)};
+  WasmEdge::AST::ExportDesc Memory;
+  Memory.setExternalName("m");
+  Memory.setExternalType(WasmEdge::ExternalType::Memory);
+  Memory.setExternalIndex(0);
+  Module.getExportSection().getContent() = {Memory};
+  WasmEdge::AST::CodeSegment CodeSeg;
+  CodeSeg.getLocals() = {{1, TypeCode::I64}};
+  CodeSeg.getExpr() = createExpr(
+      {WasmEdge::AST::Instruction(OpCode::Block),
+       createInstr(OpCode::Local__get, 0), Br, BrOut,
+       WasmEdge::AST::Instruction(OpCode::End), createInstr(OpCode::Call, 0),
+       createInstr(OpCode::Call, 7), createInstr(OpCode::Local__get, 5)});
+  Module.getCodeSection().getContent() = {CodeSeg};
+  WasmEdge::AST::CustomSection Sec;
+  Sec.setName("name");
+  Sec.getContent() = {
+      0x01U, 0x0CU,                                           // Function names
+      0x02U,                                                  // Vector length
+      0x00U, 0x06U, 0x23U, 0x66U, 0x75U, 0x6EU, 0x63U, 0x39U, // 0 "#func9"
+      0x01U, 0x01U, 0x67U                                     // 1 "g"
+  };
+  Module.getCustomSections() = {Sec};
+
+  WasmEdge::Loader::Printer Named;
+  Named.setNameUnnamed(true);
+  EXPECT_EQ(*Named.printModule(Module),
+            "(module\n"
+            "  (type $#type0 (;0;) (func (param i32)))\n"
+            "  (import \"env\" \"f\" (func $#func0 (;0;) (type $#type0)))\n"
+            "  (memory $#memory0 (;0;) 1)\n"
+            "  (export \"m\" (memory $#memory0))\n"
+            "  (func $g (;1;) (type $#type0) (param $#local0 i32)\n"
+            "    (local $#local1 i64)\n"
+            "    block $#label0\n"
+            "      local.get $#local0\n"
+            "      br $#label0\n"
+            "      br 1\n"
+            "    end\n"
+            "    call $#func0\n"
+            "    call 7\n"
+            "    local.get 5\n"
+            "  )\n"
+            ")\n");
+}
+
 } // namespace

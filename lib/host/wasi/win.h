@@ -229,6 +229,16 @@ static constexpr __wasi_timestamp_t fromFiletime(FILETIME_ FileTime) noexcept {
   return static_cast<__wasi_timestamp_t>(Duration.count());
 }
 
+static constexpr __wasi_timestamp_t
+fromFiletimeDuration(FILETIME_ FileTime) noexcept {
+  using std::chrono::duration_cast;
+  using std::chrono::nanoseconds;
+  ULARGE_INTEGER_ Temp = {/* LowPart */ FileTime.dwLowDateTime,
+                          /* HighPart */ FileTime.dwHighDateTime};
+  auto Duration = duration_cast<nanoseconds>(FiletimeDuration{Temp.QuadPart});
+  return static_cast<__wasi_timestamp_t>(Duration.count());
+}
+
 static constexpr FILETIME_ toFiletime(__wasi_timestamp_t TimeStamp) noexcept {
   using std::chrono::duration_cast;
   using std::chrono::nanoseconds;

@@ -91,7 +91,8 @@ WasiExpect<void> Clock::clockTimeGet(__wasi_clockid_t Id,
       return WasiUnexpect(detail::fromLastError(GetLastError()));
     }
 
-    Time = detail::fromFiletime(KernelTime) + detail::fromFiletime(UserTime);
+    Time = detail::fromFiletimeDuration(KernelTime) +
+           detail::fromFiletimeDuration(UserTime);
 
     return {};
   }
@@ -105,7 +106,8 @@ WasiExpect<void> Clock::clockTimeGet(__wasi_clockid_t Id,
       return WasiUnexpect(detail::fromLastError(GetLastError()));
     }
 
-    Time = detail::fromFiletime(KernelTime) + detail::fromFiletime(UserTime);
+    Time = detail::fromFiletimeDuration(KernelTime) +
+           detail::fromFiletimeDuration(UserTime);
 
     return {};
   }

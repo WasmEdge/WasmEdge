@@ -247,6 +247,20 @@ convertFiletime(WasmEdge::winapi::FILETIME_ FileTime) noexcept {
                                              NTToUnixEpoch);
   return static_cast<__wasi_timestamp_t>(Duration.count());
 }
+
+__wasi_timestamp_t
+convertFiletimeDuration(WasmEdge::winapi::FILETIME_ FileTime) noexcept {
+  using std::chrono::duration_cast;
+  using std::chrono::nanoseconds;
+  using FiletimeDuration = std::chrono::duration<
+      uint64_t, std::ratio_multiply<std::ratio<100, 1>,
+                                    std::chrono::nanoseconds::period>>;
+  WasmEdge::winapi::ULARGE_INTEGER_ Temp = {
+      /* LowPart */ FileTime.dwLowDateTime,
+      /* HighPart */ FileTime.dwHighDateTime};
+  auto Duration = duration_cast<nanoseconds>(FiletimeDuration{Temp.QuadPart});
+  return static_cast<__wasi_timestamp_t>(Duration.count());
+}
 #endif
 
 // The following code includes a sleep to prevent a possible delay when sending
@@ -3793,7 +3807,31 @@ TEST(WasiTest, ClockTimeGet) {
     }
   }
 #else
-// TODO: implement
+  // process cputime clock
+  {
+    WasmEdge::winapi::FILETIME_ CreationTime;
+    WasmEdge::winapi::FILETIME_ ExitTime;
+    WasmEdge::winapi::FILETIME_ KernelTime;
+    WasmEdge::winapi::FILETIME_ UserTime;
+    ASSERT_TRUE(WasmEdge::winapi::GetProcessTimes(
+        WasmEdge::winapi::GetCurrentProcess(), &CreationTime, &ExitTime,
+        &KernelTime, &UserTime));
+
+    writeDummyMemoryContent(MemInst);
+    EXPECT_TRUE(WasiClockTimeGet.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            static_cast<uint32_t>(__WASI_CLOCKID_PROCESS_CPUTIME_ID),
+            UINT64_C(0), UINT32_C(0)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    const uint64_t Time =
+        convertFiletimeDuration(KernelTime) + convertFiletimeDuration(UserTime);
+    const uint64_t WasiTime =
+        WasmEdge::EndianValue(*MemInst.getPointer<const uint64_t *>(0)).le();
+    EXPECT_NEAR(static_cast<double>(WasiTime), static_cast<double>(Time),
+                50000000.0);
+  }
 #endif
 
 #if !WASMEDGE_OS_WINDOWS
@@ -3821,7 +3859,31 @@ TEST(WasiTest, ClockTimeGet) {
     }
   }
 #else
-// TODO: implement
+  // thread cputime clock
+  {
+    WasmEdge::winapi::FILETIME_ CreationTime;
+    WasmEdge::winapi::FILETIME_ ExitTime;
+    WasmEdge::winapi::FILETIME_ KernelTime;
+    WasmEdge::winapi::FILETIME_ UserTime;
+    ASSERT_TRUE(WasmEdge::winapi::GetThreadTimes(
+        WasmEdge::winapi::GetCurrentThread(), &CreationTime, &ExitTime,
+        &KernelTime, &UserTime));
+
+    writeDummyMemoryContent(MemInst);
+    EXPECT_TRUE(WasiClockTimeGet.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            static_cast<uint32_t>(__WASI_CLOCKID_THREAD_CPUTIME_ID),
+            UINT64_C(0), UINT32_C(0)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    const uint64_t Time =
+        convertFiletimeDuration(KernelTime) + convertFiletimeDuration(UserTime);
+    const uint64_t WasiTime =
+        WasmEdge::EndianValue(*MemInst.getPointer<const uint64_t *>(0)).le();
+    EXPECT_NEAR(static_cast<double>(WasiTime), static_cast<double>(Time),
+                50000000.0);
+  }
 #endif
 
   // invalid clockid

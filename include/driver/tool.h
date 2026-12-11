@@ -176,7 +176,8 @@ public:
 
   void addPrinterOptions(PO::ArgumentParser &Parser) noexcept {
     addParserOptions(Parser);
-    Parser.add_option(WatName)
+    Parser.add_option("o"sv, WatName)
+        .add_option("output"sv, WatName)
         .add_option("skeleton"sv, Skeleton)
         .add_option("fold-instructions"sv, FoldInstructions)
         .add_option("name-unnamed"sv, NameUnnamed);
@@ -218,14 +219,18 @@ struct DriverEncodeOptions : public DriverProposalOptions,
                              public DriverLoggingOptions {
   DriverEncodeOptions()
       : WatName(PO::Description("Wat file"sv), PO::MetaVar("WAT"sv)),
-        WasmName(PO::Description("Wasm file"sv), PO::MetaVar("WASM"sv)) {}
+        WasmName(PO::Description(
+                     "Wasm file of the output. The option is required."sv),
+                 PO::MetaVar("WASM"sv)) {}
 
   PO::Option<std::string> WatName;
   PO::Option<std::string> WasmName;
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLoggingOptions(Parser);
-    Parser.add_option(WatName).add_option(WasmName);
+    Parser.add_option(WatName)
+        .add_option("o"sv, WasmName)
+        .add_option("output"sv, WasmName);
     addProposalOptions(Parser);
   }
 };
@@ -245,7 +250,8 @@ struct DriverObjdumpOptions : public DriverLoggingOptions {
 struct DriverStripOptions : public DriverLoggingOptions {
   DriverStripOptions()
       : WasmName(PO::Description("Wasm file"sv), PO::MetaVar("WASM"sv)),
-        OutName(PO::Description("Wasm file of the output"sv),
+        OutName(PO::Description(
+                    "Wasm file of the output. The option is required."sv),
                 PO::MetaVar("OUTPUT"sv)),
         All(PO::Description("Remove every custom section."sv)),
         Delete(PO::Description(
@@ -262,7 +268,8 @@ struct DriverStripOptions : public DriverLoggingOptions {
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLoggingOptions(Parser);
     Parser.add_option(WasmName)
-        .add_option(OutName)
+        .add_option("o"sv, OutName)
+        .add_option("output"sv, OutName)
         .add_option("all"sv, All)
         .add_option("delete"sv, Delete);
   }

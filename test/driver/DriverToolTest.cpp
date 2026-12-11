@@ -715,8 +715,12 @@ TEST(DriverToolTest, Parse) {
 
     EXPECT_NE(callParse({"--no-such-flag", parseTestPath().c_str()}),
               EXIT_SUCCESS);
-    EXPECT_NE(callParse({parseTestPath().c_str(), "out.wat", "extra-arg"}),
-              EXIT_SUCCESS);
+    EXPECT_NE(callParse({parseTestPath().c_str(), "extra-arg"}), EXIT_SUCCESS);
+
+    // An option after the module is an argument out of place, and the output
+    // option takes the name of a file.
+    EXPECT_NE(callParse({parseTestPath().c_str(), "--skeleton"}), EXIT_SUCCESS);
+    EXPECT_NE(callParse({"-o", parseTestPath().c_str()}), EXIT_SUCCESS);
   }
 
   // Valid modules.
@@ -871,7 +875,7 @@ TEST(DriverToolTest, Parse) {
   // Output file.
   {
     std::string OutPath = TestDataPath + "/parse_out.wat";
-    EXPECT_EQ(callParse({sectionsTestPath().c_str(), OutPath.c_str()}),
+    EXPECT_EQ(callParse({"-o", OutPath.c_str(), sectionsTestPath().c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), "(module\n"
                                  "  (type (;0;) (func))\n"
@@ -886,17 +890,29 @@ TEST(DriverToolTest, Parse) {
                                  ")\n");
     std::filesystem::remove(OutPath);
 
+    // The long name of the option, in both of its forms.
+    EXPECT_EQ(
+        callParse({"--output", OutPath.c_str(), sectionsTestPath().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutPath));
+    std::filesystem::remove(OutPath);
+    const std::string OutOption = "--output=" + OutPath;
+    EXPECT_EQ(callParse({OutOption.c_str(), sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutPath));
+    std::filesystem::remove(OutPath);
+
     std::string BadPath = TestDataPath + "/no_such_dir/parse_out.wat";
-    EXPECT_NE(callParse({sectionsTestPath().c_str(), BadPath.c_str()}),
+    EXPECT_NE(callParse({"-o", BadPath.c_str(), sectionsTestPath().c_str()}),
               EXIT_SUCCESS);
   }
 
   // Output form flags.
   {
     std::string OutPath = TestDataPath + "/parse_form.wat";
-    EXPECT_EQ(
-        callParse({"--skeleton", sectionsTestPath().c_str(), OutPath.c_str()}),
-        EXIT_SUCCESS);
+    EXPECT_EQ(callParse({"--skeleton", "-o", OutPath.c_str(),
+                         sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), "(module\n"
                                  "  (type (;0;) (func))\n"
                                  "  (table (;0;) 2 3 funcref)\n"
@@ -909,8 +925,8 @@ TEST(DriverToolTest, Parse) {
                                  "  (data (;1;) ...)\n"
                                  ")\n");
 
-    EXPECT_EQ(callParse({"--fold-instructions", "--name-unnamed",
-                         providerPath().c_str(), OutPath.c_str()}),
+    EXPECT_EQ(callParse({"--fold-instructions", "--name-unnamed", "-o",
+                         OutPath.c_str(), providerPath().c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               "(module\n"
@@ -1073,45 +1089,61 @@ TEST(DriverToolTest, Encode) {
   {
     EXPECT_NE(callEncode({}), EXIT_SUCCESS);
     EXPECT_NE(callEncode({WatPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callEncode({"", OutPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callEncode({WatPath.c_str(), ""}), EXIT_SUCCESS);
-    EXPECT_NE(callEncode({nonExistPath().c_str(), OutPath.c_str()}),
+    EXPECT_NE(callEncode({"-o", OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", "", WatPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), nonExistPath().c_str()}),
               EXIT_SUCCESS);
-    EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str(), "extra-arg"}),
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), WatPath.c_str(), "extra-arg"}),
               EXIT_SUCCESS);
-    EXPECT_NE(callEncode({"--no-such-flag", WatPath.c_str(), OutPath.c_str()}),
-              EXIT_SUCCESS);
+    EXPECT_NE(
+        callEncode({"--no-such-flag", "-o", OutPath.c_str(), WatPath.c_str()}),
+        EXIT_SUCCESS);
+    // The output is the file of the option, not a second argument.
+    EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
 
     // A binary module and a text with an unclosed function are not text
     // modules.
-    EXPECT_NE(callEncode({providerPath().c_str(), OutPath.c_str()}),
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), providerPath().c_str()}),
               EXIT_SUCCESS);
     std::string BadPath = writeTextToFile("(module (func", "unclosed.wat");
-    EXPECT_NE(callEncode({BadPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
     std::filesystem::remove(BadPath);
 
     std::string NoDirPath = TestDataPath + "/no_such_dir/encode_out.wasm";
-    EXPECT_NE(callEncode({WatPath.c_str(), NoDirPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", NoDirPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
   }
 
   // Text module.
   {
-    EXPECT_EQ(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"-o", OutPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               std::string(ProviderWasm.begin(), ProviderWasm.end()));
 
     // The text of the binary is the text of its source.
     std::string TextPath = TestDataPath + "/encode_out.wat";
-    EXPECT_EQ(callParse({OutPath.c_str(), TextPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callParse({"-o", TextPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(TextPath), ProviderText);
     std::filesystem::remove(TextPath);
+    std::filesystem::remove(OutPath);
+
+    // The long name of the option.
+    EXPECT_EQ(callEncode({"--output", OutPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(ProviderWasm.begin(), ProviderWasm.end()));
     std::filesystem::remove(OutPath);
 
     // The module is not validated.
     std::string InvalidPath = writeTextToFile(
         "(module (func (result i32) (i32.const 1) (i32.const 2)))",
         "invalid.wat");
-    EXPECT_EQ(callEncode({InvalidPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"-o", OutPath.c_str(), InvalidPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               std::string(InvalidWasm.begin(), InvalidWasm.end()));
     std::filesystem::remove(InvalidPath);
@@ -1125,22 +1157,24 @@ TEST(DriverToolTest, Encode) {
         "(result i64 i64) (i64.add128 (local.get 0) (local.get 1) "
         "(local.get 2) (local.get 3))))",
         "wide_add128.wat");
-    EXPECT_NE(callEncode({WidePath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_EQ(callEncode({"--enable-wide-arithmetic", WidePath.c_str(),
-                          OutPath.c_str()}),
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), WidePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"--enable-wide-arithmetic", "-o", OutPath.c_str(),
+                          WidePath.c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               std::string(Add128Wasm.begin(), Add128Wasm.end()));
-    EXPECT_EQ(callEncode({"--enable-all", WidePath.c_str(), OutPath.c_str()}),
-              EXIT_SUCCESS);
-    EXPECT_EQ(callEncode({"--wasm-1", WatPath.c_str(), OutPath.c_str()}),
+    EXPECT_EQ(
+        callEncode({"--enable-all", "-o", OutPath.c_str(), WidePath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"--wasm-1", "-o", OutPath.c_str(), WatPath.c_str()}),
               EXIT_SUCCESS);
     std::filesystem::remove(WidePath);
     std::filesystem::remove(OutPath);
   }
 #else
   // A build without the WAT loader cannot read a text module.
-  EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+  EXPECT_NE(callEncode({"-o", OutPath.c_str(), WatPath.c_str()}), EXIT_SUCCESS);
 #endif
   std::filesystem::remove(WatPath);
 }
@@ -1247,46 +1281,53 @@ TEST(DriverToolTest, Strip) {
   {
     EXPECT_NE(callStrip({}), EXIT_SUCCESS);
     EXPECT_NE(callStrip({InPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callStrip({"", OutPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callStrip({InPath.c_str(), ""}), EXIT_SUCCESS);
-    EXPECT_NE(callStrip({nonExistPath().c_str(), OutPath.c_str()}),
+    EXPECT_NE(callStrip({"-o", OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", "", InPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), nonExistPath().c_str()}),
               EXIT_SUCCESS);
-    EXPECT_NE(callStrip({InPath.c_str(), OutPath.c_str(), "extra-arg"}),
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), InPath.c_str(), "extra-arg"}),
               EXIT_SUCCESS);
-    EXPECT_NE(callStrip({"--no-such-flag", InPath.c_str(), OutPath.c_str()}),
-              EXIT_SUCCESS);
+    EXPECT_NE(
+        callStrip({"--no-such-flag", "-o", OutPath.c_str(), InPath.c_str()}),
+        EXIT_SUCCESS);
+    // The output is the file of the option, not a second argument.
+    EXPECT_NE(callStrip({InPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
 
     // A file of another format, and a module with a truncated section.
     std::string ElfPath =
         writeWasmToFile(NotWasmBytes.data(), NotWasmBytes.size(), "elf.wasm");
-    EXPECT_NE(callStrip({ElfPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), ElfPath.c_str()}),
+              EXIT_SUCCESS);
     std::filesystem::remove(ElfPath);
     std::string TruncatedPath = writeWasmToFile(
         TruncatedWasm.data(), TruncatedWasm.size(), "trunc.wasm");
-    EXPECT_NE(callStrip({TruncatedPath.c_str(), OutPath.c_str()}),
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), TruncatedPath.c_str()}),
               EXIT_SUCCESS);
     std::filesystem::remove(TruncatedPath);
 
     std::string NoDirPath = TestDataPath + "/no_such_dir/strip_out.wasm";
-    EXPECT_NE(callStrip({InPath.c_str(), NoDirPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", NoDirPath.c_str(), InPath.c_str()}),
+              EXIT_SUCCESS);
   }
 
   // Default sections.
   {
-    EXPECT_EQ(callStrip({InPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callStrip({"-o", OutPath.c_str(), InPath.c_str()}), EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               Input.substr(0, 8) + Input.substr(17, 48) + Input.substr(79));
 
     // A module without custom sections keeps its bytes.
-    EXPECT_EQ(callStrip({sectionsTestPath().c_str(), OutPath.c_str()}),
-              EXIT_SUCCESS);
+    EXPECT_EQ(
+        callStrip({"--output", OutPath.c_str(), sectionsTestPath().c_str()}),
+        EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               std::string(SectionsTestWasm.begin(), SectionsTestWasm.end()));
   }
 
   // All flag.
   {
-    EXPECT_EQ(callStrip({"--all", InPath.c_str(), OutPath.c_str()}),
+    EXPECT_EQ(callStrip({"--all", "-o", OutPath.c_str(), InPath.c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               Input.substr(0, 8) + Input.substr(17, 6) + Input.substr(35, 10));
@@ -1294,17 +1335,17 @@ TEST(DriverToolTest, Strip) {
 
   // Delete flag.
   {
-    EXPECT_EQ(
-        callStrip({"--delete", "producers", InPath.c_str(), OutPath.c_str()}),
-        EXIT_SUCCESS);
+    EXPECT_EQ(callStrip({"--delete", "producers", "-o", OutPath.c_str(),
+                         InPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), Input.substr(0, 65) + Input.substr(79));
-    EXPECT_EQ(callStrip({"--delete", "first", "--delete", "name",
-                         InPath.c_str(), OutPath.c_str()}),
+    EXPECT_EQ(callStrip({"--delete", "first", "--delete", "name", "-o",
+                         OutPath.c_str(), InPath.c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), Input.substr(0, 8) + Input.substr(17, 62));
-    EXPECT_EQ(
-        callStrip({"--delete", "absent", InPath.c_str(), OutPath.c_str()}),
-        EXIT_SUCCESS);
+    EXPECT_EQ(callStrip({"--delete", "absent", "-o", OutPath.c_str(),
+                         InPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), Input);
   }
 
@@ -1316,9 +1357,10 @@ TEST(DriverToolTest, Strip) {
                                     0x6d, 0x65, 0x64, 0x67, 0x65, 0x78};
     std::string AOTPath =
         writeWasmToFile(AOTWasm.data(), AOTWasm.size(), "strip_aot.wasm");
-    EXPECT_EQ(callStrip({AOTPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callStrip({"-o", OutPath.c_str(), AOTPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath), std::string(AOTWasm.begin(), AOTWasm.end()));
-    EXPECT_EQ(callStrip({"--all", AOTPath.c_str(), OutPath.c_str()}),
+    EXPECT_EQ(callStrip({"--all", "-o", OutPath.c_str(), AOTPath.c_str()}),
               EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutPath),
               std::string(MinimalWasm.begin(), MinimalWasm.end()));
@@ -2783,7 +2825,8 @@ TEST(DriverToolTest, UniTool) {
     EXPECT_EQ(spdlog::get_level(), spdlog::level::off);
     // The module is not a text, so the two tools fail; only the level is
     // checked.
-    callUniToolAll({"--log-level", "error", "encode", Path, OutPath.c_str()});
+    callUniToolAll(
+        {"--log-level", "error", "encode", "-o", OutPath.c_str(), Path});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::err);
     callUniToolAll({"wast2wat", "--log-level", "off", Path, OutPath.c_str()});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::off);

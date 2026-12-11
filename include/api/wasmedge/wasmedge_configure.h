@@ -218,8 +218,9 @@ WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureGetFlag(
 /// Set a limit in the WasmEdge_ConfigureContext.
 ///
 /// The limits are the numeric settings in `enum WasmEdge_ConfigureLimit`: the
-/// limits of an instance and of an execution. What goes over a limit fails, and
-/// UINT64_MAX is no limit. A limit out of the enumeration is ignored.
+/// limits of a module, of an instance, and of an execution. What goes over a
+/// limit fails, and UINT64_MAX is no limit. A limit out of the enumeration is
+/// ignored.
 ///
 /// This function is thread-safe.
 ///

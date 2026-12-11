@@ -782,6 +782,11 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       return StackTrans({ValType(TypeCode::I32)},
                         {ValType(TypeCode::Ref, Instr.getTargetIndex())});
     } else {
+      // The length of the array is limited.
+      if (Instr.getSourceIndex() > MaxArrayNewFixedLength) {
+        spdlog::error(ErrCode::Value::FixedArrayTooLong);
+        return Unexpect(ErrCode::Value::FixedArrayTooLong);
+      }
       // One pop past the frame height already decides underflow or polymorphic.
       const auto ElemType = unpackType(SType);
       const auto Count =

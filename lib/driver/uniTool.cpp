@@ -32,11 +32,14 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       PO::Description("Wasmedge instantiate tool subcommand"sv));
   PO::SubCommand ValidateSubCommand(
       PO::Description("Wasmedge validate tool subcommand"sv));
+  PO::SubCommand ServeSubCommand(
+      PO::Description("Wasmedge HTTP server subcommand"sv));
   struct DriverToolOptions ToolOptions;
   struct DriverCompilerOptions CompilerOptions;
   struct DriverToolOptions ParseOptions;
   struct DriverToolOptions InstantiateOptions;
   struct DriverToolOptions ValidateOptions;
+  struct DriverToolOptions ServeOptions;
 
   auto AddOptions = [&](const ToolType Type) noexcept {
     switch (Type) {
@@ -54,6 +57,9 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       return true;
     case ToolType::Validate:
       ValidateOptions.addParserOptions(Parser);
+      return true;
+    case ToolType::Serve:
+      ServeOptions.addServeOptions(Parser);
       return true;
     default:
       return false;
@@ -75,6 +81,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
     AddSubCommand(InstantiateSubCommand, "instantiate"sv,
                   ToolType::Instantiate);
     AddSubCommand(ValidateSubCommand, "validate"sv, ToolType::Validate);
+    AddSubCommand(ServeSubCommand, "serve"sv, ToolType::Serve);
   } else if (!AddOptions(ToolSelect)) {
     return EXIT_FAILURE;
   }
@@ -108,6 +115,8 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       Selected = ToolType::Instantiate;
     } else if (ValidateSubCommand.is_selected()) {
       Selected = ToolType::Validate;
+    } else if (ServeSubCommand.is_selected()) {
+      Selected = ToolType::Serve;
     } else {
       Selected = ToolType::Tool;
     }
@@ -125,6 +134,9 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   case ToolType::Validate:
     ValidateOptions.inheritGlobalOptions(ToolOptions);
     return ValidateTool(ValidateOptions);
+  case ToolType::Serve:
+    ServeOptions.inheritGlobalOptions(ToolOptions);
+    return ServeTool(ServeOptions);
   default:
     return Tool(ToolOptions);
   }

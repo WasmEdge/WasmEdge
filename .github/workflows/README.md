@@ -166,6 +166,8 @@ Triggered by changes under `plugins/` or `test/plugins/`.
 | **IWYU checker**, **Static Code Analysis**, **CodeQL** | Also triggered by plugin sources (see the Core engine table above). | As above. |
 
 Plugin-only changes do **not** trigger `Core`, `riscv64`, or `Nix`.
+The macOS extension build installs `opencv@5` and unlinks Homebrew `fmt` only
+for the OpenCVMini plugin.
 
 ### WASI host implementation
 

@@ -131,7 +131,17 @@ struct DriverToolOptions : public DriverProposalOptions,
                 "the module name to export and `path` is the WASM file path."sv),
             PO::MetaVar("MODULES"sv)),
         ForbiddenPlugins(PO::Description("List of plugins to ignore."sv),
-                         PO::MetaVar("NAMES"sv)) {}
+                         PO::MetaVar("NAMES"sv)),
+        ServeAddr(PO::Description(
+                      "Address the server listens on, as `host:port`. Default "
+                      "is 127.0.0.1:8080."sv),
+                  PO::MetaVar("ADDRESS"sv),
+                  PO::DefaultValue(std::string("127.0.0.1:8080"))),
+        ShutdownAddr(PO::Description(
+                         "Address whose first connection stops the server, as "
+                         "`host:port`."sv),
+                     PO::MetaVar("ADDRESS"sv),
+                     PO::DefaultValue(std::string())) {}
 
   PO::Option<std::string> SoName;
   PO::List<std::string> Args;
@@ -155,6 +165,8 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<uint64_t> StackLim;
   PO::List<std::string> LinkedModules;
   PO::List<std::string> ForbiddenPlugins;
+  PO::Option<std::string> ServeAddr;
+  PO::Option<std::string> ShutdownAddr;
 
 private:
   void addGlobalOptions(PO::ArgumentParser &Parser) noexcept {
@@ -190,6 +202,12 @@ public:
         .add_option("module"sv, LinkedModules)
         .add_option("memory-page-limit"sv, MemLim)
         .add_option("table-size-limit"sv, TabLim);
+  }
+
+  void addServeOptions(PO::ArgumentParser &Parser) noexcept {
+    addLinkerOptions(Parser);
+    Parser.add_option("addr"sv, ServeAddr)
+        .add_option("shutdown-addr"sv, ShutdownAddr);
   }
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
@@ -229,6 +247,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;
+int ServeTool(struct DriverToolOptions &Opt) noexcept;
 
 } // namespace Driver
 } // namespace WasmEdge

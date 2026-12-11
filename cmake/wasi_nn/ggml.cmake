@@ -33,6 +33,12 @@ function(wasmedge_setup_llama_target target)
     else()
       message(STATUS "WASI-NN GGML LLAMA backend: Disable GGML_NATIVE")
       set(GGML_NATIVE OFF)
+      foreach(FEATURE IN ITEMS
+          SSE42 AVX AVX2 AVX_VNNI FMA F16C BMI2
+          AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16
+          AMX_TILE AMX_INT8 AMX_BF16)
+        set(GGML_${FEATURE} OFF)
+      endforeach()
     endif()
 
     if(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_CUBLAS)

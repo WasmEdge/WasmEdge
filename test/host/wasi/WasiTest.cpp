@@ -4562,10 +4562,33 @@ TEST(WasiTest, Preopen) {
       Env.fini();
     }
 
-    // A "." component is still dropped.
+    // "." components at any depth are skipped, while standalone relative "."
+    // stays ".".
     {
-      Env.init({"/root/./cache:" + Root.string()}, "test"s, {}, {});
-      EXPECT_EQ(GuestName(), "root/cache"sv);
+      for (const auto &[Guest, ExpectedName, ProbePath] : std::array<
+               std::tuple<std::string_view, std::string_view, std::string_view>,
+               7>{{{"/root/./cache", "root/cache", "/root/cache/data.txt"},
+                   {"/./cache", "cache", "/cache/data.txt"},
+                   {"/a/b/./c", "a/b/c", "/a/b/c/data.txt"},
+                   {"/a/b/.", "a/b", "/a/b/data.txt"},
+                   {"/a/b/./../c", "a/c", "/a/c/data.txt"},
+                   {"/.", "/", "/data.txt"},
+                   {".", ".", "data.txt"}}}) {
+        SCOPED_TRACE(Guest);
+        Env.init({std::string(Guest) + ":" + Root.string()}, "test"s, {}, {});
+        EXPECT_EQ(GuestName(), ExpectedName);
+        EXPECT_TRUE(
+            Env.open(ProbePath, NoFlags, __WASI_RIGHTS_FD_READ, NoFdFlags));
+        Env.fini();
+      }
+
+      // In /a/b/./../c, ".." pops "b" rather than ".", so /a/b/c is not
+      // preopened.
+      Env.init({"/a/b/./../c:" + Root.string()}, "test"s, {}, {});
+      auto WrongPath = Env.open("/a/b/c/data.txt", NoFlags,
+                                __WASI_RIGHTS_FD_READ, NoFdFlags);
+      ASSERT_FALSE(WrongPath);
+      EXPECT_EQ(WrongPath.error(), __WASI_ERRNO_NOTCAPABLE);
       Env.fini();
     }
   }

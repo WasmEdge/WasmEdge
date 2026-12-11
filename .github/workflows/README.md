@@ -167,7 +167,7 @@ Triggered by changes under `plugins/` or `test/plugins/`.
 
 Plugin-only changes do **not** trigger `Core`, `riscv64`, or `Nix`.
 The macOS extension build installs `opencv@5` and unlinks Homebrew `fmt` only
-for the OpenCVMini plugin.
+for the OpenCVMini plugin. It does not explicitly install Rust.
 
 ### WASI host implementation
 

@@ -67,8 +67,11 @@ jobs:
       - name: Build and install dependencies
         shell: bash
         run: |
-          brew install ninja opencv@5 rust ffmpeg@7
-          brew unlink ffmpeg
+          brew install ninja rust ffmpeg@7
+      - name: Install OpenCV
+        if: ${{ matrix.dir == 'wasmedge_opencvmini' }}
+        run: |
+          brew install opencv@5
           brew unlink fmt || true
       - name: Build ${{ matrix.plugin }}
         shell: bash

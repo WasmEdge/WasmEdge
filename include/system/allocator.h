@@ -41,6 +41,13 @@ public:
   WASMEDGE_EXPORT static void release(uint8_t *Pointer,
                                       uint64_t PageCount) noexcept;
 
+  // AgentScale: 补池入口 —— 分配一块并预填零脏化, 放入进程级 ready 池
+  WASMEDGE_EXPORT static bool poolPrefill(uint64_t Size) noexcept;
+
+  // AgentScale: 宿主前瞻预留 —— ready 块 mremap 接入窗口 [Base+Offset, +Len)
+  WASMEDGE_EXPORT static bool poolReserve(uint8_t *Base, uint64_t Offset,
+                                          uint64_t Len) noexcept;
+
   static uint8_t *allocate_chunk(uint64_t Size) noexcept;
   static void release_chunk(uint8_t *Pointer, uint64_t Size) noexcept;
   static bool set_chunk_executable(uint8_t *Pointer, uint64_t Size) noexcept;

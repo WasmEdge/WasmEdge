@@ -7,7 +7,7 @@ git config --global --add safe.directory $(pwd)
 CMAKE_BUILD_TYPE="Release"
 IS_BUILD_TARGET=true
 IS_NINJA=true
-CMAKE_OPTS=""
+CMAKE_OPTS=()
 
 for i in "$@"; do
   case $i in
@@ -28,14 +28,14 @@ for i in "$@"; do
       shift
       ;;
     *)
-      CMAKE_OPTS="${CMAKE_OPTS} $i"
+      CMAKE_OPTS+=("$i")
       shift
       ;;
   esac
 done
 
 if $IS_NINJA; then
-  if ! cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DWASMEDGE_BUILD_PACKAGE="TGZ;TBZ2;TXZ;TZST;RPM" ${CMAKE_OPTS} .; then
+  if ! cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DWASMEDGE_BUILD_PACKAGE="TGZ;TBZ2;TXZ;TZST;RPM" "${CMAKE_OPTS[@]}" .; then
     echo === CMakeOutput.log ===
     cat build/CMakeFiles/CMakeOutput.log
     echo === CMakeError.log ===
@@ -46,7 +46,7 @@ else
   rm -rf build
   mkdir build
   cd build
-  if ! cmake -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DWASMEDGE_BUILD_PACKAGE="TGZ;TBZ2;TXZ;TZST;RPM;DEB" ${CMAKE_OPTS} ..; then
+  if ! cmake -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DWASMEDGE_BUILD_PACKAGE="TGZ;TBZ2;TXZ;TZST;RPM;DEB" "${CMAKE_OPTS[@]}" ..; then
     cd ..
     echo === CMakeOutput.log ===
     cat build/CMakeFiles/CMakeOutput.log

@@ -82,6 +82,19 @@ jobs:
         run: |
             black --check --verbose --diff ./utils/install.py
 
+      - name: Check installer version comparison
+        working-directory: utils
+        run: |
+          python - <<'EOF'
+          from install import VersionString as V
+          assert V("0.13.0").compare("0.13.0-rc.1") == 1
+          assert V("0.13.0-rc.1").compare("0.13.0") == -1
+          assert V("0.19.0").compare("0.19.0-alpha.2") == 1
+          assert V("0.14.1-beta.2").compare("0.14.1-rc.1") == -1
+          assert V("0.14.0-rc.5").compare("0.14.0-rc.5") == 0
+          assert V("0.12.0").compare("0.13.0-rc.1") == -1
+          EOF
+
   # Test install.sh on Linux containers
   test-install-sh-linux:
     needs: get-latest-version

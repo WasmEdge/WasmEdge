@@ -159,6 +159,21 @@ TEST(LLVMInterruptTest, AsyncExecute) {
   }
 }
 
+// A JIT execution over the time limit of the configuration is interrupted.
+TEST(LLVMInterruptTest, TimeLimit) {
+  Configure Conf;
+  Conf.getCompilerConfigure().setInterruptible(true);
+  Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+  Conf.getRuntimeConfigure().setTimeLimit(1);
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(AsyncWasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  auto Result = VM.execute("_start");
+  EXPECT_FALSE(Result);
+  EXPECT_EQ(Result.error(), ErrCode::Value::Interrupted);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

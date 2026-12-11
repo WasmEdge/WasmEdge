@@ -1142,6 +1142,8 @@ TEST(APIUnitTest, Configure) {
             0U);
   EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_Cost),
             UINT64_MAX);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_Time),
+            UINT64_MAX);
   // Tests for memory limits.
   WasmEdge_ConfigureSetMaxMemoryPage(ConfNull, 1234U);
   WasmEdge_ConfigureSetMaxMemoryPage(Conf, 1234U);
@@ -1183,6 +1185,7 @@ TEST(APIUnitTest, Configure) {
       WasmEdge_ConfigureLimit_TableSize,
       WasmEdge_ConfigureLimit_StackSize,
       WasmEdge_ConfigureLimit_Cost,
+      WasmEdge_ConfigureLimit_Time,
   };
   uint64_t LimitValue = 1201U;
   for (auto Limit : Limits) {

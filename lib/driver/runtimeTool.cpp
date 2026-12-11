@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -186,19 +185,6 @@ bool checkArgCount(const std::string &FuncName, size_t Expected,
   return true;
 }
 
-// Helper to wait for the async execution until the timeout and get the result.
-template <typename AsyncT>
-auto getAsyncResult(
-    AsyncT &&AsyncResult,
-    const std::optional<std::chrono::system_clock::time_point> &Timeout) {
-  if (Timeout.has_value()) {
-    if (!AsyncResult.waitUntil(*Timeout)) {
-      AsyncResult.cancel();
-    }
-  }
-  return AsyncResult.get();
-}
-
 // Helper to get the exit code of a module execution that did not return.
 int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
   if (Err == ErrCode::Value::Terminated) {
@@ -213,11 +199,9 @@ int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
 }
 } // namespace
 
-static int
-ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
-             std::optional<std::chrono::system_clock::time_point> Timeout,
-             struct DriverToolOptions &Opt,
-             const AST::FunctionType &FuncType) noexcept {
+static int ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
+                        struct DriverToolOptions &Opt,
+                        const AST::FunctionType &FuncType) noexcept {
   std::vector<ValVariant> FuncArgs;
   std::vector<ValType> FuncArgTypes;
 
@@ -271,8 +255,7 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
     return EXIT_FAILURE;
   }
 
-  if (auto Result = getAsyncResult(
-          VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes), Timeout)) {
+  if (auto Result = VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes).get()) {
     // Print results.
     for (size_t I = 0; I < Result->size(); ++I) {
       switch ((*Result)[I].second.getCode()) {
@@ -321,11 +304,10 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
   }
 }
 
-static int
-ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
-                std::optional<std::chrono::system_clock::time_point> Timeout,
-                struct DriverToolOptions &Opt,
-                const AST::Component::FuncType &FuncType) noexcept {
+static int ToolOnComponent(WasmEdge::VM::ComponentVM &VM,
+                           const std::string &FuncName,
+                           struct DriverToolOptions &Opt,
+                           const AST::Component::FuncType &FuncType) noexcept {
   std::vector<ComponentValVariant> FuncArgs;
   std::vector<ComponentValType> FuncArgTypes;
 
@@ -401,8 +383,7 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
     }
   }
 
-  if (auto Result = getAsyncResult(
-          VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes), Timeout)) {
+  if (auto Result = VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes).get()) {
     // Print results.
     for (auto &&Val : *Result) {
       switch (Val.second.getCode()) {
@@ -440,10 +421,9 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
 }
 
 // Run a component on its own VM: the named exported function.
-static int runComponent(
-    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
-    struct DriverToolOptions &Opt,
-    std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
+static int runComponent(const Configure &Conf,
+                        std::unique_ptr<AST::Component::Component> CompAST,
+                        struct DriverToolOptions &Opt) noexcept {
   VM::ComponentVM CompVM(Conf);
 
   if (!registerLinkedModules(Opt, CompVM)) {
@@ -480,7 +460,7 @@ static int runComponent(
                FuncName);
     return EXIT_FAILURE;
   }
-  return ToolOnComponent(CompVM, FuncName, Timeout, Opt, *FuncType);
+  return ToolOnComponent(CompVM, FuncName, Opt, *FuncType);
 }
 
 int Tool(struct DriverToolOptions &Opt) noexcept {
@@ -488,15 +468,8 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   Configure Conf = createConfigure(Opt);
 
-  std::optional<std::chrono::system_clock::time_point> Timeout;
   if (Opt.TimeLim.value() > 0) {
-    // A limit beyond the range of the clock never expires.
-    const auto Now = std::chrono::system_clock::now();
-    const auto Remain = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::time_point::max() - Now);
-    if (Opt.TimeLim.value() < static_cast<uint64_t>(Remain.count())) {
-      Timeout = Now + std::chrono::milliseconds(Opt.TimeLim.value());
-    }
+    Conf.getRuntimeConfigure().setTimeLimit(Opt.TimeLim.value());
   }
   if (Opt.GasLim.value().size() > 0) {
     Conf.getStatisticsConfigure().setCostMeasuring(true);
@@ -568,7 +541,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
-    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+    return runComponent(Conf, std::move(*CompAST), Opt);
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 
@@ -627,7 +600,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   if (EnterCommandMode) {
     // command mode
-    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout)) {
+    if (auto Result = VM.asyncExecute("_start"sv).get()) {
       return static_cast<int>(WasiMod->getExitCode());
     } else {
       return getFailedExitCode(VM, Result.error());
@@ -667,12 +640,11 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   // If the initialize function was found and is not being called
   // explicitly, invoke it first.
   if (HasInit && FuncName != InitFunc) {
-    if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
-        unlikely(!Result)) {
+    if (auto Result = VM.asyncExecute(InitFunc).get(); unlikely(!Result)) {
       return getFailedExitCode(VM, Result.error());
     }
   }
-  return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);
+  return ToolOnModule(VM, FuncName, Opt, *FuncType);
 }
 
 } // namespace Driver

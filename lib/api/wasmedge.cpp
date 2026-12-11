@@ -1242,6 +1242,9 @@ WasmEdge_ConfigureSetLimit(WasmEdge_ConfigureContext *Cxt,
     case WasmEdge_ConfigureLimit_Cost:
       Cxt->Conf.getStatisticsConfigure().setCostLimit(Value);
       break;
+    case WasmEdge_ConfigureLimit_Time:
+      Cxt->Conf.getRuntimeConfigure().setTimeLimit(Value);
+      break;
     }
   }
 }
@@ -1295,6 +1298,8 @@ WasmEdge_ConfigureGetLimit(const WasmEdge_ConfigureContext *Cxt,
       return Cxt->Conf.getRuntimeConfigure().getMaxStackSize();
     case WasmEdge_ConfigureLimit_Cost:
       return Cxt->Conf.getStatisticsConfigure().getCostLimit();
+    case WasmEdge_ConfigureLimit_Time:
+      return Cxt->Conf.getRuntimeConfigure().getTimeLimit();
     }
   }
   return 0;

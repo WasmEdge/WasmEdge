@@ -924,6 +924,10 @@ L(TableSize, 0x41)
 L(StackSize, 0x80)
 // Cost, with the cost measuring flag on. Default: UINT64_MAX.
 L(Cost, 0x81)
+// Milliseconds of a function invocation, or of the start functions of an
+// instantiation. Over it, the executor interrupts all of its executions.
+// Compiled code needs the interruptible flag. Default: UINT64_MAX.
+L(Time, 0x82)
 #undef L
 #endif // UseConfigureLimit
 

@@ -29,6 +29,7 @@
 #include "system/stacktrace.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +39,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -225,6 +227,31 @@ public:
     StopToken.store(1, std::memory_order_relaxed);
     atomicNotifyAll();
   }
+
+  /// Stops the execution when the time limit of the configuration passes. The
+  /// stop belongs to the executor, so concurrent executions need their own.
+  struct TimeLimiter {
+    explicit TimeLimiter(Executor &Ex);
+
+    TimeLimiter(const TimeLimiter &) = delete;
+    TimeLimiter(TimeLimiter &&) = delete;
+
+    ~TimeLimiter() noexcept;
+
+  private:
+    /// Value of the stop token for an expired limiter. A stop request is 1.
+    static constexpr uint32_t ExpiredToken = 2;
+
+    /// Interrupt the executor for the limiters that passed their limits.
+    void interrupt() noexcept;
+
+    Executor &Ex;
+    std::mutex Mutex;
+    std::condition_variable Cond;
+    bool IsDone = false;
+    bool IsFired = false;
+    std::thread Thread;
+  };
 
 private:
   /// Run Wasm bytecode expression for initialization.
@@ -1159,6 +1186,8 @@ private:
   Statistics::Statistics *Stat;
   /// Stop execution
   std::atomic_uint32_t StopToken = 0;
+  /// Number of the running executions that passed their time limits.
+  std::atomic_uint32_t ExpiredLimiters = 0;
   /// Memory instance this Executor is currently waiting on (for stop()).
   std::atomic<Runtime::Instance::MemoryInstance *> WaitingMemory = nullptr;
   /// Executor Host Function Handler

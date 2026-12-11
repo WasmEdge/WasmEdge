@@ -163,6 +163,7 @@ public:
         MaxMemPage(RHS.MaxMemPage.load(std::memory_order_relaxed)),
         MaxTableSize(RHS.MaxTableSize.load(std::memory_order_relaxed)),
         MaxStackSize(RHS.MaxStackSize.load(std::memory_order_relaxed)),
+        TimeLimit(RHS.TimeLimit.load(std::memory_order_relaxed)),
         Mode(RHS.Mode.load(std::memory_order_relaxed)),
         AllowAFUNIX(RHS.AllowAFUNIX.load(std::memory_order_relaxed)),
         EnableCoredump(RHS.EnableCoredump.load(std::memory_order_relaxed)),
@@ -344,6 +345,14 @@ public:
   uint64_t getMaxStackSize() const noexcept {
     return MaxStackSize.load(std::memory_order_relaxed);
   }
+
+  void setTimeLimit(const uint64_t Milliseconds) noexcept {
+    TimeLimit.store(Milliseconds, std::memory_order_relaxed);
+  }
+
+  uint64_t getTimeLimit() const noexcept {
+    return TimeLimit.load(std::memory_order_relaxed);
+  }
   /// @}
 
   /// \name Run mode.
@@ -431,6 +440,8 @@ private:
   // Max stack bytes per execution: heap stack (interpreter) or native stack
   // (compiled). 0 selects the engine default.
   std::atomic<uint64_t> MaxStackSize = 0;
+  // Max milliseconds per execution. UINT64_MAX is no limit.
+  std::atomic<uint64_t> TimeLimit = std::numeric_limits<uint64_t>::max();
   /// @}
 
   /// \name Run mode.

@@ -65,7 +65,8 @@ ComponentExecutor::instantiate(Runtime::Component::StoreManager &StoreMgr,
   }
 
   // The instantiation is one embedder entry: a start function runs as a
-  // task under it.
+  // task under it. The execution over the time limit is interrupted.
+  Executor::TimeLimiter Limiter(Core);
   EXPECTED_TRY(runEntry(
       *CompInst, /*IsInstantiate=*/true, [this, &CompInst, &Comp, &StoreMgr]() {
         return instantiate(*CompInst, Comp, &StoreMgr, nullptr);

@@ -11,8 +11,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <limits>
+#include <mutex>
 #include <shared_mutex>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -99,6 +103,67 @@ Executor::SavedThreadLocal::~SavedThreadLocal() noexcept {
   CurrentStack = SavedCurrentStack;
   ExecutionContext = SavedExecutionContext;
   This = SavedThis;
+}
+
+Executor::TimeLimiter::TimeLimiter(Executor &E) : Ex(E) {
+  const uint64_t Limit = Ex.Conf.getRuntimeConfigure().getTimeLimit();
+  if (Limit == std::numeric_limits<uint64_t>::max()) {
+    return;
+  }
+  // A limit beyond the range of the clock never expires.
+  const auto Now = std::chrono::steady_clock::now();
+  const auto Remain = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::time_point::max() - Now);
+  if (Limit >= static_cast<uint64_t>(Remain.count())) {
+    return;
+  }
+  Thread =
+      std::thread([this, Deadline = Now + std::chrono::milliseconds(Limit)]() {
+        std::unique_lock Lock(Mutex);
+        if (Cond.wait_until(Lock, Deadline, [this]() { return IsDone; })) {
+          return;
+        }
+        // Another execution of the executor can take the interruption, so
+        // repeat it until this execution ends.
+        IsFired = true;
+        Ex.ExpiredLimiters.fetch_add(1, std::memory_order_relaxed);
+        do {
+          interrupt();
+        } while (!Cond.wait_for(Lock, std::chrono::milliseconds(10),
+                                [this]() { return IsDone; }));
+      });
+}
+
+Executor::TimeLimiter::~TimeLimiter() noexcept {
+  if (!Thread.joinable()) {
+    return;
+  }
+  {
+    std::unique_lock Lock(Mutex);
+    IsDone = true;
+  }
+  Cond.notify_one();
+  Thread.join();
+  if (IsFired) {
+    Ex.ExpiredLimiters.fetch_sub(1, std::memory_order_relaxed);
+  }
+  if (Ex.ExpiredLimiters.load(std::memory_order_relaxed) != 0) {
+    // This execution may have taken the interruption of one that is still over
+    // its limit, such as the execution that called it through a host function.
+    interrupt();
+  } else if (IsFired) {
+    // Drop the interruption that no execution took. A stop request stays.
+    uint32_t Expected = ExpiredToken;
+    Ex.StopToken.compare_exchange_strong(Expected, 0,
+                                         std::memory_order_relaxed);
+  }
+}
+
+void Executor::TimeLimiter::interrupt() noexcept {
+  uint32_t Expected = 0;
+  Ex.StopToken.compare_exchange_strong(Expected, ExpiredToken,
+                                       std::memory_order_relaxed);
+  Ex.atomicNotifyAll();
 }
 
 Expect<AST::InstrView::iterator> Executor::enterFunction(

@@ -9,13 +9,17 @@
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <system_error>
+#include <vector>
+
+#include <unistd.h> // mkdtemp (POSIX)
 
 namespace {
 
@@ -64,7 +68,10 @@ bool prepareTargetDir(const std::filesystem::path &Dest,
   if (Rel.empty() || Rel.is_absolute())
     return false;
   for (const auto &Part : Rel) {
-    if (Part == ".." || Part == "." || Part == "/")
+    // A leading "." is emitted by ordinary archives such as
+    // `tar -cf model.tar -C model .`; it is harmless. Only parent traversal
+    // and root components are unsafe.
+    if (Part == ".." || Part == "/")
       return false;
   }
   std::error_code EC;
@@ -72,11 +79,15 @@ bool prepareTargetDir(const std::filesystem::path &Dest,
   for (const auto &Part : Rel.parent_path()) {
     Cur /= Part;
     auto St = std::filesystem::symlink_status(Cur, EC);
-    if (EC)
+    // ENOENT simply means this parent has not been created yet. Any other
+    // error is a real failure and must not be treated as "missing".
+    if (EC && EC != std::errc::no_such_file_or_directory)
       return false;
+    const bool Missing = EC == std::errc::no_such_file_or_directory ||
+                         !std::filesystem::exists(St);
     if (std::filesystem::is_symlink(St))
       return false;
-    if (!std::filesystem::exists(St)) {
+    if (Missing) {
       std::filesystem::create_directory(Cur, EC);
       if (EC)
         return false;
@@ -95,32 +106,20 @@ bool prepareTargetDir(const std::filesystem::path &Dest,
   return !std::filesystem::is_symlink(St);
 }
 
-// Create a fresh, owner-only directory. create_directory() fails if the name
-// already exists, so collisions are retried rather than adopting a directory
-// created by another process.
+// Create a fresh, owner-only directory atomically. mkdtemp() applies mode
+// 0700 at creation time, so there is no window in which a permissive umask
+// would let another local user open a model file between mkdir and chmod.
 std::filesystem::path createPrivateTempDir(const std::filesystem::path &Base,
                                            const void *GraphId) noexcept {
-  static std::atomic<uint64_t> Counter{0};
-  const auto Stamp =
-      std::chrono::steady_clock::now().time_since_epoch().count();
-  for (int Attempt = 0; Attempt < 64; ++Attempt) {
-    const std::string Name =
-        "wasinn_sigs_ipu_" +
-        std::to_string(reinterpret_cast<uintptr_t>(GraphId)) + "_" +
-        std::to_string(Stamp) + "_" +
-        std::to_string(Counter.fetch_add(1, std::memory_order_relaxed));
-    const std::filesystem::path Candidate = Base / Name;
-    std::error_code EC;
-    if (!std::filesystem::create_directory(Candidate, EC) || EC)
-      continue;
-    std::filesystem::permissions(Candidate, std::filesystem::perms::owner_all,
-                                 std::filesystem::perm_options::replace, EC);
-    if (!EC)
-      return Candidate;
-    std::error_code CleanupEC;
-    std::filesystem::remove(Candidate, CleanupEC);
-  }
-  return {};
+  const std::string Prefix =
+      "wasinn_sigs_ipu_" +
+      std::to_string(reinterpret_cast<uintptr_t>(GraphId)) + "_";
+  std::string Tmpl = (Base / (Prefix + "XXXXXX")).string();
+  std::vector<char> Buf(Tmpl.begin(), Tmpl.end());
+  Buf.push_back('\0');
+  if (::mkdtemp(Buf.data()) == nullptr)
+    return {};
+  return std::filesystem::path(Buf.data());
 }
 
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
@@ -138,12 +137,24 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     if (AllZero)
       return true;
 
+    // POSIX ustar splits paths longer than 100 bytes into a 155-byte prefix
+    // (offset 345) and a 100-byte name. Combine both before validation so
+    // long paths are not silently extracted under a truncated name.
     char NameBuf[101] = {};
     std::memcpy(NameBuf, Hdr, 100);
-    // Strip trailing NUL/spaces.
+    char PrefixBuf[156] = {};
+    std::memcpy(PrefixBuf, Hdr + 345, 155);
+    auto stripTail = [](std::string &S) {
+      while (!S.empty() && (S.back() == '\0' || S.back() == ' '))
+        S.pop_back();
+    };
+    std::string Prefix(PrefixBuf);
+    stripTail(Prefix);
     std::string Name(NameBuf);
-    while (!Name.empty() && (Name.back() == '\0' || Name.back() == ' '))
-      Name.pop_back();
+    stripTail(Name);
+    if (!Prefix.empty()) {
+      Name = Prefix + "/" + Name;
+    }
 
     size_t FileSize = 0;
     if (!octalToSize(reinterpret_cast<const char *>(Hdr + 124), FileSize)) {
@@ -510,6 +521,11 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     SG.Model->generate(SC.InputIds, &Collector);
     SC.OutputIds = Collector.generated();
     SC.HasOutput = true;
+    // A normal compute() replaces OutputIds. Reset any state left by a prior
+    // streaming session so a later compute_single() cannot resume at a stale
+    // cursor or immediately signal EndOfSequence against the new output.
+    SC.ComputeSingleStarted = false;
+    SC.NextTokenIndex = 0;
     const size_t Count = SC.OutputIds.size();
     const double Ttft = Collector.ttftMs();
     const double Total = Collector.totalMs();
@@ -590,8 +606,10 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
 // ---- Phase 2: ABI-compatible single-token streaming ------------------------
 // sgs Model::generate() has no public single-step API (run_prefill_step /
 // run_decode_step are protected), so on the first compute_single we run the
-// full generation with a TokenCollector and stage the tokens. Subsequent
-// compute_single calls are no-ops; get_output_single emits one I32 token each.
+// full generation with a TokenCollector and stage the tokens. Each subsequent
+// compute_single advances the staged-token cursor by one, matching GGML/BitNet
+// where compute_single produces the next token; get_output_single reads the
+// current token without consuming it and is therefore repeatable.
 Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                             WASINN::Context &C) noexcept {
   auto &SC = C.get<Context>();
@@ -623,10 +641,15 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     SC.ComputeSingleStarted = true;
     SC.HasOutput = true;
     spdlog::info("{}compute_single: staged {} tokens", TAG, SC.OutputIds.size());
+  } else {
+    // compute_single produces the next token: advance the staged cursor.
+    // The getter now reads without consuming, so each compute_single call
+    // exposes exactly one new token and repeated reads return the same token.
+    ++SC.NextTokenIndex;
   }
-  // Once the staged tokens are consumed, signal the end of the stream instead
-  // of returning Success forever with zero-byte get_output_single results.
-  // This also covers a generation that produced no tokens at all.
+  // Once the staged tokens are exhausted, signal the end of the stream
+  // instead of returning Success forever with zero-byte results. This also
+  // covers a generation that produced no tokens at all.
   if (SC.NextTokenIndex >= SC.OutputIds.size()) {
     return ErrNo::EndOfSequence;
   }
@@ -655,9 +678,11 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
   if (OutBuffer.size() < Need) {
     return ErrNo::TooLarge;
   }
+  // Read the last token produced by compute_single without consuming it, as
+  // GGML and BitNet do. Cursor advancement belongs to compute_single so
+  // repeated get_output_single calls return the same token deterministically.
   int32_t Token = static_cast<int32_t>(SC.OutputIds[SC.NextTokenIndex]);
   std::memcpy(OutBuffer.data(), &Token, Need);
-  ++SC.NextTokenIndex;
   return ErrNo::Success;
 }
 

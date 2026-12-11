@@ -95,6 +95,40 @@ TEST(ThreadTest, FaultHandlerForwarding) {
         std::_Exit((Called && SawMask && SawNodefer) ? 0 : 1);
       },
       ::testing::ExitedWithCode(0), "");
+
+  EXPECT_EXIT(
+      {
+        struct sigaction Host {};
+        Host.sa_flags = SA_SIGINFO;
+        Host.sa_handler = SIG_IGN;
+        sigaction(SIGSEGV, &Host, nullptr);
+        {
+          WasmEdge::Fault F;
+        }
+        std::raise(SIGSEGV);
+        std::_Exit(0);
+      },
+      ::testing::ExitedWithCode(0), "");
+
+  EXPECT_EXIT(
+      {
+        void *Page =
+            mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (Page == MAP_FAILED) {
+          std::_Exit(2);
+        }
+        struct sigaction Host {};
+        Host.sa_flags = SA_SIGINFO;
+        Host.sa_handler = SIG_DFL;
+        sigaction(SIGSEGV, &Host, nullptr);
+        {
+          WasmEdge::Fault F;
+        }
+        alarm(3);
+        (void)*static_cast<volatile char *>(Page);
+        std::_Exit(3);
+      },
+      ::testing::KilledBySignal(SIGSEGV), "");
 }
 #endif
 

@@ -31,6 +31,7 @@ namespace {
 pthread_key_t FaultKey;
 std::once_flag FaultKeyOnce;
 std::atomic_bool FaultKeyReady{false};
+thread_local Fault *FallbackFault = nullptr;
 
 void ensureFaultKey() noexcept {
   std::call_once(FaultKeyOnce, []() noexcept {
@@ -42,12 +43,18 @@ void ensureFaultKey() noexcept {
 
 Fault *currentFault() noexcept {
   if (!FaultKeyReady.load(std::memory_order_acquire)) {
-    return nullptr;
+    return FallbackFault;
   }
   return static_cast<Fault *>(pthread_getspecific(FaultKey));
 }
 
-void setCurrentFault(Fault *F) noexcept { pthread_setspecific(FaultKey, F); }
+void setCurrentFault(Fault *F) noexcept {
+  if (!FaultKeyReady.load(std::memory_order_acquire)) {
+    FallbackFault = F;
+    return;
+  }
+  pthread_setspecific(FaultKey, F);
+}
 
 struct sigaction PrevFPE {};
 struct sigaction PrevBUS {};
@@ -75,12 +82,13 @@ void unblockSignal(int Signal) noexcept {
 
 void forwardSignal(int Signal, siginfo_t *Siginfo, void *Context) noexcept {
   const struct sigaction &Prev = previousAction(Signal);
-  const bool Info = (Prev.sa_flags & SA_SIGINFO) != 0;
+  const bool Ign = Prev.sa_handler == SIG_IGN;
+  const bool Dfl = Prev.sa_handler == SIG_DFL;
   const bool Sent = Siginfo == nullptr || Siginfo->si_code <= 0;
-  if (!Info && Prev.sa_handler == SIG_IGN && Sent) {
+  if (Ign && Sent) {
     return;
   }
-  if (!Info && (Prev.sa_handler == SIG_DFL || Prev.sa_handler == SIG_IGN)) {
+  if (Ign || Dfl) {
     sigaction(Signal, &Prev, nullptr);
     if (Sent) {
       std::raise(Signal);
@@ -92,7 +100,7 @@ void forwardSignal(int Signal, siginfo_t *Siginfo, void *Context) noexcept {
   if ((Prev.sa_flags & SA_NODEFER) != 0) {
     unblockSignal(Signal);
   }
-  if (Info && Prev.sa_sigaction != nullptr) {
+  if ((Prev.sa_flags & SA_SIGINFO) != 0 && Prev.sa_sigaction != nullptr) {
     Prev.sa_sigaction(Signal, Siginfo, Context);
   } else if (Prev.sa_handler != nullptr) {
     Prev.sa_handler(Signal);

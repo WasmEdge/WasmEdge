@@ -6,6 +6,7 @@
 
 #include "common/errcode.h"
 #include "common/filesystem.h"
+#include "common/types.h"
 #include "common/variant.h"
 #include "host/wasi/clock.h"
 #include "host/wasi/environ.h"
@@ -15,6 +16,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <numeric>
@@ -1999,49 +2002,55 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
 
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
-  socklen_t Size = static_cast<socklen_t>(Flag.size());
-  if (auto Res = getsockopt(Socket, SysSockOptLevel, SysSockOptName,
-                            reinterpret_cast<char *>(Flag.data()), &Size);
-      unlikely(Res == SOCKET_ERROR_)) {
-    return WasiUnexpect(detail::fromWSALastError());
-  }
+  auto GetOpt = [&](auto &SysVal) -> WasiExpect<void> {
+    constexpr socklen_t ExpectedSize = sizeof(SysVal);
+    socklen_t Size = ExpectedSize;
+    if (auto Res = getsockopt(Socket, SysSockOptLevel, SysSockOptName,
+                              reinterpret_cast<char *>(&SysVal), &Size);
+        unlikely(Res == SOCKET_ERROR_)) {
+      return WasiUnexpect(detail::fromWSALastError());
+    }
+    if (unlikely(Size != ExpectedSize)) {
+      return WasiUnexpect(__WASI_ERRNO_INVAL);
+    }
+    return {};
+  };
 
   switch (SockOptName) {
-  case __WASI_SOCK_OPT_SO_ERROR: {
-    assuming(Size == sizeof(int));
-    Flag = Flag.first(static_cast<size_t>(Size));
-    auto &Error = *reinterpret_cast<int *>(Flag.data());
-    Error = static_cast<int>(fromWSAErrNo(Error));
-    break;
-  }
+  case __WASI_SOCK_OPT_SO_ERROR:
   case __WASI_SOCK_OPT_SO_TYPE: {
-    assuming(Size == sizeof(int));
-    Flag = Flag.first(static_cast<size_t>(Size));
-    auto &SockType = *reinterpret_cast<int *>(Flag.data());
-    SockType = static_cast<int>(fromSockType(SockType));
+    if (Flag.size() < sizeof(int32_t)) {
+      return WasiUnexpect(__WASI_ERRNO_NOMEM);
+    }
+    int SysVal = 0;
+    EXPECTED_TRY(GetOpt(SysVal));
+    const int32_t WasiVal =
+        EndianValue(SockOptName == __WASI_SOCK_OPT_SO_ERROR
+                        ? static_cast<int32_t>(fromWSAErrNo(SysVal))
+                        : static_cast<int32_t>(fromSockType(SysVal)))
+            .le();
+    std::memcpy(Flag.data(), &WasiVal, sizeof(WasiVal));
+    Flag = Flag.first(sizeof(WasiVal));
     break;
   }
   case __WASI_SOCK_OPT_SO_LINGER: {
-    assuming(Size == sizeof(LINGER));
     struct WasiLinger {
-      int32_t l_onoff;
-      int32_t l_linger;
+      int32_t OnOff;
+      int32_t Linger;
     };
     if (Flag.size() < sizeof(WasiLinger)) {
       return WasiUnexpect(__WASI_ERRNO_NOMEM);
     }
-    {
-      const auto SysLinger = *reinterpret_cast<const LINGER *>(Flag.data());
-      WasiLinger Linger = {SysLinger.l_onoff, SysLinger.l_linger};
-      *reinterpret_cast<WasiLinger *>(Flag.data()) = Linger;
-    }
-    Size = sizeof(WasiLinger);
-    Flag = Flag.first(static_cast<size_t>(Size));
+    LINGER SysVal{};
+    EXPECTED_TRY(GetOpt(SysVal));
+    const WasiLinger WasiVal = {EndianValue<int32_t>(SysVal.l_onoff).le(),
+                                EndianValue<int32_t>(SysVal.l_linger).le()};
+    std::memcpy(Flag.data(), &WasiVal, sizeof(WasiVal));
+    Flag = Flag.first(sizeof(WasiVal));
     break;
   }
   case __WASI_SOCK_OPT_SO_SNDTIMEO:
   case __WASI_SOCK_OPT_SO_RCVTIMEO: {
-    assuming(Size == sizeof(DWORD_));
     struct WasiTimeVal {
       int64_t TVSec;
       int64_t TVUSec;
@@ -2049,19 +2058,27 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
     if (Flag.size() < sizeof(WasiTimeVal)) {
       return WasiUnexpect(__WASI_ERRNO_NOMEM);
     }
-    const auto SysTimeout = std::chrono::milliseconds(
-        *reinterpret_cast<const DWORD_ *>(Flag.data()));
-    const auto Secs =
-        std::chrono::duration_cast<std::chrono::seconds>(SysTimeout);
-    auto &Timeout = *reinterpret_cast<WasiTimeVal *>(Flag.data());
-    Timeout.TVSec = Secs.count();
-    Timeout.TVUSec = (SysTimeout - std::chrono::milliseconds(Secs)).count();
-    Size = sizeof(WasiTimeVal);
+    DWORD_ SysVal = 0;
+    EXPECTED_TRY(GetOpt(SysVal));
+    const auto Timeout = std::chrono::milliseconds(SysVal);
+    const auto Secs = std::chrono::duration_cast<std::chrono::seconds>(Timeout);
+    const WasiTimeVal WasiVal = {
+        EndianValue<int64_t>(Secs.count()).le(),
+        EndianValue<int64_t>((Timeout - Secs).count()).le()};
+    std::memcpy(Flag.data(), &WasiVal, sizeof(WasiVal));
+    Flag = Flag.first(sizeof(WasiVal));
+    break;
+  }
+  default: {
+    socklen_t Size = static_cast<socklen_t>(Flag.size());
+    if (auto Res = getsockopt(Socket, SysSockOptLevel, SysSockOptName,
+                              reinterpret_cast<char *>(Flag.data()), &Size);
+        unlikely(Res == SOCKET_ERROR_)) {
+      return WasiUnexpect(detail::fromWSALastError());
+    }
     Flag = Flag.first(static_cast<size_t>(Size));
     break;
   }
-  default:
-    Flag = Flag.first(static_cast<size_t>(Size));
   }
 
   return {};

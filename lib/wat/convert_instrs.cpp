@@ -247,27 +247,21 @@ Expect<uint32_t> parseAlign(std::string_view Text) {
   return Log2;
 }
 
-// Make the instruction Code with the target index Target.
-AST::Instruction makeIndexed(OpCode Code, uint32_t Offset, uint32_t Target) {
-  AST::Instruction Instr{Code, Offset};
-  Instr.getTargetIndex() = Target;
-  return Instr;
-}
-
-// Make the instruction Code with the target index Target and the source index
-// Source.
-AST::Instruction makeIndexed(OpCode Code, uint32_t Offset, uint32_t Target,
-                             uint32_t Source) {
-  AST::Instruction Instr = makeIndexed(Code, Offset, Target);
-  Instr.getSourceIndex() = Source;
-  return Instr;
+// Give the position Pos of an appended record. An expression over the size
+// limit of the instruction buffer is an error, as in the binary loader.
+Expect<uint32_t> checkAppended(uint32_t Pos) {
+  if (unlikely(Pos == AST::InstrVec::InvalidPos)) {
+    return Unexpect(ErrCode::Value::LengthOutOfBounds);
+  }
+  return Pos;
 }
 
 } // namespace
 
-void appendExprEnd(AST::InstrVec &Instrs, uint32_t Offset) {
-  Instrs.emplace_back(OpCode::End, Offset);
-  Instrs.back().setExprLast(true);
+Expect<void> appendExprEnd(AST::InstrVec &Instrs, uint32_t Offset) {
+  EXPECTED_TRY(const auto Pos, checkAppended(Instrs.appendEnd(Offset)));
+  Instrs.getInstr(Pos).setExprLast(true);
+  return {};
 }
 
 // expr ::= instr*
@@ -276,17 +270,15 @@ Expect<void> Converter::convertExpression(Cursor C, AST::Expression &Expr,
                                           uint32_t EndOffset) {
   auto &Instrs = Expr.getInstrs();
   EXPECTED_TRY(convertMixedInstrSeq(std::move(C), Instrs));
-  appendExprEnd(Instrs, EndOffset);
-  return {};
+  return appendExprEnd(Instrs, EndOffset);
 }
 
 // Parse the catch clauses of a try_table. The cursor C points at the first
 // clause, and the function consumes the clauses. The clauses come before the
 // body and resolve their label targets in the outer scope. As a result, the
 // caller pushes the label of the block after this call.
-Expect<void>
-Converter::parseCatchClauses(Cursor &C,
-                             AST::Instruction::TryDescriptor &TryDesc) {
+Expect<void> Converter::parseCatchClauses(
+    Cursor &C, std::vector<AST::Instruction::CatchDescriptor> &CatchList) {
   while (C.valid()) {
     Node CatchChild = C.node();
     if (nodeType(CatchChild) != NodeType::Sexpr) {
@@ -321,7 +313,7 @@ Converter::parseCatchClauses(Cursor &C,
     }
     EXPECTED_TRY(Catch.LabelIndex, takeLabelIdx(FC));
     EXPECTED_TRY(expectEnd(FC));
-    TryDesc.Catch.push_back(Catch);
+    CatchList.push_back(Catch);
   }
   return {};
 }
@@ -354,13 +346,14 @@ struct Converter::InstrFrame {
   // The remaining children. For Seq, the sequence. For Folded and Block, the
   // children after the keyword.
   Cursor C;
-  Node N;                                  // Folded and Block: the sexpr.
-  std::vector<uint32_t> FlatBlocks;        // Seq: the open flat blocks.
-  std::optional<AST::Instruction> Pending; // Folded: the instruction.
-  OpCode Code = OpCode::Unreachable;       // Block: the opcode.
-  uint32_t Offset = 0;    // Block: the byte offset of the keyword.
-  uint32_t BlockIdx = 0;  // Block: the index of the instruction.
-  std::string_view Label; // Block: the label.
+  Node N;                            // Folded and Block: the sexpr.
+  std::vector<uint32_t> FlatBlocks;  // Seq: the open flat blocks.
+  AST::InstrVec Pending;             // Folded: the instruction.
+  OpCode Code = OpCode::Unreachable; // Block: the opcode.
+  BlockType Type = BlockType();      // Block: the block type of an if.
+  uint32_t Offset = 0;               // Block: the byte offset of the keyword.
+  uint32_t BlockPos = 0;             // Block: the position of the instruction.
+  std::string_view Label;            // Block: the label.
 
   InstrFrame(Kind Kind, Cursor &&Cur) : K(Kind), C(std::move(Cur)) {}
   InstrFrame(Kind Kind, Node Sexpr) : K(Kind), C(Sexpr), N(Sexpr) {}
@@ -453,9 +446,8 @@ Expect<void> Converter::runInstrFrames(std::vector<InstrFrame> &Stack,
         // The instruction comes after its folded operands, so it takes the
         // offset of the closing parenthesis. The offsets of a body then rise
         // in the order of the instructions, as in the binary form.
-        EXPECTED_TRY(auto Instr,
-                     convertPlainInstr(F.C, Code, F.N.endByte() - 1));
-        F.Pending.emplace(std::move(Instr));
+        EXPECTED_TRY(
+            convertPlainInstr(F.C, Code, F.N.endByte() - 1, F.Pending));
         F.S = Stage::Operands;
         break;
       }
@@ -471,7 +463,7 @@ Expect<void> Converter::runInstrFrames(std::vector<InstrFrame> &Stack,
         Stack.emplace_back(Kind::Folded, Child);
         break;
       }
-      Instrs.push_back(std::move(*F.Pending));
+      EXPECTED_TRY(checkAppended(Instrs.appendInstrs(F.Pending)));
       Stack.pop_back();
       break;
     }
@@ -501,25 +493,26 @@ Expect<void> Converter::convertFlatInstr(InstrFrame &F, Node Child,
   case OpCode::Loop:
   case OpCode::If: {
     EXPECTED_TRY(Syms.pushLabel(takeOptionalId(C)));
-    Instrs.emplace_back(Code, Child.startByte());
-    BlockStack.push_back(static_cast<uint32_t>(Instrs.size() - 1));
-    EXPECTED_TRY(Instrs.back().getBlockType(), parseBlockType(C));
+    EXPECTED_TRY(auto BType, parseBlockType(C));
+    EXPECTED_TRY(const auto BlockPos, checkAppended(Instrs.appendBlock(
+                                          Code, BType, Child.startByte())));
+    BlockStack.push_back(BlockPos);
     return {};
   }
   case OpCode::Else: {
     // An 'else' is valid only if the innermost open block is an 'if', and
     // only if that 'if' has no 'else' yet.
     if (BlockStack.empty() ||
-        Instrs[BlockStack.back()].getOpCode() != OpCode::If ||
-        Instrs[BlockStack.back()].getJumpElse() != 0) {
+        Instrs.getInstr(BlockStack.back()).getOpCode() != OpCode::If ||
+        Instrs.getInstr(BlockStack.back()).getJumpElse() != 0) {
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
     // The grammar is else id?, so a numeric label is not an option.
     EXPECTED_TRY(checkClosingLabel(C));
-    Instrs.emplace_back(OpCode::Else, Child.startByte());
-    const auto BlockIdx = BlockStack.back();
-    Instrs[BlockIdx].setJumpElse(
-        static_cast<uint32_t>(Instrs.size() - 1 - BlockIdx));
+    EXPECTED_TRY(const auto ElsePos,
+                 checkAppended(Instrs.appendElse(Child.startByte())));
+    const auto BlockPos = BlockStack.back();
+    Instrs.getInstr(BlockPos).setJumpElse(ElsePos - BlockPos);
     return {};
   }
   case OpCode::End: {
@@ -532,7 +525,7 @@ Expect<void> Converter::convertFlatInstr(InstrFrame &F, Node Child,
     }
     // The grammar is end id?, so a numeric label is not an option.
     EXPECTED_TRY(checkClosingLabel(C));
-    Instrs.emplace_back(OpCode::End, Child.startByte());
+    EXPECTED_TRY(checkAppended(Instrs.appendEnd(Child.startByte())));
     AST::closeBlock(Instrs, BlockStack.back());
     BlockStack.pop_back();
     Syms.popLabel();
@@ -544,20 +537,17 @@ Expect<void> Converter::convertFlatInstr(InstrFrame &F, Node Child,
     EXPECTED_TRY(checkInstrProposal(Code));
     const auto Label = takeOptionalId(C);
     EXPECTED_TRY(auto BType, parseBlockType(C));
-    Instrs.emplace_back(Code, Child.startByte());
-    const auto BlockIdx = static_cast<uint32_t>(Instrs.size() - 1);
-    Instrs[BlockIdx].setTryCatch();
-    Instrs[BlockIdx].getTryCatch().ResType = std::move(BType);
-    EXPECTED_TRY(parseCatchClauses(C, Instrs[BlockIdx].getTryCatch()));
+    std::vector<AST::Instruction::CatchDescriptor> CatchList;
+    EXPECTED_TRY(parseCatchClauses(C, CatchList));
+    EXPECTED_TRY(const auto BlockPos,
+                 checkAppended(Instrs.appendTryTable(BType, CatchList,
+                                                     Child.startByte())));
     EXPECTED_TRY(Syms.pushLabel(Label));
-    BlockStack.push_back(BlockIdx);
+    BlockStack.push_back(BlockPos);
     return {};
   }
-  default: {
-    EXPECTED_TRY(auto Instr, convertPlainInstr(C, Code, Child.startByte()));
-    Instrs.push_back(std::move(Instr));
-    return {};
-  }
+  default:
+    return convertPlainInstr(C, Code, Child.startByte(), Instrs);
   }
 }
 
@@ -590,19 +580,18 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
     if (F.Code == OpCode::If) {
       // The if instruction comes after its folded condition. Keep the block
       // type until the (then ...) clause.
-      F.Pending.emplace(OpCode::If, F.Offset);
-      F.Pending->getBlockType() = std::move(BType);
+      F.Type = BType;
       F.S = Stage::Cond;
       return {};
     }
-    Instrs.emplace_back(F.Code, F.Offset);
-    F.BlockIdx = static_cast<uint32_t>(Instrs.size() - 1);
     if (F.Code == OpCode::Try_table) {
-      Instrs[F.BlockIdx].setTryCatch();
-      Instrs[F.BlockIdx].getTryCatch().ResType = std::move(BType);
-      EXPECTED_TRY(parseCatchClauses(F.C, Instrs[F.BlockIdx].getTryCatch()));
+      std::vector<AST::Instruction::CatchDescriptor> CatchList;
+      EXPECTED_TRY(parseCatchClauses(F.C, CatchList));
+      EXPECTED_TRY(F.BlockPos, checkAppended(Instrs.appendTryTable(
+                                   BType, CatchList, F.Offset)));
     } else {
-      Instrs[F.BlockIdx].getBlockType() = std::move(BType);
+      EXPECTED_TRY(F.BlockPos,
+                   checkAppended(Instrs.appendBlock(F.Code, BType, F.Offset)));
     }
     EXPECTED_TRY(Syms.pushLabel(F.Label));
     F.S = Stage::Body;
@@ -627,11 +616,8 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
     }
     // This is the (then ...) clause. Write the if instruction first. It comes
     // after the condition, so it takes the offset of the clause.
-    AST::Instruction If(OpCode::If, Child.startByte());
-    If.getBlockType() = std::move(F.Pending->getBlockType());
-    Instrs.push_back(std::move(If));
-    F.Pending.reset();
-    F.BlockIdx = static_cast<uint32_t>(Instrs.size() - 1);
+    EXPECTED_TRY(F.BlockPos, checkAppended(Instrs.appendBlock(
+                                 OpCode::If, F.Type, Child.startByte())));
     EXPECTED_TRY(Syms.pushLabel(F.Label));
     F.S = Stage::AfterThen;
     Cursor Then(Child);
@@ -646,9 +632,9 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
     if (F.C.valid() && sexprMatch(F.C.node(), "else"sv)) {
       Node Child = F.C.node();
       F.C.next();
-      Instrs.emplace_back(OpCode::Else, Child.startByte());
-      Instrs[F.BlockIdx].setJumpElse(
-          static_cast<uint32_t>(Instrs.size() - 1 - F.BlockIdx));
+      EXPECTED_TRY(const auto ElsePos,
+                   checkAppended(Instrs.appendElse(Child.startByte())));
+      Instrs.getInstr(F.BlockPos).setJumpElse(ElsePos - F.BlockPos);
       F.S = Stage::AfterElse;
       Cursor Else(Child);
       Else.next(); // Skip the "else" keyword.
@@ -664,9 +650,9 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
     [[fallthrough]];
   case Stage::Body:
     // The closing parenthesis of the block sexpr is the implicit end.
-    Instrs.emplace_back(OpCode::End, F.N.endByte() - 1);
+    EXPECTED_TRY(checkAppended(Instrs.appendEnd(F.N.endByte() - 1)));
     Syms.popLabel();
-    AST::closeBlock(Instrs, F.BlockIdx);
+    AST::closeBlock(Instrs, F.BlockPos);
     Stack.pop_back();
     return {};
   case Stage::Operands:
@@ -678,39 +664,44 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
 // plaininstr ::= keyword immediate*
 // The flat path and the folded path both use this function. C points to the
 // first immediate.
-Expect<AST::Instruction> Converter::convertPlainInstr(Cursor &C, OpCode Code,
-                                                      uint32_t Offset) {
+Expect<void> Converter::convertPlainInstr(Cursor &C, OpCode Code,
+                                          uint32_t Offset,
+                                          AST::InstrVec &Instrs) {
   // The binary loader tests the opcode before the immediates. Test the final
   // opcode again only if the immediates changed it, as select and ref.test
   // can.
   EXPECTED_TRY(checkInstrProposal(Code));
-  EXPECTED_TRY(auto Instr, dispatchPlainInstr(C, Code, Offset));
-  if (Instr.getOpCode() != Code) {
-    EXPECTED_TRY(checkInstrProposal(Instr.getOpCode()));
+  EXPECTED_TRY(
+      const auto Pos,
+      dispatchPlainInstr(C, Code, Offset, Instrs).and_then(checkAppended));
+  if (const auto Final = Instrs.getInstr(Pos).getOpCode(); Final != Code) {
+    EXPECTED_TRY(checkInstrProposal(Final));
   }
-  return Instr;
+  return {};
 }
 
 // Convert the immediates of the plain instruction Code with its category
-// function.
-Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
-                                                       uint32_t Offset) {
+// function, and append the instruction to Instrs. The result is the position
+// of the appended record, as the append functions of Instrs give it.
+Expect<uint32_t> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
+                                               uint32_t Offset,
+                                               AST::InstrVec &Instrs) {
   // A load, a store, or an atomic memory instruction takes a memarg.
   if (const auto Align = memOpNaturalAlign(Code)) {
-    return convertMemLoadStoreOp(C, Code, *Align, Offset);
+    return convertMemLoadStoreOp(C, Code, *Align, Offset, Instrs);
   }
   switch (Code) {
   // --- select ---
   case OpCode::Select:
   case OpCode::Select_t:
-    return convertSelectOp(C, Offset);
+    return convertSelectOp(C, Offset, Instrs);
 
   // --- Const ops ---
   case OpCode::I32__const:
   case OpCode::I64__const:
   case OpCode::F32__const:
   case OpCode::F64__const:
-    return convertConstOp(C, Code, Offset);
+    return convertConstOp(C, Code, Offset, Instrs);
 
   // --- Variable ops ---
   case OpCode::Local__get:
@@ -718,7 +709,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Local__tee:
   case OpCode::Global__get:
   case OpCode::Global__set:
-    return convertVarOp(C, Code, Offset);
+    return convertVarOp(C, Code, Offset, Instrs);
 
   // --- Branch ops ---
   case OpCode::Br:
@@ -726,7 +717,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Br_on_null:
   case OpCode::Br_on_non_null:
   case OpCode::Br_table:
-    return convertBranchOp(C, Code, Offset);
+    return convertBranchOp(C, Code, Offset, Instrs);
 
   // --- Call ops ---
   case OpCode::Call:
@@ -735,7 +726,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Return_call_indirect:
   case OpCode::Call_ref:
   case OpCode::Return_call_ref:
-    return convertCallOp(C, Code, Offset);
+    return convertCallOp(C, Code, Offset, Instrs);
 
   // --- Ref ops ---
   case OpCode::Ref__test:
@@ -744,7 +735,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Ref__func:
   case OpCode::Br_on_cast:
   case OpCode::Br_on_cast_fail:
-    return convertRefOp(C, Code, Offset);
+    return convertRefOp(C, Code, Offset, Instrs);
 
   // --- Table ops ---
   case OpCode::Table__get:
@@ -755,7 +746,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Table__copy:
   case OpCode::Table__init:
   case OpCode::Elem__drop:
-    return convertTableOp(C, Code, Offset);
+    return convertTableOp(C, Code, Offset, Instrs);
 
   // --- Memory control ---
   case OpCode::Memory__size:
@@ -764,7 +755,7 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Memory__copy:
   case OpCode::Memory__init:
   case OpCode::Data__drop:
-    return convertMemControlOp(C, Code, Offset);
+    return convertMemControlOp(C, Code, Offset, Instrs);
 
   // --- GC ops ---
   case OpCode::Struct__new:
@@ -786,18 +777,18 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::Array__init_data:
   case OpCode::Array__init_elem:
   case OpCode::Array__copy:
-    return convertGCOp(C, Code, Offset);
+    return convertGCOp(C, Code, Offset, Instrs);
 
   // --- throw tagidx ---
   case OpCode::Throw: {
     EXPECTED_TRY(auto Idx, takeIdx(C, SymbolTable::IndexSpace::Tag));
-    return makeIndexed(Code, Offset, Idx);
+    return Instrs.appendIndex(Code, Idx, Offset);
   }
 
   // --- SIMD const ops ---
   case OpCode::V128__const:
   case OpCode::I8x16__shuffle:
-    return convertSimdConstOp(C, Code, Offset);
+    return convertSimdConstOp(C, Code, Offset, Instrs);
 
   // --- SIMD lane ops (extract/replace) ---
   case OpCode::I8x16__extract_lane_s:
@@ -814,17 +805,17 @@ Expect<AST::Instruction> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
   case OpCode::F32x4__replace_lane:
   case OpCode::F64x2__extract_lane:
   case OpCode::F64x2__replace_lane:
-    return convertSimdLaneOp(C, Code, Offset);
+    return convertSimdLaneOp(C, Code, Offset, Instrs);
 
   // --- Default: no immediates ---
   default:
-    return AST::Instruction{Code, Offset};
+    return Instrs.append(Code, Offset);
   }
 }
 
 // select | select (result valtype+)
-Expect<AST::Instruction> Converter::convertSelectOp(Cursor &C,
-                                                    uint32_t Offset) {
+Expect<uint32_t> Converter::convertSelectOp(Cursor &C, uint32_t Offset,
+                                            AST::InstrVec &Instrs) {
   std::vector<ValType> ResultTypes;
   // Consume consecutive (result ...) sexprs. A (result) with no type is
   // still a typed select. The validator then rejects the arity, as it does
@@ -842,18 +833,15 @@ Expect<AST::Instruction> Converter::convertSelectOp(Cursor &C,
     EXPECTED_TRY(parseResultList(RC, ResultTypes));
   }
   if (!HasResult) {
-    return AST::Instruction{OpCode::Select, Offset};
+    return Instrs.append(OpCode::Select, Offset);
   }
-  AST::Instruction Instr{OpCode::Select_t, Offset};
-  Instr.setValTypeListSize(static_cast<uint32_t>(ResultTypes.size()));
-  std::copy(ResultTypes.begin(), ResultTypes.end(),
-            Instr.getValTypeList().begin());
-  return Instr;
+  return Instrs.appendSelectT(ResultTypes, Offset);
 }
 
 // i32.const i32 | i64.const i64 | f32.const f32 | f64.const f64
-Expect<AST::Instruction> Converter::convertConstOp(Cursor &C, OpCode Code,
-                                                   uint32_t Offset) {
+Expect<uint32_t> Converter::convertConstOp(Cursor &C, OpCode Code,
+                                           uint32_t Offset,
+                                           AST::InstrVec &Instrs) {
   if (!C.valid()) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
   }
@@ -873,28 +861,23 @@ Expect<AST::Instruction> Converter::convertConstOp(Cursor &C, OpCode Code,
     return Unexpect(ErrCode::Value::WatUnknownOperator);
   }
 
-  AST::Instruction Instr{Code, Offset};
   const auto Text = nodeText(Child);
   switch (Code) {
   case OpCode::I32__const: {
     EXPECTED_TRY(auto Val, parseInt<uint32_t>(Text));
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
   case OpCode::I64__const: {
     EXPECTED_TRY(auto Val, parseInt<uint64_t>(Text));
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
   case OpCode::F32__const: {
     EXPECTED_TRY(auto Val, parseF32(Text));
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
   case OpCode::F64__const: {
     EXPECTED_TRY(auto Val, parseF64(Text));
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
   default:
     assumingUnreachable();
@@ -903,20 +886,26 @@ Expect<AST::Instruction> Converter::convertConstOp(Cursor &C, OpCode Code,
 
 // local.get localidx | local.set localidx | local.tee localidx
 // global.get globalidx | global.set globalidx
-Expect<AST::Instruction> Converter::convertVarOp(Cursor &C, OpCode Code,
-                                                 uint32_t Offset) {
+Expect<uint32_t> Converter::convertVarOp(Cursor &C, OpCode Code,
+                                         uint32_t Offset,
+                                         AST::InstrVec &Instrs) {
   const auto Space =
       (Code == OpCode::Global__get || Code == OpCode::Global__set)
           ? SymbolTable::IndexSpace::Global
           : SymbolTable::IndexSpace::Local;
   EXPECTED_TRY(auto Idx, takeIdx(C, Space));
-  return makeIndexed(Code, Offset, Idx);
+  if (Space == SymbolTable::IndexSpace::Local) {
+    // The second index is the stack offset, which the validator writes.
+    return Instrs.appendIndices(Code, Idx, 0, Offset);
+  }
+  return Instrs.appendIndex(Code, Idx, Offset);
 }
 
 // br labelidx | br_if labelidx | br_on_null labelidx | br_on_non_null labelidx
 // br_table labelidx+ labelidx
-Expect<AST::Instruction> Converter::convertBranchOp(Cursor &C, OpCode Code,
-                                                    uint32_t Offset) {
+Expect<uint32_t> Converter::convertBranchOp(Cursor &C, OpCode Code,
+                                            uint32_t Offset,
+                                            AST::InstrVec &Instrs) {
   switch (Code) {
   // br labelidx | br_if labelidx | br_on_null labelidx
   case OpCode::Br:
@@ -924,9 +913,7 @@ Expect<AST::Instruction> Converter::convertBranchOp(Cursor &C, OpCode Code,
   case OpCode::Br_on_null:
   case OpCode::Br_on_non_null: {
     EXPECTED_TRY(auto Idx, takeLabelIdx(C));
-    AST::Instruction Instr{Code, Offset};
-    Instr.getJump().TargetIndex = Idx;
-    return Instr;
+    return Instrs.appendJump(Code, Idx, Offset);
   }
   // br_table labelidx+
   case OpCode::Br_table: {
@@ -940,13 +927,7 @@ Expect<AST::Instruction> Converter::convertBranchOp(Cursor &C, OpCode Code,
     if (Labels.empty()) {
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
-    AST::Instruction Instr{Code, Offset};
-    Instr.setLabelListSize(static_cast<uint32_t>(Labels.size()));
-    auto List = Instr.getLabelList();
-    for (uint32_t I = 0; I < Labels.size(); ++I) {
-      List[I].TargetIndex = Labels[I];
-    }
-    return Instr;
+    return Instrs.appendBrTable(Labels, Offset);
   }
   default:
     assumingUnreachable();
@@ -956,13 +937,14 @@ Expect<AST::Instruction> Converter::convertBranchOp(Cursor &C, OpCode Code,
 // call funcidx | return_call funcidx
 // call_indirect tableidx? typeuse | return_call_indirect tableidx? typeuse
 // call_ref typeidx | return_call_ref typeidx
-Expect<AST::Instruction> Converter::convertCallOp(Cursor &C, OpCode Code,
-                                                  uint32_t Offset) {
+Expect<uint32_t> Converter::convertCallOp(Cursor &C, OpCode Code,
+                                          uint32_t Offset,
+                                          AST::InstrVec &Instrs) {
   switch (Code) {
   case OpCode::Call:
   case OpCode::Return_call: {
     EXPECTED_TRY(auto Idx, takeIdx(C, SymbolTable::IndexSpace::Func));
-    return makeIndexed(Code, Offset, Idx);
+    return Instrs.appendIndex(Code, Idx, Offset);
   }
   case OpCode::Call_indirect:
   case OpCode::Return_call_indirect: {
@@ -976,12 +958,12 @@ Expect<AST::Instruction> Converter::convertCallOp(Cursor &C, OpCode Code,
       EXPECTED_TRY(TableIdx, takeIdx(C, SymbolTable::IndexSpace::Table));
     }
     EXPECTED_TRY(auto TypeIdx, resolveTypeUse(C, *CurMod, ParamIds::None));
-    return makeIndexed(Code, Offset, TypeIdx, TableIdx);
+    return Instrs.appendIndices(Code, TypeIdx, TableIdx, Offset);
   }
   case OpCode::Call_ref:
   case OpCode::Return_call_ref: {
     EXPECTED_TRY(auto Idx, takeTypeIdx(C));
-    return makeIndexed(Code, Offset, Idx);
+    return Instrs.appendIndex(Code, Idx, Offset);
   }
   default:
     assumingUnreachable();
@@ -992,8 +974,9 @@ Expect<AST::Instruction> Converter::convertCallOp(Cursor &C, OpCode Code,
 // ref.null heaptype | ref.func funcidx | ref.i31
 // br_on_cast labelidx reftype reftype
 // br_on_cast_fail labelidx reftype reftype
-Expect<AST::Instruction> Converter::convertRefOp(Cursor &C, OpCode Code,
-                                                 uint32_t Offset) {
+Expect<uint32_t> Converter::convertRefOp(Cursor &C, OpCode Code,
+                                         uint32_t Offset,
+                                         AST::InstrVec &Instrs) {
   switch (Code) {
   // ref.test reftype | ref.cast reftype
   case OpCode::Ref__test:
@@ -1008,9 +991,7 @@ Expect<AST::Instruction> Converter::convertRefOp(Cursor &C, OpCode Code,
       Code = Code == OpCode::Ref__test ? OpCode::Ref__test_null
                                        : OpCode::Ref__cast_null;
     }
-    AST::Instruction Instr{Code, Offset};
-    Instr.setValType(VT);
-    return Instr;
+    return Instrs.appendValType(Code, VT, Offset);
   }
   // ref.null heaptype
   case OpCode::Ref__null: {
@@ -1020,14 +1001,12 @@ Expect<AST::Instruction> Converter::convertRefOp(Cursor &C, OpCode Code,
     Node Imm = C.node();
     C.next();
     EXPECTED_TRY(auto VT, convertHeapType(Imm));
-    AST::Instruction Instr{Code, Offset};
-    Instr.setValType(VT);
-    return Instr;
+    return Instrs.appendValType(Code, VT, Offset);
   }
   // ref.func funcidx
   case OpCode::Ref__func: {
     EXPECTED_TRY(auto FuncIdx, takeIdx(C, SymbolTable::IndexSpace::Func));
-    return makeIndexed(Code, Offset, FuncIdx);
+    return Instrs.appendIndex(Code, FuncIdx, Offset);
   }
   // br_on_cast labelidx reftype reftype
   // br_on_cast_fail labelidx reftype reftype
@@ -1047,11 +1026,7 @@ Expect<AST::Instruction> Converter::convertRefOp(Cursor &C, OpCode Code,
     EXPECTED_TRY(ValType RT2, convertRefType(C.node()));
     C.next();
 
-    AST::Instruction Instr{Code, Offset};
-    Instr.setBrCast(LabelIdx);
-    Instr.getBrCast().RType1 = RT1;
-    Instr.getBrCast().RType2 = RT2;
-    return Instr;
+    return Instrs.appendBrCast(Code, LabelIdx, RT1, RT2, Offset);
   }
   default:
     assumingUnreachable();
@@ -1062,8 +1037,9 @@ Expect<AST::Instruction> Converter::convertRefOp(Cursor &C, OpCode Code,
 // table.grow tableidx? | table.fill tableidx?
 // table.copy tableidx? tableidx? | table.init tableidx? elemidx
 // elem.drop elemidx
-Expect<AST::Instruction> Converter::convertTableOp(Cursor &C, OpCode Code,
-                                                   uint32_t Offset) {
+Expect<uint32_t> Converter::convertTableOp(Cursor &C, OpCode Code,
+                                           uint32_t Offset,
+                                           AST::InstrVec &Instrs) {
   switch (Code) {
   // table.{get,set,size,grow,fill} tableidx?
   case OpCode::Table__get:
@@ -1073,25 +1049,25 @@ Expect<AST::Instruction> Converter::convertTableOp(Cursor &C, OpCode Code,
   case OpCode::Table__fill: {
     uint32_t TableIdx = 0;
     EXPECTED_TRY(takeOptIdx(C, SymbolTable::IndexSpace::Table, TableIdx));
-    return makeIndexed(Code, Offset, TableIdx);
+    return Instrs.appendIndex(Code, TableIdx, Offset);
   }
   // table.copy (tableidx tableidx)?
   case OpCode::Table__copy: {
     EXPECTED_TRY(auto Idx, takeOptIdxPair(C, SymbolTable::IndexSpace::Table));
     const auto [DstIdx, SrcIdx] = Idx;
-    return makeIndexed(Code, Offset, DstIdx, SrcIdx);
+    return Instrs.appendIndices(Code, DstIdx, SrcIdx, Offset);
   }
   // table.init tableidx? elemidx
   case OpCode::Table__init: {
     EXPECTED_TRY(auto Idx, takeOptIdxThenIdx(C, SymbolTable::IndexSpace::Table,
                                              SymbolTable::IndexSpace::Elem));
     const auto [TableIdx, ElemIdx] = Idx;
-    return makeIndexed(Code, Offset, TableIdx.value_or(0), ElemIdx);
+    return Instrs.appendIndices(Code, TableIdx.value_or(0), ElemIdx, Offset);
   }
   // elem.drop elemidx
   case OpCode::Elem__drop: {
     EXPECTED_TRY(auto ElemIdx, takeIdx(C, SymbolTable::IndexSpace::Elem));
-    return makeIndexed(Code, Offset, ElemIdx);
+    return Instrs.appendIndex(Code, ElemIdx, Offset);
   }
   default:
     assumingUnreachable();
@@ -1101,8 +1077,9 @@ Expect<AST::Instruction> Converter::convertTableOp(Cursor &C, OpCode Code,
 // memory.size memidx? | memory.grow memidx? | memory.fill memidx?
 // memory.copy memidx? memidx? | memory.init memidx? dataidx
 // data.drop dataidx
-Expect<AST::Instruction> Converter::convertMemControlOp(Cursor &C, OpCode Code,
-                                                        uint32_t Offset) {
+Expect<uint32_t> Converter::convertMemControlOp(Cursor &C, OpCode Code,
+                                                uint32_t Offset,
+                                                AST::InstrVec &Instrs) {
   switch (Code) {
   // memory.{size,grow,fill} memidx?
   case OpCode::Memory__size:
@@ -1113,7 +1090,7 @@ Expect<AST::Instruction> Converter::convertMemControlOp(Cursor &C, OpCode Code,
       EXPECTED_TRY(checkMemIdxProposal());
       EXPECTED_TRY(MemIdx, takeIdx(C, SymbolTable::IndexSpace::Memory));
     }
-    return makeIndexed(Code, Offset, MemIdx);
+    return Instrs.appendIndex(Code, MemIdx, Offset);
   }
   // memory.copy (memidx memidx)?
   case OpCode::Memory__copy: {
@@ -1122,7 +1099,7 @@ Expect<AST::Instruction> Converter::convertMemControlOp(Cursor &C, OpCode Code,
     }
     EXPECTED_TRY(auto Idx, takeOptIdxPair(C, SymbolTable::IndexSpace::Memory));
     const auto [MemIdx0, MemIdx1] = Idx;
-    return makeIndexed(Code, Offset, MemIdx0, MemIdx1);
+    return Instrs.appendIndices(Code, MemIdx0, MemIdx1, Offset);
   }
   // memory.init memidx? dataidx
   case OpCode::Memory__init: {
@@ -1132,12 +1109,12 @@ Expect<AST::Instruction> Converter::convertMemControlOp(Cursor &C, OpCode Code,
     if (MemIdx) {
       EXPECTED_TRY(checkMemIdxProposal());
     }
-    return makeIndexed(Code, Offset, MemIdx.value_or(0), DataIdx);
+    return Instrs.appendIndices(Code, MemIdx.value_or(0), DataIdx, Offset);
   }
   // data.drop dataidx
   case OpCode::Data__drop: {
     EXPECTED_TRY(auto DataIdx, takeIdx(C, SymbolTable::IndexSpace::Data));
-    return makeIndexed(Code, Offset, DataIdx);
+    return Instrs.appendIndex(Code, DataIdx, Offset);
   }
   default:
     assumingUnreachable();
@@ -1151,8 +1128,8 @@ Expect<AST::Instruction> Converter::convertMemControlOp(Cursor &C, OpCode Code,
 // array.init_elem typeidx elemidx | array.init_data typeidx dataidx
 // array.get typeidx | array.set typeidx | array.fill typeidx
 // array.copy typeidx typeidx
-Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
-                                                uint32_t Offset) {
+Expect<uint32_t> Converter::convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                        AST::InstrVec &Instrs) {
   switch (Code) {
   // {struct,array}.{new,new_default,get,get_s,get_u,set,fill} typeidx
   case OpCode::Struct__new:
@@ -1165,7 +1142,7 @@ Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
   case OpCode::Array__set:
   case OpCode::Array__fill: {
     EXPECTED_TRY(auto Idx, takeTypeIdx(C));
-    return makeIndexed(Code, Offset, Idx);
+    return Instrs.appendIndex(Code, Idx, Offset);
   }
   // struct.get{_s,_u} typeidx fieldidx | struct.set typeidx fieldidx
   case OpCode::Struct__get:
@@ -1177,7 +1154,7 @@ Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
     C.next();
     EXPECTED_TRY(expectIndexOrId(Imm1));
     EXPECTED_TRY(auto FieldIdx, Syms.resolveField(TypeIdx, nodeText(Imm1)));
-    return makeIndexed(Code, Offset, TypeIdx, FieldIdx);
+    return Instrs.appendIndices(Code, TypeIdx, FieldIdx, Offset);
   }
   // array.new_fixed typeidx u32
   case OpCode::Array__new_fixed: {
@@ -1188,27 +1165,27 @@ Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
     EXPECTED_TRY(auto Count, parseUint32(nodeText(Imm1)));
-    return makeIndexed(Code, Offset, TypeIdx, Count);
+    return Instrs.appendIndices(Code, TypeIdx, Count, Offset);
   }
   // array.new_elem typeidx elemidx | array.init_elem typeidx elemidx
   case OpCode::Array__new_elem:
   case OpCode::Array__init_elem: {
     EXPECTED_TRY(auto TypeIdx, takeTypeIdx(C));
     EXPECTED_TRY(auto ElemIdx, takeIdx(C, SymbolTable::IndexSpace::Elem));
-    return makeIndexed(Code, Offset, TypeIdx, ElemIdx);
+    return Instrs.appendIndices(Code, TypeIdx, ElemIdx, Offset);
   }
   // array.new_data typeidx dataidx | array.init_data typeidx dataidx
   case OpCode::Array__new_data:
   case OpCode::Array__init_data: {
     EXPECTED_TRY(auto TypeIdx, takeTypeIdx(C));
     EXPECTED_TRY(auto DataIdx, takeIdx(C, SymbolTable::IndexSpace::Data));
-    return makeIndexed(Code, Offset, TypeIdx, DataIdx);
+    return Instrs.appendIndices(Code, TypeIdx, DataIdx, Offset);
   }
   // array.copy typeidx typeidx
   case OpCode::Array__copy: {
     EXPECTED_TRY(auto DstTypeIdx, takeTypeIdx(C));
     EXPECTED_TRY(auto SrcTypeIdx, takeTypeIdx(C));
-    return makeIndexed(Code, Offset, DstTypeIdx, SrcTypeIdx);
+    return Instrs.appendIndices(Code, DstTypeIdx, SrcTypeIdx, Offset);
   }
   default:
     assumingUnreachable();
@@ -1216,8 +1193,9 @@ Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
 }
 
 // v128.const shape lane+ | i8x16.shuffle laneidx{16}
-Expect<AST::Instruction> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
-                                                       uint32_t Offset) {
+Expect<uint32_t> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
+                                               uint32_t Offset,
+                                               AST::InstrVec &Instrs) {
   switch (Code) {
   // v128.const shape lane+
   case OpCode::V128__const: {
@@ -1264,9 +1242,7 @@ Expect<AST::Instruction> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
       EXPECTED_TRY(setSimdLane(Val, Shape, I, Lexemes[I]));
     }
 
-    AST::Instruction Instr{Code, Offset};
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
 
   // i8x16.shuffle laneidx{16}
@@ -1301,9 +1277,7 @@ Expect<AST::Instruction> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
         return Unexpect(ErrCode::Value::WatUnexpectedToken);
       }
     }
-    AST::Instruction Instr{Code, Offset};
-    Instr.setNum(ValVariant(Val));
-    return Instr;
+    return Instrs.appendNum(Code, ValVariant(Val), Offset);
   }
 
   default:
@@ -1315,10 +1289,10 @@ Expect<AST::Instruction> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
 // v128.{load,store}*_lane memidx? align=u? offset=u? laneidx
 // Align is the natural alignment of the instruction, which applies when the
 // text has no align=u.
-Expect<AST::Instruction> Converter::convertMemLoadStoreOp(Cursor &C,
-                                                          OpCode Code,
-                                                          uint32_t Align,
-                                                          uint32_t Offset) {
+Expect<uint32_t> Converter::convertMemLoadStoreOp(Cursor &C, OpCode Code,
+                                                  uint32_t Align,
+                                                  uint32_t Offset,
+                                                  AST::InstrVec &Instrs) {
   uint32_t MemIdx = 0;
   uint64_t MemOffset = 0;
   uint8_t Lane = 0;
@@ -1398,28 +1372,24 @@ Expect<AST::Instruction> Converter::convertMemLoadStoreOp(Cursor &C,
     EXPECTED_TRY(needProposal(Proposal::MultiMemories,
                               ErrCode::Value::MalformedMemoryOpFlags));
   }
-  AST::Instruction Instr{Code, Offset};
-  Instr.getMemoryOffset() = MemOffset;
-  Instr.getMemoryAlign() = Align;
-  Instr.getTargetIndex() = MemIdx;
   if (isSimdLaneMemOp(Code)) {
-    Instr.getMemoryLane() = Lane;
+    return Instrs.appendMemoryLane(Code, MemIdx, Align, MemOffset, Lane,
+                                   Offset);
   }
-  return Instr;
+  return Instrs.appendMemory(Code, MemIdx, Align, MemOffset, Offset);
 }
 
 // {i8x16,i16x8,...}.{extract_lane,replace_lane} laneidx
-Expect<AST::Instruction> Converter::convertSimdLaneOp(Cursor &C, OpCode Code,
-                                                      uint32_t Offset) {
+Expect<uint32_t> Converter::convertSimdLaneOp(Cursor &C, OpCode Code,
+                                              uint32_t Offset,
+                                              AST::InstrVec &Instrs) {
   Node Imm = C.node();
   C.next();
   if (nodeType(Imm) != NodeType::U) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
   }
   EXPECTED_TRY(auto Lane, parseLaneIdx(nodeText(Imm)));
-  AST::Instruction Instr{Code, Offset};
-  Instr.getMemoryLane() = Lane;
-  return Instr;
+  return Instrs.appendLane(Code, Lane, Offset);
 }
 
 // blocktype ::= (type typeidx)? (param valtype*)* (result valtype*)*

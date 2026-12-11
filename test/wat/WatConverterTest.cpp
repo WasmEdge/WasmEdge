@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -52,17 +53,17 @@ WasmEdge::AST::Module parse(std::string_view S) {
   return Res ? std::move(*Res) : WasmEdge::AST::Module();
 }
 // Find the first instruction with the opcode Code in the code section. The
-// result is null if there is no such instruction.
-const WasmEdge::AST::Instruction *findInstr(const WasmEdge::AST::Module &Mod,
-                                            WasmEdge::OpCode Code) {
+// result is empty if there is no such instruction.
+std::optional<WasmEdge::AST::Instruction>
+findInstr(const WasmEdge::AST::Module &Mod, WasmEdge::OpCode Code) {
   for (const auto &Seg : Mod.getCodeSection().getContent()) {
     for (const auto &Instr : Seg.getExpr().getInstrs()) {
       if (Instr.getOpCode() == Code) {
-        return &Instr;
+        return Instr;
       }
     }
   }
-  return nullptr;
+  return std::nullopt;
 }
 // Give the error code of a conversion with the Configure Conf. If the
 // conversion is successful, the result is Success.
@@ -223,7 +224,7 @@ TEST(WatConverterTest, FloatRoundingSetupFails) {
 // Give the bits of the f32.const in the first function of S.
 uint32_t f32Bits(std::string_view S) {
   auto Mod = parse(S);
-  const auto *Instr = findInstr(Mod, WasmEdge::OpCode::F32__const);
+  auto Instr = findInstr(Mod, WasmEdge::OpCode::F32__const);
   return Instr ? Instr->getNum().get<uint32_t>() : 0;
 }
 
@@ -248,8 +249,8 @@ TEST(WatConverterTest, FloatLiteralsIgnoreRoundingMode) {
   std::fesetround(Saved);
   auto Mod = parse("(module (func (result f64) (f64.const "
                    "0x1.00000000000008p0)))");
-  const auto *Instr = findInstr(Mod, WasmEdge::OpCode::F64__const);
-  ASSERT_NE(Instr, nullptr);
+  auto Instr = findInstr(Mod, WasmEdge::OpCode::F64__const);
+  ASSERT_NE(Instr, std::nullopt);
   EXPECT_EQ(Instr->getNum().get<uint64_t>(), UINT64_C(0x3ff0000000000000));
 }
 
@@ -342,8 +343,8 @@ TEST(WatConverterTest, GcFieldCardinality) {
                    "(field f32 f64))) "
                    "(func (param (ref $s)) (result i64) "
                    "(struct.get $s $x (local.get 0))))");
-  const auto *Get = findInstr(Mod, WasmEdge::OpCode::Struct__get);
-  ASSERT_NE(Get, nullptr);
+  auto Get = findInstr(Mod, WasmEdge::OpCode::Struct__get);
+  ASSERT_NE(Get, std::nullopt);
   EXPECT_EQ(Get->getSourceIndex(), 1U);
   ASSERT_EQ(Mod.getTypeSection().getContent().size(), 2U);
   EXPECT_EQ(Mod.getTypeSection()
@@ -484,14 +485,14 @@ TEST(WatConverterTest, ParamIdAfterExplicitType) {
   auto Mod = parse("(module (type $t (func (param i32) (result i32))) "
                    "(func $inc (type $t) (param $x i32) (result i32) "
                    "(local.get $x)))");
-  const auto *Get = findInstr(Mod, OpCode::Local__get);
-  ASSERT_NE(Get, nullptr);
+  auto Get = findInstr(Mod, OpCode::Local__get);
+  ASSERT_NE(Get, std::nullopt);
   EXPECT_EQ(Get->getTargetIndex(), 0U);
   Mod = parse("(module (type $t (func (param i32 i64))) "
               "(func (type $t) (param $x i32) (param $y i64) (local $z f32) "
               "(local.get $z)))");
   Get = findInstr(Mod, OpCode::Local__get);
-  ASSERT_NE(Get, nullptr);
+  ASSERT_NE(Get, std::nullopt);
   EXPECT_EQ(Get->getTargetIndex(), 2U);
 }
 
@@ -653,13 +654,13 @@ TEST(WatConverterTest, FlatInlineTypeUse) {
                    "(func (type 3) (param i64)))");
   ASSERT_EQ(Mod.getTypeSection().getContent().size(), 4U);
   EXPECT_EQ(Mod.getFunctionSection().getContent()[2], 3U);
-  const auto *Block = findInstr(Mod, WasmEdge::OpCode::Block);
-  ASSERT_NE(Block, nullptr);
+  auto Block = findInstr(Mod, WasmEdge::OpCode::Block);
+  ASSERT_NE(Block, std::nullopt);
   EXPECT_FALSE(Block->getBlockType().isEmpty());
   EXPECT_FALSE(Block->getBlockType().isValType());
   EXPECT_EQ(Block->getBlockType().getTypeIndex(), 1U);
-  const auto *Call = findInstr(Mod, WasmEdge::OpCode::Call_indirect);
-  ASSERT_NE(Call, nullptr);
+  auto Call = findInstr(Mod, WasmEdge::OpCode::Call_indirect);
+  ASSERT_NE(Call, std::nullopt);
   EXPECT_EQ(Call->getTargetIndex(), 3U);
 }
 
@@ -835,8 +836,8 @@ TEST(WatConverterTest, InlineSegmentsTakeAnIndex) {
                    "(func (table.init $t2 $e (i32.const 0) (i32.const 0) "
                    "(i32.const 1))))");
   ASSERT_EQ(Mod.getElementSection().getContent().size(), 2U);
-  const auto *Init = findInstr(Mod, OpCode::Table__init);
-  ASSERT_NE(Init, nullptr);
+  auto Init = findInstr(Mod, OpCode::Table__init);
+  ASSERT_NE(Init, std::nullopt);
   EXPECT_EQ(Init->getSourceIndex(), 1U);
   EXPECT_EQ(Init->getTargetIndex(), 1U);
 
@@ -844,8 +845,8 @@ TEST(WatConverterTest, InlineSegmentsTakeAnIndex) {
               "(func (memory.init $d (i32.const 0) (i32.const 0) "
               "(i32.const 1))))");
   ASSERT_EQ(Mod.getDataSection().getContent().size(), 2U);
-  const auto *MemInit = findInstr(Mod, OpCode::Memory__init);
-  ASSERT_NE(MemInit, nullptr);
+  auto MemInit = findInstr(Mod, OpCode::Memory__init);
+  ASSERT_NE(MemInit, std::nullopt);
   EXPECT_EQ(MemInit->getSourceIndex(), 1U);
 }
 
@@ -1784,8 +1785,8 @@ TEST(WatConverterTest, FoldedInstrOffset) {
          {"(module (func (block nop)))"sv, "(module (func (loop nop)))"sv,
           "(module (func (if (i32.const 0) (then))))"sv}) {
       const auto Mod = parse(Src);
-      const auto *End = findInstr(Mod, OpCode::End);
-      ASSERT_NE(End, nullptr) << Src;
+      auto End = findInstr(Mod, OpCode::End);
+      ASSERT_NE(End, std::nullopt) << Src;
       // The block sexpr is the third from the end of the source: the two last
       // parentheses close the func and the module.
       EXPECT_EQ(End->getOffset(), Src.size() - 3) << Src;
@@ -1818,8 +1819,8 @@ TEST(WatConverterTest, FoldedInstrOffset) {
     }
     constexpr auto Src = "(module (func (drop (i32.const 1))))"sv;
     const auto DropMod = parse(Src);
-    const auto *Drop = findInstr(DropMod, OpCode::Drop);
-    ASSERT_NE(Drop, nullptr);
+    auto Drop = findInstr(DropMod, OpCode::Drop);
+    ASSERT_NE(Drop, std::nullopt);
     EXPECT_EQ(Drop->getOffset(), Src.size() - 3);
   }
 }
@@ -1834,13 +1835,13 @@ TEST(WatConverterTest, SelectEmptyResultStaysTyped) {
   using WasmEdge::OpCode;
   auto Mod = parse("(module (func (result i32) (select (result) "
                    "(i32.const 1) (i32.const 2) (i32.const 0))))");
-  const auto *Sel = findInstr(Mod, OpCode::Select_t);
-  ASSERT_NE(Sel, nullptr);
+  auto Sel = findInstr(Mod, OpCode::Select_t);
+  ASSERT_NE(Sel, std::nullopt);
   EXPECT_EQ(Sel->getValTypeList().size(), 0U);
   Mod = parse("(module (func (result i32) (select "
               "(i32.const 1) (i32.const 2) (i32.const 0))))");
-  EXPECT_NE(findInstr(Mod, OpCode::Select), nullptr);
-  EXPECT_EQ(findInstr(Mod, OpCode::Select_t), nullptr);
+  EXPECT_NE(findInstr(Mod, OpCode::Select), std::nullopt);
+  EXPECT_EQ(findInstr(Mod, OpCode::Select_t), std::nullopt);
 }
 
 // A table.copy takes two table indices or none, as memory.copy does.

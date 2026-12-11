@@ -205,17 +205,6 @@
             ]
         },
         {
-            "plugin": "wasmedge_opencvmini",
-            "bin": "libwasmedgePluginWasmEdgeOpenCVMini",
-            "dir": "wasmedge_opencvmini",
-            "target": "wasmedgePluginWasmEdgeOpenCVMini",
-            "testBin": "wasmedgeOpenCVMiniTests",
-            "options": "-DWASMEDGE_PLUGIN_OPENCVMINI=ON",
-            "platforms": [
-                "macos_arm64"
-            ]
-        },
-        {
             "plugin": "wasmedge_stablediffusion",
             "bin": "libwasmedgePluginWasmEdgeStableDiffusion",
             "dir": "wasmedge_stablediffusion",

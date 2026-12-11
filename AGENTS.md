@@ -127,8 +127,8 @@ each tree still keeps its own copy.
 External plugin switches live in the root `CMakeLists.txt`. Most are boolean
 `WASMEDGE_PLUGIN_<NAME>` options and default to OFF:
 
-`WASI_CRYPTO`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`, `OPENCVMINI`,
-`STABLEDIFFUSION`, `TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
+`WASI_CRYPTO`, `WASM_BPF`, `FFMPEG`, `IMAGE`, `OCR`, `STABLEDIFFUSION`,
+`TENSORFLOW`, `TENSORFLOWLITE`, `ZLIB`
 
 Current special cases:
 
@@ -156,10 +156,10 @@ Current special cases:
   `WASMEDGE_PLUGIN_WASM_BPF_BUILD_LIBBPF_WITH_PKG_CONF`.
 - `WASMEDGE_FORCE_DOWNLOAD_SIMDJSON` controls the simdjson dependency for
   WASI-NN.
-- `WASMEDGE_PLUGIN_LLMC`, `WASMEDGE_PLUGIN_PROCESS`,
-  `WASMEDGE_PLUGIN_WASI_HTTP`, and `WASMEDGE_PLUGIN_WASI_POLL` are kept as
-  deprecated compatibility options and are described as removed in the root
-  `CMakeLists.txt`.
+- `WASMEDGE_PLUGIN_LLMC`, `WASMEDGE_PLUGIN_OPENCVMINI`,
+  `WASMEDGE_PLUGIN_PROCESS`, `WASMEDGE_PLUGIN_WASI_HTTP`, and
+  `WASMEDGE_PLUGIN_WASI_POLL` are kept as deprecated compatibility options and
+  are described as removed in the root `CMakeLists.txt`.
 
 Build with a specific plugin enabled:
 

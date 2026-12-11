@@ -320,19 +320,19 @@ TEST(ValidatorRegressionTest, FunctionSection) {
   EXPECT_EQ(Res.error(), ErrCode::Value::InvalidTypeIdx);
 }
 
-// A module with more than 100 tables must be rejected.
+// A module with more than 100,000 tables must be rejected.
 TEST(ValidatorRegressionTest, TableSection) {
   Configure Conf;
   Loader::Loader LoadEngine(Conf);
   Validator::Validator ValidEngine(Conf);
 
-  // (module (table 0 funcref) ...), with 100 and with 101 tables.
-  auto Wasm = generateWasmWithEntries(0x04, 100, {0x70, 0x00, 0x00});
+  // (module (table 0 funcref) ...), with 100,000 and with 100,001 tables.
+  auto Wasm = generateWasmWithEntries(0x04, 100000, {0x70, 0x00, 0x00});
   auto Result = LoadEngine.parseModule(Wasm);
   ASSERT_TRUE(Result);
   EXPECT_TRUE(ValidEngine.validate(**Result));
 
-  Wasm = generateWasmWithEntries(0x04, 101, {0x70, 0x00, 0x00});
+  Wasm = generateWasmWithEntries(0x04, 100001, {0x70, 0x00, 0x00});
   Result = LoadEngine.parseModule(Wasm);
   ASSERT_TRUE(Result);
   auto ValidationResult = ValidEngine.validate(**Result);
@@ -582,7 +582,9 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
   // A huge array.new_fixed operand count must fail with a stack underflow, pass
   // after unreachable, and still check the operands it can see.
   {
+    // The loader passes the count on without the limit of the array length.
     Configure Conf;
+    Conf.getRuntimeConfigure().setMaxArrayNewFixedLength(UINT32_MAX);
     Loader::Loader LoadEngine(Conf);
     Validator::Validator ValidEngine(Conf);
     // (module
@@ -973,6 +975,171 @@ TEST(ValidatorRegressionTest, DisabledProposals) {
   Res = Validate(ConstAddWasm, Proposal::ExtendedConst);
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::ConstExprRequired);
+}
+
+// A module above a limit is rejected with the error of that limit.
+TEST(ValidatorRegressionTest, ModuleLimits) {
+  // Test the limits of a module.
+  //
+  //   1.  The module is valid when every limit equals its numbers.
+  //   2.  One limit below the number of types, imports, functions, tables,
+  //       memories, globals, tags, exports, element segments, data segments,
+  //       items of an element segment, bytes of a function body, or locals is
+  //       the error of that limit.
+
+  // (module
+  //   (type (func (param i32 i32) (result i32 i32)))
+  //   (type (func))
+  //   (import "e" "f" (func (type 0)))
+  //   (import "e" "g" (global i32))
+  //   (func (type 0) (local i32)
+  //     (local.get 0)
+  //     (local.get 1))
+  //   (table 0 funcref)
+  //   (table 0 funcref)
+  //   (memory 0)
+  //   (memory 0)
+  //   (global i32 (i32.const 0))
+  //   (tag (type 1))
+  //   (tag (type 1))
+  //   (export "a" (func 0))
+  //   (export "b" (func 1))
+  //   (elem func 0 1)
+  //   (elem func 1)
+  //   (data "")
+  //   (data ""))
+  std::array<WasmEdge::Byte, 114> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+      0x02, 0x7f, 0x7f, 0x02, 0x7f, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x0e, 0x02,
+      0x01, 0x65, 0x01, 0x66, 0x00, 0x00, 0x01, 0x65, 0x01, 0x67, 0x03, 0x7f,
+      0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x07, 0x02, 0x70, 0x00, 0x00, 0x70,
+      0x00, 0x00, 0x05, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0d, 0x05, 0x02,
+      0x00, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x00, 0x41, 0x00, 0x0b,
+      0x07, 0x09, 0x02, 0x01, 0x61, 0x00, 0x00, 0x01, 0x62, 0x00, 0x01, 0x09,
+      0x0a, 0x02, 0x01, 0x00, 0x02, 0x00, 0x01, 0x01, 0x00, 0x01, 0x01, 0x0a,
+      0x0a, 0x01, 0x08, 0x01, 0x01, 0x7f, 0x20, 0x00, 0x20, 0x01, 0x0b, 0x0b,
+      0x05, 0x02, 0x01, 0x00, 0x01, 0x00};
+
+  // The loader takes the module, and the validator checks these limits.
+  auto Validate = [&Wasm](const Configure &Conf) -> Expect<void> {
+    Loader::Loader LoadEngine(Conf);
+    Validator::Validator ValidEngine(Conf);
+    auto Mod = LoadEngine.parseModule(Wasm);
+    EXPECT_TRUE(Mod);
+    if (!Mod) {
+      return Unexpect(Mod.error());
+    }
+    return ValidEngine.validate(**Mod);
+  };
+
+  // The module is valid when every limit equals its numbers.
+  Configure Conf;
+  auto &RuntimeConf = Conf.getRuntimeConfigure();
+  RuntimeConf.setMaxTypeCount(2);
+  RuntimeConf.setMaxImportCount(2);
+  RuntimeConf.setMaxFuncCount(2);
+  RuntimeConf.setMaxTableCount(2);
+  RuntimeConf.setMaxMemoryCount(2);
+  RuntimeConf.setMaxGlobalCount(2);
+  RuntimeConf.setMaxTagCount(2);
+  RuntimeConf.setMaxExportCount(2);
+  RuntimeConf.setMaxElementSegmentCount(2);
+  RuntimeConf.setMaxDataSegmentCount(2);
+  RuntimeConf.setMaxElementSegmentLength(2);
+  RuntimeConf.setMaxFuncSize(8);
+  RuntimeConf.setMaxFuncLocalCount(3);
+  EXPECT_TRUE(Validate(Conf));
+
+  // The module has 2 types.
+  RuntimeConf.setMaxTypeCount(1);
+  auto Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyTypes);
+  RuntimeConf.setMaxTypeCount(2);
+
+  // The module has 2 imports.
+  RuntimeConf.setMaxImportCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyImports);
+  RuntimeConf.setMaxImportCount(2);
+
+  // The module has 2 functions, one of them imported.
+  RuntimeConf.setMaxFuncCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyFuncs);
+  RuntimeConf.setMaxFuncCount(2);
+
+  // The module has 2 tables.
+  RuntimeConf.setMaxTableCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyTables);
+  RuntimeConf.setMaxTableCount(2);
+
+  // The module has 2 memories.
+  RuntimeConf.setMaxMemoryCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyMemories);
+  RuntimeConf.setMaxMemoryCount(2);
+
+  // The module has 2 globals, one of them imported.
+  RuntimeConf.setMaxGlobalCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyGlobals);
+  RuntimeConf.setMaxGlobalCount(2);
+
+  // The module has 2 tags.
+  RuntimeConf.setMaxTagCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyTags);
+  RuntimeConf.setMaxTagCount(2);
+
+  // The module has 2 exports.
+  RuntimeConf.setMaxExportCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyExports);
+  RuntimeConf.setMaxExportCount(2);
+
+  // The module has 2 element segments.
+  RuntimeConf.setMaxElementSegmentCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyElemSegs);
+  RuntimeConf.setMaxElementSegmentCount(2);
+
+  // The module has 2 data segments.
+  RuntimeConf.setMaxDataSegmentCount(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyDataSegs);
+  RuntimeConf.setMaxDataSegmentCount(2);
+
+  // The module has an element segment of 2 items.
+  RuntimeConf.setMaxElementSegmentLength(1);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ElemSegTooLong);
+  RuntimeConf.setMaxElementSegmentLength(2);
+
+  // The module has a function body of 8 bytes.
+  RuntimeConf.setMaxFuncSize(7);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::FuncTooLarge);
+  RuntimeConf.setMaxFuncSize(8);
+
+  // The module has a function of 3 locals, 2 of them parameters.
+  RuntimeConf.setMaxFuncLocalCount(2);
+  Res = Validate(Conf);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::TooManyFuncLocals);
+  RuntimeConf.setMaxFuncLocalCount(3);
 }
 
 } // namespace

@@ -1176,6 +1176,60 @@ WasmEdge_ConfigureSetLimit(WasmEdge_ConfigureContext *Cxt,
                            const uint64_t Value) noexcept {
   if (Cxt) {
     switch (Limit) {
+    case WasmEdge_ConfigureLimit_ModuleSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxModuleSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TypeCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTypeCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ImportCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxImportCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TableCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTableCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_MemoryCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxMemoryCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_GlobalCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxGlobalCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TagCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTagCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ExportCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxExportCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ElementSegmentCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxElementSegmentCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_DataSegmentCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxDataSegmentCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncParamCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncParamCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncReturnCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncReturnCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_StructFieldCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxStructFieldCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncLocalCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncLocalCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ElementSegmentLength:
+      Cxt->Conf.getRuntimeConfigure().setMaxElementSegmentLength(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ArrayNewFixedLength:
+      Cxt->Conf.getRuntimeConfigure().setMaxArrayNewFixedLength(Value);
+      break;
     case WasmEdge_ConfigureLimit_MemoryPage:
       Cxt->Conf.getRuntimeConfigure().setMaxMemoryPage(Value);
       break;
@@ -1197,6 +1251,42 @@ WasmEdge_ConfigureGetLimit(const WasmEdge_ConfigureContext *Cxt,
                            const enum WasmEdge_ConfigureLimit Limit) noexcept {
   if (Cxt) {
     switch (Limit) {
+    case WasmEdge_ConfigureLimit_ModuleSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxModuleSize();
+    case WasmEdge_ConfigureLimit_TypeCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTypeCount();
+    case WasmEdge_ConfigureLimit_ImportCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxImportCount();
+    case WasmEdge_ConfigureLimit_FuncCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncCount();
+    case WasmEdge_ConfigureLimit_TableCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTableCount();
+    case WasmEdge_ConfigureLimit_MemoryCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxMemoryCount();
+    case WasmEdge_ConfigureLimit_GlobalCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxGlobalCount();
+    case WasmEdge_ConfigureLimit_TagCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTagCount();
+    case WasmEdge_ConfigureLimit_ExportCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxExportCount();
+    case WasmEdge_ConfigureLimit_ElementSegmentCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxElementSegmentCount();
+    case WasmEdge_ConfigureLimit_DataSegmentCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxDataSegmentCount();
+    case WasmEdge_ConfigureLimit_FuncParamCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncParamCount();
+    case WasmEdge_ConfigureLimit_FuncReturnCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncReturnCount();
+    case WasmEdge_ConfigureLimit_StructFieldCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxStructFieldCount();
+    case WasmEdge_ConfigureLimit_FuncLocalCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncLocalCount();
+    case WasmEdge_ConfigureLimit_FuncSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncSize();
+    case WasmEdge_ConfigureLimit_ElementSegmentLength:
+      return Cxt->Conf.getRuntimeConfigure().getMaxElementSegmentLength();
+    case WasmEdge_ConfigureLimit_ArrayNewFixedLength:
+      return Cxt->Conf.getRuntimeConfigure().getMaxArrayNewFixedLength();
     case WasmEdge_ConfigureLimit_MemoryPage:
       return Cxt->Conf.getRuntimeConfigure().getMaxMemoryPage();
     case WasmEdge_ConfigureLimit_TableSize:

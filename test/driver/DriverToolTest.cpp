@@ -630,6 +630,7 @@ TEST(DriverToolTest, Parse) {
   //   7.  Forbidden plugin flag.
   //   8.  Extra section modules.
   //   9.  Malformed name section.
+  //   10. Module limit flags.
 
   // Error handling.
   {
@@ -803,6 +804,20 @@ TEST(DriverToolTest, Parse) {
 #endif
     std::filesystem::remove(OversizedPath);
   }
+
+  // Module limit flags. The loader checks the limits of the types and the
+  // validator the others. The module has a type of 2 parameters, 2 functions.
+  {
+    std::string PathStr = simplePath();
+    const char *Path = PathStr.c_str();
+
+    EXPECT_EQ(callParse({"--module-limit", "func-param-count=2", Path}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callParse({"--module-limit", "func-param-count=1", Path}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callParse({"--module-limit", "func-count=1", Path}),
+              EXIT_SUCCESS);
+  }
 }
 
 #if !WASMEDGE_OS_WINDOWS
@@ -926,6 +941,7 @@ TEST(DriverToolTest, Validate) {
   //   7.  Wasm standard flags.
   //   8.  Combined flags.
   //   9.  Forbidden plugin flag.
+  //   10. Module limit flags.
 
   // Error handling.
   {
@@ -1142,6 +1158,62 @@ TEST(DriverToolTest, Validate) {
   EXPECT_EQ(
       callValidate({"--forbidden-plugin", "someplugin", simplePath().c_str()}),
       EXIT_SUCCESS);
+
+  // Module limit flags. The module has 127 bytes, 1 type of 2 parameters and 1
+  // result, 2 functions of 7 bytes, 1 memory, 1 global, and 4 exports.
+  {
+    std::string PathStr = simplePath();
+    const char *Path = PathStr.c_str();
+
+    // Each limit at the number of the module, then one below it.
+    auto Limit = [Path](const char *Item) {
+      return callValidate({"--module-limit", Item, Path});
+    };
+    EXPECT_EQ(Limit("module-size=127"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("module-size=126"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("type-count=1"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("type-count=0"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("import-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-count=2"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-count=1"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("table-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("memory-count=1"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("memory-count=0"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("global-count=1"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("global-count=0"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("tag-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("export-count=4"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("export-count=3"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("element-segment-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("data-segment-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-param-count=2"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-param-count=1"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("func-return-count=1"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-return-count=0"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("struct-field-count=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-local-count=2"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-local-count=1"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("func-size=7"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-size=6"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("element-segment-length=0"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("array-new-fixed-length=0"), EXIT_SUCCESS);
+
+    // No limit, a value over 32 bits, and the last one of a repeated name.
+    EXPECT_EQ(Limit("func-count=-1"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-count=4294967296"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-count=1,func-count=2"), EXIT_SUCCESS);
+    EXPECT_EQ(Limit("func-count=2,type-count=0"), EXIT_FAILURE);
+    EXPECT_EQ(callValidate({"--module-limit", "func-count=1", "--module-limit",
+                            "func-count=2", Path}),
+              EXIT_SUCCESS);
+
+    // Malformed items, unknown names, and invalid values.
+    EXPECT_EQ(Limit("func-count"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("func-count=2,"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("function-count=2"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("func-count=two"), EXIT_FAILURE);
+    EXPECT_EQ(Limit("func-count=-2"), EXIT_FAILURE);
+  }
 }
 
 TEST(DriverToolTest, CompileErrorHandling) {
@@ -1180,6 +1252,7 @@ TEST(DriverToolTest, Compile) {
   //   3.  Compiler specific flags.
   //   4.  Output format.
   //   5.  Default optimization level.
+  //   6.  Module limit flags.
 
   // Valid and invalid modules.
   {
@@ -1339,6 +1412,23 @@ TEST(DriverToolTest, Compile) {
     const char *Argv[] = {"wasmedgec", "in.wasm", "out.wasm"};
     EXPECT_TRUE(Parser.parse(stdout, 3, Argv));
     EXPECT_EQ(Opt.PropOptimizationLevel.value(), "2");
+  }
+
+  // Module limit flags. The module has 2 functions.
+  {
+    std::string Output = TestDataPath + "/limit_out.wasm";
+    std::string PathStr = simplePath();
+    const char *Path = PathStr.c_str();
+
+    EXPECT_EQ(
+        callCompile({"--module-limit", "func-count=2", Path, Output.c_str()}),
+        EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
+
+    EXPECT_NE(
+        callCompile({"--module-limit", "func-count=1", Path, Output.c_str()}),
+        EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
   }
 }
 #endif // WASMEDGE_USE_LLVM

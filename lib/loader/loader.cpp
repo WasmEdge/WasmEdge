@@ -169,10 +169,43 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
 #ifdef WASMEDGE_BUILD_WAT
   // The text is a WASM module, so the input type is WASM.
   WASMType = InputType::WASM;
+  // The size of the text is limited.
+  if (unlikely(Code.size() > Conf.getRuntimeConfigure().getMaxModuleSize())) {
+    spdlog::error(ErrCode::Value::ModuleTooLarge);
+    return Unexpect(ErrCode::Value::ModuleTooLarge);
+  }
   EXPECTED_TRY(auto Mod, WAT::parseWat(Code, Conf).map_error([](auto E) {
     spdlog::error(E);
     return E;
   }));
+  // The limits of the types apply to the text format as well.
+  const auto &RuntimeConf = Conf.getRuntimeConfigure();
+  auto ReportError = [](ErrCode::Value E, ASTNodeAttr Node) {
+    spdlog::error(E);
+    spdlog::error(ErrInfo::InfoAST(Node));
+    return Unexpect(E);
+  };
+  for (const auto &Type : Mod.getTypeSection().getContent()) {
+    const auto &CompType = Type.getCompositeType();
+    if (CompType.isFunc()) {
+      const auto &FuncType = CompType.getFuncType();
+      if (FuncType.getParamTypes().size() >
+          RuntimeConf.getMaxFuncParamCount()) {
+        return ReportError(ErrCode::Value::TooManyFuncParams,
+                           ASTNodeAttr::Type_Function);
+      }
+      if (FuncType.getReturnTypes().size() >
+          RuntimeConf.getMaxFuncReturnCount()) {
+        return ReportError(ErrCode::Value::TooManyFuncReturns,
+                           ASTNodeAttr::Type_Function);
+      }
+    } else if (CompType.getContentTypeCode() == TypeCode::Struct &&
+               CompType.getFieldTypes().size() >
+                   RuntimeConf.getMaxStructFieldCount()) {
+      return ReportError(ErrCode::Value::TooManyStructFields,
+                         ASTNodeAttr::Type_Rec);
+    }
+  }
   return std::make_unique<AST::Module>(std::move(Mod));
 #else
   return Unexpect(ErrCode::Value::MalformedMagic);
@@ -271,6 +304,12 @@ Loader::parseComponent(Span<const uint8_t> Code) {
 Expect<std::variant<std::unique_ptr<AST::Component::Component>,
                     std::unique_ptr<AST::Module>>>
 Loader::loadUnit() {
+  // The size of the binary is limited.
+  if (unlikely(FMgr.getRemainSize() >
+               Conf.getRuntimeConfigure().getMaxModuleSize())) {
+    return logLoadError(ErrCode::Value::ModuleTooLarge, FMgr.getOffset(),
+                        ASTNodeAttr::Module);
+  }
   EXPECTED_TRY(auto Preamble, loadPreamble());
   auto &[WasmMagic, Ver] = Preamble;
   if (Ver == ModuleVersion) {

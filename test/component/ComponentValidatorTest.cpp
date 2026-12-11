@@ -5631,6 +5631,8 @@ TEST(ComponentValidatorTest, CoreModuleSection) {
   //   1.  Function import with a type index out of bounds.
   //   2.  Two memories without the multi-memory proposal.
   //   3.  Two tables without the reference types proposal.
+  //   4.  Two memories with a limit of one memory.
+  //   5.  Two tables with a limit of one table.
 
   // Function import with a type index out of bounds.
   {
@@ -5688,6 +5690,46 @@ TEST(ComponentValidatorTest, CoreModuleSection) {
     auto Res = V.validate(*Comp);
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::MultiTables);
+  }
+
+  // Two memories with a limit of one memory.
+  {
+    // (component
+    //   (core module (memory 1) (memory 1)))
+    std::array<WasmEdge::Byte, 25> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01,
+        0x0f, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x05, 0x05, 0x02, 0x00, 0x01, 0x00, 0x01};
+    Configure Other = Conf;
+    Other.getRuntimeConfigure().setMaxMemoryCount(1);
+    Loader::Loader Loader(Other);
+    auto Unit = Loader.parseWasmUnit(Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Other);
+    auto Res = V.validate(*Comp);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::TooManyMemories);
+  }
+
+  // Two tables with a limit of one table.
+  {
+    // (component
+    //   (core module (table 1 funcref) (table 1 funcref)))
+    std::array<WasmEdge::Byte, 27> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01,
+        0x11, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x04, 0x07, 0x02, 0x70, 0x00, 0x01, 0x70, 0x00, 0x01};
+    Configure Other = Conf;
+    Other.getRuntimeConfigure().setMaxTableCount(1);
+    Loader::Loader Loader(Other);
+    auto Unit = Loader.parseWasmUnit(Wasm);
+    ASSERT_TRUE(Unit);
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Other);
+    auto Res = V.validate(*Comp);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::TooManyTables);
   }
 }
 

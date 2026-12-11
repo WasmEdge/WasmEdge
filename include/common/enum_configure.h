@@ -87,8 +87,8 @@ enum WasmEdge_ConfigureFlag {
 #undef UseConfigureFlag
 };
 
-/// Configuration limit C enumeration: the numeric limits of an instance and of
-/// an execution.
+/// Configuration limit C enumeration: the numeric limits of a module, of an
+/// instance, and of an execution.
 enum WasmEdge_ConfigureLimit {
 #define UseConfigureLimit
 #define Line(NAME, VALUE) WasmEdge_ConfigureLimit_##NAME = VALUE,

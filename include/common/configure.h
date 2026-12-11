@@ -23,6 +23,7 @@
 #include <bitset>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -130,13 +131,36 @@ public:
   /// and the native stack of compiled code.
   static constexpr uint64_t DefaultInterpreterStackSize = UINT64_C(8) << 20;
   static constexpr uint64_t DefaultCompiledStackSize = UINT64_C(512) << 10;
-  /// Maximum numbers of memories and tables in a module, imports included.
-  static constexpr uint32_t DefaultMaxMemoryCount = 100;
-  static constexpr uint32_t DefaultMaxTableCount = 100;
 
   RuntimeConfigure() noexcept = default;
   RuntimeConfigure(const RuntimeConfigure &RHS) noexcept
-      : MaxMemPage(RHS.MaxMemPage.load(std::memory_order_relaxed)),
+      : MaxModuleSize(RHS.MaxModuleSize.load(std::memory_order_relaxed)),
+        MaxTypeCount(RHS.MaxTypeCount.load(std::memory_order_relaxed)),
+        MaxImportCount(RHS.MaxImportCount.load(std::memory_order_relaxed)),
+        MaxFuncCount(RHS.MaxFuncCount.load(std::memory_order_relaxed)),
+        MaxTableCount(RHS.MaxTableCount.load(std::memory_order_relaxed)),
+        MaxMemoryCount(RHS.MaxMemoryCount.load(std::memory_order_relaxed)),
+        MaxGlobalCount(RHS.MaxGlobalCount.load(std::memory_order_relaxed)),
+        MaxTagCount(RHS.MaxTagCount.load(std::memory_order_relaxed)),
+        MaxExportCount(RHS.MaxExportCount.load(std::memory_order_relaxed)),
+        MaxElementSegmentCount(
+            RHS.MaxElementSegmentCount.load(std::memory_order_relaxed)),
+        MaxDataSegmentCount(
+            RHS.MaxDataSegmentCount.load(std::memory_order_relaxed)),
+        MaxFuncParamCount(
+            RHS.MaxFuncParamCount.load(std::memory_order_relaxed)),
+        MaxFuncReturnCount(
+            RHS.MaxFuncReturnCount.load(std::memory_order_relaxed)),
+        MaxStructFieldCount(
+            RHS.MaxStructFieldCount.load(std::memory_order_relaxed)),
+        MaxFuncLocalCount(
+            RHS.MaxFuncLocalCount.load(std::memory_order_relaxed)),
+        MaxFuncSize(RHS.MaxFuncSize.load(std::memory_order_relaxed)),
+        MaxElementSegmentLength(
+            RHS.MaxElementSegmentLength.load(std::memory_order_relaxed)),
+        MaxArrayNewFixedLength(
+            RHS.MaxArrayNewFixedLength.load(std::memory_order_relaxed)),
+        MaxMemPage(RHS.MaxMemPage.load(std::memory_order_relaxed)),
         MaxTableSize(RHS.MaxTableSize.load(std::memory_order_relaxed)),
         MaxStackSize(RHS.MaxStackSize.load(std::memory_order_relaxed)),
         Mode(RHS.Mode.load(std::memory_order_relaxed)),
@@ -144,6 +168,153 @@ public:
         EnableCoredump(RHS.EnableCoredump.load(std::memory_order_relaxed)),
         CoredumpWasmgdb(RHS.CoredumpWasmgdb.load(std::memory_order_relaxed)),
         CoredumpPath(RHS.getCoredumpPath()) {}
+
+  /// \name Limits of a module.
+  /// @{
+  void setMaxModuleSize(const uint64_t Size) noexcept {
+    MaxModuleSize.store(Size, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxModuleSize() const noexcept {
+    return MaxModuleSize.load(std::memory_order_relaxed);
+  }
+
+  void setMaxTypeCount(const uint64_t Count) noexcept {
+    MaxTypeCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxTypeCount() const noexcept {
+    return MaxTypeCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxImportCount(const uint64_t Count) noexcept {
+    MaxImportCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxImportCount() const noexcept {
+    return MaxImportCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxFuncCount(const uint64_t Count) noexcept {
+    MaxFuncCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxFuncCount() const noexcept {
+    return MaxFuncCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxTableCount(const uint64_t Count) noexcept {
+    MaxTableCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxTableCount() const noexcept {
+    return MaxTableCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxMemoryCount(const uint64_t Count) noexcept {
+    MaxMemoryCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxMemoryCount() const noexcept {
+    return MaxMemoryCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxGlobalCount(const uint64_t Count) noexcept {
+    MaxGlobalCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxGlobalCount() const noexcept {
+    return MaxGlobalCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxTagCount(const uint64_t Count) noexcept {
+    MaxTagCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxTagCount() const noexcept {
+    return MaxTagCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxExportCount(const uint64_t Count) noexcept {
+    MaxExportCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxExportCount() const noexcept {
+    return MaxExportCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxElementSegmentCount(const uint64_t Count) noexcept {
+    MaxElementSegmentCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxElementSegmentCount() const noexcept {
+    return MaxElementSegmentCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxDataSegmentCount(const uint64_t Count) noexcept {
+    MaxDataSegmentCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxDataSegmentCount() const noexcept {
+    return MaxDataSegmentCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxFuncParamCount(const uint64_t Count) noexcept {
+    MaxFuncParamCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxFuncParamCount() const noexcept {
+    return MaxFuncParamCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxFuncReturnCount(const uint64_t Count) noexcept {
+    MaxFuncReturnCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxFuncReturnCount() const noexcept {
+    return MaxFuncReturnCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxStructFieldCount(const uint64_t Count) noexcept {
+    MaxStructFieldCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxStructFieldCount() const noexcept {
+    return MaxStructFieldCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxFuncLocalCount(const uint64_t Count) noexcept {
+    MaxFuncLocalCount.store(Count, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxFuncLocalCount() const noexcept {
+    return MaxFuncLocalCount.load(std::memory_order_relaxed);
+  }
+
+  void setMaxFuncSize(const uint64_t Size) noexcept {
+    MaxFuncSize.store(Size, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxFuncSize() const noexcept {
+    return MaxFuncSize.load(std::memory_order_relaxed);
+  }
+
+  void setMaxElementSegmentLength(const uint64_t Length) noexcept {
+    MaxElementSegmentLength.store(Length, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxElementSegmentLength() const noexcept {
+    return MaxElementSegmentLength.load(std::memory_order_relaxed);
+  }
+
+  void setMaxArrayNewFixedLength(const uint64_t Length) noexcept {
+    MaxArrayNewFixedLength.store(Length, std::memory_order_relaxed);
+  }
+
+  uint64_t getMaxArrayNewFixedLength() const noexcept {
+    return MaxArrayNewFixedLength.load(std::memory_order_relaxed);
+  }
+  /// @}
 
   /// \name Limits of an instance.
   /// @{
@@ -227,6 +398,28 @@ public:
   /// @}
 
 private:
+  /// \name Limits of a module.
+  /// @{
+  std::atomic<uint64_t> MaxModuleSize = std::numeric_limits<uint64_t>::max();
+  std::atomic<uint64_t> MaxTypeCount = 1000000;
+  std::atomic<uint64_t> MaxImportCount = 1000000;
+  std::atomic<uint64_t> MaxFuncCount = 1000000;
+  std::atomic<uint64_t> MaxTableCount = 100000;
+  std::atomic<uint64_t> MaxMemoryCount = 100;
+  std::atomic<uint64_t> MaxGlobalCount = 1000000;
+  std::atomic<uint64_t> MaxTagCount = 1000000;
+  std::atomic<uint64_t> MaxExportCount = 1000000;
+  std::atomic<uint64_t> MaxElementSegmentCount = 100000;
+  std::atomic<uint64_t> MaxDataSegmentCount = 100000;
+  std::atomic<uint64_t> MaxFuncParamCount = 1000;
+  std::atomic<uint64_t> MaxFuncReturnCount = 1000;
+  std::atomic<uint64_t> MaxStructFieldCount = 10000;
+  std::atomic<uint64_t> MaxFuncLocalCount = 50000;
+  std::atomic<uint64_t> MaxFuncSize = 7654321;
+  std::atomic<uint64_t> MaxElementSegmentLength = 10000000;
+  std::atomic<uint64_t> MaxArrayNewFixedLength = 10000;
+  /// @}
+
   /// \name Limits of an instance.
   /// @{
   std::atomic<uint64_t> MaxMemPage = 65536;

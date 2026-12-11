@@ -1084,6 +1084,56 @@ TEST(APIUnitTest, Configure) {
   EXPECT_EQ(WasmEdge_ConfigureIsAllowAFUNIX(Conf), true);
   // Tests for the limits: the defaults.
   EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_ModuleSize),
+      UINT64_MAX);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TypeCount),
+            1000000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_ImportCount),
+      1000000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_FuncCount),
+            1000000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TableCount),
+      100000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_MemoryCount),
+      100U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_GlobalCount),
+      1000000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TagCount),
+            1000000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_ExportCount),
+      1000000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(
+                Conf, WasmEdge_ConfigureLimit_ElementSegmentCount),
+            100000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(
+                Conf, WasmEdge_ConfigureLimit_DataSegmentCount),
+            100000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_FuncParamCount),
+      1000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_FuncReturnCount),
+      1000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(
+                Conf, WasmEdge_ConfigureLimit_StructFieldCount),
+            10000U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_FuncLocalCount),
+      50000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_FuncSize),
+            7654321U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(
+                Conf, WasmEdge_ConfigureLimit_ElementSegmentLength),
+            10000000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(
+                Conf, WasmEdge_ConfigureLimit_ArrayNewFixedLength),
+            10000U);
+  EXPECT_EQ(
       WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_MemoryPage),
       65536U);
   EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TableSize),
@@ -1111,6 +1161,24 @@ TEST(APIUnitTest, Configure) {
   EXPECT_EQ(WasmEdge_ConfigureGetMaxStackSize(Conf), 65536U);
   // Tests for the limits: a distinct value for each.
   std::vector<WasmEdge_ConfigureLimit> Limits = {
+      WasmEdge_ConfigureLimit_ModuleSize,
+      WasmEdge_ConfigureLimit_TypeCount,
+      WasmEdge_ConfigureLimit_ImportCount,
+      WasmEdge_ConfigureLimit_FuncCount,
+      WasmEdge_ConfigureLimit_TableCount,
+      WasmEdge_ConfigureLimit_MemoryCount,
+      WasmEdge_ConfigureLimit_GlobalCount,
+      WasmEdge_ConfigureLimit_TagCount,
+      WasmEdge_ConfigureLimit_ExportCount,
+      WasmEdge_ConfigureLimit_ElementSegmentCount,
+      WasmEdge_ConfigureLimit_DataSegmentCount,
+      WasmEdge_ConfigureLimit_FuncParamCount,
+      WasmEdge_ConfigureLimit_FuncReturnCount,
+      WasmEdge_ConfigureLimit_StructFieldCount,
+      WasmEdge_ConfigureLimit_FuncLocalCount,
+      WasmEdge_ConfigureLimit_FuncSize,
+      WasmEdge_ConfigureLimit_ElementSegmentLength,
+      WasmEdge_ConfigureLimit_ArrayNewFixedLength,
       WasmEdge_ConfigureLimit_MemoryPage,
       WasmEdge_ConfigureLimit_TableSize,
       WasmEdge_ConfigureLimit_StackSize,
@@ -1149,6 +1217,11 @@ TEST(APIUnitTest, Configure) {
             4322U);
   EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_StackSize),
             4323U);
+  // A limit takes the whole range of the value.
+  WasmEdge_ConfigureSetLimit(Conf, WasmEdge_ConfigureLimit_TypeCount,
+                             UINT64_MAX);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TypeCount),
+            UINT64_MAX);
   // Force interpreter (deprecated API). Start from JIT so that
   // SetForceInterpreter(true) is observable.
   WasmEdge_ConfigureSetRunMode(Conf, WasmEdge_RunMode_JIT);

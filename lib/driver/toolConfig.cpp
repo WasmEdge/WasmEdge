@@ -9,16 +9,53 @@
 #include "vm/component_vm.h"
 #include "vm/vm.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 using namespace std::literals;
 
 namespace WasmEdge {
 namespace Driver {
+
+namespace {
+
+// Names of the module limits with the setters of the runtime configuration.
+constexpr std::pair<std::string_view,
+                    void (RuntimeConfigure::*)(const uint64_t) noexcept>
+    ModuleLimitNames[] = {
+        {"module-size"sv, &RuntimeConfigure::setMaxModuleSize},
+        {"type-count"sv, &RuntimeConfigure::setMaxTypeCount},
+        {"import-count"sv, &RuntimeConfigure::setMaxImportCount},
+        {"func-count"sv, &RuntimeConfigure::setMaxFuncCount},
+        {"table-count"sv, &RuntimeConfigure::setMaxTableCount},
+        {"memory-count"sv, &RuntimeConfigure::setMaxMemoryCount},
+        {"global-count"sv, &RuntimeConfigure::setMaxGlobalCount},
+        {"tag-count"sv, &RuntimeConfigure::setMaxTagCount},
+        {"export-count"sv, &RuntimeConfigure::setMaxExportCount},
+        {"element-segment-count"sv,
+         &RuntimeConfigure::setMaxElementSegmentCount},
+        {"data-segment-count"sv, &RuntimeConfigure::setMaxDataSegmentCount},
+        {"func-param-count"sv, &RuntimeConfigure::setMaxFuncParamCount},
+        {"func-return-count"sv, &RuntimeConfigure::setMaxFuncReturnCount},
+        {"struct-field-count"sv, &RuntimeConfigure::setMaxStructFieldCount},
+        {"func-local-count"sv, &RuntimeConfigure::setMaxFuncLocalCount},
+        {"func-size"sv, &RuntimeConfigure::setMaxFuncSize},
+        {"element-segment-length"sv,
+         &RuntimeConfigure::setMaxElementSegmentLength},
+        {"array-new-fixed-length"sv,
+         &RuntimeConfigure::setMaxArrayNewFixedLength},
+};
+
+} // namespace
 
 Configure
 createProposalConfigure(const struct DriverProposalOptions &Opt) noexcept {
@@ -109,6 +146,61 @@ createProposalConfigure(const struct DriverProposalOptions &Opt) noexcept {
   return Conf;
 }
 
+cxx20::expected<std::vector<ModuleLimit>, PO::Error>
+ModuleLimitParser::parse(std::string Value) noexcept {
+  std::vector<ModuleLimit> Limits;
+  std::string_view Rest = Value;
+  while (true) {
+    const auto Comma = Rest.find(',');
+    const std::string_view Item = Rest.substr(0, Comma);
+    const auto Equal = Item.find('=');
+    if (Equal == std::string_view::npos) {
+      return cxx20::unexpected<PO::Error>(
+          std::in_place, PO::ErrCode::InvalidArgument,
+          fmt::format("invalid module limit: {}. Expected name=value."sv,
+                      Item));
+    }
+    const std::string_view Name = Item.substr(0, Equal);
+    const auto *Entry =
+        std::find_if(std::begin(ModuleLimitNames), std::end(ModuleLimitNames),
+                     [Name](const auto &E) { return E.first == Name; });
+    if (Entry == std::end(ModuleLimitNames)) {
+      std::string Names;
+      for (const auto &E : ModuleLimitNames) {
+        Names += Names.empty() ? ""sv : ", "sv;
+        Names += E.first;
+      }
+      return cxx20::unexpected<PO::Error>(
+          std::in_place, PO::ErrCode::InvalidArgument,
+          fmt::format("unknown module limit: {}. Valid names are: {}."sv, Name,
+                      Names));
+    }
+    uint64_t Limit = std::numeric_limits<uint64_t>::max();
+    if (std::string Number(Item.substr(Equal + 1)); Number != "-1"sv) {
+      auto Res = PO::Parser<uint64_t>::parse(std::move(Number));
+      if (!Res) {
+        return cxx20::unexpected(Res.error());
+      }
+      Limit = *Res;
+    }
+    Limits.push_back({Entry->second, Limit});
+    if (Comma == std::string_view::npos) {
+      break;
+    }
+    Rest.remove_prefix(Comma + 1);
+  }
+  return Limits;
+}
+
+void setModuleLimits(const struct DriverLimitOptions &Opt,
+                     Configure &Conf) noexcept {
+  for (const auto &Limits : Opt.ModuleLim.value()) {
+    for (const auto &Limit : Limits) {
+      (Conf.getRuntimeConfigure().*Limit.Set)(Limit.Value);
+    }
+  }
+}
+
 void setStatisticsConfigure(const struct DriverStatisticsOptions &Opt,
                             Configure &Conf) noexcept {
   if (Opt.ConfEnableAllStatistics.value()) {
@@ -143,6 +235,7 @@ Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
   setLoggingLevel(Opt);
 
   Configure Conf = createProposalConfigure(Opt);
+  setModuleLimits(Opt, Conf);
 
   if (Opt.PropComponent.value()) {
     Conf.addProposal(Proposal::Component);

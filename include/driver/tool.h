@@ -30,6 +30,7 @@ namespace Driver {
 using namespace std::literals;
 
 struct DriverToolOptions : public DriverProposalOptions,
+                           public DriverLimitOptions,
                            public DriverStatisticsOptions,
                            public DriverLoggingOptions {
   DriverToolOptions()
@@ -154,6 +155,7 @@ public:
   void addParserOptions(PO::ArgumentParser &Parser) noexcept {
     addGlobalOptions(Parser);
     addProposalOptions(Parser);
+    addLimitOptions(Parser);
     Parser.add_option("enable-component"sv, PropComponent)
         .add_option("enable-wat"sv, EnableWAT)
         .add_option(SoName);

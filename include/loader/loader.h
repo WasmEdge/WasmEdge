@@ -25,6 +25,7 @@
 #include "loader/shared_library.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -344,21 +345,32 @@ private:
 
   /// \name Load AST section node helper functions
   /// @{
-  Expect<uint32_t> loadVecCnt() {
+  // A vector size above MaxCnt is the LimitCode error, before the allocation.
+  Expect<uint32_t>
+  loadVecCnt(uint64_t MaxCnt = std::numeric_limits<uint64_t>::max(),
+             ErrCode::Value LimitCode = ErrCode::Value::IntegerTooLong) {
     // Read the vector size.
     EXPECTED_TRY(auto Cnt, FMgr.readU32());
     if (Cnt / 2 > FMgr.getRemainSize()) {
       return Unexpect(ErrCode::Value::IntegerTooLong);
     }
+    if (Cnt > MaxCnt) {
+      return Unexpect(LimitCode);
+    }
     return Cnt;
   }
 
   template <typename ASTType, typename T, typename ElemLoader>
-  Expect<void> loadVec(std::vector<T> &Vec, ElemLoader &&Func) {
+  Expect<void>
+  loadVec(std::vector<T> &Vec, ElemLoader &&Func,
+          uint64_t MaxCnt = std::numeric_limits<uint64_t>::max(),
+          ErrCode::Value LimitCode = ErrCode::Value::IntegerTooLong) {
     // Read the vector size.
-    EXPECTED_TRY(uint32_t VecCnt, loadVecCnt().map_error([this](auto E) {
-      return logLoadError(E, FMgr.getLastOffset(), NodeAttrFromAST<ASTType>());
-    }));
+    EXPECTED_TRY(uint32_t VecCnt,
+                 loadVecCnt(MaxCnt, LimitCode).map_error([this](auto E) {
+                   return logLoadError(E, FMgr.getLastOffset(),
+                                       NodeAttrFromAST<ASTType>());
+                 }));
     Vec.resize(VecCnt);
 
     // Sequently create the AST node T and read data.

@@ -14,8 +14,6 @@ set(SOURCES
   objdumpTool.cpp
   stripTool.cpp
   wastTool.cpp
-  wast2jsonTool.cpp
-  wast2watTool.cpp
   instantiateTool.cpp
   toolConfig.cpp
 )

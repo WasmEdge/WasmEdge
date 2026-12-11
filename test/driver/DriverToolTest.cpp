@@ -9,7 +9,7 @@
 ///
 /// \file
 /// Tests of the wasmedge driver subcommands: parse, encode, objdump, strip,
-/// wast, wast2json, wast2wat, validate, compile, instantiate, and run.
+/// wast, validate, compile, instantiate, and run.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -89,14 +89,6 @@ int callStrip(std::initializer_list<const char *> Args) {
 
 int callWast(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Wast, Args);
-}
-
-int callWast2Json(std::initializer_list<const char *> Args) {
-  return callTool(WasmEdge::Driver::ToolType::Wast2Json, Args);
-}
-
-int callWast2Wat(std::initializer_list<const char *> Args) {
-  return callTool(WasmEdge::Driver::ToolType::Wast2Wat, Args);
 }
 
 int callValidate(std::initializer_list<const char *> Args) {
@@ -1377,8 +1369,17 @@ TEST(DriverToolTest, Wast) {
   //   2.  Passing script.
   //   3.  Failing scripts.
   //   4.  Script list.
-  //   5.  Proposal flags.
+  //   5.  Script directory.
+  //   6.  Proposal flags.
+  //   7.  Run mode flag.
+  //   8.  Limit flags.
+  //   9.  Forbidden plugin flag.
+  //   10. Keep going flag.
+  //   11. Run flag.
 
+  const std::string OutDir = TestDataPath + "/wast_run_out";
+  std::error_code Error;
+  std::filesystem::remove_all(OutDir, Error);
   // A script with a module, the assertions, and the registered modules.
   const std::string PassPath = writeTextToFile(
       "(module $m\n"
@@ -1418,6 +1419,11 @@ TEST(DriverToolTest, Wast) {
     std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
     EXPECT_NE(callWast({BadPath.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(BadPath);
+
+    // The output directory goes with a conversion, and a conversion needs it.
+    EXPECT_NE(callWast({"-o", OutDir.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", PassPath.c_str()}), EXIT_SUCCESS);
   }
 
   // Passing script.
@@ -1445,6 +1451,24 @@ TEST(DriverToolTest, Wast) {
               EXIT_SUCCESS);
   }
 
+  // Script directory.
+  {
+    // A directory gives the scripts under it and no other file, and a
+    // directory without a script is an error.
+    const std::string InDir = TestDataPath + "/wast_run_in";
+    std::filesystem::remove_all(InDir, Error);
+    std::filesystem::create_directories(InDir + "/sub");
+    EXPECT_NE(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    std::filesystem::copy_file(PassPath, InDir + "/pass.wast");
+    std::filesystem::copy_file(PassPath, InDir + "/sub/pass.wast");
+    writeTextToFile("(typo)\n", "wast_run_in/sub/skipped.txt");
+    EXPECT_EQ(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({InDir.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::copy_file(FailPath, InDir + "/sub/fail.wast");
+    EXPECT_NE(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove_all(InDir, Error);
+  }
+
   // Proposal flags.
   {
     std::string WidePath = writeTextToFile(
@@ -1461,30 +1485,119 @@ TEST(DriverToolTest, Wast) {
     EXPECT_EQ(callWast({"--wasm-1", PassPath.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(WidePath);
   }
+
+  // Run mode flag.
+  {
+    EXPECT_EQ(callWast({"--run-mode", "interpreter", PassPath.c_str()}),
+              EXIT_SUCCESS);
+#ifdef WASMEDGE_USE_LLVM
+    EXPECT_EQ(callWast({"--run-mode", "jit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--run-mode=lazyjit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode", "jit", FailPath.c_str()}), EXIT_SUCCESS);
+#else
+    // A build without LLVM has no compiler to run the scripts with.
+    EXPECT_NE(callWast({"--run-mode", "jit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode=lazyjit", PassPath.c_str()}), EXIT_SUCCESS);
+#endif
+    // A script has no compiled module for the AOT mode.
+    EXPECT_NE(callWast({"--run-mode", "aot", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode", "jti", PassPath.c_str()}), EXIT_SUCCESS);
+  }
+
+  // Limit flags.
+  {
+    // The growth of a memory or of a table over its limit gives -1.
+    std::string GrowPath = writeTextToFile(
+        "(module (memory 1) (table 1 funcref)\n"
+        "  (func (export \"mem\") (result i32) (memory.grow (i32.const 1)))\n"
+        "  (func (export \"tab\") (result i32)\n"
+        "    (table.grow (ref.null func) (i32.const 1))))\n"
+        "(assert_return (invoke \"mem\") (i32.const 1))\n"
+        "(assert_return (invoke \"tab\") (i32.const 1))\n",
+        "wast_grow.wast");
+    EXPECT_EQ(callWast({GrowPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--memory-page-limit", "2", "--table-size-limit", "2",
+                        GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--memory-page-limit", "1", GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--table-size-limit", "1", GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--stack-size-limit", "1048576", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--memory-page-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--table-size-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--stack-size-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(GrowPath);
+  }
+
+  // Forbidden plugin flag.
+  {
+    EXPECT_EQ(callWast({"--forbidden-plugin", "someplugin", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callUniToolAll({"--forbidden-plugin", "someplugin", "wast",
+                              PassPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Keep going flag.
+  {
+    // A script that does not parse is skipped, and a failed script still
+    // fails.
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast({BadPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--keep-going", BadPath.c_str(), PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--keep-going", BadPath.c_str(), FailPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+  }
+
+  // Run flag.
+  {
+    EXPECT_EQ(callWast({"--run", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run", FailPath.c_str()}), EXIT_SUCCESS);
+
+    // A conversion alone does not run the script, and the flag runs it too.
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), FailPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/wast_fail-000.wat"));
+    std::filesystem::remove_all(OutDir, Error);
+    EXPECT_NE(
+        callWast({"--run", "--to-wat", "-o", OutDir.c_str(), FailPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/wast_fail-000.wat"));
+  }
 #else
   // A build without the WAT loader cannot read a script.
   EXPECT_NE(callWast({PassPath.c_str()}), EXIT_SUCCESS);
 #endif
   std::filesystem::remove(PassPath);
   std::filesystem::remove(FailPath);
+  std::filesystem::remove_all(OutDir, Error);
 }
 
-TEST(DriverToolTest, Wast2Json) {
-  // Test the wast2json subcommand.
+TEST(DriverToolTest, WastToJson) {
+  // Test the JSON conversion of the wast subcommand.
   //
   //   1.  Error handling.
   //   2.  Commands and module files.
   //   3.  Values.
   //   4.  Threads and module instances.
   //   5.  Commands without a JSON form.
+  //   6.  Script directory.
 
+  const std::string InDir = TestDataPath + "/json_in";
   const std::string OutDir = TestDataPath + "/json_out";
-  const std::string JsonPath = OutDir + "/unit.json";
   std::error_code Error;
+  std::filesystem::remove_all(InDir, Error);
   std::filesystem::remove_all(OutDir, Error);
-  std::filesystem::create_directories(OutDir);
+  std::filesystem::create_directories(InDir + "/sub");
   // The text module is the one of the provider module.
-  const std::string ScriptPath = writeTextToFile(
+  const std::string ScriptText =
       "(module $m\n"
       "  (type (;0;) (func (param i32 i32) (result i32)))\n"
       "  (export \"add\" (func 0))\n"
@@ -1501,40 +1614,41 @@ TEST(DriverToolTest, Wast2Json) {
       "(assert_trap (module (func unreachable) (start 0)) \"unreachable\")\n"
       "(module binary \"\\00asm\\01\\00\\00\\00\")\n"
       "(invoke \"add\" (i32.const 1) (i32.const 2))\n"
-      "(get $m \"g\")\n",
-      "json_unit.wast");
+      "(get $m \"g\")\n";
+  const std::string ScriptPath =
+      writeTextToFile(ScriptText, "json_in/unit.wast");
 
 #ifdef WASMEDGE_BUILD_WAT
   // Error handling.
   {
-    EXPECT_NE(callWast2Json({}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Json({ScriptPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Json({"", JsonPath.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Json({ScriptPath.c_str(), ""}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Json({nonExistPath().c_str(), JsonPath.c_str()}),
+    EXPECT_NE(callWast({"--to-json"}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", ScriptPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", "", ScriptPath.c_str()}),
               EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ""}), EXIT_SUCCESS);
     EXPECT_NE(
-        callWast2Json({ScriptPath.c_str(), JsonPath.c_str(), "extra-arg"}),
-        EXIT_SUCCESS);
-    EXPECT_NE(
-        callWast2Json({"--no-such-flag", ScriptPath.c_str(), JsonPath.c_str()}),
+        callWast({"--to-json", "-o", OutDir.c_str(), nonExistPath().c_str()}),
         EXIT_SUCCESS);
 
     std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
-    EXPECT_NE(callWast2Json({BadPath.c_str(), JsonPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
     std::filesystem::remove(BadPath);
 
-    std::string NoDirPath = TestDataPath + "/no_such_dir/unit.json";
-    EXPECT_NE(callWast2Json({ScriptPath.c_str(), NoDirPath.c_str()}),
-              EXIT_SUCCESS);
+    // The output directory cannot be a file, and the file keeps its content.
+    EXPECT_NE(
+        callWast({"--to-json", "-o", ScriptPath.c_str(), ScriptPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(ScriptPath), ScriptText);
   }
 
   // Commands and module files.
   {
-    EXPECT_EQ(callWast2Json({ScriptPath.c_str(), JsonPath.c_str()}),
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str()}),
               EXIT_SUCCESS);
-    EXPECT_EQ(readFile(JsonPath),
-              "{\"source_filename\": \"json_unit.wast\",\n"
+    EXPECT_EQ(readFile(OutDir + "/unit.json"),
+              "{\"source_filename\": \"unit.wast\",\n"
               " \"commands\": [\n"
               "  {\"type\": \"module\", \"line\": 1, \"name\": \"$m\", "
               "\"filename\": \"unit.0.wasm\", \"module_type\": \"binary\"},\n"
@@ -1592,11 +1706,11 @@ TEST(DriverToolTest, Wast2Json) {
         "  (ref.null) (ref) (ref.func) (ref.extern 3) (ref.null any) "
         "(ref.struct))\n"
         "(assert_return (invoke \"g\") (either (i32.const 1) (i32.const 2)))\n",
-        "json_value.wast");
-    EXPECT_EQ(callWast2Json({ValuePath.c_str(), JsonPath.c_str()}),
+        "json_in/value.wast");
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ValuePath.c_str()}),
               EXIT_SUCCESS);
-    EXPECT_EQ(readFile(JsonPath),
-              "{\"source_filename\": \"json_value.wast\",\n"
+    EXPECT_EQ(readFile(OutDir + "/value.json"),
+              "{\"source_filename\": \"value.wast\",\n"
               " \"commands\": [\n"
               "  {\"type\": \"assert_return\", \"line\": 1, \"action\": "
               "{\"type\": \"invoke\", \"field\": \"f\", \"args\": ["
@@ -1641,14 +1755,14 @@ TEST(DriverToolTest, Wast2Json) {
         "  (assert_exception (invoke \"f\")))\n"
         "(wait $t)\n"
         "(assert_exhaustion (invoke \"f\") \"call stack exhausted\")\n",
-        "json_thread.wast");
-    EXPECT_EQ(callWast2Json({ThreadPath.c_str(), JsonPath.c_str()}),
+        "json_in/thread.wast");
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ThreadPath.c_str()}),
               EXIT_SUCCESS);
-    EXPECT_EQ(readFile(JsonPath),
-              "{\"source_filename\": \"json_thread.wast\",\n"
+    EXPECT_EQ(readFile(OutDir + "/thread.json"),
+              "{\"source_filename\": \"thread.wast\",\n"
               " \"commands\": [\n"
               "  {\"type\": \"module_definition\", \"line\": 1, "
-              "\"name\": \"$d\", \"filename\": \"unit.0.wasm\", "
+              "\"name\": \"$d\", \"filename\": \"thread.0.wasm\", "
               "\"module_type\": \"binary\"},\n"
               "  {\"type\": \"module_instance\", \"line\": 2, "
               "\"name\": \"$i\", \"definition\": \"$d\"},\n"
@@ -1670,30 +1784,55 @@ TEST(DriverToolTest, Wast2Json) {
     std::string EitherPath =
         writeTextToFile("(assert_return (invoke \"f\") (i32.const 0) "
                         "(either (i32.const 1) (i32.const 2)))\n",
-                        "json_either.wast");
-    EXPECT_NE(callWast2Json({EitherPath.c_str(), JsonPath.c_str()}),
+                        "json_in/either.wast");
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), EitherPath.c_str()}),
               EXIT_SUCCESS);
     std::filesystem::remove(EitherPath);
 
     std::string InstancePath = writeTextToFile(
         "(module definition $d (import \"n\" \"f\" (func)))\n"
         "(assert_unlinkable (module instance $d) \"unknown import\")\n",
-        "json_instance.wast");
-    EXPECT_NE(callWast2Json({InstancePath.c_str(), JsonPath.c_str()}),
-              EXIT_SUCCESS);
+        "json_in/instance.wast");
+    EXPECT_NE(
+        callWast({"--to-json", "-o", OutDir.c_str(), InstancePath.c_str()}),
+        EXIT_SUCCESS);
     std::filesystem::remove(InstancePath);
+  }
+
+  // Script directory.
+  {
+    // The files of a script keep the path of the script under the directory.
+    const std::string SubPath =
+        writeTextToFile("(module (memory 1))\n", "json_in/sub/unit.wast");
+    std::filesystem::remove_all(OutDir, Error);
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.json"));
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.0.wasm"));
+    EXPECT_EQ(
+        readFile(OutDir + "/sub/unit.json"),
+        "{\"source_filename\": \"unit.wast\",\n"
+        " \"commands\": [\n"
+        "  {\"type\": \"module\", \"line\": 1, "
+        "\"filename\": \"unit.0.wasm\", \"module_type\": \"binary\"}]}\n");
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit.0.wasm"));
+
+    // Two scripts of one name do not write to one directory.
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str(),
+                        SubPath.c_str()}),
+              EXIT_SUCCESS);
   }
 #else
   // A build without the WAT loader cannot read a script.
-  EXPECT_NE(callWast2Json({ScriptPath.c_str(), JsonPath.c_str()}),
+  EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str()}),
             EXIT_SUCCESS);
 #endif
-  std::filesystem::remove(ScriptPath);
+  std::filesystem::remove_all(InDir, Error);
   std::filesystem::remove_all(OutDir, Error);
 }
 
-TEST(DriverToolTest, Wast2Wat) {
-  // Test the wast2wat subcommand.
+TEST(DriverToolTest, WastToWat) {
+  // Test the text module extraction of the wast subcommand.
   //
   //   1.  Error handling.
   //   2.  Script file.
@@ -1712,34 +1851,44 @@ TEST(DriverToolTest, Wast2Wat) {
       "(assert_malformed (module quote \"(func\" \" $f)\") \"msg\")\n"
       "(module binary \"\\00asm\\01\\00\\00\\00\")\n",
       "wast_in/unit.wast");
-  writeTextToFile("(module (memory 1))\n", "wast_in/sub/unit.wast");
+  const std::string SubPath =
+      writeTextToFile("(module (memory 1))\n", "wast_in/sub/unit.wast");
   writeTextToFile("(module)\n", "wast_in/sub/skipped.txt");
 
 #ifdef WASMEDGE_BUILD_WAT
   // Error handling.
   {
-    EXPECT_NE(callWast2Wat({}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({InDir.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({"", OutDir.c_str()}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({InDir.c_str(), ""}), EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({nonExistPath().c_str(), OutDir.c_str()}),
-              EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({InDir.c_str(), OutDir.c_str(), "extra-arg"}),
-              EXIT_SUCCESS);
-    EXPECT_NE(callWast2Wat({"--no-such-flag", InDir.c_str(), OutDir.c_str()}),
+    EXPECT_NE(callWast({"--to-wat"}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", "", InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(
+        callWast({"--to-wat", "-o", OutDir.c_str(), nonExistPath().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--no-such-flag", "--to-wat", "-o", OutDir.c_str(),
+                        InDir.c_str()}),
               EXIT_SUCCESS);
     // The output directory cannot be under a file.
-    EXPECT_NE(callWast2Wat({ScriptPath.c_str(), (ScriptPath + "/out").c_str()}),
+    EXPECT_NE(callWast({"--to-wat", "-o", (ScriptPath + "/out").c_str(),
+                        ScriptPath.c_str()}),
               EXIT_SUCCESS);
   }
 
   // Script file.
   {
-    EXPECT_EQ(callWast2Wat({ScriptPath.c_str(), OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), ScriptPath.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutDir + "/unit-000.wat"),
               "(module $m (func (export \"f\")))");
     EXPECT_EQ(readFile(OutDir + "/unit-001.wat"), "(func $f)");
     EXPECT_FALSE(std::filesystem::exists(OutDir + "/unit-002.wat"));
+    std::filesystem::remove_all(OutDir, Error);
+
+    // Two scripts of one name do not write to one directory.
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), ScriptPath.c_str(),
+                        SubPath.c_str()}),
+              EXIT_SUCCESS);
     std::filesystem::remove_all(OutDir, Error);
   }
 
@@ -1753,7 +1902,8 @@ TEST(DriverToolTest, Wast2Wat) {
     std::filesystem::create_symlink(std::filesystem::absolute(LinkedPath),
                                     InDir + "/sub/link.wast", LinkError);
 
-    EXPECT_EQ(callWast2Wat({InDir.c_str(), OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_EQ(readFile(OutDir + "/unit-000.wat"),
               "(module $m (func (export \"f\")))");
     EXPECT_EQ(readFile(OutDir + "/unit-001.wat"), "(func $f)");
@@ -1765,6 +1915,15 @@ TEST(DriverToolTest, Wast2Wat) {
     }
     EXPECT_FALSE(std::filesystem::exists(TestDataPath + "/linked-000.wat"));
     std::filesystem::remove(InDir + "/sub/link.wast", Error);
+    std::filesystem::remove_all(OutDir, Error);
+
+    // A directory and a script out of it, in one run.
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str(),
+                        LinkedPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
+    EXPECT_EQ(readFile(OutDir + "/linked-000.wat"),
+              "(module (table 1 funcref))");
     std::filesystem::remove(LinkedPath, Error);
     std::filesystem::remove_all(OutDir, Error);
   }
@@ -1773,15 +1932,19 @@ TEST(DriverToolTest, Wast2Wat) {
   {
     const std::string BadPath =
         writeTextToFile("(module (func)\n", "wast_in/sub/unclosed.wast");
-    EXPECT_NE(callWast2Wat({BadPath.c_str(), OutDir.c_str()}), EXIT_SUCCESS);
-    EXPECT_EQ(callWast2Wat({"--keep-going", BadPath.c_str(), OutDir.c_str()}),
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--keep-going", "--to-wat", "-o", OutDir.c_str(),
+                        BadPath.c_str()}),
               EXIT_SUCCESS);
 
     // The other scripts of the directory still give their modules.
-    EXPECT_NE(callWast2Wat({InDir.c_str(), OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
     EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
     std::filesystem::remove_all(OutDir, Error);
-    EXPECT_EQ(callWast2Wat({"--keep-going", InDir.c_str(), OutDir.c_str()}),
+    EXPECT_EQ(callWast({"--keep-going", "--to-wat", "-o", OutDir.c_str(),
+                        InDir.c_str()}),
               EXIT_SUCCESS);
     EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit-000.wat"));
     EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
@@ -1789,7 +1952,8 @@ TEST(DriverToolTest, Wast2Wat) {
   }
 #else
   // A build without the WAT loader cannot read a script.
-  EXPECT_NE(callWast2Wat({InDir.c_str(), OutDir.c_str()}), EXIT_SUCCESS);
+  EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+            EXIT_SUCCESS);
 #endif
   std::filesystem::remove_all(InDir, Error);
   std::filesystem::remove_all(OutDir, Error);
@@ -2828,7 +2992,7 @@ TEST(DriverToolTest, UniTool) {
     callUniToolAll(
         {"--log-level", "error", "encode", "-o", OutPath.c_str(), Path});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::err);
-    callUniToolAll({"wast2wat", "--log-level", "off", Path, OutPath.c_str()});
+    callUniToolAll({"wast", "--log-level", "off", Path});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::off);
     std::filesystem::remove(OutPath);
     spdlog::set_level(spdlog::level::info);

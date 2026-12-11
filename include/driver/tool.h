@@ -278,56 +278,82 @@ struct DriverStripOptions : public DriverLoggingOptions {
 struct DriverWastOptions : public DriverProposalOptions,
                            public DriverLoggingOptions {
   DriverWastOptions()
-      : WastNames(PO::Description("Wast files to run"sv), PO::MetaVar("WAST"sv),
-                  PO::OneOrMore()) {}
-
-  PO::List<std::string> WastNames;
-
-  void addOptions(PO::ArgumentParser &Parser) noexcept {
-    addLoggingOptions(Parser);
-    Parser.add_option(WastNames);
-    addProposalOptions(Parser);
-  }
-};
-
-struct DriverWast2JsonOptions : public DriverProposalOptions,
-                                public DriverLoggingOptions {
-  DriverWast2JsonOptions()
-      : WastName(PO::Description("Wast file"sv), PO::MetaVar("WAST"sv)),
-        JsonName(PO::Description(
-                     "Json file of the output. The module files of the script "
-                     "go to its directory."sv),
-                 PO::MetaVar("JSON"sv)) {}
-
-  PO::Option<std::string> WastName;
-  PO::Option<std::string> JsonName;
-
-  void addOptions(PO::ArgumentParser &Parser) noexcept {
-    addLoggingOptions(Parser);
-    Parser.add_option(WastName).add_option(JsonName);
-    addProposalOptions(Parser);
-  }
-};
-
-struct DriverWast2WatOptions : public DriverLoggingOptions {
-  DriverWast2WatOptions()
-      : WastName(PO::Description(
-                     "Wast file, or directory to search for the wast files"sv),
-                 PO::MetaVar("WAST"sv)),
-        WatDir(PO::Description("Directory of the output wat files"sv),
-               PO::MetaVar("WAT_DIR"sv)),
+      : WastNames(
+            PO::Description(
+                "Wast files, or directories to search for the wast files"sv),
+            PO::MetaVar("WAST"sv), PO::OneOrMore()),
+        Run(PO::Description(
+            "Run the scripts. This is the default without a conversion."sv)),
+        ToJson(PO::Description(
+            "Convert each script to a JSON file with its module files beside "
+            "it, in the output directory."sv)),
+        ToWat(PO::Description(
+            "Write the text modules of each script to the output "
+            "directory."sv)),
+        OutDir(PO::Description("Directory of the output. The --to-json and "
+                               "--to-wat options need it."sv),
+               PO::MetaVar("DIR"sv), PO::DefaultValue(std::string())),
         KeepGoing(PO::Description(
             "Skip the wast files that fail to parse, and do not report them "
-            "as a failure."sv)) {}
+            "as a failure."sv)),
+        ConfRunMode(PO::Description("Set execution mode of the scripts. Valid "
+                                    "values: interpreter, jit, lazyjit. "
+                                    "Default is interpreter."sv),
+                    PO::MetaVar("MODE"sv), PO::DefaultValue(std::string())),
+        MemLim(
+            PO::Description(
+                "Limitation of pages(as size of 64 KiB) in every memory "
+                "instance. Upper bound can be specified as --memory-page-limit "
+                "`PAGE_COUNT`."sv),
+            PO::MetaVar("PAGE_COUNT"sv)),
+        TabLim(PO::Description(
+                   "Limitation of elements in every table instance, default "
+                   "value is 10000000. Upper bound can be specified as "
+                   "--table-size-limit `TABLE_SIZE`."sv),
+               PO::MetaVar("TABLE_SIZE"sv)),
+        StackLim(PO::Description(
+                     "Limitation of stack size (in bytes) for execution, "
+                     "default value is 0 for the engine default (8 MiB for "
+                     "the interpreter, 512 KiB for compiled code)"sv),
+                 PO::MetaVar("BYTES"sv), PO::DefaultValue<uint64_t>(0)),
+        ForbiddenPlugins(PO::Description("List of plugins to ignore."sv),
+                         PO::MetaVar("NAMES"sv)) {}
 
-  PO::Option<std::string> WastName;
-  PO::Option<std::string> WatDir;
+  PO::List<std::string> WastNames;
+  PO::Option<PO::Toggle> Run;
+  PO::Option<PO::Toggle> ToJson;
+  PO::Option<PO::Toggle> ToWat;
+  PO::Option<std::string> OutDir;
   PO::Option<PO::Toggle> KeepGoing;
+  PO::Option<std::string> ConfRunMode;
+  PO::List<uint64_t> MemLim;
+  PO::List<uint64_t> TabLim;
+  PO::Option<uint64_t> StackLim;
+  PO::List<std::string> ForbiddenPlugins;
+
+  /// Take the global options given before the subcommand.
+  void inheritGlobalOptions(const DriverToolOptions &Parent) noexcept {
+    inheritLoggingOptions(Parent);
+    ForbiddenPlugins.value().insert(ForbiddenPlugins.value().begin(),
+                                    Parent.ForbiddenPlugins.value().begin(),
+                                    Parent.ForbiddenPlugins.value().end());
+  }
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLoggingOptions(Parser);
-    Parser.add_option(WastName).add_option(WatDir).add_option("keep-going"sv,
-                                                              KeepGoing);
+    Parser.add_option("forbidden-plugin"sv, ForbiddenPlugins)
+        .add_option(WastNames)
+        .add_option("run"sv, Run)
+        .add_option("to-json"sv, ToJson)
+        .add_option("to-wat"sv, ToWat)
+        .add_option("o"sv, OutDir)
+        .add_option("output"sv, OutDir)
+        .add_option("keep-going"sv, KeepGoing)
+        .add_option("run-mode"sv, ConfRunMode)
+        .add_option("memory-page-limit"sv, MemLim)
+        .add_option("table-size-limit"sv, TabLim)
+        .add_option("stack-size-limit"sv, StackLim);
+    addProposalOptions(Parser);
   }
 };
 
@@ -361,8 +387,6 @@ int EncodeTool(struct DriverEncodeOptions &Opt) noexcept;
 int ObjdumpTool(struct DriverObjdumpOptions &Opt) noexcept;
 int StripTool(struct DriverStripOptions &Opt) noexcept;
 int WastTool(struct DriverWastOptions &Opt) noexcept;
-int Wast2JsonTool(struct DriverWast2JsonOptions &Opt) noexcept;
-int Wast2WatTool(struct DriverWast2WatOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;
 

@@ -25,8 +25,6 @@ enum class ToolType : char {
   Objdump,
   Strip,
   Wast,
-  Wast2Json,
-  Wast2Wat,
   Validate,
   Instantiate
 };

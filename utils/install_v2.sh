@@ -677,7 +677,7 @@ setup_fish_env() {
 		{
 			printf '#!/usr/bin/env fish\n'
 			printf '# wasmedge shell setup for fish\n'
-			printf 'fish_add_path -p "%s/bin"\n' "$IPATH"
+			printf 'fish_add_path -p --path "%s/bin"\n' "$IPATH"
 			printf 'if not contains "%s/lib" $%s\n' "$IPATH" "$_LD_LIBRARY_PATH_"
 			printf '    set -gx %s "%s/lib" $%s\n' "$_LD_LIBRARY_PATH_" "$IPATH" "$_LD_LIBRARY_PATH_"
 			printf 'end\n'
@@ -695,13 +695,13 @@ setup_fish_env() {
 			printf 'end\n'
 			printf '# Please do not edit comments below this for uninstallation purpose\n'
 		} >"$IPATH/env.fish"
-		local _fish_dir="$__HOME__/.config/fish"
+		local _fish_dir="${XDG_CONFIG_HOME:-$__HOME__/.config}/fish"
 		local _fish_config="$_fish_dir/config.fish"
 		local _fish_source="source \"$IPATH/env.fish\""
 		mkdir -p "$_fish_dir"
 		touch "$_fish_config"
 		if ! grep -qFx "$_fish_source" "$_fish_config"; then
-			echo "$_fish_source" >>"$_fish_config"
+			printf '\n%s\n' "$_fish_source" >>"$_fish_config"
 		fi
 	fi
 }

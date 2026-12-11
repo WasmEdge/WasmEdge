@@ -555,7 +555,7 @@ fi
     if "fish" in SHELL:
         fish_env = """#!/usr/bin/env fish
 # wasmedge shell setup for fish
-fish_add_path -p "{0}/bin"
+fish_add_path -p --path "{0}/bin"
 if not contains "{0}/{2}" ${1}
     set -gx {1} "{0}/{2}" ${1}
 end
@@ -592,7 +592,8 @@ def shell_configure(args, compat):
     source_string = '\n. "{0}"\n'.format(join(args.path, "env"))
 
     if "fish" in SHELL:
-        fish_config_dir = join(HOME, ".config", "fish")
+        xdg_config_home = getenv("XDG_CONFIG_HOME") or join(HOME, ".config")
+        fish_config_dir = join(xdg_config_home, "fish")
         fish_config_path = join(fish_config_dir, "config.fish")
         CONST_shell_config = fish_config_path
         fish_source_string = '\nsource "{0}"\n'.format(join(args.path, "env.fish"))

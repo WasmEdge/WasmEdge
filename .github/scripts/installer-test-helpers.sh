@@ -31,10 +31,10 @@ verify_shell_config() {
   local want_change="$2"
   local config=""
 
-  for f in .profile .bashrc .bash_profile .zshrc .zsh_profile .zshenv .config/fish/config.fish; do
-    if ! [ -f "$HOME/$f" ]; then
+  for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc" "$HOME/.zsh_profile" "$HOME/.zshenv" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+    if ! [ -f "$f" ]; then
       continue
-    elif grep -Fq "$project/env" "$HOME/$f"; then
+    elif grep -Fq "$project/env" "$f"; then
       config="$f"
       break
     fi

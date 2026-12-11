@@ -99,6 +99,7 @@ jobs:
               ld_library_path = "LD_LIBRARY_PATH"
               platform = "Linux"
 
+          old_xdg = os.environ.pop("XDG_CONFIG_HOME", None)
           try:
               install.HOME = test_dir
               install.SHELL = "fish"
@@ -108,7 +109,7 @@ jobs:
               assert exists(env_fish), "env.fish must exist"
               with open(env_fish) as f:
                   c = f.read()
-                  assert "fish_add_path -p" in c
+                  assert "fish_add_path -p --path" in c
                   assert "contains" in c
                   assert "set -gx" in c
                   assert "case :" not in c
@@ -116,21 +117,38 @@ jobs:
 
               cfg_fish = join(test_dir, ".config", "fish", "config.fish")
               os.makedirs(os.path.dirname(cfg_fish), exist_ok=True)
-              # Commented hook must not prevent adding the active source line
+              # Commented hook and missing trailing newline must still append active hook on its own line
               with open(cfg_fish, "w") as f:
-                  f.write(f'# source "{env_fish}"\n')
+                  f.write(f'# source "{env_fish}"\n# existing config')
 
               install.shell_configure(FakeArgs, FakeCompat)
               assert exists(cfg_fish), "config.fish must exist"
               expected_line = f'source "{env_fish}"'
               with open(cfg_fish) as f:
-                  lines = [line.strip() for line in f]
-                  assert lines.count(expected_line) == 1, "Active hook must be appended despite commented line"
+                  content = f.read()
+                  lines = [line.strip() for line in content.splitlines()]
+                  assert lines.count(expected_line) == 1, "Active hook must be appended on its own line"
+                  assert f"# existing config\n{expected_line}" in content
 
               install.shell_configure(FakeArgs, FakeCompat)
               with open(cfg_fish) as f:
                   lines = [line.strip() for line in f]
                   assert lines.count(expected_line) == 1, "Must not duplicate active source hook"
+
+              # Empty XDG_CONFIG_HOME must fall back to ~/.config/fish/config.fish
+              os.environ["XDG_CONFIG_HOME"] = ""
+              install.shell_configure(FakeArgs, FakeCompat)
+              assert install.CONST_shell_config == cfg_fish
+
+              # Nonempty XDG_CONFIG_HOME must be honored
+              xdg_dir = join(test_dir, "xdg_config")
+              os.environ["XDG_CONFIG_HOME"] = xdg_dir
+              xdg_cfg_fish = join(xdg_dir, "fish", "config.fish")
+              install.shell_configure(FakeArgs, FakeCompat)
+              assert install.CONST_shell_config == xdg_cfg_fish
+              assert exists(xdg_cfg_fish), "XDG config.fish must exist"
+              with open(xdg_cfg_fish) as f:
+                  assert expected_line in [line.strip() for line in f]
 
               bash_path = join(test_dir, ".wasmedge_bash")
               FakeArgs.path = bash_path
@@ -138,6 +156,10 @@ jobs:
               install.set_env(FakeArgs, FakeCompat)
               assert not exists(join(bash_path, "env.fish")), "env.fish must not be created for bash"
           finally:
+              if old_xdg is None:
+                  os.environ.pop("XDG_CONFIG_HOME", None)
+              else:
+                  os.environ["XDG_CONFIG_HOME"] = old_xdg
               shutil.rmtree(test_dir)
           PYTEST
 
@@ -147,31 +169,51 @@ jobs:
           trap 'rm -rf "$test_dir"' EXIT
 
           export __HOME__="$test_dir"
+          unset XDG_CONFIG_HOME
           source ./install_v2.sh
 
           export IPATH="$test_dir/.wasmedge"
           export _LD_LIBRARY_PATH_="LD_LIBRARY_PATH"
           mkdir -p "$IPATH" "$__HOME__/.config/fish"
 
-          # Pre-populate config.fish with a commented-out hook
+          # Pre-populate config.fish with a commented-out hook and no trailing newline
           cfg_fish="$__HOME__/.config/fish/config.fish"
           expected_line="source \"$IPATH/env.fish\""
-          printf '# %s\n' "$expected_line" > "$cfg_fish"
+          printf '# %s\n# existing config' "$expected_line" > "$cfg_fish"
 
           export SHELL="/usr/bin/fish"
           setup_fish_env
 
           test -f "$IPATH/env.fish"
-          grep -qF 'fish_add_path -p' "$IPATH/env.fish"
+          grep -qF 'fish_add_path -p --path' "$IPATH/env.fish"
           grep -qF 'if not contains' "$IPATH/env.fish"
           grep -qF 'set -gx' "$IPATH/env.fish"
           grep -qF 'WASMEDGE_LIB_DIR' "$IPATH/env.fish"
           ! grep -qF 'case :' "$IPATH/env.fish"
 
-          # Active hook must be appended despite commented line, and idempotent on re-run
+          # Active hook must be appended on its own line despite commented line / missing newline, and idempotent on re-run
           test "$(grep -Fx -c "$expected_line" "$cfg_fish")" -eq 1
+          ! grep -qF "# existing config${expected_line}" "$cfg_fish"
           setup_fish_env
           test "$(grep -Fx -c "$expected_line" "$cfg_fish")" -eq 1
+
+          # Empty XDG_CONFIG_HOME must fall back to $__HOME__/.config/fish/config.fish
+          XDG_CONFIG_HOME="" setup_fish_env
+          test "$(grep -Fx -c "$expected_line" "$cfg_fish")" -eq 1
+
+          # Nonempty XDG_CONFIG_HOME must be honored by install_v2.sh and uninstall.sh
+          xdg_dir="$test_dir/xdg_config"
+          xdg_cfg_fish="$xdg_dir/fish/config.fish"
+          XDG_CONFIG_HOME="$xdg_dir" setup_fish_env
+          test -f "$xdg_cfg_fish"
+          test "$(grep -Fx -c "$expected_line" "$xdg_cfg_fish")" -eq 1
+
+          mkdir -p "$IPATH/bin"
+          touch "$IPATH/bin/wasmedge"
+          printf '# Please do not edit comments below this for uninstallation purpose\n#%s/bin/wasmedge\n' "$IPATH" > "$IPATH/env"
+          HOME="$test_dir" XDG_CONFIG_HOME="$xdg_dir" bash ./uninstall.sh -q -p "$IPATH"
+          test ! -e "$IPATH/env.fish"
+          ! grep -qFx "$expected_line" "$xdg_cfg_fish"
 
           # end_message must reference env.fish for fish
           end_message | grep -qF "$IPATH/env.fish"

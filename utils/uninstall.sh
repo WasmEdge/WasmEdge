@@ -255,7 +255,8 @@ main() {
       fi
     }
 
-    for file in "${__HOME__}/${_shell_rc}" "${__HOME__}/.profile" "${__HOME__}/.bash_profile" "${__HOME__}/.config/fish/config.fish"; do
+    local _fish_config_dir="${XDG_CONFIG_HOME:-${__HOME__}/.config}/fish"
+    for file in "${__HOME__}/${_shell_rc}" "${__HOME__}/.profile" "${__HOME__}/.bash_profile" "${_fish_config_dir}/config.fish"; do
       [[ -f "$file" ]] || continue
       if grep -qFx \
         -e ". \"${IPATH}/env\"" \

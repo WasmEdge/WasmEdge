@@ -107,6 +107,8 @@ struct ResponseOutparam {
   ResponseOutparamState Status = ResponseOutparamState::Head;
   /// The request asked for the head alone.
   bool IsHead = false;
+  /// The client speaks HTTP/1.0: a body without a length runs to the close.
+  bool IsHttp10 = false;
   bool IsChunked = false;
   /// The bytes the connection did not take yet.
   std::vector<uint8_t> Outbox;

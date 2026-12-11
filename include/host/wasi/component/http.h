@@ -285,6 +285,8 @@ struct IncomingBody {
 /// A request a server received; Body is null once consumed.
 struct IncomingRequest : RequestHead {
   std::unique_ptr<IncomingBody> Body;
+  /// The client speaks HTTP/1.0, which knows no transfer coding.
+  bool IsHttp10 = false;
 };
 
 /// A response a client received; Body is null once consumed.

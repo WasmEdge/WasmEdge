@@ -1085,6 +1085,7 @@ decodeHttp11Request(std::string_view Head, bool &IsWaiting) {
   }
   auto Request = std::make_unique<IncomingRequest>();
   Request->ReqMethod = Method::parse(MethodName);
+  Request->IsHttp10 = Version == "HTTP/1.0";
   if (!parseFields(Head, Request->Headers)) {
     return fail<std::unique_ptr<IncomingRequest>>(
         HttpErrorKind::HttpProtocolError);

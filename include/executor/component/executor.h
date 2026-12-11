@@ -105,6 +105,12 @@ public:
   /// Whether a string is well-formed UTF-8, as a string of a host must be.
   bool isValidUTF8(std::string_view Str) const noexcept;
 
+  /// Whether Func has the function type Ty, read in TypeInst.
+  Expect<bool>
+  matchFuncType(const Runtime::Instance::ComponentInstance &TypeInst,
+                const AST::Component::FuncType &Ty,
+                const Runtime::Instance::ComponentFunctionInstance &Func);
+
   /// \name Host operations on streams and futures.
   /// @{
   /// A new stream or future of the host of Frame; returns the handles of its
@@ -307,11 +313,6 @@ private:
       Span<const std::pair<const AST::Component::InstanceType *,
                            const Runtime::Instance::ComponentInstance *>>
           Outer);
-  /// Whether Func has the function type Ty, read in TypeInst.
-  Expect<bool>
-  matchFuncType(const Runtime::Instance::ComponentInstance &TypeInst,
-                const AST::Component::FuncType &Ty,
-                const Runtime::Instance::ComponentFunctionInstance &Func);
 
   /// The canonical options of a canon section entry, resolved in CompInst.
   Expect<Runtime::Component::CanonOptions>

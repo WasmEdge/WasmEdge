@@ -476,7 +476,7 @@ bool HttpHost::sendResponse(uint64_t Rep) noexcept {
       const bool IsDeclared = Declared->has_value();
       const bool IsWhole =
           Body == nullptr || (Body->IsFinished && !Body->Trailers);
-      Param->IsChunked = !IsBare && !IsDeclared && !IsWhole;
+      Param->IsChunked = !IsBare && !IsDeclared && !IsWhole && !Param->IsHttp10;
       std::optional<uint64_t> Length;
       if (!IsBare && !IsDeclared && IsWhole) {
         Length = Body != nullptr ? Body->Written : 0;

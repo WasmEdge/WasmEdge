@@ -11,6 +11,7 @@ set(SOURCES
   validateTool.cpp
   parseTool.cpp
   instantiateTool.cpp
+  serveTool.cpp
   toolConfig.cpp
 )
 

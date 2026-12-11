@@ -73,7 +73,7 @@ function(wasmedge_setup_llama_target target)
     FetchContent_Declare(
       llama
       GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-      GIT_TAG        b1b770d90d94cad9e9ea5b993bdbc383a522fb28  # v1.0.0
+      GIT_TAG        1579b02545274244eb159d204218d8dfab37baf0  # v1.1.1
       GIT_SHALLOW    FALSE
     )
     FetchContent_MakeAvailable(llama)

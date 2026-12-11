@@ -67,7 +67,10 @@ jobs:
       - name: Build and install dependencies
         shell: bash
         run: |
-          brew install ninja ffmpeg@7
+          brew install ninja
+      - name: Install FFmpeg
+        if: ${{ matrix.dir == 'wasmedge_ffmpeg' }}
+        run: brew install ffmpeg@7
       - name: Install OpenCV
         if: ${{ matrix.dir == 'wasmedge_opencvmini' }}
         run: |

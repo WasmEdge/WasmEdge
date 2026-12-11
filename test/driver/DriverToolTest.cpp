@@ -1710,6 +1710,29 @@ TEST(DriverToolTest, Run) {
     EXPECT_EQ(callRun({"--reactor", NumPath, "addf", "1e-50", "1e-400"}),
               EXIT_SUCCESS);
   }
+  // Unsupported parameter types in reactor mode.
+  {
+    // (module
+    //   (func (export "fn") (param funcref i32) (result i32)
+    //     local.get 1
+    //   )
+    //   (func (export "fn_v128") (param v128 i32) (result i32)
+    //     local.get 1
+    //   )
+    // )
+    static const std::array<uint8_t, 59> UnsupportedParamWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x02, 0x60,
+        0x02, 0x70, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7b, 0x7f, 0x01, 0x7f, 0x03,
+        0x03, 0x02, 0x00, 0x01, 0x07, 0x10, 0x02, 0x02, 0x66, 0x6e, 0x00, 0x00,
+        0x07, 0x66, 0x6e, 0x5f, 0x76, 0x31, 0x32, 0x38, 0x00, 0x01, 0x0a, 0x0b,
+        0x02, 0x04, 0x00, 0x20, 0x01, 0x0b, 0x04, 0x00, 0x20, 0x01, 0x0b};
+    std::string PathStr =
+        writeWasmToFile(UnsupportedParamWasm.data(),
+                        UnsupportedParamWasm.size(), "unsupported_param.wasm");
+    const char *Path = PathStr.c_str();
+    EXPECT_EQ(callRun({"--reactor", Path, "fn", "0", "42"}), EXIT_FAILURE);
+    EXPECT_EQ(callRun({"--reactor", Path, "fn_v128", "0", "42"}), EXIT_FAILURE);
+  }
 
   // Linked modules.
   {

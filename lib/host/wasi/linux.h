@@ -108,6 +108,8 @@ inline constexpr __wasi_errno_t fromErrNo(int ErrNo) noexcept {
     return __WASI_ERRNO_FAULT;
   case EFBIG:
     return __WASI_ERRNO_FBIG;
+  case EHOSTDOWN:
+    return __WASI_ERRNO_HOSTUNREACH;
   case EHOSTUNREACH:
     return __WASI_ERRNO_HOSTUNREACH;
   case EIDRM:
@@ -162,6 +164,8 @@ inline constexpr __wasi_errno_t fromErrNo(int ErrNo) noexcept {
     return __WASI_ERRNO_NOMEM;
   case ENOMSG:
     return __WASI_ERRNO_NOMSG;
+  case ENONET:
+    return __WASI_ERRNO_NETUNREACH;
   case ENOPROTOOPT:
     return __WASI_ERRNO_NOPROTOOPT;
   case ENOSPC:
@@ -215,7 +219,7 @@ inline constexpr __wasi_errno_t fromErrNo(int ErrNo) noexcept {
   case EXDEV:
     return __WASI_ERRNO_XDEV;
   default:
-    assumingUnreachable();
+    return __WASI_ERRNO_IO;
   }
 }
 
@@ -244,7 +248,7 @@ inline constexpr __wasi_errno_t fromEAIErrNo(int ErrNo) noexcept {
   case EAI_SYSTEM:
     return __WASI_ERRNO_AISYSTEM;
   default:
-    assumingUnreachable();
+    return __WASI_ERRNO_AIFAIL;
   }
 }
 

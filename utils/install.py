@@ -1373,15 +1373,18 @@ def main(args):
             exit(1)
 
         # Run uninstaller
-        uninstaller_path = join(TEMP_PATH, "uninstall.sh")
-        download_url(CONST_urls[WASMEDGE_UNINSTALLER], uninstaller_path)
+        if args.remove_old != "no":
+            uninstaller_path = join(TEMP_PATH, "uninstall.sh")
+            download_url(CONST_urls[WASMEDGE_UNINSTALLER], uninstaller_path)
 
-        logging.info("Running Uninstaller")
+            logging.info("Running Uninstaller")
 
-        logging.debug(
-            run_shell_command("bash {0}  -p {1} -q".format(uninstaller_path, args.path))
-        )
-        remove(uninstaller_path)
+            logging.debug(
+                run_shell_command(
+                    "bash {0}  -p {1} -q".format(uninstaller_path, args.path)
+                )
+            )
+            remove(uninstaller_path)
 
         # If args.path is the default, remove it initially
         if PATH in args.path and exists(args.path):

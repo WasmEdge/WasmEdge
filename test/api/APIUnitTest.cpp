@@ -1036,6 +1036,7 @@ TEST(APIUnitTest, Configure) {
       WasmEdge_ConfigureFlag_AllowAFUNIX,
       WasmEdge_ConfigureFlag_Coredump,
       WasmEdge_ConfigureFlag_CoredumpWasmgdb,
+      WasmEdge_ConfigureFlag_DeterministicProfile,
       WasmEdge_ConfigureFlag_CompilerDumpIR,
       WasmEdge_ConfigureFlag_CompilerGenericBinary,
       WasmEdge_ConfigureFlag_CompilerInterruptible,

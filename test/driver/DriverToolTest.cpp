@@ -1312,6 +1312,11 @@ TEST(DriverToolTest, Compile) {
               EXIT_SUCCESS);
     std::filesystem::remove(Output.c_str());
 
+    EXPECT_EQ(
+        callCompile({"--enable-deterministic-profile", Path, Output.c_str()}),
+        EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
+
     EXPECT_EQ(callCompile({"--dump", Path, Output.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(Output.c_str());
 
@@ -1715,6 +1720,9 @@ TEST(DriverToolTest, Run) {
         callRun({"--reactor", "--coredump-for-wasmgdb", Path, "add", "1", "2"}),
         EXIT_SUCCESS);
     EXPECT_EQ(callRun({"--reactor", "--allow-af-unix", Path, "add", "1", "2"}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callRun({"--reactor", "--enable-deterministic-profile", Path,
+                       "add", "1", "2"}),
               EXIT_SUCCESS);
     EXPECT_EQ(
         callRun({"--reactor", "--time-limit", "5000", Path, "add", "1", "2"}),

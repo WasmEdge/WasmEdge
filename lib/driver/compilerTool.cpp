@@ -148,6 +148,9 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
   if (Opt.ConfDumpIR.value()) {
     Conf.getCompilerConfigure().setDumpIR(true);
   }
+  if (Opt.ConfDeterministicProfile.value()) {
+    Conf.getRuntimeConfigure().setDeterministicProfile(true);
+  }
   if (Opt.ConfInterruptible.value()) {
     Conf.getCompilerConfigure().setInterruptible(true);
   }

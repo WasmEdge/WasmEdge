@@ -2244,8 +2244,13 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       Stat && Conf.getStatisticsConfigure().isInstructionCounting();
   const bool IsCostMeasuring =
       Stat && Conf.getStatisticsConfigure().isCostMeasuring();
+  // The deterministic profile is fixed during the execution as well.
+  const bool IsDeterministic =
+      Conf.getRuntimeConfigure().isDeterministicProfile();
 
   while (PC != PCEnd) {
+    // Keep the opcode, because the dispatch can move PC.
+    const OpCode Code = PC->getOpCode();
     if (unlikely(IsCounting || IsCostMeasuring)) {
       if (IsCounting) {
         Stat->incInstrCount();
@@ -2272,9 +2277,44 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       }
       return Unexpect(Res.error());
     }
+    if (unlikely(IsDeterministic)) {
+      canonicalizeNaN(StackMgr, Code);
+    }
     PC++;
   }
   return {};
+}
+
+void Executor::canonicalizeNaN(Runtime::StackManager &StackMgr,
+                               OpCode Code) const noexcept {
+  switch (getNaNResult(Code)) {
+  case NaNResult::F32: {
+    float &Val = StackMgr.getTop().get<float>();
+    if (Val != Val) {
+      Val = canonicalNaN<float>();
+    }
+    break;
+  }
+  case NaNResult::F64: {
+    double &Val = StackMgr.getTop().get<double>();
+    if (Val != Val) {
+      Val = canonicalNaN<double>();
+    }
+    break;
+  }
+  case NaNResult::F32x4: {
+    floatx4_t &Val = StackMgr.getTop().get<floatx4_t>();
+    Val = select(Val != Val, floatx4_t(canonicalNaN<float>()), Val);
+    break;
+  }
+  case NaNResult::F64x2: {
+    doublex2_t &Val = StackMgr.getTop().get<doublex2_t>();
+    Val = select(Val != Val, doublex2_t(canonicalNaN<double>()), Val);
+    break;
+  }
+  default:
+    break;
+  }
 }
 
 } // namespace Executor

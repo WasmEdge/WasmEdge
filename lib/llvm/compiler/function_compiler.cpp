@@ -3,6 +3,7 @@
 
 #include "compiler/function_compiler.h"
 
+#include "common/nan.h"
 #include "runtime/instance/function.h"
 
 #include <algorithm>
@@ -18,10 +19,11 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                                    Span<const ValType> Locals,
                                    size_t ReturnArity, bool Interruptible,
                                    bool InstructionCounting, bool GasMeasuring,
-                                   bool IsLazyJIT, bool StackCheck) noexcept
+                                   bool IsLazyJIT, bool StackCheck,
+                                   bool DeterministicProfile) noexcept
     : Context(Context), LLContext(Context.LLContext), ReturnArity(ReturnArity),
-      Interruptible(Interruptible), IsLazyJIT(IsLazyJIT), F(F),
-      Builder(LLContext) {
+      Interruptible(Interruptible), DeterministicProfile(DeterministicProfile),
+      IsLazyJIT(IsLazyJIT), F(F), Builder(LLContext) {
   if (F.Fn) {
     Builder.positionAtEnd(LLVM::BasicBlock::create(LLContext, F.Fn, "entry"));
     ModCtx = Builder.createLoad(Context.ModCtxTy, F.Fn.getFirstParam());
@@ -1137,8 +1139,44 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
 
     // Make the instruction node according to Code.
     EXPECTED_TRY(Dispatch(Instr));
+    if (DeterministicProfile && !isUnreachable()) {
+      compileNaNCanonicalization(Instr.getOpCode());
+    }
   }
   return {};
+}
+
+// The deterministic profile generates only the positive canonical NaN. The
+// NaN is found in the bits of the value: LLVM folds a floating-point select
+// of a NaN and a square root into the square root, which keeps its own NaN.
+void FunctionCompiler::compileNaNCanonicalization(OpCode Code) noexcept {
+  const auto Result = getNaNResult(Code);
+  if (Result == NaNResult::None) {
+    return;
+  }
+  const bool Is32 = Result == NaNResult::F32 || Result == NaNResult::F32x4;
+  const bool IsVector =
+      Result == NaNResult::F32x4 || Result == NaNResult::F64x2;
+  const auto Constant = [&](uint32_t C32, uint64_t C64) noexcept {
+    auto C = Is32 ? LLContext.getInt32(C32) : LLContext.getInt64(C64);
+    return IsVector ? Builder.createVectorSplat(Is32 ? 4U : 2U, C) : C;
+  };
+  auto IntTy = Is32 ? Context.Int32Ty : Context.Int64Ty;
+  auto ValTy = Is32 ? Context.FloatTy : Context.DoubleTy;
+  if (IsVector) {
+    IntTy = Is32 ? Context.Int32x4Ty : Context.Int64x2Ty;
+    ValTy = Context.Int64x2Ty;
+  }
+  // A NaN without its sign bit is above the infinity.
+  auto Bits = Builder.createBitCast(Stack.back(), IntTy);
+  auto IsNaN = Builder.createICmpUGT(
+      Builder.createAnd(Bits,
+                        Constant(std::numeric_limits<uint32_t>::max() >> 1,
+                                 std::numeric_limits<uint64_t>::max() >> 1)),
+      Constant(InfinityBits<float>, InfinityBits<double>));
+  Bits = Builder.createSelect(
+      IsNaN, Constant(CanonicalNaNBits<float>, CanonicalNaNBits<double>), Bits);
+  Stack.back() = Builder.createBitCast(Bits, ValTy);
 }
 
 void FunctionCompiler::compileReturn() noexcept {

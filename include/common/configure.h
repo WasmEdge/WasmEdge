@@ -168,6 +168,8 @@ public:
         AllowAFUNIX(RHS.AllowAFUNIX.load(std::memory_order_relaxed)),
         EnableCoredump(RHS.EnableCoredump.load(std::memory_order_relaxed)),
         CoredumpWasmgdb(RHS.CoredumpWasmgdb.load(std::memory_order_relaxed)),
+        DeterministicProfile(
+            RHS.DeterministicProfile.load(std::memory_order_relaxed)),
         CoredumpPath(RHS.getCoredumpPath()) {}
 
   /// \name Limits of a module.
@@ -391,6 +393,15 @@ public:
   bool isCoredumpWasmgdb() const noexcept {
     return CoredumpWasmgdb.load(std::memory_order_relaxed);
   }
+
+  void setDeterministicProfile(bool IsDeterministicProfile) noexcept {
+    DeterministicProfile.store(IsDeterministicProfile,
+                               std::memory_order_relaxed);
+  }
+
+  bool isDeterministicProfile() const noexcept {
+    return DeterministicProfile.load(std::memory_order_relaxed);
+  }
   /// @}
 
   /// \name File of the coredump.
@@ -454,6 +465,7 @@ private:
   std::atomic<bool> AllowAFUNIX = false;
   std::atomic<bool> EnableCoredump = false;
   std::atomic<bool> CoredumpWasmgdb = false;
+  std::atomic<bool> DeterministicProfile = false;
   /// @}
 
   /// \name File of the coredump.

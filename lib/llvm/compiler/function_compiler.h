@@ -20,7 +20,7 @@ public:
                    LLVM::FunctionCallee F, Span<const ValType> Locals,
                    size_t ReturnArity, bool Interruptible,
                    bool InstructionCounting, bool GasMeasuring, bool IsLazyJIT,
-                   bool StackCheck) noexcept;
+                   bool StackCheck, bool DeterministicProfile) noexcept;
 
   LLVM::BasicBlock getTrapBB(ErrCode::Value Error) noexcept;
 
@@ -62,6 +62,8 @@ public:
                                     [[maybe_unused]] unsigned Alignment,
                                     LLVM::Type IntType, LLVM::Type TargetType,
                                     bool Signed = false) noexcept;
+
+  void compileNaNCanonicalization(OpCode Code) noexcept;
 
   void compileReturn() noexcept;
 
@@ -269,6 +271,7 @@ private:
   std::unordered_map<ErrCode::Value, LLVM::BasicBlock> TrapBB;
   bool IsUnreachable = false;
   bool Interruptible = false;
+  bool DeterministicProfile = false;
   struct Control {
     size_t StackSize;
     bool Unreachable;

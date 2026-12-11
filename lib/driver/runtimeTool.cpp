@@ -526,6 +526,9 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   if (Opt.ConfAFUNIX.value()) {
     Conf.getRuntimeConfigure().setAllowAFUNIX(true);
   }
+  if (Opt.ConfDeterministicProfile.value()) {
+    Conf.getRuntimeConfigure().setDeterministicProfile(true);
+  }
 
   Conf.addHostRegistration(HostRegistration::Wasi);
   const auto InputPath = getInputPath(Opt);

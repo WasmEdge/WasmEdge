@@ -268,6 +268,11 @@ private:
                        const AST::InstrView::iterator Start,
                        const AST::InstrView::iterator End);
 
+  /// Replace the NaNs in the result of an instruction that generates NaNs by
+  /// the positive canonical NaN.
+  void canonicalizeNaN(Runtime::StackManager &StackMgr,
+                       OpCode Code) const noexcept;
+
   /// \name Functions for instantiation.
   /// @{
   /// Instantiation of Module Instance.

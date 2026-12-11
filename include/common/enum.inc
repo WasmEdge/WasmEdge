@@ -853,6 +853,9 @@ F(AllowAFUNIX, 0x01)
 F(Coredump, 0x02)
 // Write the coredump in the layout of the wasmgdb debugger.
 F(CoredumpWasmgdb, 0x03)
+// Deterministic profile: NaN results are canonical and positive, and relaxed
+// SIMD instructions have fixed results. The AOT compiler takes it too.
+F(DeterministicProfile, 0x04)
 // AOT compiler: dump the LLVM IR.
 F(CompilerDumpIR, 0x20)
 // AOT compiler: generate the generic binary.

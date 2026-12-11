@@ -1113,6 +1113,9 @@ WasmEdge_ConfigureSetFlag(WasmEdge_ConfigureContext *Cxt,
     case WasmEdge_ConfigureFlag_CoredumpWasmgdb:
       Cxt->Conf.getRuntimeConfigure().setCoredumpWasmgdb(IsEnable);
       break;
+    case WasmEdge_ConfigureFlag_DeterministicProfile:
+      Cxt->Conf.getRuntimeConfigure().setDeterministicProfile(IsEnable);
+      break;
     case WasmEdge_ConfigureFlag_CompilerDumpIR:
       Cxt->Conf.getCompilerConfigure().setDumpIR(IsEnable);
       break;
@@ -1151,6 +1154,8 @@ WasmEdge_ConfigureGetFlag(const WasmEdge_ConfigureContext *Cxt,
       return Cxt->Conf.getRuntimeConfigure().isEnableCoredump();
     case WasmEdge_ConfigureFlag_CoredumpWasmgdb:
       return Cxt->Conf.getRuntimeConfigure().isCoredumpWasmgdb();
+    case WasmEdge_ConfigureFlag_DeterministicProfile:
+      return Cxt->Conf.getRuntimeConfigure().isDeterministicProfile();
     case WasmEdge_ConfigureFlag_CompilerDumpIR:
       return Cxt->Conf.getCompilerConfigure().isDumpIR();
     case WasmEdge_ConfigureFlag_CompilerGenericBinary:

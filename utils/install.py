@@ -277,22 +277,20 @@ class VersionString:
         # return -1 if self.version < version2
         # return False if not comparable
         """
-        if "rc" in self.version and not "rc" in version2:
-            a = self._preprocess(
-                self.version.split("rc")[0].strip("-"), separator, ignorecase
-            )
-            b = b = self._preprocess(version2, separator, ignorecase)
-            if ((a > b) - (a < b)) == 0:
-                return -1
-            else:
-                return (a > b) - (a < b)
-        else:
-            a = self._preprocess(self.version, separator, ignorecase)
-            b = self._preprocess(version2, separator, ignorecase)
-            try:
-                return (a > b) - (a < b)
-            except:
-                return False
+        version1, _, pre1 = self.version.partition("-")
+        version2, _, pre2 = version2.partition("-")
+        a = self._preprocess(version1, separator, ignorecase)
+        b = self._preprocess(version2, separator, ignorecase)
+        if a == b and pre1 != pre2:
+            # A pre-release (alpha, beta, rc) is older than its release.
+            if not pre1 or not pre2:
+                return 1 if not pre1 else -1
+            a = self._preprocess(pre1, separator, ignorecase)
+            b = self._preprocess(pre2, separator, ignorecase)
+        try:
+            return (a > b) - (a < b)
+        except:
+            return False
 
 
 SUPPORTED_PLATFORM_MACHINE = {

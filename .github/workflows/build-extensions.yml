@@ -196,7 +196,7 @@ jobs:
             -DWASMEDGE_BUILD_TOOLS=ON \
             -DWASMEDGE_PLUGIN_WASI_NN_BACKEND=GGML \
             -DWASMEDGE_BUILD_WASI_NN_RPC=ON
-          cmake --build build_rpc
+          cmake --build build_rpc --target wasi_nn_rpcserver wasmedgeWasiNNTests
           export test_bin=wasmedgeWasiNNTests
           export WASI_NN_RPC_TEST_URI=unix:///tmp/wasi_nn_rpc.sock
           export WASMEDGE_PLUGIN_PATH=build_rpc/plugins/wasi_nn

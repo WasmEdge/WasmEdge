@@ -60,6 +60,10 @@ static inline thread_local RandomEngine RandEngine;
 struct Hash {
   WASMEDGE_EXPORT static uint64_t
   rapidHash(Span<const std::byte> Data) noexcept;
+  /// Hash with a caller-chosen seed, so the result is the same in every
+  /// process. The result depends on the host byte order.
+  WASMEDGE_EXPORT static uint64_t rapidHash(Span<const std::byte> Data,
+                                            uint64_t Seed) noexcept;
 
   template <typename CharT>
   inline uint64_t operator()(const CharT *Str) const noexcept {

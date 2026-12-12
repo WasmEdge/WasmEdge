@@ -23,6 +23,9 @@
 #include <limits>
 #if defined(__SSE4_1__) || defined(__AVX__)
 #include <smmintrin.h>
+#define CXX26_SIMD_M128I_SSE4_1 1
+#else
+#define CXX26_SIMD_M128I_SSE4_1 0
 #endif
 
 namespace cxx26 {
@@ -242,13 +245,19 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 
-  // std::round_to_nearest rounds ties to even, the IEEE default.
-#if defined(__SSE4_1__) || defined(__AVX__)
-  // Whether round uses integer instructions on the bit pattern.
-  static constexpr bool integer_rounding = false;
+  static constexpr bool uses_sse2_rounding_fallback = !CXX26_SIMD_M128I_SSE4_1;
 
   template <std::float_round_style R>
+  static constexpr bool supports_round =
+      (is_float || is_double) &&
+      (R == std::round_to_nearest || R == std::round_toward_zero ||
+       R == std::round_toward_infinity || R == std::round_toward_neg_infinity);
+
+#if CXX26_SIMD_M128I_SSE4_1
+  template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
+    static_assert(supports_round<R>,
+                  "round takes float or double lanes and an IEEE direction");
     constexpr int Mode =
         (R == std::round_to_nearest            ? _MM_FROUND_TO_NEAREST_INT
          : R == std::round_toward_infinity     ? _MM_FROUND_TO_POS_INF
@@ -262,10 +271,8 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     }
   }
 #else
-  // Without SSE4.1, round the bit pattern with integer instructions, so the
-  // result ignores MXCSR and raises no floating-point exception.
-  static constexpr bool integer_rounding = true;
-  using int_type = integer_from_t<sizeof(T)>;
+  // Ignores MXCSR and raises no floating-point exception.
+  using int_type = typename signed_backend::value_type;
   static constexpr int mantissa_bits = std::numeric_limits<T>::digits - 1;
   static constexpr int_type exponent_bias =
       std::numeric_limits<T>::max_exponent - 1;
@@ -285,72 +292,99 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
                                          << mantissa_bits;
       constexpr std::uint32_t MaxField =
           std::uint32_t(exponent_bias + mantissa_bits) << mantissa_bits;
-      const auto Splat = [](std::uint32_t Value) {
-        return _mm_set1_epi32(cxx20::bit_cast<int>(Value));
+      const auto SplatBits = [](std::uint32_t Value) {
+        return signed_backend::broadcast(cxx20::bit_cast<int_type>(Value));
       };
-      const __m128i InRange = _mm_min_epi16(
-          _mm_max_epi16(_mm_and_si128(Abs, Splat(FieldMask)), Splat(MinField)),
-          Splat(MaxField));
-      const __m128i Pow = _mm_sub_epi32(Splat(MinField + MaxField), InRange);
+      const __m128i InRange =
+          _mm_min_epi16(_mm_max_epi16(_mm_and_si128(Abs, SplatBits(FieldMask)),
+                                      SplatBits(MinField)),
+                        SplatBits(MaxField));
+      const __m128i Pow =
+          _mm_sub_epi32(SplatBits(MinField + MaxField), InRange);
       return _mm_cvttps_epi32(_mm_castsi128_ps(Pow));
     } else {
       const __m128i Exponent = unsigned_backend::shr(Abs, mantissa_bits);
       const __m128i Shift = _mm_sub_epi64(
-          _mm_set1_epi64x(exponent_bias + mantissa_bits), Exponent);
-      const __m128i One = _mm_set1_epi64x(1);
+          signed_backend::broadcast(exponent_bias + mantissa_bits), Exponent);
+      // _mm_sll_epi64 takes one count for both lanes.
+      const __m128i One = signed_backend::broadcast(1);
       const __m128i Low = _mm_sll_epi64(One, Shift);
       const __m128i High = _mm_sll_epi64(One, _mm_unpackhi_epi64(Shift, Shift));
-      return _mm_castpd_si128(
-          _mm_move_sd(_mm_castsi128_pd(High), _mm_castsi128_pd(Low)));
+      return _mm_unpacklo_epi64(Low, High);
+    }
+  }
+
+  // A < B for nonnegative lanes, where A - B cannot overflow.
+  static mask_storage less_nonnegative(const storage_type &A,
+                                       const storage_type &B) noexcept {
+    if constexpr (is_float) {
+      return signed_backend::lt(A, B);
+    } else {
+      // Copy the sign of each 64-bit difference to the whole lane.
+      const __m128i Difference = _mm_sub_epi64(A, B);
+      return _mm_shuffle_epi32(_mm_srai_epi32(Difference, 31),
+                               _MM_SHUFFLE(3, 3, 1, 1));
+    }
+  }
+
+  // A < Threshold for nonnegative lanes. High words decide for double.
+  template <int_type Threshold>
+  static mask_storage below_threshold(const storage_type &A) noexcept {
+    static_assert(Threshold > 0 && (is_float || (Threshold & 0xFFFFFFFF) == 0),
+                  "below_threshold takes a positive threshold whose double "
+                  "lanes have a zero low word");
+    const storage_type B = signed_backend::broadcast(Threshold);
+    if constexpr (is_float) {
+      return signed_backend::lt(A, B);
+    } else {
+      return _mm_shuffle_epi32(_mm_cmplt_epi32(A, B), _MM_SHUFFLE(3, 3, 1, 1));
     }
   }
 
   template <std::float_round_style R>
   static storage_type round(const storage_type &A) noexcept {
-    using ib = signed_backend;
-    using ub = unsigned_backend;
-    const auto Splat = [](auto Value) {
-      return ib::broadcast(static_cast<int_type>(Value));
+    static_assert(supports_round<R> && std::numeric_limits<T>::is_iec559,
+                  "round takes IEEE float or double lanes and an IEEE "
+                  "direction");
+    const auto Splat = [](int_type Value) {
+      return signed_backend::broadcast(Value);
     };
     const storage_type Zero = _mm_setzero_si128();
     const storage_type SignMask = Splat(std::numeric_limits<int_type>::min());
-    const storage_type OneBits = Splat(exponent_bias << mantissa_bits);
+    constexpr int_type OneBits = exponent_bias << mantissa_bits;
+    const storage_type One = Splat(OneBits);
     const storage_type Sign = bit_and(A, SignMask);
     const storage_type Abs = _mm_andnot_si128(SignMask, A);
-    [[maybe_unused]] const storage_type Positive = ib::eq(Sign, Zero);
-    [[maybe_unused]] const storage_type NonZero = bit_not(ib::eq(Abs, Zero));
+    constexpr bool Directed =
+        R == std::round_toward_infinity || R == std::round_toward_neg_infinity;
+    // Lanes whose sign matches the direction round away from zero.
+    [[maybe_unused]] const storage_type Away = signed_backend::eq(
+        Sign, R == std::round_toward_infinity ? Zero : SignMask);
 
     // |A| < 1 rounds to zero or to one with the sign of A.
     storage_type Small = Sign;
-    if constexpr (R == std::round_toward_infinity) {
-      Small = bit_or(Small, bit_and(bit_and(Positive, NonZero), OneBits));
-    } else if constexpr (R == std::round_toward_neg_infinity) {
-      Small =
-          bit_or(Small, bit_and(_mm_andnot_si128(Positive, NonZero), OneBits));
+    if constexpr (Directed) {
+      const storage_type NonZero = less_nonnegative(Zero, Abs);
+      Small = bit_or(Small, bit_and(bit_and(Away, NonZero), One));
     } else if constexpr (R == std::round_to_nearest) {
       const storage_type HalfBits = Splat((exponent_bias - 1) << mantissa_bits);
-      Small = bit_or(Small, bit_and(ib::gt(Abs, HalfBits), OneBits));
+      Small = bit_or(Small, bit_and(less_nonnegative(HalfBits, Abs), One));
     }
 
-    // 1 <= |A| < 2^mantissa_bits clears the fraction bits, then adds one unit
-    // when the rounding goes away from zero.
+    // 1 <= |A| < 2^mantissa_bits adds a bias below one unit, then clears the
+    // fraction bits.
     const storage_type Unit = integer_unit(Abs);
-    const storage_type FractionMask = ib::sub(Unit, Splat(1));
-    const storage_type Fraction = bit_and(Abs, FractionMask);
-    const storage_type Truncated = _mm_andnot_si128(FractionMask, A);
-    [[maybe_unused]] const storage_type HasFraction =
-        bit_not(ib::eq(Fraction, Zero));
-    storage_type Up = Zero;
-    if constexpr (R == std::round_toward_infinity) {
-      Up = bit_and(HasFraction, Positive);
-    } else if constexpr (R == std::round_toward_neg_infinity) {
-      Up = _mm_andnot_si128(Positive, HasFraction);
+    const storage_type FractionMask = signed_backend::sub(Unit, Splat(1));
+    storage_type Biased = A;
+    if constexpr (Directed) {
+      Biased = signed_backend::add(A, bit_and(Away, FractionMask));
     } else if constexpr (R == std::round_to_nearest) {
-      const storage_type Half = ub::shr(Unit, 1);
-      const storage_type Odd = bit_not(ib::eq(bit_and(Truncated, Unit), Zero));
-      Up = bit_or(ib::gt(Fraction, Half), bit_and(ib::eq(Fraction, Half), Odd));
+      // The bias is one less for an even lane, so its tie rounds down.
+      const storage_type Half = unsigned_backend::shr(Unit, 1);
+      const storage_type Even = signed_backend::eq(bit_and(Abs, Unit), Zero);
+      Biased = signed_backend::add(A, signed_backend::add(Half, Even));
     }
-    const storage_type Middle = ib::add(Truncated, bit_and(Up, Unit));
+    const storage_type Middle = _mm_andnot_si128(FractionMask, Biased);
 
     // |A| >= 2^mantissa_bits is already integral, infinite or NaN. A NaN gets
     // its quiet bit set.
@@ -358,12 +392,12 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
         Splat((2 * exponent_bias + 1) << mantissa_bits);
     const storage_type QuietBit = Splat(int_type{1} << (mantissa_bits - 1));
     const storage_type Large =
-        bit_or(A, bit_and(ib::gt(Abs, InfBits), QuietBit));
+        bit_or(A, bit_and(less_nonnegative(InfBits, Abs), QuietBit));
 
-    const storage_type IntegralBits =
-        Splat((exponent_bias + mantissa_bits) << mantissa_bits);
-    return select(ib::gt(OneBits, Abs), Small,
-                  select(ib::gt(IntegralBits, Abs), Middle, Large));
+    constexpr int_type IntegralBits = (exponent_bias + mantissa_bits)
+                                      << mantissa_bits;
+    return select(below_threshold<OneBits>(Abs), Small,
+                  select(below_threshold<IntegralBits>(Abs), Middle, Large));
   }
 #endif
   static storage_type ceil(const storage_type &A) noexcept {
@@ -375,6 +409,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
   static storage_type trunc(const storage_type &A) noexcept {
     return round<std::round_toward_zero>(A);
   }
+  // round_to_nearest rounds ties to even.
   static storage_type roundeven(const storage_type &A) noexcept {
     return round<std::round_to_nearest>(A);
   }
@@ -470,5 +505,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
 } // namespace detail
 } // namespace simd
 } // namespace cxx26
+
+#undef CXX26_SIMD_M128I_SSE4_1
 
 #endif

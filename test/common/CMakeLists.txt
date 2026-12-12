@@ -38,9 +38,16 @@ target_link_libraries(wasmedgeCommonTests
 
 # The SIMD environment tests need the strict floating-point option and skip
 # without it. Clang warns that the option overrides fast math, as intended.
+# -Xclang resets inherited denormal modes. Clang-cl applies /clang: last.
 if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  set(WASMEDGE_SIMD_TEST_STRICT_FP -Wno-overriding-option /fp:strict)
-  set(WASMEDGE_SIMD_TEST_WERROR /WX)
+  set(WASMEDGE_SIMD_TEST_STRICT_FP
+    -Wno-overriding-option /fp:strict /clang:-ffp-model=strict
+    /clang:-fdenormal-fp-math=ieee
+    -Xclang -fdenormal-fp-math=ieee -Xclang -fdenormal-fp-math-f32=ieee
+  )
+  set(WASMEDGE_SIMD_TEST_WERROR /WX
+    -Wno-error=unused-command-line-argument -Wno-error=unknown-warning-option
+  )
 elseif(MSVC)
   set(WASMEDGE_SIMD_TEST_STRICT_FP /fp:strict)
   set(WASMEDGE_SIMD_TEST_WERROR /WX)
@@ -48,8 +55,13 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   set(WASMEDGE_SIMD_TEST_STRICT_FP -fno-fast-math -frounding-math)
   set(WASMEDGE_SIMD_TEST_WERROR -Werror)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  set(WASMEDGE_SIMD_TEST_STRICT_FP -Wno-overriding-option -ffp-model=strict)
-  set(WASMEDGE_SIMD_TEST_WERROR -Werror)
+  set(WASMEDGE_SIMD_TEST_STRICT_FP
+    -Wno-overriding-option -ffp-model=strict -fdenormal-fp-math=ieee
+    -Xclang -fdenormal-fp-math=ieee -Xclang -fdenormal-fp-math-f32=ieee
+  )
+  set(WASMEDGE_SIMD_TEST_WERROR -Werror
+    -Wno-error=unused-command-line-argument -Wno-error=unknown-warning-option
+  )
 endif()
 
 # Probes the strict option after the flags of Config, as the test uses it, in
@@ -71,13 +83,13 @@ function(wasmedge_simd_test_probe Config Result)
     "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_SYSROOT}" "${CMAKE_OSX_SYSROOT}"
     "${CMAKE_OSX_ARCHITECTURES}" "${CMAKE_CXX_FLAGS}"
     "${CMAKE_CXX_FLAGS_${Suffix}}" "${WASMEDGE_SIMD_TEST_STRICT_FP}"
+    "${WASMEDGE_SIMD_TEST_WERROR}"
   )
   string(MD5 Key "${Inputs}")
   set(Var WASMEDGE_SIMD_TEST_HAS_STRICT_FP_${Key})
   list(JOIN WASMEDGE_SIMD_TEST_STRICT_FP " " Strict)
-  set(CMAKE_CXX_FLAGS_DEBUG
-    "${CMAKE_CXX_FLAGS_${Suffix}} ${Strict} ${WASMEDGE_SIMD_TEST_WERROR}"
-  )
+  list(JOIN WASMEDGE_SIMD_TEST_WERROR " " Werror)
+  set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_${Suffix}} ${Strict} ${Werror}")
   set(CMAKE_TRY_COMPILE_CONFIGURATION Debug)
   set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
   cmake_push_check_state(RESET)
@@ -116,9 +128,10 @@ if(WASMEDGE_SIMD_TEST_STRICT_FP)
       ${WASMEDGE_SIMD_TEST_FAILED_CONFIGS}
     )
     message(STATUS
-      "SIMD test: ${WASMEDGE_SIMD_TEST_OPTION} gives a warning or leaves fast "
-      "math on in the configuration ${WASMEDGE_SIMD_TEST_FAILED_LIST}, so the "
-      "test skips its floating-point environment checks."
+      "SIMD test: the strict floating-point probe for "
+      "${WASMEDGE_SIMD_TEST_OPTION} failed in the configuration "
+      "${WASMEDGE_SIMD_TEST_FAILED_LIST}, so the test skips its floating-point "
+      "environment checks."
     )
   endif()
 endif()

@@ -19,7 +19,9 @@
 #include <system_error>
 #include <vector>
 
-#include <unistd.h> // mkdtemp (POSIX)
+#include <fcntl.h>    // openat, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC
+#include <sys/stat.h> // mkdirat, S_IRWXU
+#include <unistd.h>   // mkdtemp, write, close
 
 namespace {
 
@@ -30,7 +32,7 @@ constexpr const char *TAG = "[WASI-NN] SigmaStarIPU backend: ";
 
 // ---- minimal tar extractor (no system() call) -------------------------------
 // Parses a ustar archive from memory and extracts regular files into DestDir.
-// Rejects path traversal (absolute paths, "..") for safety.
+// Rejects path traversal (absolute paths, "..", symlinks) for safety.
 bool octalToSize(const char *Field, size_t &Out) noexcept {
   // tar size field: 12 bytes, leading spaces/NUL, octal digits.
   size_t Value = 0;
@@ -59,51 +61,139 @@ bool safeRelativePath(const std::string &Name) noexcept {
   return true;
 }
 
-// Create every directory component of Target, refusing symlinks at any level.
-// The fetch-and-create sequence is deliberately atomic at the final component
-// so a planted directory cannot be adopted.
-bool prepareTargetDir(const std::filesystem::path &Dest,
-                      const std::filesystem::path &Target) noexcept {
-  const auto Rel = Target.lexically_relative(Dest);
-  if (Rel.empty() || Rel.is_absolute())
-    return false;
-  for (const auto &Part : Rel) {
-    // A leading "." is emitted by ordinary archives such as
-    // `tar -cf model.tar -C model .`; it is harmless. Only parent traversal
-    // and root components are unsafe.
-    if (Part == ".." || Part == "/")
+// Hard caps on host-side extraction. An untrusted guest can hand this backend
+// an arbitrary tar builder; without a budget it could fill the host disk or
+// exhaust inodes before model validation fails. The archive itself already
+// lives in wasm memory, so these bounds are generous for real model packages
+// while still preventing amplification. Files and newly created directories
+// share one entry budget so a crafted archive cannot inflate the directory
+// count beyond the file cap (review: inode exhaustion via many empty files).
+constexpr uint64_t MaxExtractedBytes = 2ULL * 1024 * 1024 * 1024; // 2 GiB
+constexpr size_t MaxExtractedEntries = 4096; // regular files + directories
+
+struct ExtractionBudget {
+  uint64_t Bytes = 0;
+  size_t Entries = 0;
+  bool addEntry() noexcept {
+    if (Entries >= MaxExtractedEntries)
       return false;
+    ++Entries;
+    return true;
   }
-  std::error_code EC;
-  std::filesystem::path Cur = Dest;
-  for (const auto &Part : Rel.parent_path()) {
-    Cur /= Part;
-    auto St = std::filesystem::symlink_status(Cur, EC);
-    // ENOENT simply means this parent has not been created yet. Any other
-    // error is a real failure and must not be treated as "missing".
-    if (EC && EC != std::errc::no_such_file_or_directory)
+  bool addBytes(uint64_t N) noexcept {
+    if (N > MaxExtractedBytes - Bytes)
       return false;
-    const bool Missing = EC == std::errc::no_such_file_or_directory ||
-                         !std::filesystem::exists(St);
-    if (std::filesystem::is_symlink(St))
-      return false;
-    if (Missing) {
-      std::filesystem::create_directory(Cur, EC);
-      if (EC)
-        return false;
-      std::filesystem::permissions(Cur, std::filesystem::perms::owner_all,
-                                   std::filesystem::perm_options::replace, EC);
-      if (EC)
-        return false;
-    } else if (!std::filesystem::is_directory(St)) {
+    Bytes += N;
+    return true;
+  }
+};
+
+// RAII owner for a file descriptor used during extraction.
+class ScopedFd {
+public:
+  explicit ScopedFd(int Fd = -1) noexcept : Fd_(Fd) {}
+  ~ScopedFd() noexcept { reset(); }
+  ScopedFd(const ScopedFd &) = delete;
+  ScopedFd &operator=(const ScopedFd &) = delete;
+  ScopedFd(ScopedFd &&Other) noexcept : Fd_(Other.Fd_) { Other.Fd_ = -1; }
+  ScopedFd &operator=(ScopedFd &&Other) noexcept {
+    if (this != &Other) {
+      reset();
+      Fd_ = Other.Fd_;
+      Other.Fd_ = -1;
+    }
+    return *this;
+  }
+  int get() const noexcept { return Fd_; }
+  bool valid() const noexcept { return Fd_ >= 0; }
+  void reset(int Fd = -1) noexcept {
+    if (Fd_ >= 0)
+      ::close(Fd_);
+    Fd_ = Fd;
+  }
+
+private:
+  int Fd_;
+};
+
+// Open every parent directory component of Rel starting from a pinned root
+// descriptor. Each component is opened with O_NOFOLLOW|O_DIRECTORY so no
+// symlink is ever followed, and missing directories are created atomically
+// with owner-only permissions. A guest holding a writable /tmp preopen cannot
+// swap a checked pathname for an absolute symlink between validation and the
+// write, because no path outside the pinned descriptor tree is ever resolved
+// (review: descriptor-relative, no-follow creation to prevent symlink races).
+// Newly created directories are charged to the shared entry budget. Returns
+// an owning descriptor for the parent directory, or an invalid descriptor on
+// any symlink, traversal, budget overflow or filesystem error.
+ScopedFd openParentDirAt(int RootFd, const std::filesystem::path &Rel,
+                         ExtractionBudget &Budget) noexcept {
+  const auto Parent = Rel.parent_path();
+  if (Parent.is_absolute())
+    return ScopedFd();
+  // Duplicate the pinned root so the caller keeps ownership of RootFd.
+  int Cur = ::openat(RootFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (Cur < 0)
+    return ScopedFd();
+  ScopedFd Current(Cur);
+  for (const auto &Part : Parent) {
+    const std::string Name = Part.string();
+    // A leading "." is emitted by ordinary archives such as
+    // `tar -cf model.tar -C model .`; it is harmless. Parent traversal and
+    // root components are unsafe and must never be created.
+    if (Name.empty() || Name == ".")
+      continue;
+    if (Name == ".." || Name == "/")
+      return ScopedFd();
+    int Next = ::openat(Current.get(), Name.c_str(),
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (Next < 0) {
+      if (errno != ENOENT)
+        return ScopedFd();
+      if (!Budget.addEntry())
+        return ScopedFd();
+      if (::mkdirat(Current.get(), Name.c_str(), S_IRWXU) != 0)
+        return ScopedFd();
+      Next = ::openat(Current.get(), Name.c_str(),
+                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    if (Next < 0)
+      return ScopedFd();
+    Current.reset(Next);
+  }
+  return Current; // ownership transferred to caller
+}
+
+// Create one regular file relative to a pinned parent descriptor. The final
+// component is also opened with O_NOFOLLOW, so a planted symlink at the leaf
+// cannot redirect the write outside the extraction tree. Budget is charged
+// before touching the filesystem for both the entry and its bytes.
+bool writeFileAt(int ParentFd, const std::string &Leaf, const uint8_t *Data,
+                 size_t Size, ExtractionBudget &Budget) noexcept {
+  if (Leaf.empty() || Leaf == "." || Leaf == ".." ||
+      Leaf.find('/') != std::string::npos || Leaf.find('\\') != std::string::npos)
+    return false;
+  if (!Budget.addEntry() || !Budget.addBytes(Size))
+    return false;
+  int Fd = ::openat(ParentFd, Leaf.c_str(),
+                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+                    S_IRUSR | S_IWUSR);
+  if (Fd < 0)
+    return false;
+  ScopedFd Out(Fd);
+  size_t Written = 0;
+  while (Written < Size) {
+    const ssize_t N = ::write(Out.get(), Data + Written, Size - Written);
+    if (N < 0) {
+      if (errno == EINTR)
+        continue;
       return false;
     }
+    if (N == 0)
+      return false;
+    Written += static_cast<size_t>(N);
   }
-  std::error_code StEC;
-  auto St = std::filesystem::symlink_status(Target, StEC);
-  if (StEC)
-    return StEC == std::errc::no_such_file_or_directory;
-  return !std::filesystem::is_symlink(St);
+  return true;
 }
 
 // Create a fresh, owner-only directory atomically. mkdtemp() applies mode
@@ -122,21 +212,21 @@ std::filesystem::path createPrivateTempDir(const std::filesystem::path &Base,
   return std::filesystem::path(Buf.data());
 }
 
-// Hard caps on host-side extraction. An untrusted guest can hand this backend
-// an arbitrary tar builder; without a budget it could fill the host disk or
-// exhaust inodes before model validation fails. The archive itself already
-// lives in wasm memory, so these bounds are generous for real model packages
-// while still preventing amplification.
-constexpr uint64_t MaxExtractedBytes = 2ULL * 1024 * 1024 * 1024; // 2 GiB
-constexpr size_t MaxExtractedFiles = 4096;
-
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
                 const std::filesystem::path &Dest) noexcept {
   constexpr size_t Block = 512;
   size_t Off = 0;
   const size_t Total = Tar.size();
-  uint64_t ExtractedBytes = 0;
-  size_t ExtractedFiles = 0;
+  ExtractionBudget Budget;
+  // Pin the extraction root with a descriptor. Every later open is relative
+  // to this descriptor with O_NOFOLLOW, so a guest holding a writable /tmp
+  // preopen cannot redirect a checked pathname to an absolute symlink between
+  // validation and write (TOCTOU).
+  ScopedFd Root(::open(Dest.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!Root.valid()) {
+    spdlog::error("{}cannot open extraction root '{}'", TAG, Dest.string());
+    return false;
+  }
   while (Off + Block <= Total) {
     const uint8_t *Hdr = Tar.data() + Off;
     // All-zero block => end of archive.
@@ -181,29 +271,18 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     // Only extract regular files ('0' or NUL) with safe relative paths.
     const bool IsFile = (TypeFlag == '0' || TypeFlag == '\0');
     if (IsFile && safeRelativePath(Name)) {
-      // Enforce the extraction budget before touching the filesystem.
-      if (ExtractedFiles >= MaxExtractedFiles ||
-          FileSize > MaxExtractedBytes - ExtractedBytes) {
-        spdlog::error("{}tar extraction budget exceeded (files={}, bytes={})",
-                      TAG, ExtractedFiles, ExtractedBytes);
+      const std::filesystem::path Rel(Name);
+      // Charge directories against the same shared budget as files, before
+      // creating them, and refuse symlinks at every level.
+      ScopedFd Parent = openParentDirAt(Root.get(), Rel, Budget);
+      if (!Parent.valid()) {
+        spdlog::error("{}unsafe or over-budget tar path '{}'", TAG, Name);
         return false;
       }
-      ++ExtractedFiles;
-      ExtractedBytes += FileSize;
-      std::filesystem::path Target = Dest / Name;
-      if (!prepareTargetDir(Dest, Target)) {
-        spdlog::error("{}unsafe tar path '{}'", TAG, Name);
-        return false;
-      }
-      std::ofstream Out(Target, std::ios::binary | std::ios::trunc);
-      if (!Out) {
-        spdlog::error("{}cannot create '{}'", TAG, Name);
-        return false;
-      }
-      Out.write(reinterpret_cast<const char *>(Tar.data() + Off),
-                static_cast<std::streamsize>(FileSize));
-      if (!Out) {
-        spdlog::error("{}write failed for '{}'", TAG, Name);
+      if (!writeFileAt(Parent.get(), Rel.filename().string(),
+                       Tar.data() + Off, FileSize, Budget)) {
+        spdlog::error("{}extraction budget exceeded or write failed for '{}'",
+                      TAG, Name);
         return false;
       }
     }
@@ -214,29 +293,47 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
   return false; // no end-of-archive marker
 }
 
-// Return the length of the longest prefix of S that is well-formed UTF-8.
-// Used to hold back a trailing partial multibyte sequence between streamed
-// tokens, matching GGML/BitNet token-to-piece behaviour.
+// Return the length of the longest prefix of S that is well-formed UTF-8
+// according to Unicode scalar-value limits. Used to hold back a trailing
+// partial multibyte sequence between streamed tokens, matching GGML/BitNet
+// token-to-piece behaviour. Overlong encodings, surrogates and code points
+// above U+10FFFF are rejected rather than reported as a safe boundary.
 size_t utf8SafePrefixLength(const std::string &S) noexcept {
   size_t I = 0;
   while (I < S.size()) {
-    const unsigned char C = static_cast<unsigned char>(S[I]);
+    const unsigned char C0 = static_cast<unsigned char>(S[I]);
     size_t Need = 0;
-    if (C < 0x80)
-      Need = 1;
-    else if ((C & 0xE0) == 0xC0)
-      Need = 2;
-    else if ((C & 0xF0) == 0xE0)
+    unsigned char Lo2 = 0x80, Hi2 = 0xBF; // accepted range of the 2nd byte
+    if (C0 < 0x80) {
+      ++I;
+      continue;
+    }
+    if (C0 >= 0xC2 && C0 <= 0xDF) {
+      Need = 2; // 0xC0/0xC1 would be overlong two-byte forms
+    } else if (C0 >= 0xE0 && C0 <= 0xEF) {
       Need = 3;
-    else if ((C & 0xF8) == 0xF0)
+      if (C0 == 0xE0)
+        Lo2 = 0xA0; // reject overlong three-byte forms (E0 80..9F)
+      else if (C0 == 0xED)
+        Hi2 = 0x9F; // reject UTF-16 surrogates (ED A0..BF)
+    } else if (C0 >= 0xF0 && C0 <= 0xF4) {
       Need = 4;
-    else
-      return I; // invalid lead byte
+      if (C0 == 0xF0)
+        Lo2 = 0x90; // reject overlong four-byte forms (F0 80..8F)
+      else if (C0 == 0xF4)
+        Hi2 = 0x8F; // reject code points above U+10FFFF (F4 90..BF)
+    } else {
+      return I; // invalid lead byte (0x80..0xC1, 0xF5..0xFF)
+    }
     if (I + Need > S.size())
       return I; // truncated sequence: keep for the next token
+    const unsigned char C1 = static_cast<unsigned char>(S[I + 1]);
+    if (C1 < Lo2 || C1 > Hi2)
+      return I;
     bool Valid = true;
-    for (size_t J = 1; J < Need; ++J) {
-      if ((static_cast<unsigned char>(S[I + J]) & 0xC0) != 0x80) {
+    for (size_t J = 2; J < Need; ++J) {
+      const unsigned char C = static_cast<unsigned char>(S[I + J]);
+      if (C < 0x80 || C > 0xBF) {
         Valid = false;
         break;
       }
@@ -249,25 +346,176 @@ size_t utf8SafePrefixLength(const std::string &S) noexcept {
 }
 
 // ---- metadata: only max_new_tokens is consumed in Phase 1 -------------------
+// The metadata builder is guest-controlled JSON. Parse only the top-level
+// integer field "max_new_tokens" with a bounded recursive scanner; a naive
+// substring search would match a nested key and honour the wrong value
+// (review: {"other":{"max_new_tokens":5},"max_new_tokens":64} must yield 64).
+size_t skipJsonWhitespace(const std::string &S, size_t I) noexcept {
+  while (I < S.size()) {
+    const char C = S[I];
+    if (C == ' ' || C == '\t' || C == '\n' || C == '\r')
+      ++I;
+    else
+      break;
+  }
+  return I;
+}
+
+bool skipJsonString(const std::string &S, size_t &I) noexcept {
+  if (I >= S.size() || S[I] != '"')
+    return false;
+  ++I;
+  while (I < S.size()) {
+    const char C = S[I++];
+    if (C == '\\') {
+      if (I >= S.size())
+        return false;
+      if (S[I] == 'u') {
+        if (I + 4 >= S.size())
+          return false;
+        I += 5; // 'u' plus four hex digits
+      } else {
+        ++I;
+      }
+    } else if (C == '"') {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool readJsonString(const std::string &S, size_t &I, std::string &Out) noexcept {
+  if (I >= S.size() || S[I] != '"')
+    return false;
+  ++I;
+  Out.clear();
+  while (I < S.size()) {
+    const unsigned char C = static_cast<unsigned char>(S[I++]);
+    if (C == '"')
+      return true;
+    if (C == '\\') {
+      if (I >= S.size())
+        return false;
+      const char E = S[I++];
+      switch (E) {
+      case '"':  Out += '"';  break;
+      case '\\': Out += '\\'; break;
+      case '/':  Out += '/';  break;
+      case 'b':  Out += '\b'; break;
+      case 'f':  Out += '\f'; break;
+      case 'n':  Out += '\n'; break;
+      case 'r':  Out += '\r'; break;
+      case 't':  Out += '\t'; break;
+      case 'u':
+        if (I + 4 > S.size())
+          return false;
+        I += 4;
+        Out += '?'; // non-ASCII keys cannot be "max_new_tokens"
+        break;
+      default:
+        return false;
+      }
+    } else {
+      Out += static_cast<char>(C);
+    }
+  }
+  return false;
+}
+
+// Skip one complete JSON value (string, number, object, array or literal).
+// Depth is capped to bound recursion on deeply nested guest input.
+bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
+  if (Depth > 32)
+    return false;
+  I = skipJsonWhitespace(S, I);
+  if (I >= S.size())
+    return false;
+  const char C = S[I];
+  if (C == '"')
+    return skipJsonString(S, I);
+  if (C == '{' || C == '[') {
+    const char Close = (C == '{') ? '}' : ']';
+    const bool IsObject = (C == '{');
+    ++I;
+    I = skipJsonWhitespace(S, I);
+    if (I < S.size() && S[I] == Close) {
+      ++I;
+      return true;
+    }
+    while (I < S.size()) {
+      if (IsObject) {
+        if (!skipJsonString(S, I))
+          return false;
+        I = skipJsonWhitespace(S, I);
+        if (I >= S.size() || S[I] != ':')
+          return false;
+        ++I;
+      }
+      if (!skipJsonValue(S, I, Depth + 1))
+        return false;
+      I = skipJsonWhitespace(S, I);
+      if (I < S.size() && S[I] == ',') {
+        ++I;
+        continue;
+      }
+      if (I < S.size() && S[I] == Close) {
+        ++I;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+  const size_t Start = I;
+  while (I < S.size()) {
+    const char D = S[I];
+    if (D == ',' || D == '}' || D == ']' || D == ' ' ||
+        D == '\t' || D == '\n' || D == '\r')
+      break;
+    ++I;
+  }
+  return I > Start;
+}
+
 int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
-  std::string S(Meta.begin(), Meta.end());
-  const std::string Key = "\"max_new_tokens\"";
-  auto Pos = S.find(Key);
-  if (Pos == std::string::npos)
-    return 32; // default
-  Pos = S.find(':', Pos + Key.size());
-  if (Pos == std::string::npos)
+  const std::string S(Meta.begin(), Meta.end());
+  size_t I = skipJsonWhitespace(S, 0);
+  if (I >= S.size() || S[I] != '{')
     return 32;
-  ++Pos;
-  // JSON whitespace is space, tab, CR and LF.
-  while (Pos < S.size() &&
-         (S[Pos] == ' ' || S[Pos] == '\t' || S[Pos] == '\n' || S[Pos] == '\r'))
-    ++Pos;
-  int Value = 0;
-  auto [Ptr, Ec] = std::from_chars(S.data() + Pos, S.data() + S.size(), Value);
-  if (Ec != std::errc{})
+  ++I;
+  I = skipJsonWhitespace(S, I);
+  if (I < S.size() && S[I] == '}')
     return 32;
-  return Value > 0 ? Value : 32;
+  while (I < S.size()) {
+    I = skipJsonWhitespace(S, I);
+    std::string Key;
+    if (!readJsonString(S, I, Key))
+      return 32;
+    I = skipJsonWhitespace(S, I);
+    if (I >= S.size() || S[I] != ':')
+      return 32;
+    ++I;
+    I = skipJsonWhitespace(S, I);
+    if (Key == "max_new_tokens") {
+      int Value = 0;
+      auto [Ptr, Ec] =
+          std::from_chars(S.data() + I, S.data() + S.size(), Value);
+      if (Ec != std::errc{} || Value <= 0)
+        return 32;
+      return Value;
+    }
+    if (!skipJsonValue(S, I, 0))
+      return 32;
+    I = skipJsonWhitespace(S, I);
+    if (I < S.size() && S[I] == ',') {
+      ++I;
+      continue;
+    }
+    if (I < S.size() && S[I] == '}')
+      break;
+    return 32;
+  }
+  return 32;
 }
 
 bool hasRequiredModelFiles(const std::filesystem::path &Dir) noexcept {
@@ -533,12 +781,21 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     spdlog::error("{}tensor byte size not multiple of 4", TAG);
     return ErrNo::InvalidArgument;
   }
+  const size_t Count = Tensor.Tensor.size() / sizeof(int32_t);
+  // The declared 1-D shape must agree with the actual byte length; otherwise
+  // a shape of [1] with eight bytes would silently generate from two ids
+  // (review: validate tensor shape against input data length). Check before
+  // clearing the previous input so a rejected tensor leaves state intact.
+  if (Tensor.Dimension[0] != Count) {
+    spdlog::error("{}tensor shape [{}] does not match {} token ids", TAG,
+                  Tensor.Dimension[0], Count);
+    return ErrNo::InvalidArgument;
+  }
   SC.InputIds.clear();
   // The dispatcher supplies a span at a guest-controlled address, which need
   // not be aligned for int32_t. Copy element by element through memcpy to
   // avoid undefined behaviour on unaligned tensors.
   const uint8_t *Bytes = Tensor.Tensor.data();
-  const size_t Count = Tensor.Tensor.size() / sizeof(int32_t);
   SC.InputIds.reserve(Count);
   for (size_t I = 0; I < Count; ++I) {
     int32_t Value = 0;
@@ -623,6 +880,16 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
 
+  // In staged single-token mode OutputIds already holds the whole response;
+  // only tokens already reached by compute_single may be exposed here.
+  // Otherwise a getOutput immediately after the first compute_single would
+  // reveal tokens that later compute_single calls have not produced yet,
+  // breaking the accumulated-output behaviour of streaming clients
+  // (review: expose only the generated streaming prefix).
+  const size_t Visible = SC.ComputeSingleStarted
+                             ? std::min(SC.NextTokenIndex + 1, SC.OutputIds.size())
+                             : SC.OutputIds.size();
+
   // Text output: index 1 is always decoded UTF-8 (Path B); index 0 also
   // returns decoded text for U8 text-mode contexts so existing GGML/BitNet
   // text clients work unchanged. Token-id mode keeps raw I32 ids at index 0.
@@ -634,7 +901,9 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
         SG.Tokenizer =
             std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
       }
-      const std::string Text = SG.Tokenizer->decode(SC.OutputIds);
+      const std::vector<int> Prefix(SC.OutputIds.begin(),
+                                    SC.OutputIds.begin() + Visible);
+      const std::string Text = SG.Tokenizer->decode(Prefix);
       // Report the required size even on TooLarge so a size probe can tell
       // the guest how much memory to allocate. Leave the buffer and token
       // cursor untouched on failure.
@@ -646,7 +915,7 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       }
       std::memcpy(OutBuffer.data(), Text.data(), Text.size());
       spdlog::info("{}get_output: decoded {} tokens -> {} bytes", TAG,
-                   SC.OutputIds.size(), Text.size());
+                   Prefix.size(), Text.size());
       return ErrNo::Success;
     } catch (const std::exception &E) {
       spdlog::error("{}get_output: decode threw: {}", TAG, E.what());
@@ -659,7 +928,7 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                   TAG, Index);
     return ErrNo::InvalidArgument;
   }
-  const size_t Need = SC.OutputIds.size() * sizeof(int32_t);
+  const size_t Need = Visible * sizeof(int32_t);
   BytesWritten = static_cast<uint32_t>(Need);
   if (OutBuffer.size() < Need) {
     spdlog::error("{}output buffer too small: {} < {}", TAG, OutBuffer.size(), Need);
@@ -756,13 +1025,17 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::Success;
   }
 
-  // Text mode (U8 input): emit the newly completed UTF-8 bytes of the decoded
-  // prefix. Decoding the whole prefix (rather than each token in isolation)
-  // keeps multibyte sequences intact across token boundaries. The fragment is
-  // cached by token index so repeated reads return identical bytes, matching
-  // the non-consuming getter semantics used by GGML and BitNet.
+  // Text mode (U8 input): emit the bytes contributed by the current token.
+  // The boundary is derived from the decoded prefix of the preceding tokens
+  // and of the current token -- never from getter call history -- so two
+  // consecutive compute_single calls without an intervening getter still
+  // return only the current token's text, while repeated reads stay identical
+  // (review: derive text boundaries independently of getter history).
+  // The per-token fragment cache is keyed by NextTokenIndex for efficiency;
+  // it does not influence the boundary.
+  const size_t Cur = SC.NextTokenIndex;
   auto &SG = G.get<Graph>();
-  if (SC.StreamTextFragmentValid && SC.StreamTextFragmentIndex == SC.NextTokenIndex) {
+  if (SC.StreamTextFragmentValid && SC.StreamTextFragmentIndex == Cur) {
     const std::string &Text = SC.StreamTextFragment;
     BytesWritten = static_cast<uint32_t>(Text.size());
     if (OutBuffer.size() < Text.size())
@@ -775,15 +1048,20 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       SG.Tokenizer =
           std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
     }
-    const std::vector<int> Prefix(SC.OutputIds.begin(),
-                                  SC.OutputIds.begin() + SC.NextTokenIndex + 1);
+    std::vector<int> Prefix(SC.OutputIds.begin(),
+                            SC.OutputIds.begin() + Cur + 1);
     const std::string Full = SG.Tokenizer->decode(Prefix);
-    const size_t SafeLen = utf8SafePrefixLength(Full);
-    const size_t From = std::min(SC.StreamTextBytesEmitted, SafeLen);
-    const std::string Text = Full.substr(From, SafeLen - From);
-    SC.StreamTextBytesEmitted = SafeLen;
+    const size_t FullSafe = utf8SafePrefixLength(Full);
+    size_t From = 0;
+    if (Cur > 0) {
+      Prefix.pop_back();
+      const std::string Prev = SG.Tokenizer->decode(Prefix);
+      From = std::min(utf8SafePrefixLength(Prev), FullSafe);
+    }
+    const std::string Text = Full.substr(From, FullSafe - From);
+    SC.StreamTextBytesEmitted = From;
     SC.StreamTextFragment = Text;
-    SC.StreamTextFragmentIndex = SC.NextTokenIndex;
+    SC.StreamTextFragmentIndex = Cur;
     SC.StreamTextFragmentValid = true;
     BytesWritten = static_cast<uint32_t>(Text.size());
     if (OutBuffer.size() < Text.size())
@@ -818,9 +1096,15 @@ Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
 namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 namespace {
 Expect<ErrNo> reportBackendNotSupported() noexcept {
+  // WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU is a per-backend compile
+  // definition set by CMake, not a user-facing CMake option. Passing it on
+  // the command line leaves the backend disabled. Report the actual selector
+  // and the external SDK requirement so users can resolve the error
+  // (review: document the actual backend CMake options).
   spdlog::error(
-      "[WASI-NN] SigmaStarIPU backend is not built. Please build with "
-      "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU=ON.");
+      "[WASI-NN] SigmaStarIPU backend is not built. Rebuild with "
+      "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=SIGMASTAR_IPU and point "
+      "-DWASINN_SIGMASTAR_SDK=<path> at a licensed SigmaStar SDK.");
   return ErrNo::InvalidArgument;
 }
 } // namespace

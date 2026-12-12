@@ -10,6 +10,7 @@ on:
       - master
     paths:
       - '.github/workflows/test-installers.yml'
+      - '.github/scripts/ci-builds.mjs'
       - '.github/requirements/black.txt'
       - 'utils/install.sh'
       - 'utils/install_v2.sh'
@@ -20,6 +21,7 @@ on:
       - master
     paths:
       - '.github/workflows/test-installers.yml'
+      - '.github/scripts/ci-builds.mjs'
       - '.github/requirements/black.txt'
       - 'utils/install.sh'
       - 'utils/install_v2.sh'
@@ -42,7 +44,10 @@ env:
 jobs:
   # Get latest release version
   get-latest-version:
+    needs: lint-python
+    if: ${{ !cancelled() && needs.lint-python.outputs.black_only != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
@@ -61,6 +66,9 @@ jobs:
   # Python code formatting check
   lint-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      black_only: ${{ steps.scope.outputs.black_only }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -71,6 +79,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Check for a Black-only update
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: node .github/scripts/ci-builds.mjs scope >> "$GITHUB_OUTPUT"
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -108,6 +121,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -209,6 +223,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -339,6 +354,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -453,6 +469,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -607,6 +624,7 @@ jobs:
 
     name: install.py ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -723,6 +741,7 @@ jobs:
 
     name: install.py on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner

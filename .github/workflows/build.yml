@@ -11,6 +11,7 @@ on:
       - "[0-9]+.[0-9]+.x"
     paths:
       - ".github/workflows/build.yml"
+      - ".github/scripts/ci-builds.mjs"
       - ".github/workflows/reusable-build-on-**"
       - ".github/workflows/reusable-call-linter.yml"
       - ".github/workflows/reusable-create-source-tarball.yml"
@@ -31,6 +32,7 @@ on:
       - "dev/component"
     paths:
       - ".github/workflows/build.yml"
+      - ".github/scripts/ci-builds.mjs"
       - ".github/workflows/reusable-build-on-**"
       - ".github/workflows/reusable-call-linter.yml"
       - ".github/workflows/reusable-create-source-tarball.yml"
@@ -57,8 +59,10 @@ jobs:
     needs: lint
     name: Retrieve version information
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.prep.outputs.version }}
+      platforms: ${{ steps.scope.outputs.platforms }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -71,6 +75,11 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Select builds for workflow-only changes
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: node .github/scripts/ci-builds.mjs scope >> "$GITHUB_OUTPUT"
+
       - name: Get version
         id: prep
         run: |
@@ -80,6 +89,7 @@ jobs:
           echo "version=$(git describe --match '[0-9].[0-9]*' --tag)" >> $GITHUB_OUTPUT
 
   create_source_tarball:
+    if: needs.get_version.outputs.platforms == ''
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -89,6 +99,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_macos:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'macos')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -100,6 +111,7 @@ jobs:
                 {'name':'MacOS 15 (arm64)','runner':'macos-15','darwin_version':24,'arch':'arm64','tests':true}]"
 
   build_on_macos_static:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'macos-static')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -109,6 +121,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_manylinux_2_28:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'manylinux')
     permissions:
       contents: write
       packages: read
@@ -121,6 +134,7 @@ jobs:
                 {'name':'manylinux_2_28 aarch64','runner':'ubuntu-24.04-arm','docker_tag':'manylinux_2_28:latest-arm@sha256:34cab34cc652b06ad0915596f28fc5ca9bdc72534a6144c3d8b07d1014360c82','asset_tag':'manylinux_2_28_aarch64'}]"
 
   build_on_debian_static:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'debian-static')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -130,6 +144,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_alpine_static:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'alpine-static')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -139,6 +154,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_ubuntu:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'ubuntu')
     permissions:
       contents: write
       packages: read
@@ -160,6 +176,7 @@ jobs:
                 {'name':'ubuntu-24.04-coverage','arch':'x86_64','runner':'ubuntu-latest','compiler':'g++','build_type':'Debug','docker_tag':'ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4','coverage':true,'tests':true}]"
 
   build_on_windows:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'windows')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -169,6 +186,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_windows_msvc:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'windows-msvc')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -178,6 +196,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_android:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'android')
     permissions:
       contents: write
       packages: read
@@ -188,6 +207,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_fedora:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'fedora')
     permissions:
       contents: write
     needs: [get_version, lint]
@@ -197,6 +217,7 @@ jobs:
       version: ${{ needs.get_version.outputs.version }}
 
   build_on_debian:
+    if: needs.get_version.outputs.platforms == '' || contains(fromJSON(needs.get_version.outputs.platforms), 'debian')
     permissions:
       contents: write
     needs: [get_version, lint]

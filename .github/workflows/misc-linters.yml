@@ -16,6 +16,7 @@ jobs:
       pull-requests: read
     name: misc linters
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -26,6 +27,8 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Check build selection
+        run: node --test .github/scripts/test_ci_builds.mjs
       - name: check spell
         run: |
           python3 -m venv ./venv
@@ -40,6 +43,7 @@ jobs:
   lineguard:
     name: lineguard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:

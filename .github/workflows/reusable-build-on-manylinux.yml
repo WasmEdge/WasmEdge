@@ -26,6 +26,7 @@ jobs:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     container:
       image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
       credentials:

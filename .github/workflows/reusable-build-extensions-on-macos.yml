@@ -34,6 +34,7 @@ jobs:
         include: ${{ fromJSON(inputs.plugins) }}
     name: ${{ matrix.plugin }} (${{ inputs.asset_tag }})
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ matrix.dir == 'wasmedge_stablediffusion' && 120 || 90 }}
     env:
       bin_name: ${{ matrix.bin }}.dylib
       # Set value to `matrix.target` if `input.release` is `true`, or
@@ -65,13 +66,16 @@ jobs:
             build/test/plugins/wasmedge_stablediffusion/stableDiffusion/sd-v1-5-fp16.safetensors
           key: ml-fixtures-${{ matrix.dir == 'wasi_nn' && (contains(matrix.plugin, 'bitnet') && 'wasi_nn-bitnet' || matrix.plugin) || matrix.dir }}-${{ hashFiles(format('test/plugins/{0}/CMakeLists.txt', matrix.dir)) }}
       - name: Build and install dependencies
+        timeout-minutes: 60
         shell: bash
         run: |
           brew install ninja
       - name: Install FFmpeg
+        timeout-minutes: 60
         if: ${{ matrix.dir == 'wasmedge_ffmpeg' }}
         run: brew install ffmpeg@7
       - name: Install OpenCV
+        timeout-minutes: 60
         if: ${{ matrix.dir == 'wasmedge_opencvmini' }}
         run: |
           brew install opencv@5

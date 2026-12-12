@@ -18,6 +18,7 @@ jobs:
       contents: write
     name: MacOS 15 (arm64, static lib)
     runs-on: macos-15
+    timeout-minutes: 90
     env:
       BUILD_TYPE: Release
     steps:
@@ -39,6 +40,7 @@ jobs:
           brew tap WasmEdge/llvm
           brew trust WasmEdge/llvm
       - name: Install Homebrew tools
+        timeout-minutes: 60
         run: |
           brew install llvm ninja
       - name: Resolve matching lld formula
@@ -76,6 +78,7 @@ jobs:
           restore-keys: |
             homebrew-cellar-lld-${{ runner.os }}-arm64-${{ steps.resolve-lld.outputs.llvm_version }}
       - name: Install or link lld and cmake
+        timeout-minutes: 60
         env:
           LLD_FORMULA: ${{ steps.resolve-lld.outputs.lld_formula }}
           LLD_KEG: ${{ steps.resolve-lld.outputs.lld_keg }}

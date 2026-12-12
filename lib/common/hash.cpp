@@ -36,7 +36,11 @@ inline uint64_t read(Span<const std::byte, 4> Data) noexcept {
 namespace WasmEdge::Hash {
 
 WASMEDGE_EXPORT uint64_t Hash::rapidHash(Span<const std::byte> Data) noexcept {
-  uint64_t Seed = RandomSeed;
+  return rapidHash(Data, RandomSeed);
+}
+
+WASMEDGE_EXPORT uint64_t Hash::rapidHash(Span<const std::byte> Data,
+                                         uint64_t Seed) noexcept {
   Seed ^= rapidMix(Seed ^ Secret[2], Secret[1]);
   uint64_t A = 0, B = 0;
   if (likely(Data.size() <= 16)) {

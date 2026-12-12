@@ -136,7 +136,7 @@ std::shared_ptr<AST::Module> compileToJIT(const Configure &Conf,
   if (!Compiler.checkConfigure()) {
     return nullptr;
   }
-  auto Data = Compiler.compile(*Mod);
+  auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::JIT);
   if (!Data) {
     return nullptr;
   }
@@ -245,7 +245,7 @@ TEST(LLVMRegressionTest, SharedLibraryRequiresAOTMode) {
     auto Module = Loader.parseModule(Wasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
   }
@@ -309,7 +309,7 @@ TEST(LLVMRegressionTest, MeteringRunsWithStatisticsOff) {
     auto Module = LoaderEngine.parseModule(Wasm);
     ASSERT_TRUE(Module);
     ASSERT_TRUE(ValidatorEngine.validate(**Module));
-    auto Data = Compiler.compile(**Module);
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
   }
@@ -1488,7 +1488,7 @@ TEST(LLVMRegressionTest, ReferenceInstruction) {
   auto Module = Loader.parseModule(Wasm);
   ASSERT_TRUE(Module);
   ASSERT_TRUE(ValidatorEngine.validate(**Module));
-  auto Data = Compiler.compile(**Module);
+  auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -1586,7 +1586,7 @@ TEST(LLVMRegressionTest, MemoryInstruction) {
 
   auto Module = *Loader.parseModule(Wasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -1674,7 +1674,7 @@ TEST(LLVMRegressionTest, SIMDInstruction) {
 
   auto Module = *Loader.parseModule(Wasm);
   ASSERT_TRUE(ValidatorEngine.validate(*Module));
-  auto Data = Compiler.compile(*Module);
+  auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
   ASSERT_TRUE(Data);
   ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
 
@@ -1837,7 +1837,7 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
       auto Module = LoaderEngine.parseModule(Wasm);
       ASSERT_TRUE(Module);
       ASSERT_TRUE(ValidatorEngine.validate(**Module));
-      auto Data = Compiler.compile(**Module);
+      auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
       ASSERT_TRUE(Data);
       ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
     }
@@ -1954,7 +1954,7 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
       auto Module = LoaderEngine.parseModule(Wasm);
       ASSERT_TRUE(Module);
       ASSERT_TRUE(ValidatorEngine.validate(**Module));
-      auto Data = Compiler.compile(**Module);
+      auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
       ASSERT_TRUE(Data);
       ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
     }

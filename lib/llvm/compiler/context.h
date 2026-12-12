@@ -68,37 +68,9 @@ struct Compiler::CompileContext {
   LLVM::Message SubtargetFeatures;
 
 #if defined(__x86_64__)
-#if defined(__XOP__)
-  bool SupportXOP = true;
-#else
   bool SupportXOP = false;
-#endif
-
-#if defined(__SSE4_1__)
-  bool SupportSSE4_1 = true;
-#else
   bool SupportSSE4_1 = false;
-#endif
-
-#if defined(__SSSE3__)
-  bool SupportSSSE3 = true;
-#else
   bool SupportSSSE3 = false;
-#endif
-
-#if defined(__SSE2__)
-  bool SupportSSE2 = true;
-#else
-  bool SupportSSE2 = false;
-#endif
-#endif
-
-#if defined(__aarch64__)
-#if defined(__ARM_NEON__) || defined(__ARM_NEON) || defined(__ARM_NEON_FP)
-  bool SupportNEON = true;
-#else
-  bool SupportNEON = false;
-#endif
 #endif
 
   std::vector<const AST::CompositeType *> CompositeTypes;
@@ -181,7 +153,7 @@ struct Compiler::CompileContext {
     auto Ty = Globals[Index];
     auto Array = Builder.createExtractValue(ModCtx, 4);
     auto VPtr = Builder.createLoad(
-        Int128PtrTy, Builder.createInBoundsGEP1(Int8PtrTy, Array,
+        Int128PtrTy, Builder.createInBoundsGEP1(Int128PtrTy, Array,
                                                 LLContext.getInt64(Index)));
     VPtr.setMetadata(LLContext, LLVM::Core::InvariantGroup,
                      LLVM::Metadata(LLContext, {}));

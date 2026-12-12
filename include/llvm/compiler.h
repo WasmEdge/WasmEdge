@@ -34,8 +34,15 @@ public:
 
   Expect<void> checkConfigure() noexcept;
 
-  /// Compile the whole module.
-  Expect<Data> compile(const AST::Module &Module) noexcept;
+  /// Consumer of the compiled LLVM module.
+  enum class Consumer { CodeGen, JIT };
+
+  /// Compile the whole module for \p Destination. CodeGen output defines the
+  /// target runtime helpers it would otherwise import, for both linkers.
+  /// CompilerConfigure::setNativeLinker selects the linker. The C API does not
+  /// expose it, so C API callers use the build's default linker.
+  Expect<Data> compile(const AST::Module &Module,
+                       Consumer Destination) noexcept;
 
   struct CompileContext;
 
@@ -67,6 +74,8 @@ private:
   void compileFunctionDeclarations(const AST::FunctionSection &FunctionSec,
                                    const AST::CodeSection &CodeSec) noexcept;
   Expect<void> compileFunctionBody(uint32_t LocalFuncIndex) noexcept;
+  Expect<void> createTargetMachine(Module &LLModule,
+                                   TargetMachine &TM) noexcept;
   Expect<void> optimize(Module &LLModule, TargetMachine &TM) noexcept;
 
   std::mutex Mutex;

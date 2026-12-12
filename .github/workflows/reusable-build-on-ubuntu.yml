@@ -121,7 +121,7 @@ jobs:
           export LD_LIBRARY_PATH="$(pwd)/build/lib/api:$LD_LIBRARY_PATH"
           cd build
           ./tools/wasmedge/wasmedge -v
-          ctest
+          ctest --output-on-failure
           cd -
       - name: Check the build without the WAT loader
         if: ${{ matrix.no_wat }}

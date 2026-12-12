@@ -69,6 +69,8 @@ Two workflows further narrow their work *within* a run:
   the RPC server sources and their CMake wiring, whose authoritative list is
   the `wasi_nn_rpc` entry in
   [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml).
+  Both RPC compilers build only `wasi_nn_rpcserver` and
+  `wasmedgeWasiNNTests` and their dependencies, then run both RPC tests.
 - **`docker`** builds only the image set affected by the change on pull requests,
   and all images on `push` or `schedule`. The manylinux plugins images build on
   the published base image unless the base image inputs or the workflow change.

@@ -8,18 +8,18 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// These unit tests send small WAT snippets through WAT::parseWat. They cover
+/// These unit tests send small WAT snippets through WAT::Parser. They cover
 /// the converter behavior that is difficult to write as a .wast spec
 /// assertion. Such behavior is the literal ranges, the strict grammar, and the
-/// strength against untrusted input. parseWat only converts, and it does not
+/// strength against untrusted input. The parser only converts, and it does not
 /// validate.
 /// As a result, each negative test asserts the specific ErrCode. A wrong code
 /// then gives a mismatch, and not a has_value() test that passes.
 ///
 //===----------------------------------------------------------------------===//
 
+#include "wat/literal.h"
 #include "wat/parser.h"
-#include "wat/wat_util.h"
 
 #include "common/configure.h"
 #include "common/errcode.h"
@@ -41,13 +41,13 @@ using WasmEdge::ErrCode;
 // successful.
 bool ok(std::string_view S) {
   WasmEdge::Configure Conf;
-  return WasmEdge::WAT::parseWat(S, Conf).has_value();
+  return WasmEdge::WAT::Parser(Conf).parseModule(S).has_value();
 }
 // Parse with the default Configure and give the module. The test fails if
 // the conversion is not successful.
 WasmEdge::AST::Module parse(std::string_view S) {
   WasmEdge::Configure Conf;
-  auto Res = WasmEdge::WAT::parseWat(S, Conf);
+  auto Res = WasmEdge::WAT::Parser(Conf).parseModule(S);
   EXPECT_TRUE(Res.has_value()) << S;
   return Res ? std::move(*Res) : WasmEdge::AST::Module();
 }
@@ -67,7 +67,7 @@ const WasmEdge::AST::Instruction *findInstr(const WasmEdge::AST::Module &Mod,
 // Give the error code of a conversion with the Configure Conf. If the
 // conversion is successful, the result is Success.
 ErrCode::Value errConf(const WasmEdge::Configure &Conf, std::string_view S) {
-  auto Res = WasmEdge::WAT::parseWat(S, Conf);
+  auto Res = WasmEdge::WAT::Parser(Conf).parseModule(S);
   return Res ? ErrCode::Value::Success : Res.error().getEnum();
 }
 // Give the error code of a conversion with the default Configure. If the
@@ -141,11 +141,11 @@ TEST(WatConverterTest, FloatLiteralsIgnoreLocale) {
       std::setlocale(LC_NUMERIC, "de_DE.utf8") == nullptr) {
     GTEST_SKIP() << "no comma-decimal locale";
   }
-  auto Res =
-      WasmEdge::WAT::parseWat("(module (func (result f32) (f32.const 1.5)) "
-                              "(func (result f64) (f64.const 0x1.8p1)) "
-                              "(func (result f64) (f64.const 2.5e1)))",
-                              WasmEdge::Configure());
+  WasmEdge::Configure Conf;
+  auto Res = WasmEdge::WAT::Parser(Conf).parseModule(
+      "(module (func (result f32) (f32.const 1.5)) "
+      "(func (result f64) (f64.const 0x1.8p1)) "
+      "(func (result f64) (f64.const 2.5e1)))");
   std::setlocale(LC_NUMERIC, Saved.c_str());
   ASSERT_TRUE(Res.has_value());
   const auto &Code = Res->getCodeSection().getContent();

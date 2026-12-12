@@ -5,8 +5,7 @@
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "wat/lexical.h"
-#include "wat/wat_util.h"
-
+#include "wat/literal.h"
 #include "wat/tree_sitter.h"
 
 #include <cstddef>
@@ -19,7 +18,7 @@ namespace WasmEdge {
 namespace WAST {
 
 namespace {
-using namespace WasmEdge::WAT; // Node, Cursor, Tree, Parser
+using namespace WasmEdge::WAT; // Node, Cursor, Tree
 using namespace std::literals;
 
 enum class ConstKind {
@@ -1050,8 +1049,7 @@ Expect<WastScript> parseWast(const std::filesystem::path &Path) {
     return Unexpect(Res.error());
   }
 
-  Parser P(tree_sitter_wat);
-  Tree T = P.parse(Source);
+  const Tree T(Source);
   if (T.rootNode().isNull()) {
     spdlog::error("Failed to parse WAST file: {}"sv, u8string(Path));
     return Unexpect(ErrCode::Value::IllegalGrammar);

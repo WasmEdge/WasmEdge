@@ -47,7 +47,7 @@ int EncodeTool([[maybe_unused]] struct DriverEncodeOptions &Opt) noexcept {
   }
 
   // Parse the text, and serialize the module without a validation.
-  auto Mod = WAT::parseWat(Data, Conf);
+  auto Mod = WAT::Parser(Conf).parseModule(Data);
   if (!Mod) {
     spdlog::error(Mod.error());
     spdlog::error(ErrInfo::InfoFile(*InputPath));

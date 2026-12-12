@@ -4,7 +4,8 @@
 #include "json_parser.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
-#include "wat/wat_util.h"
+#include "wat/lexical.h"
+#include "wat/literal.h"
 
 #include "simdjson.h"
 

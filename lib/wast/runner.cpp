@@ -12,8 +12,8 @@
 #include "runtime/instance/composite.h"
 #include "runtime/instance/module.h"
 #ifdef WASMEDGE_BUILD_WAT
+#include "wat/lexical.h"
 #include "wat/parser.h"
-#include "wat/wat_util.h"
 #endif
 
 #include <algorithm>
@@ -748,7 +748,7 @@ void Runner::executeCommands(Span<const WAST::ScriptCommand> Commands,
   };
 
 #ifdef WASMEDGE_BUILD_WAT
-  // Tell from the first byte of a file if WAT::maybeWAT takes the file as
+  // Tell from the first byte of a file if the WAT parser takes the file as
   // text. The result is std::nullopt if this byte does not decide.
   auto FirstByteLooksLikeText = [](int C) -> std::optional<bool> {
     if (C == std::char_traits<char>::eof()) {
@@ -798,7 +798,7 @@ void Runner::executeCommands(Span<const WAST::ScriptCommand> Commands,
     }
     const std::string_view Bytes =
         IsFile ? std::string_view(FileBytes) : Source;
-    const bool LooksLikeText = WAT::maybeWAT(Span<const uint8_t>(
+    const bool LooksLikeText = WAT::Parser::maybeWAT(Span<const uint8_t>(
         reinterpret_cast<const uint8_t *>(Bytes.data()), Bytes.size()));
     // A loader without WAT input rejects the binary bytes that look like text.
     if (!IsText && LooksLikeText) {
@@ -813,7 +813,7 @@ void Runner::executeCommands(Span<const WAST::ScriptCommand> Commands,
     }
     // The WAT parser takes the text that does not look like text.
     if (IsText && !LooksLikeText) {
-      EXPECTED_TRY(auto Mod, WAT::parseWat(Bytes, Conf));
+      EXPECTED_TRY(auto Mod, WAT::Parser(Conf).parseModule(Bytes));
       return WasmUnit(std::make_unique<AST::Module>(std::move(Mod)));
     }
 #endif

@@ -66,7 +66,7 @@ void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
       continue;
     }
     // A module of an assertion can be malformed, and then it has no AST.
-    const auto Mod = WAT::parseWat(Cmd.ModuleSource, Conf);
+    const auto Mod = WAT::Parser(Conf).parseModule(Cmd.ModuleSource);
     if (!Mod) {
       continue;
     }
@@ -80,7 +80,7 @@ void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
       Printer.setNameUnnamed(IsFolded && HasSegmentIds);
       const auto Text = Printer.printModule(*Mod);
       ASSERT_TRUE(Text) << "line " << Cmd.Line;
-      const auto Printed = WAT::parseWat(*Text, Conf);
+      const auto Printed = WAT::Parser(Conf).parseModule(*Text);
       ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
       EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
           << "line " << Cmd.Line << '\n'

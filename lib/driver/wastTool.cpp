@@ -328,7 +328,7 @@ void JsonWriter::printModule(const WAST::ScriptCommand &Cmd) {
   bool IsText = Cmd.ModType == WAST::ModuleType::Text;
   if (IsText && Cmd.Type != WAST::CommandType::AssertMalformed &&
       Cmd.Type != WAST::CommandType::AssertInvalid) {
-    if (auto Mod = WAT::parseWat(Bytes, Conf)) {
+    if (auto Mod = WAT::Parser(Conf).parseModule(Bytes)) {
       const Loader::Serializer Serializer;
       if (auto Res = Serializer.serializeModule(*Mod)) {
         Binary = std::move(*Res);

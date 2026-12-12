@@ -118,6 +118,13 @@ struct Context {
   // Phase 2 single-token streaming state.
   bool ComputeSingleStarted = false;      // compute_single has begun
   size_t NextTokenIndex = 0;              // next token to emit via get_output_single
+
+  // U8 text-mode streaming: decode the full generated prefix and emit only
+  // the newly completed UTF-8 bytes, so partial sequences are preserved.
+  size_t StreamTextBytesEmitted = 0;      // bytes of decoded prefix already returned
+  size_t StreamTextFragmentIndex = 0;     // token index the cached fragment belongs to
+  std::string StreamTextFragment;         // cached fragment for repeatable reads
+  bool StreamTextFragmentValid = false;
 };
 
 #else

@@ -122,11 +122,21 @@ std::filesystem::path createPrivateTempDir(const std::filesystem::path &Base,
   return std::filesystem::path(Buf.data());
 }
 
+// Hard caps on host-side extraction. An untrusted guest can hand this backend
+// an arbitrary tar builder; without a budget it could fill the host disk or
+// exhaust inodes before model validation fails. The archive itself already
+// lives in wasm memory, so these bounds are generous for real model packages
+// while still preventing amplification.
+constexpr uint64_t MaxExtractedBytes = 2ULL * 1024 * 1024 * 1024; // 2 GiB
+constexpr size_t MaxExtractedFiles = 4096;
+
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
                 const std::filesystem::path &Dest) noexcept {
   constexpr size_t Block = 512;
   size_t Off = 0;
   const size_t Total = Tar.size();
+  uint64_t ExtractedBytes = 0;
+  size_t ExtractedFiles = 0;
   while (Off + Block <= Total) {
     const uint8_t *Hdr = Tar.data() + Off;
     // All-zero block => end of archive.
@@ -171,6 +181,15 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     // Only extract regular files ('0' or NUL) with safe relative paths.
     const bool IsFile = (TypeFlag == '0' || TypeFlag == '\0');
     if (IsFile && safeRelativePath(Name)) {
+      // Enforce the extraction budget before touching the filesystem.
+      if (ExtractedFiles >= MaxExtractedFiles ||
+          FileSize > MaxExtractedBytes - ExtractedBytes) {
+        spdlog::error("{}tar extraction budget exceeded (files={}, bytes={})",
+                      TAG, ExtractedFiles, ExtractedBytes);
+        return false;
+      }
+      ++ExtractedFiles;
+      ExtractedBytes += FileSize;
       std::filesystem::path Target = Dest / Name;
       if (!prepareTargetDir(Dest, Target)) {
         spdlog::error("{}unsafe tar path '{}'", TAG, Name);
@@ -193,6 +212,40 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     Off += Padded;
   }
   return false; // no end-of-archive marker
+}
+
+// Return the length of the longest prefix of S that is well-formed UTF-8.
+// Used to hold back a trailing partial multibyte sequence between streamed
+// tokens, matching GGML/BitNet token-to-piece behaviour.
+size_t utf8SafePrefixLength(const std::string &S) noexcept {
+  size_t I = 0;
+  while (I < S.size()) {
+    const unsigned char C = static_cast<unsigned char>(S[I]);
+    size_t Need = 0;
+    if (C < 0x80)
+      Need = 1;
+    else if ((C & 0xE0) == 0xC0)
+      Need = 2;
+    else if ((C & 0xF0) == 0xE0)
+      Need = 3;
+    else if ((C & 0xF8) == 0xF0)
+      Need = 4;
+    else
+      return I; // invalid lead byte
+    if (I + Need > S.size())
+      return I; // truncated sequence: keep for the next token
+    bool Valid = true;
+    for (size_t J = 1; J < Need; ++J) {
+      if ((static_cast<unsigned char>(S[I + J]) & 0xC0) != 0x80) {
+        Valid = false;
+        break;
+      }
+    }
+    if (!Valid)
+      return I;
+    I += Need;
+  }
+  return I;
 }
 
 // ---- metadata: only max_new_tokens is consumed in Phase 1 -------------------
@@ -398,6 +451,8 @@ Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   // a reused context can emit stale tokens from a prior stream.
   SC.ComputeSingleStarted = false;
   SC.NextTokenIndex = 0;
+  SC.StreamTextBytesEmitted = 0;
+  SC.StreamTextFragmentValid = false;
   return ErrNo::Success;
 }
 
@@ -459,6 +514,8 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     SC.HasOutput = false;
     SC.ComputeSingleStarted = false;
     SC.NextTokenIndex = 0;
+    SC.StreamTextBytesEmitted = 0;
+    SC.StreamTextFragmentValid = false;
     return ErrNo::Success;
   }
 
@@ -495,6 +552,8 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   // from single-token mode to normal mode starts clean.
   SC.ComputeSingleStarted = false;
   SC.NextTokenIndex = 0;
+  SC.StreamTextBytesEmitted = 0;
+  SC.StreamTextFragmentValid = false;
   if (!SC.HasInput) {
     spdlog::error("{}set_input: empty token tensor", TAG);
     return ErrNo::InvalidArgument;
@@ -526,6 +585,8 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     // cursor or immediately signal EndOfSequence against the new output.
     SC.ComputeSingleStarted = false;
     SC.NextTokenIndex = 0;
+    SC.StreamTextBytesEmitted = 0;
+    SC.StreamTextFragmentValid = false;
     const size_t Count = SC.OutputIds.size();
     const double Ttft = Collector.ttftMs();
     const double Total = Collector.totalMs();
@@ -544,6 +605,8 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     SC.HasOutput = false;
     SC.ComputeSingleStarted = false;
     SC.NextTokenIndex = 0;
+    SC.StreamTextBytesEmitted = 0;
+    SC.StreamTextFragmentValid = false;
     spdlog::error("{}generate() threw: {}", TAG, E.what());
     return ErrNo::RuntimeError;
   }
@@ -560,8 +623,11 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
 
-  // ---- Index 1: decoded UTF-8 text (Path B) -------------------------------
-  if (Index == 1) {
+  // Text output: index 1 is always decoded UTF-8 (Path B); index 0 also
+  // returns decoded text for U8 text-mode contexts so existing GGML/BitNet
+  // text clients work unchanged. Token-id mode keeps raw I32 ids at index 0.
+  const bool WantText = (Index == 1) || (Index == 0 && SC.InputIsText);
+  if (WantText) {
     auto &SG = G.get<Graph>();
     try {
       if (!SG.Tokenizer) {
@@ -589,8 +655,8 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   }
 
   if (Index != 0) {
-    spdlog::error("{}get_output: only index 0 (ids) or 1 (text), got {}", TAG,
-                  Index);
+    spdlog::error("{}get_output: only index 0 (ids/text) or 1 (text), got {}",
+                  TAG, Index);
     return ErrNo::InvalidArgument;
   }
   const size_t Need = SC.OutputIds.size() * sizeof(int32_t);
@@ -633,11 +699,15 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       SC.HasOutput = false;
       SC.ComputeSingleStarted = false;
       SC.NextTokenIndex = 0;
+      SC.StreamTextBytesEmitted = 0;
+      SC.StreamTextFragmentValid = false;
       spdlog::error("{}compute_single: generate() threw: {}", TAG, E.what());
       return ErrNo::RuntimeError;
     }
     SC.OutputIds = Collector.generated();
     SC.NextTokenIndex = 0;
+    SC.StreamTextBytesEmitted = 0;
+    SC.StreamTextFragmentValid = false;
     SC.ComputeSingleStarted = true;
     SC.HasOutput = true;
     spdlog::info("{}compute_single: staged {} tokens", TAG, SC.OutputIds.size());
@@ -656,7 +726,7 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   return ErrNo::Success;
 }
 
-Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
+Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                               WASINN::Context &C, uint32_t Index,
                               WasmEdge::Span<uint8_t> OutBuffer,
                               uint32_t &BytesWritten) noexcept {
@@ -669,21 +739,61 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
     spdlog::error("{}get_output_single: compute_single not called", TAG);
     return ErrNo::InvalidArgument;
   }
-  constexpr size_t Need = sizeof(int32_t);
-  BytesWritten = static_cast<uint32_t>(Need);
   if (SC.NextTokenIndex >= SC.OutputIds.size()) {
     BytesWritten = 0; // no more tokens; guest can call fini_single
     return ErrNo::Success;
   }
-  if (OutBuffer.size() < Need) {
-    return ErrNo::TooLarge;
+
+  // Token-id mode (I32 input): return one raw id, as before.
+  if (!SC.InputIsText) {
+    constexpr size_t Need = sizeof(int32_t);
+    BytesWritten = static_cast<uint32_t>(Need);
+    if (OutBuffer.size() < Need) {
+      return ErrNo::TooLarge;
+    }
+    int32_t Token = static_cast<int32_t>(SC.OutputIds[SC.NextTokenIndex]);
+    std::memcpy(OutBuffer.data(), &Token, Need);
+    return ErrNo::Success;
   }
-  // Read the last token produced by compute_single without consuming it, as
-  // GGML and BitNet do. Cursor advancement belongs to compute_single so
-  // repeated get_output_single calls return the same token deterministically.
-  int32_t Token = static_cast<int32_t>(SC.OutputIds[SC.NextTokenIndex]);
-  std::memcpy(OutBuffer.data(), &Token, Need);
-  return ErrNo::Success;
+
+  // Text mode (U8 input): emit the newly completed UTF-8 bytes of the decoded
+  // prefix. Decoding the whole prefix (rather than each token in isolation)
+  // keeps multibyte sequences intact across token boundaries. The fragment is
+  // cached by token index so repeated reads return identical bytes, matching
+  // the non-consuming getter semantics used by GGML and BitNet.
+  auto &SG = G.get<Graph>();
+  if (SC.StreamTextFragmentValid && SC.StreamTextFragmentIndex == SC.NextTokenIndex) {
+    const std::string &Text = SC.StreamTextFragment;
+    BytesWritten = static_cast<uint32_t>(Text.size());
+    if (OutBuffer.size() < Text.size())
+      return ErrNo::TooLarge;
+    std::memcpy(OutBuffer.data(), Text.data(), Text.size());
+    return ErrNo::Success;
+  }
+  try {
+    if (!SG.Tokenizer) {
+      SG.Tokenizer =
+          std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
+    }
+    const std::vector<int> Prefix(SC.OutputIds.begin(),
+                                  SC.OutputIds.begin() + SC.NextTokenIndex + 1);
+    const std::string Full = SG.Tokenizer->decode(Prefix);
+    const size_t SafeLen = utf8SafePrefixLength(Full);
+    const size_t From = std::min(SC.StreamTextBytesEmitted, SafeLen);
+    const std::string Text = Full.substr(From, SafeLen - From);
+    SC.StreamTextBytesEmitted = SafeLen;
+    SC.StreamTextFragment = Text;
+    SC.StreamTextFragmentIndex = SC.NextTokenIndex;
+    SC.StreamTextFragmentValid = true;
+    BytesWritten = static_cast<uint32_t>(Text.size());
+    if (OutBuffer.size() < Text.size())
+      return ErrNo::TooLarge;
+    std::memcpy(OutBuffer.data(), Text.data(), Text.size());
+    return ErrNo::Success;
+  } catch (const std::exception &E) {
+    spdlog::error("{}get_output_single: decode threw: {}", TAG, E.what());
+    return ErrNo::RuntimeError;
+  }
 }
 
 Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
@@ -691,6 +801,8 @@ Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
   auto &SC = C.get<Context>();
   SC.ComputeSingleStarted = false;
   SC.NextTokenIndex = 0;
+  SC.StreamTextBytesEmitted = 0;
+  SC.StreamTextFragmentValid = false;
   SC.OutputIds.clear();
   SC.HasOutput = false;
   return ErrNo::Success;

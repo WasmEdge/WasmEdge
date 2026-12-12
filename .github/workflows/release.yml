@@ -22,6 +22,7 @@ jobs:
   create_release:
     name: Create Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -174,6 +175,7 @@ jobs:
   generate_sbom:
     name: Generate SBOM
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: create_release
     permissions:
       contents: write

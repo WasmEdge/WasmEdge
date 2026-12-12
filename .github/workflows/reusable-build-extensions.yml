@@ -20,6 +20,7 @@ jobs:
   prepare:
     name: Prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       macos_x86_64: ${{ steps.readfile.outputs.macos_x86_64 }}
       macos_arm64: ${{ steps.readfile.outputs.macos_arm64 }}

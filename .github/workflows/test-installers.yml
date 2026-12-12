@@ -47,6 +47,7 @@ jobs:
     needs: lint-python
     if: ${{ !cancelled() && needs.lint-python.outputs.black_only != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
@@ -65,6 +66,7 @@ jobs:
   # Python code formatting check
   lint-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       black_only: ${{ steps.scope.outputs.black_only }}
     steps:
@@ -119,6 +121,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -220,6 +223,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -350,6 +354,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -464,6 +469,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -618,6 +624,7 @@ jobs:
 
     name: install.py ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -734,6 +741,7 @@ jobs:
 
     name: install.py on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner

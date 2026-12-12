@@ -84,6 +84,7 @@ jobs:
     name: Retrieve version information
     needs: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.prep.outputs.version }}
     steps:
@@ -109,6 +110,7 @@ jobs:
   filter:
     name: Filter changed paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read # Required by dorny/paths-filter on pull_request events
@@ -155,6 +157,7 @@ jobs:
             build_type: Release
     name: WASI-NN GGML RPC (${{ matrix.name }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [ get_version, filter ]
     if: >-
       ${{ needs.filter.outputs.all == 'true'
@@ -238,6 +241,7 @@ jobs:
       contents: read
     name: WASI-NN (Windows Server 2025)
     runs-on: windows-2025
+    timeout-minutes: 60
     env:
       output_dir: build/plugins/wasi_nn
       test_dir: build/test/plugins/wasi_nn

@@ -42,6 +42,7 @@ jobs:
         include: ${{ fromJSON(inputs.plugins) }}
     name: ${{ matrix.plugin }} (${{ inputs.asset_tag }})
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ matrix.dir == 'wasmedge_stablediffusion' && 120 || 60 }}
     container:
       image: ghcr.io/wasmedge/devcontainer/${{ inputs.docker_tag }}
       credentials:

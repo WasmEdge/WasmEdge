@@ -59,6 +59,7 @@ jobs:
     needs: lint
     name: Retrieve version information
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.prep.outputs.version }}
       platforms: ${{ steps.scope.outputs.platforms }}

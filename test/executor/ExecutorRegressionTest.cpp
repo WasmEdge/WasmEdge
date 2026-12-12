@@ -1645,9 +1645,10 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
   //
   //   1.  Wide arithmetic takes its operand pairs from under the rest of the
   //       stack and returns both halves of the result.
-  //   2.  Rounding, min, and max return an arithmetic NaN for a NaN operand, in
+  //   2.  i64.sub128 consumes both halves of two consecutive wide products.
+  //   3.  Rounding, min, and max return an arithmetic NaN for a NaN operand, in
   //       the SIMD forms and, in JIT mode, the scalar forms.
-  //   3.  The relaxed truncations round the lanes in range toward zero.
+  //   4.  The relaxed truncations round the lanes in range toward zero.
 
   // The wide arithmetic instructions take their i64 operand pairs from under
   // the rest of the stack and return the low and the high half of the result.
@@ -1778,6 +1779,40 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
           UINT64_C(0x4000000000000000));
     // Zero times the maximum unsigned value produces zero.
     Check("mul_wide_u", {UINT64_C(0), Max}, UINT64_C(0), UINT64_C(0));
+  }
+
+  // Subtract two wide products directly on the stack, borrowing from the high
+  // half when the low half of the first product is smaller.
+  {
+    // (module
+    //   (func (export "diff") (param i64) (result i64 i64)
+    //     local.get 0 i64.const 5 i64.mul_wide_u
+    //     local.get 0 i64.const 2 i64.mul_wide_u
+    //     i64.sub128))
+    std::array<WasmEdge::Byte, 51> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
+        0x60, 0x01, 0x7e, 0x02, 0x7e, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07,
+        0x08, 0x01, 0x04, 0x64, 0x69, 0x66, 0x66, 0x00, 0x00, 0x0a, 0x12,
+        0x01, 0x10, 0x00, 0x20, 0x00, 0x42, 0x05, 0xfc, 0x16, 0x20, 0x00,
+        0x42, 0x02, 0xfc, 0x16, 0xfc, 0x14, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(Mode == RunMode::JIT ? "JIT" : "interpreter");
+      Configure Conf;
+      Conf.addProposal(Proposal::WideArithmetic);
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      auto Result = VM.runWasmFile(Wasm, "diff"sv, {ValVariant(UINT64_MAX)},
+                                   {ValType(TypeCode::I64)});
+      ASSERT_TRUE(Result);
+      ASSERT_EQ(Result->size(), 2U);
+      // 5 * (2^64 - 1) - 2 * (2^64 - 1) = 2 * 2^64 + (2^64 - 3).
+      EXPECT_EQ((*Result)[0].first.get<uint64_t>(), UINT64_MAX - 2U);
+      EXPECT_EQ((*Result)[1].first.get<uint64_t>(), UINT64_C(2));
+    }
   }
 
   // Rounding, min, and max must return an arithmetic NaN for a NaN operand,

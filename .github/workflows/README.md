@@ -323,8 +323,12 @@ so GCC jobs set `CC=gcc` and `CXX=g++`.
 | Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda11` | - | - |
 | Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda12` | - | - |
 
-Plugins that is built with CUDA enabled:
-- `wasmedge_stablediffusion`
+Linux plugin builds enable tests and model caching only when the matrix
+entry specifies a `testBin` and the run is a non-release build.
+Stable Diffusion CUDA 11 and 12 build and package the plugin with
+`WASMEDGE_BUILD_TESTS=OFF`. They skip model downloads and use
+`check_plugin_package.sh --no-load` to inspect the package. CPU and macOS
+Stable Diffusion builds keep their tests.
 
 ## Workflow for `build.yml`
 

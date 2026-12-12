@@ -11,6 +11,7 @@ on:
       - "[0-9]+.[0-9]+.x"
     paths:
       - ".github/extensions.paths-filter.yml"
+      - ".github/scripts/ci-builds.mjs"
       - ".github/scripts/check_plugin_package.sh"
       - ".github/workflows/build-extensions.yml"
       - ".github/workflows/matrix-extensions.json"
@@ -43,6 +44,7 @@ on:
       - "[0-9]+.[0-9]+.x"
     paths:
       - ".github/extensions.paths-filter.yml"
+      - ".github/scripts/ci-builds.mjs"
       - ".github/scripts/check_plugin_package.sh"
       - ".github/workflows/build-extensions.yml"
       - ".github/workflows/matrix-extensions.json"
@@ -111,6 +113,7 @@ jobs:
       contents: read
       pull-requests: read # Required by dorny/paths-filter on pull_request events
     outputs:
+      changes: ${{ steps.scope.outputs.extensions || steps.filter.outputs.changes }}
       all: ${{ steps.filter.outputs.all }}
       shared_cmake: ${{ steps.filter.outputs.shared_cmake }}
       wasi_nn: ${{ steps.filter.outputs.wasi_nn }}
@@ -125,7 +128,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Select plugin builds for CI-only changes
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: node .github/scripts/ci-builds.mjs scope >> "$GITHUB_OUTPUT"
+
       - id: filter
+        if: steps.scope.outputs.extensions == ''
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: '.github/extensions.paths-filter.yml'
@@ -326,7 +335,8 @@ jobs:
       contents: write
       packages: read
     name: Plugins
-    needs: get_version
+    needs: [get_version, filter]
     uses: ./.github/workflows/reusable-build-extensions.yml
     with:
       version: ${{ needs.get_version.outputs.version }}
+      filters: ${{ needs.filter.outputs.changes }}

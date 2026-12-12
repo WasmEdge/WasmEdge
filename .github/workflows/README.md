@@ -42,11 +42,35 @@ This has three practical consequences:
   (`reusable-call-linter.yml`); their build and analysis jobs start only after it
   passes.
 
-Two workflows further narrow their work *within* a run:
+### Selecting builds within a run
+
+On pull requests, [ci-builds.mjs](../scripts/ci-builds.mjs) checks the full
+diff against the merge base. It narrows the following cases only. A mixed
+change outside these lists, an unavailable diff, or a push keeps the usual
+workflow filters. Release builds keep their full platform selection.
+
+- **Core** runs the corresponding platforms when only
+  `reusable-build-on-*.yml` files change. Each selected workflow keeps all
+  its configurations. The source tarball job is skipped. Changes to this
+  README or the independent `wasi-testsuite.yml` can accompany these edits.
+- **Extensions** runs the affected OS matrices for edits confined to
+  `reusable-build-extensions-on-linux.yml` and
+  `reusable-build-extensions-on-macos.yml`. Editing
+  `check_plugin_package.sh` selects all Stable Diffusion packages, including
+  CUDA. These changes can be combined with each other and this README.
+  The separate Windows and RPC jobs do not use these files.
+- **Installers** runs only the Black check when the changes are confined
+  to the Black requirements (`black.in` and `black.txt`).
+
+Run `node --test .github/scripts/test_ci_builds.mjs` from the repository root
+to check the selection rules. The Misc linters workflow runs them on every PR.
+Changes to `ci-builds.mjs` itself trigger Core, Extensions and Installers.
+
+The following filters also apply outside these cases.
 
 - **`Extensions`** path-filters both its plugin builds and its WASI-NN jobs.
-  Its `build_plugins` job builds only the plugin(s) whose paths changed, selected
-  by `dorny/paths-filter` against
+  The `filter` job uses `dorny/paths-filter` once and shares the matching
+  filter names with `build_plugins`. The rules live in
   [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml). For
   example, editing only `plugins/wasi_nn/**` builds the `wasi_nn` plugin but not
   `wasmedge_ffmpeg`.
@@ -59,9 +83,9 @@ Two workflows further narrow their work *within* a run:
   files) still rebuild every WASI-NN backend; `cmake/TensorflowDeps.cmake`
   maps to `wasi_nn-tensorflowlite`, `wasmedge_tensorflow`, and
   `wasmedge_tensorflowlite`.
-  Changes to shared plugin files (the `all` filter:
-  `.github/**`, the root `CMakeLists.txt`, `plugins/CMakeLists.txt`, or
-  `test/plugins/CMakeLists.txt`) and release builds build **all** plugins. The
+  Outside the CI-only cases above, the `all` filter matches `.github/**`,
+  the root `CMakeLists.txt`, `plugins/CMakeLists.txt` and
+  `test/plugins/CMakeLists.txt`. It selects **all** plugins, as do releases. The
   `test_wasi_nn_ggml_rpc` and `build_windows_wasi_nn` jobs run only when the
   `all`, `wasi_nn`, `wasi_nn-ggml`, or `shared_cmake` (`cmake/Helper.cmake`)
   filters match;
@@ -124,7 +148,7 @@ filters overlap, so one change can appear in more than one area — the
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
 | **Commit Lint** (`commitlint.yml`) | Validates every commit message **and** the PR title against [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). | Reword the offending commits to a valid `<type>: <description>` and force-push; if the **PR title** is the problem, edit the title in the GitHub UI (no push needed). |
-| **Misc linters** (`misc-linters.yml`) | Runs `codespell` (spell check) and `lineguard` (line-format check, `.lineguardrc`). | Fix the reported typos; run `lineguard` locally before pushing. |
+| **Misc linters** (`misc-linters.yml`) | Runs the build selection tests, `codespell` and `lineguard`. | Check the selection rules, spelling or line formatting reported by the failing step. |
 | **Pull Request Labeler** (`labeler.yml`) | Auto-labels the PR based on the changed paths. | No action needed — this is automation. |
 | **DCO** (external GitHub App) | Verifies every commit has a `Signed-off-by` line. | Sign off your commits with `git commit -s`, then force-push. |
 
@@ -224,17 +248,17 @@ workflows are called by the entries below and are not listed here; see
 
 | Name | File | Triggers (events, branches, paths) | Notes |
 | ---- | ---- | ---------------------------------- | ----- |
-| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `include/`, `lib/`, `test/` (not `test/plugins/`), `utils/docker/*static*`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
-| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
+| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `ci-builds.mjs`, `include/`, `lib/`, `test/` (not `test/plugins/`), `utils/docker/*static*`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
+| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, `ci-builds.mjs`, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
 | Commit Lint | `commitlint.yml` | `pull_request` (opened/synchronize/reopened/edited); no path filter | validates commit messages + PR title |
-| Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | codespell + lineguard |
+| Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | Build selection tests, codespell and lineguard |
 | Requirements sync | `requirements-sync.yml` | `workflow_dispatch`, `pull_request`; paths: `.github/requirements/` | recompiles each `*.in` file with `uv pip compile` and fails when its `*.txt` file differs |
 | CodeQL | `codeql-analysis.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`), weekly `schedule`; paths: C/C++ source globs, excluding `docs/`, `.github/`, `utils/` | clang-format gate, then CodeQL analysis |
 | Scorecards supply-chain security | `scorecard.yml` | `push` (`master`), weekly `schedule`, `branch_protection_rule` | OpenSSF Scorecard analysis; uploads the SARIF to code scanning and publishes the score that the README badge shows |
 | IWYU checker | `IWYU_scan.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `CMakeLists.txt` | IWYU build scan on Fedora + macOS |
 | Static Code Analysis | `static-code-analysis.yml` | `workflow_dispatch`, `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | Meta Infer; uploads report artifact |
 | Test Wasi Testsuite | `wasi-testsuite.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/wasi-testsuite.txt`, `lib/host/wasi/`, `include/host/wasi/`, `thirdparty/wasi/` | runs the WebAssembly wasi-testsuite |
-| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black check + installer/uninstaller tests |
+| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `ci-builds.mjs`, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black check + installer/uninstaller tests |
 | docker | `docker.yml` | `push` (`master`), `pull_request`, periodic `schedule` (days 1/8/15/22/29 of each month); paths: workflow, `utils/docker/`, `utils/ffmpeg/`, `utils/wasi-crypto/`, `utils/wasi-nn/` | builds the affected base/CI images |
 | Docker pin check | `docker-pin-check.yml` | weekly `schedule`, `workflow_dispatch` | resolves every `@sha256` base-image pin in `utils/docker/` and `.devcontainer/`; fails on dead or unmapped pins and tracks moved or stale pins in one `docker-pin-check` issue |
 | Build and Test WasmEdge on riscv64 arch | `build_for_riscv.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: core engine paths (not `test/plugins/`) | emulated build/test |
@@ -262,13 +286,12 @@ workflows are called by the entries below and are not listed here; see
 3. **Recognize failures that are not caused by your change:**
    - **Unrelated plugin matrix entries.** When your change is confined to one
      plugin's own files, `Extensions`'s plugin build matrix includes only that
-     plugin. A failure in a plugin you did not touch should only appear when a
-     shared `all` filter path (for example `plugins/CMakeLists.txt`; see
-     [How CI is triggered](#how-ci-is-triggered)) or a release build caused
-     **every** plugin to build. The WASI-NN GGML RPC and Windows WASI-NN jobs
-     are gated the same way and appear only when the `all`, `shared_cmake`,
-     `wasi_nn`, `wasi_nn-ggml`, or (for the RPC job) `wasi_nn_rpc` filters match
-     your change.
+     plugin. [Changes to build workflows](#selecting-builds-within-a-run)
+     can select every plugin for one OS. Shared files such as
+     `plugins/CMakeLists.txt` and release builds select every plugin.
+     WASI-NN GGML RPC and Windows WASI-NN run when the `all`, `shared_cmake`,
+     `wasi_nn` or `wasi_nn-ggml` filters match your change. The `wasi_nn_rpc`
+     filter also selects the RPC job.
    - **Upstream breakage.** A job already failing on `master` because of an upstream
      issue (for example, a broken Fedora Rawhide package) cannot be fixed from a
      contributor PR until upstream is fixed.
@@ -339,8 +362,7 @@ flowchart LR
     lint-->|pass|build(build)
     lint-->|fail|reject(unable to merge)
     build-.->source(create source tarball)
-    build-.->oss("build on all OS")
-    build-.->ext("build plugins on all OS")
+    build-.->oss("build on selected platforms")
 ```
 
 ## Calling Structure for Reusable Workflows

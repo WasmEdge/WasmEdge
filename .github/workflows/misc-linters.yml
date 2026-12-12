@@ -26,6 +26,8 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Check build selection
+        run: node --test .github/scripts/test_ci_builds.mjs
       - name: check spell
         run: |
           python3 -m venv ./venv

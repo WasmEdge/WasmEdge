@@ -89,6 +89,39 @@ _downloader() {
 	fi
 }
 
+_url_exists() {
+	local url=$1
+	if command -v curl &>/dev/null; then
+		curl -sfIL -o /dev/null "$url"
+	elif command -v wget &>/dev/null; then
+		wget -q --spider "$url"
+	else
+		error "Cannot find wget or curl"
+		eprintf "Please install wget or curl"
+		exit 1
+	fi
+}
+
+check_darwin_x86_64_release() {
+	if [[ "$OS" != "Darwin" || "$ARCH" != "x86_64" ]]; then
+		return 0
+	fi
+	case "$VERSION" in
+		0.18.2-rc.1 | 0.18.2-rc.2 | 0.19.0-alpha.1) return 0 ;;
+	esac
+	local major minor patch
+	IFS=. read -r major minor patch <<<"${VERSION%%-*}"
+	if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
+		if (( major == 0 && (minor < 18 || (minor == 18 && patch < 2)) )); then
+			return 0
+		fi
+	fi
+	error "WasmEdge ${VERSION} does not provide macOS x86_64 packages"
+	eprintf "The last releases with them are 0.19.0-alpha.1 and 0.18.2-rc.2"
+	eprintf "Use -v to install one of them"
+	exit 1
+}
+
 _extractor() {
 	local prefix="$IPKG"
 	if ! command -v tar &>/dev/null; then
@@ -595,6 +628,14 @@ main() {
 	fi
 
 	check_os_arch
+	check_darwin_x86_64_release
+
+	local _release_url="https://github.com/WasmEdge/WasmEdge/releases/download/$VERSION/WasmEdge-$VERSION-$RELEASE_PKG"
+	if ! _url_exists "$_release_url"; then
+		error "Cannot find WasmEdge ${VERSION} for ${OS} ${ARCH}"
+		eprintf "URL: ${_release_url}"
+		exit 1
+	fi
 
 	# Run the uninstaller to remove any previous installations
 	if [ -f "$IPATH/bin/wasmedge" ]; then

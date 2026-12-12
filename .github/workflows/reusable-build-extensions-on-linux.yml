@@ -52,8 +52,7 @@ jobs:
       options: --privileged
     env:
       bin_name: ${{ matrix.bin }}.so
-      # Set value to `matrix.target` if `input.release` is `true`, or
-      # if `matrix.testBin` is empty
+      BUILD_TESTS: ${{ !inputs.release && matrix.testBin && 'ON' || 'OFF' }}
       target: ${{ inputs.release && matrix.target || matrix.testBin || matrix.target }}
       test_dir: build/test/plugins/${{ matrix.dir }}
       output_dir: build/plugins/${{ matrix.dir }}
@@ -103,7 +102,7 @@ jobs:
       # so flaky upstream downloads only hit on cache misses. Only the
       # downloaded files are cached, not test byproducts, and only master
       # runs save the cache so PR runs never create per-ref duplicates.
-      - if: ${{ !inputs.release && (matrix.dir == 'wasi_nn' || matrix.dir == 'wasmedge_stablediffusion') }}
+      - if: ${{ env.BUILD_TESTS == 'ON' && (matrix.dir == 'wasi_nn' || matrix.dir == 'wasmedge_stablediffusion') }}
         name: Restore ML model fixtures
         id: ml-fixtures
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -129,7 +128,7 @@ jobs:
           PIPER_INSTALL_PATH="/usr/local"
           cmake -Bbuild -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DWASMEDGE_BUILD_TESTS=${{ inputs.release && 'OFF' || 'ON' }} \
+            -DWASMEDGE_BUILD_TESTS="$BUILD_TESTS" \
             -DWASMEDGE_BUILD_TOOLS=OFF \
             -DWASMEDGE_USE_LLVM=OFF \
             -DOPENSSL_ROOT_DIR=${OpenSSL_DIR} \
@@ -139,7 +138,7 @@ jobs:
 
           cp -f ${output_dir}/${bin_name} ${bin_name}
           tar -zcvf ${{ steps.var.outputs.artifact }} ${bin_name}
-      - if: ${{ !inputs.release && (matrix.dir == 'wasi_nn' || matrix.dir == 'wasmedge_stablediffusion') && github.ref == 'refs/heads/master' && steps.ml-fixtures.outputs.cache-hit != 'true' }}
+      - if: ${{ env.BUILD_TESTS == 'ON' && (matrix.dir == 'wasi_nn' || matrix.dir == 'wasmedge_stablediffusion') && github.ref == 'refs/heads/master' && steps.ml-fixtures.outputs.cache-hit != 'true' }}
         name: Save ML model fixtures
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -154,23 +153,18 @@ jobs:
           bash .github/scripts/check_plugin_package.sh \
             ${{ steps.var.outputs.artifact }} build/lib/api \
             ${{ contains(matrix.plugin, 'cuda') && '--no-load' || '' }}
-      - if: ${{ !inputs.release && matrix.plugin == 'wasm_bpf' }}
+      - if: ${{ env.BUILD_TESTS == 'ON' && matrix.plugin == 'wasm_bpf' }}
         name: Prepare test env
         shell: bash
         run: |
           # Running tests of wasm_bpf requires proper ebpf running environment
           mount -t debugfs none /sys/kernel/debug
-      - if: ${{ !inputs.release }}
+      - if: ${{ env.BUILD_TESTS == 'ON' }}
         name: Test ${{ matrix.plugin }}
         run: |
-          if [[ -z "${{ matrix.testBin }}" ]]; then
-            echo "No test specified!"
-          else
-            [ "${{ matrix.plugin }}" == "wasi_nn-openvino-genai" ] && source /root/openvino_genai/setupvars.sh
-            cd ${test_dir}
-            ./${target}
-            cd -
-          fi
+          [ "${{ matrix.plugin }}" == "wasi_nn-openvino-genai" ] && source /root/openvino_genai/setupvars.sh
+          cd "${test_dir}"
+          ./"${target}"
         shell: bash
         env:
           ESPEAK_DATA_PATH: /usr/local/share/espeak-ng-data

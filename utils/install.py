@@ -311,6 +311,19 @@ SUPPORTED_MIN_VERSION = {
     "Darwin" + "arm": VersionString("0.13.0"),
 }
 
+DARWIN_X86_64_LAST_RELEASES = ["0.19.0-alpha.1", "0.18.2-rc.2"]
+DARWIN_X86_64_PRERELEASES = ["0.18.2-rc.1", "0.18.2-rc.2", "0.19.0-alpha.1"]
+
+
+def darwin_x86_64_has_release(version):
+    if version in DARWIN_X86_64_PRERELEASES:
+        return True
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    if match is None:
+        return False
+    return tuple(int(x) for x in match.groups()) < (0, 18, 2)
+
+
 WASMEDGE = "WasmEdge"
 WASMEDGE_UNINSTALLER = "WasmEdge_Uninstaller"
 TENSORFLOW = "tensorflow"
@@ -1323,6 +1336,21 @@ class Compat:
                 )
             )
 
+        if (
+            self.platform == "Darwin"
+            and self.machine == "x86_64"
+            and not darwin_x86_64_has_release(self.version.version)
+        ):
+            reraise(
+                Exception(
+                    "WasmEdge {0} does not provide macOS x86_64 packages. "
+                    "The last releases with them are {1}.".format(
+                        self.version.version,
+                        " and ".join(DARWIN_X86_64_LAST_RELEASES),
+                    )
+                )
+            )
+
         if not get_remote_version_availability(
             "WasmEdge/WasmEdge", self.version.version
         ):
@@ -1370,6 +1398,16 @@ def main(args):
 
         if compat.version.compare("0.13.0") == -1:
             logging.error("Please install the 0.13.0 or above versions.")
+            exit(1)
+
+        if not url_exists(CONST_urls[WASMEDGE]):
+            logging.error(
+                "Cannot find WasmEdge %s for %s %s",
+                compat.version,
+                compat.platform,
+                compat.machine,
+            )
+            logging.error("URL: %s", CONST_urls[WASMEDGE])
             exit(1)
 
         # Run uninstaller

@@ -21,9 +21,7 @@ namespace Wast {
 
 using namespace std::literals;
 
-// ---------------------------------------------------------------------------
-// Type mapping helpers
-// ---------------------------------------------------------------------------
+// --- Type mapping helpers ---
 
 static std::optional<TypeCode> stringToTypeCode(std::string_view S) {
   static constexpr std::pair<std::string_view, TypeCode> Types[] = {
@@ -48,30 +46,28 @@ static std::optional<TypeCode> stringToTypeCode(std::string_view S) {
   return WAT::lookupKeyword(Types, S);
 }
 
-static std::optional<CommandType> resolveCommand(std::string_view Name) {
-  static constexpr std::pair<std::string_view, CommandType> Commands[] = {
-      {"module"sv, CommandType::Module},
-      {"module_definition"sv, CommandType::ModuleDefinition},
-      {"module_instance"sv, CommandType::ModuleInstance},
-      {"action"sv, CommandType::Action},
-      {"register"sv, CommandType::Register},
-      {"assert_return"sv, CommandType::AssertReturn},
-      {"assert_trap"sv, CommandType::AssertTrap},
-      {"assert_exhaustion"sv, CommandType::AssertExhaustion},
-      {"assert_malformed"sv, CommandType::AssertMalformed},
-      {"assert_invalid"sv, CommandType::AssertInvalid},
-      {"assert_unlinkable"sv, CommandType::AssertUnlinkable},
-      {"assert_uninstantiable"sv, CommandType::AssertUninstantiable},
-      {"assert_exception"sv, CommandType::AssertException},
-      {"thread"sv, CommandType::Thread},
-      {"wait"sv, CommandType::Wait},
-  };
-  return WAT::lookupKeyword(Commands, Name);
+// --- Helpers that own the strings ---
+
+// Take ownership of a string, and give a view of it in OwnedStrings.
+static std::string_view ownStr(std::deque<std::string> &OwnedStrings,
+                               std::string_view S) {
+  OwnedStrings.emplace_back(S);
+  return std::string_view(OwnedStrings.back());
 }
 
-// ---------------------------------------------------------------------------
-// SIMD lane parser
-// ---------------------------------------------------------------------------
+// Take ownership of the optional string member Key of Obj. The result is empty
+// if Obj has no such member.
+static std::optional<std::string_view>
+optStr(const simdjson::dom::object &Obj, std::string_view Key,
+       std::deque<std::string> &OwnedStrings) {
+  std::string_view S;
+  if (Obj[Key].get(S)) {
+    return std::nullopt;
+  }
+  return ownStr(OwnedStrings, S);
+}
+
+// --- V128 lane parsing helpers ---
 
 // Values is a range of decimal lane strings, such as a JSON array or a vector.
 template <typename T, typename RangeT>
@@ -116,9 +112,7 @@ static uint128_t parseV128(size_t LaneSize, const RangeT &Values) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Parse the action arguments into a ValVariant vector and a ValType vector
-// ---------------------------------------------------------------------------
+// --- Parse the action arguments, which are core values ---
 
 static void parseValueList(const simdjson::dom::array &Args,
                            std::vector<ValVariant> &Vals,
@@ -175,10 +169,9 @@ static void parseValueList(const simdjson::dom::array &Args,
   }
 }
 
-// ---------------------------------------------------------------------------
-// Parse a single expected element into a Result
-// ---------------------------------------------------------------------------
+// --- Parse the results ---
 
+// Convert one expected element into a Result.
 static Result parseOneExpected(const simdjson::dom::object &Element) {
   std::string_view Type = Element["type"];
   Result R;
@@ -279,10 +272,8 @@ static Result parseOneExpected(const simdjson::dom::object &Element) {
     return R;
   }
 
-  // This is a typed null. Keep a concrete RefVariant of the expected heap
-  // type, and keep AnyNullRef false. compareResult then selects the code for
-  // each heap type. Only the bare "ref" null with no type matches every null
-  // reference. The code before this point converts that null.
+  // This is a typed null. Keep a RefVariant of the expected heap type, so that
+  // compareResult selects by heap type. Only the bare "ref" null matches all.
   if (ValueStr == "null"sv) {
     switch (*TC) {
     case TypeCode::FuncRef:
@@ -352,10 +343,7 @@ static Result parseOneExpected(const simdjson::dom::object &Element) {
   return R;
 }
 
-// ---------------------------------------------------------------------------
-// Parse expected list into vector of ResultOrEither (single alternative each)
-// ---------------------------------------------------------------------------
-
+// Convert an expected list. Each result has a single alternative.
 static std::vector<ResultOrEither>
 parseExpectedList(const simdjson::dom::array &Args) {
   std::vector<ResultOrEither> Results;
@@ -368,11 +356,8 @@ parseExpectedList(const simdjson::dom::array &Args) {
   return Results;
 }
 
-// ---------------------------------------------------------------------------
-// Parse an "either" array. The array is a flat list of the alternatives for
-// one result position. The function returns one ResultOrEither.
-// ---------------------------------------------------------------------------
-
+// Convert an "either" array, the flat list of the alternatives of one result
+// position, into one ResultOrEither.
 static std::vector<ResultOrEither>
 parseEithersList(const simdjson::dom::array &EitherArray) {
   ResultOrEither ROE;
@@ -385,31 +370,7 @@ parseEithersList(const simdjson::dom::array &EitherArray) {
   return {std::move(ROE)};
 }
 
-// ---------------------------------------------------------------------------
-// Take ownership of a string and return a string_view into OwnedStrings
-// ---------------------------------------------------------------------------
-
-static std::string_view ownStr(std::deque<std::string> &OwnedStrings,
-                               std::string_view S) {
-  OwnedStrings.emplace_back(S);
-  return std::string_view(OwnedStrings.back());
-}
-
-// Take ownership of the optional string member Key of Obj. The result is empty
-// if Obj has no such member.
-static std::optional<std::string_view>
-optStr(const simdjson::dom::object &Obj, std::string_view Key,
-       std::deque<std::string> &OwnedStrings) {
-  std::string_view S;
-  if (Obj[Key].get(S)) {
-    return std::nullopt;
-  }
-  return ownStr(OwnedStrings, S);
-}
-
-// ---------------------------------------------------------------------------
-// Parse a component value into a ComponentConst
-// ---------------------------------------------------------------------------
+// --- Parse the component values ---
 
 // Convert one component value, which json-from-wast writes as a type and a
 // value. The names of the fields, the cases, and the flags stay in the result.
@@ -477,9 +438,7 @@ parseComponentConstList(const simdjson::dom::array &Args) {
   return Consts;
 }
 
-// ---------------------------------------------------------------------------
-// Parse an "action" JSON object into a Wast::Action
-// ---------------------------------------------------------------------------
+// --- Parse the actions, which are invoke and get ---
 
 // Convert an action. If CoreValues is false, the arguments are component
 // values, so the action keeps them as component constants.
@@ -512,9 +471,7 @@ static Action parseAction(const simdjson::dom::object &ActObj,
   return Act;
 }
 
-// ---------------------------------------------------------------------------
-// Resolve the module_type field into a ModuleType
-// ---------------------------------------------------------------------------
+// --- Read the type of a module ---
 
 static ModuleType resolveModType(const simdjson::dom::object &Obj) {
   std::string_view MT;
@@ -524,16 +481,37 @@ static ModuleType resolveModType(const simdjson::dom::object &Obj) {
   return ModuleType::BinaryFile;
 }
 
-// Convert one command. A thread command converts its sub-commands with the
-// same function. If CoreValues is false, the command keeps its arguments and
-// its expected values as component constants.
+// --- Command converters ---
+
+static std::optional<CommandType> resolveCommand(std::string_view Name) {
+  static constexpr std::pair<std::string_view, CommandType> Commands[] = {
+      {"module"sv, CommandType::Module},
+      {"module_definition"sv, CommandType::ModuleDefinition},
+      {"module_instance"sv, CommandType::ModuleInstance},
+      {"action"sv, CommandType::Action},
+      {"register"sv, CommandType::Register},
+      {"assert_return"sv, CommandType::AssertReturn},
+      {"assert_trap"sv, CommandType::AssertTrap},
+      {"assert_exhaustion"sv, CommandType::AssertExhaustion},
+      {"assert_malformed"sv, CommandType::AssertMalformed},
+      {"assert_invalid"sv, CommandType::AssertInvalid},
+      {"assert_unlinkable"sv, CommandType::AssertUnlinkable},
+      {"assert_uninstantiable"sv, CommandType::AssertUninstantiable},
+      {"assert_exception"sv, CommandType::AssertException},
+      {"thread"sv, CommandType::Thread},
+      {"wait"sv, CommandType::Wait},
+  };
+  return WAT::lookupKeyword(Commands, Name);
+}
+
+// Convert one command, and the sub-commands of a thread command. If CoreValues
+// is false, the arguments and the expected values stay component constants.
 static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
                                           WastScript &Script,
                                           const std::filesystem::path &JsonPath,
                                           bool CoreValues) {
-  // A command with no type field, or with a type that the runner does not
-  // know, is an error. A skip hides the missing coverage behind a green
-  // result.
+  // A command with no type field, or with an unknown type, is an error. A skip
+  // hides the missing coverage behind a green result.
   std::string_view TypeField;
   if (Cmd["type"].get(TypeField)) {
     spdlog::error("A command has no type field in {}"sv, u8string(JsonPath));
@@ -606,9 +584,8 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
     break;
   }
   case CommandType::AssertTrap: {
-    // wast2json writes an assert_trap in two forms. The first form has an
-    // "action" for an invoke trap or a get trap. The second form has a
-    // module reference for an instantiation trap. Convert the two forms.
+    // wast2json writes an assert_trap with an "action" for an invoke or a get
+    // trap, or with a module reference for an instantiation trap.
     simdjson::dom::object ActObj;
     if (!Cmd["action"].get(ActObj)) {
       SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
@@ -683,9 +660,7 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
   return SC;
 }
 
-// ---------------------------------------------------------------------------
-// The main entry. It parses a JSON file that wast2json wrote
-// ---------------------------------------------------------------------------
+// --- Public API ---
 
 Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
                              bool CoreValues) {
@@ -707,11 +682,8 @@ Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
 
   Script.Commands.reserve(CmdArray.size());
 
-  // The implicit conversions of simdjson, std::stoul, and std::stoull throw on
-  // malformed or unexpected input. Catch the exception here and report it, so
-  // that the exception does not escape from the test binary. An unknown value
-  // type or a wrong lane count is not caught: the parser assumes that the
-  // JSON files come from the wast2json tool.
+  // The conversions of simdjson and of std::stoul throw on malformed input, so
+  // the exception is reported here. An unknown value type is not caught.
   try {
     for (const simdjson::dom::object Cmd : CmdArray) {
       EXPECTED_TRY(auto SC, parseCommand(Cmd, Script, JsonPath, CoreValues));

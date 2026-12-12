@@ -202,8 +202,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS x86_64
-            runner: macos-15-intel
           - name: macOS arm64
             runner: macos-15
 
@@ -446,8 +444,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS Intel
-            runner: macos-15-intel
           - name: macOS Apple Silicon
             runner: macos-15
 
@@ -716,8 +712,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS Intel
-            runner: macos-15-intel
           - name: macOS Apple Silicon
             runner: macos-15
 

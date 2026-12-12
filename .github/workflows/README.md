@@ -296,7 +296,6 @@ so GCC jobs set `CC=gcc` and `CXX=g++`.
 
 | OS | Arch | toolchain | image | test | release |
 | -- | ---- | --------- | ----- | ---- | ------- |
-| MacOS 15 (darwin 24) | x86_64 | clang || o | o |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
 | manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest` | o | o |
 | manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-arm` | o | o |
@@ -311,7 +310,6 @@ so GCC jobs set `CC=gcc` and `CXX=g++`.
 
 | OS | Arch | toolchain | image | test | release |
 | -- | ---- | --------- | ----- | ---- | ------- |
-| MacOS 15 (darwin 24) | x86_64 | clang || o | o |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
 | manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins` | o | o |
 | manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins-arm` | o | o |

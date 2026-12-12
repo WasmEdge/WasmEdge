@@ -8,7 +8,6 @@
             "testBin": "wasmedgeWasiCryptoTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_CRYPTO=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -89,7 +88,6 @@
             "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=TensorFlowLite",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -105,7 +103,6 @@
             "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=Whisper",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -195,7 +192,6 @@
             "testBin": "wasmedgeImageTests",
             "options": "-DWASMEDGE_PLUGIN_IMAGE=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -222,7 +218,6 @@
             "testBin": "wasmedgeStableDiffusionTests",
             "options": "-DWASMEDGE_PLUGIN_STABLEDIFFUSION=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -258,7 +253,6 @@
             "testBin": "wasmedgeTensorflowTests",
             "options": "-DWASMEDGE_PLUGIN_TENSORFLOW=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -274,7 +268,6 @@
             "testBin": "wasmedgeTensorflowLiteTests",
             "options": "-DWASMEDGE_PLUGIN_TENSORFLOWLITE=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",

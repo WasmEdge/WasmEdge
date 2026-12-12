@@ -66,8 +66,7 @@ jobs:
     with:
       version: ${{ needs.create_release.outputs.version }}
       matrix:
-        "[{'name':'MacOS 15 (x86_64)','runner':'macos-15-intel','darwin_version':24,'arch':'x86_64'},
-        {'name':'MacOS 15 (arm64)','runner':'macos-15','darwin_version':24,'arch':'arm64'}]"
+        "[{'name':'MacOS 15 (arm64)','runner':'macos-15','darwin_version':24,'arch':'arm64'}]"
       release: true
     secrets: inherit
 

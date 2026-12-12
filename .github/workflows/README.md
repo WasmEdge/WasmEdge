@@ -99,6 +99,15 @@ The following filters also apply outside these cases.
   and all images on `push` or `schedule`. The manylinux plugins images build on
   the published base image unless the base image inputs or the workflow change.
 
+### Time limits
+
+Core and Extensions allow 60 minutes per build and 90 minutes on macOS.
+Stable Diffusion has a 120-minute limit on both platforms. Each Homebrew
+install step has a 60-minute limit. Installer tests have 30 minutes.
+The shared clang-format check, Misc linters, Black, build preparation,
+source archive, release creation and SBOM jobs have 10 minutes each.
+These limits also apply to reusable jobs in releases.
+
 ### Extensions path-filter design
 
 [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml) scopes

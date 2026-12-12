@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-//===-- wasmedge/wast/hostfunc.h - Host module of the scripts -------------===//
+//===-- wasmedge/wast/spectestmodule.h - Host module of the scripts -------===//
 //
 // Part of the WasmEdge Project.
 //
@@ -16,54 +16,13 @@
 
 #pragma once
 
-#include "common/errcode.h"
-#include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
+#include "wast/spectestfunc.h"
 
-#include <cstdint>
 #include <memory>
 
 namespace WasmEdge {
 namespace WAST {
-
-class SpecTestPrint : public Runtime::HostFunction<SpecTestPrint> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &) { return {}; }
-};
-
-class SpecTestPrintI32 : public Runtime::HostFunction<SpecTestPrintI32> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, uint32_t) { return {}; }
-};
-
-class SpecTestPrintI64 : public Runtime::HostFunction<SpecTestPrintI64> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, uint64_t) { return {}; }
-};
-
-class SpecTestPrintF32 : public Runtime::HostFunction<SpecTestPrintF32> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, float) { return {}; }
-};
-
-class SpecTestPrintF64 : public Runtime::HostFunction<SpecTestPrintF64> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, double) { return {}; }
-};
-
-class SpecTestPrintI32F32 : public Runtime::HostFunction<SpecTestPrintI32F32> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, uint32_t, float) {
-    return {};
-  }
-};
-
-class SpecTestPrintF64F64 : public Runtime::HostFunction<SpecTestPrintF64F64> {
-public:
-  Expect<void> body(const Runtime::CallingFrame &, double, double) {
-    return {};
-  }
-};
 
 class SpecTestModule : public Runtime::Instance::ModuleInstance {
 public:

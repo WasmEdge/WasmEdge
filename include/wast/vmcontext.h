@@ -17,8 +17,8 @@
 
 #include "vm/component_vm.h"
 #include "vm/vm.h"
-#include "wast/hostfunc.h"
 #include "wast/runner.h"
+#include "wast/spectestmodule.h"
 
 #include <cstdint>
 #include <string>

@@ -18,7 +18,7 @@
 #include "executor/restore.h"
 #include "loader/serialize.h"
 #include "vm/vm.h"
-#include "wast/hostfunc.h"
+#include "wast/spectestmodule.h"
 
 #include <gtest/gtest.h>
 

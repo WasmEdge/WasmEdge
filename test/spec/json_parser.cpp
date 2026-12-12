@@ -508,7 +508,7 @@ static std::optional<CommandType> resolveCommand(std::string_view Name) {
 // Convert one command, and the sub-commands of a thread command. If CoreValues
 // is false, the arguments and the expected values stay component constants.
 static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
-                                          WastScript &Script,
+                                          Script &CurScript,
                                           const std::filesystem::path &JsonPath,
                                           bool CoreValues) {
   // A command with no type field, or with an unknown type, is an error. A skip
@@ -534,35 +534,35 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
   case CommandType::Module:
   case CommandType::ModuleDefinition: {
     std::string_view FileName = Cmd["filename"];
-    SC.ModuleSource = ownStr(Script.OwnedStrings, FileName);
+    SC.ModuleSource = ownStr(CurScript.OwnedStrings, FileName);
     SC.ModType = resolveModType(Cmd);
 
-    SC.ModuleName = optStr(Cmd, "name"sv, Script.OwnedStrings);
+    SC.ModuleName = optStr(Cmd, "name"sv, CurScript.OwnedStrings);
     break;
   }
   case CommandType::ModuleInstance: {
     // wast2json names the pair "name" and "definition", and json-from-wast
     // names it "instance" and "module".
-    SC.ModuleName = optStr(Cmd, "name"sv, Script.OwnedStrings);
+    SC.ModuleName = optStr(Cmd, "name"sv, CurScript.OwnedStrings);
     if (!SC.ModuleName) {
-      SC.ModuleName = optStr(Cmd, "instance"sv, Script.OwnedStrings);
+      SC.ModuleName = optStr(Cmd, "instance"sv, CurScript.OwnedStrings);
     }
-    SC.DefinitionName = optStr(Cmd, "definition"sv, Script.OwnedStrings);
+    SC.DefinitionName = optStr(Cmd, "definition"sv, CurScript.OwnedStrings);
     if (!SC.DefinitionName) {
-      SC.DefinitionName = optStr(Cmd, "module"sv, Script.OwnedStrings);
+      SC.DefinitionName = optStr(Cmd, "module"sv, CurScript.OwnedStrings);
     }
     break;
   }
   case CommandType::Register: {
     std::string_view AsName = Cmd["as"];
-    SC.RegisterName = ownStr(Script.OwnedStrings, AsName);
+    SC.RegisterName = ownStr(CurScript.OwnedStrings, AsName);
 
-    SC.ModuleName = optStr(Cmd, "name"sv, Script.OwnedStrings);
+    SC.ModuleName = optStr(Cmd, "name"sv, CurScript.OwnedStrings);
     break;
   }
   case CommandType::Action: {
     const simdjson::dom::object ActObj = Cmd["action"];
-    SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
+    SC.Act = parseAction(ActObj, CurScript.OwnedStrings, CoreValues);
 
     simdjson::dom::array Exp;
     if (CoreValues && !Cmd["expected"].get(Exp)) {
@@ -572,7 +572,7 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
   }
   case CommandType::AssertReturn: {
     const simdjson::dom::object ActObj = Cmd["action"];
-    SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
+    SC.Act = parseAction(ActObj, CurScript.OwnedStrings, CoreValues);
 
     simdjson::dom::array Exp, Either;
     if (CoreValues && !Cmd["expected"].get(Exp)) {
@@ -589,25 +589,25 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
     // trap, or with a module reference for an instantiation trap.
     simdjson::dom::object ActObj;
     if (!Cmd["action"].get(ActObj)) {
-      SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
+      SC.Act = parseAction(ActObj, CurScript.OwnedStrings, CoreValues);
     } else {
       std::string_view FileName;
       if (!Cmd["filename"].get(FileName)) {
-        SC.ModuleSource = ownStr(Script.OwnedStrings, FileName);
+        SC.ModuleSource = ownStr(CurScript.OwnedStrings, FileName);
         SC.ModType = resolveModType(Cmd);
       }
     }
 
     SC.ExpectedMessage =
-        optStr(Cmd, "text"sv, Script.OwnedStrings).value_or(""sv);
+        optStr(Cmd, "text"sv, CurScript.OwnedStrings).value_or(""sv);
     break;
   }
   case CommandType::AssertExhaustion: {
     const simdjson::dom::object ActObj = Cmd["action"];
-    SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
+    SC.Act = parseAction(ActObj, CurScript.OwnedStrings, CoreValues);
 
     SC.ExpectedMessage =
-        optStr(Cmd, "text"sv, Script.OwnedStrings).value_or(""sv);
+        optStr(Cmd, "text"sv, CurScript.OwnedStrings).value_or(""sv);
     break;
   }
   case CommandType::AssertMalformed:
@@ -615,21 +615,21 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
   case CommandType::AssertUnlinkable:
   case CommandType::AssertUninstantiable: {
     std::string_view FileName = Cmd["filename"];
-    SC.ModuleSource = ownStr(Script.OwnedStrings, FileName);
+    SC.ModuleSource = ownStr(CurScript.OwnedStrings, FileName);
     SC.ModType = resolveModType(Cmd);
 
     std::string_view Text = Cmd["text"];
-    SC.ExpectedMessage = ownStr(Script.OwnedStrings, Text);
+    SC.ExpectedMessage = ownStr(CurScript.OwnedStrings, Text);
     break;
   }
   case CommandType::AssertException: {
     const simdjson::dom::object ActObj = Cmd["action"];
-    SC.Act = parseAction(ActObj, Script.OwnedStrings, CoreValues);
+    SC.Act = parseAction(ActObj, CurScript.OwnedStrings, CoreValues);
     break;
   }
   case CommandType::Thread: {
     std::string_view ThreadName = Cmd["name"];
-    SC.ThreadName = ownStr(Script.OwnedStrings, ThreadName);
+    SC.ThreadName = ownStr(CurScript.OwnedStrings, ThreadName);
 
     simdjson::dom::array ThreadCmds = Cmd["commands"];
 
@@ -646,14 +646,14 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
 
     for (const simdjson::dom::object SubCmd : ThreadCmds) {
       EXPECTED_TRY(auto Sub,
-                   parseCommand(SubCmd, Script, JsonPath, CoreValues));
+                   parseCommand(SubCmd, CurScript, JsonPath, CoreValues));
       SC.SubCommands.push_back(std::move(Sub));
     }
     break;
   }
   case CommandType::Wait: {
     std::string_view ThreadName = Cmd["thread"];
-    SC.ThreadName = ownStr(Script.OwnedStrings, ThreadName);
+    SC.ThreadName = ownStr(CurScript.OwnedStrings, ThreadName);
     break;
   }
   }
@@ -663,9 +663,9 @@ static Expect<ScriptCommand> parseCommand(const simdjson::dom::object &Cmd,
 
 // --- Public API ---
 
-Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
-                             bool CoreValues) {
-  WastScript Script;
+Expect<Script> parseJson(const std::filesystem::path &JsonPath,
+                         bool CoreValues) {
+  Script CurScript;
 
   simdjson::dom::parser Parser;
   simdjson::dom::element Doc;
@@ -681,14 +681,14 @@ Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
     return Unexpect(ErrCode::Value::IllegalGrammar);
   }
 
-  Script.Commands.reserve(CmdArray.size());
+  CurScript.Commands.reserve(CmdArray.size());
 
   // The conversions of simdjson and of std::stoul throw on malformed input, so
   // the exception is reported here. An unknown value type is not caught.
   try {
     for (const simdjson::dom::object Cmd : CmdArray) {
-      EXPECTED_TRY(auto SC, parseCommand(Cmd, Script, JsonPath, CoreValues));
-      Script.Commands.push_back(std::move(SC));
+      EXPECTED_TRY(auto SC, parseCommand(Cmd, CurScript, JsonPath, CoreValues));
+      CurScript.Commands.push_back(std::move(SC));
     }
   } catch (const std::exception &E) {
     spdlog::error("Failed to parse JSON commands in {}: {}"sv,
@@ -696,7 +696,7 @@ Expect<WastScript> parseJson(const std::filesystem::path &JsonPath,
     return Unexpect(ErrCode::Value::IllegalGrammar);
   }
 
-  return Script;
+  return CurScript;
 }
 
 } // namespace WAST

@@ -61,7 +61,7 @@ public:
 
   // Print the script Script, which the file SourceName holds. Give nothing
   // if a command has no JSON form or a module file is not written.
-  std::optional<std::string> printScript(const WAST::WastScript &Script,
+  std::optional<std::string> printScript(const WAST::Script &Script,
                                          std::string_view SourceName);
 
 private:
@@ -136,7 +136,7 @@ uint32_t getHostRefNumber(const RefVariant &Ref) noexcept {
 }
 
 std::optional<std::string>
-JsonWriter::printScript(const WAST::WastScript &Script,
+JsonWriter::printScript(const WAST::Script &Script,
                         std::string_view SourceName) {
   Out = "{\"source_filename\": "s;
   printString(SourceName);
@@ -534,7 +534,7 @@ void collectTextModules(const std::vector<WAST::ScriptCommand> &Commands,
 
 // Write the text modules of Script to the directory Dir as "Stem-NNN.wat".
 // Give false if a file is not written.
-bool writeTextModules(const WAST::WastScript &Script,
+bool writeTextModules(const WAST::Script &Script,
                       const std::filesystem::path &Dir,
                       const std::string &Stem) {
   std::vector<std::string_view> Modules;
@@ -552,7 +552,7 @@ bool writeTextModules(const WAST::WastScript &Script,
 
 // Write the JSON form of Script to the directory Dir as "Stem.json", with its
 // module files beside it. Give false if the script has no JSON form.
-bool writeJson(const WAST::WastScript &Script, const Configure &Conf,
+bool writeJson(const WAST::Script &Script, const Configure &Conf,
                const std::filesystem::path &Dir, const std::string &Stem,
                std::string_view SourceName) {
   JsonWriter Writer(Conf, Dir, Stem);
@@ -674,7 +674,7 @@ int WastTool([[maybe_unused]] struct DriverWastOptions &Opt) noexcept {
   auto HandleScript = [&](const std::filesystem::path &Path,
                           const std::filesystem::path &RelPath) {
     ++TotalFiles;
-    const auto Script = WAST::parseWast(Path);
+    const auto Script = WAST::Parser().parseScript(Path);
     if (!Script) {
       if (IsKeepGoing) {
         spdlog::warn("Failed to parse WAST file: {}"sv, u8string(Path));

@@ -92,8 +92,8 @@ void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
 TEST_P(SpecWastTest, PrintModules) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
   const auto Script =
-      WAST::parseWast(u8path("testSuites"sv) / u8path(Proposal) /
-                      u8path(UnitName) / u8path(UnitName + ".wast"));
+      WAST::Parser().parseScript(u8path("testSuites"sv) / u8path(Proposal) /
+                                 u8path(UnitName) / u8path(UnitName + ".wast"));
   ASSERT_TRUE(Script);
   printTextModules(Script->Commands, Config);
 }

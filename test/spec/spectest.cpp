@@ -194,13 +194,13 @@ void SpecTest::runFile(const std::filesystem::path &Path, const Configure &Conf,
   // A script that does not parse is a failure, and not a skip. A skip hides
   // a corrupt test unit behind a green result.
 #ifdef WASMEDGE_BUILD_WAT
-  const auto Script =
-      IsWast ? WAST::parseWast(Path) : WAST::parseJson(Path, !IsComp);
+  const auto Script = IsWast ? WAST::Parser().parseScript(Path)
+                             : WAST::parseJson(Path, !IsComp);
 #else
   // The WAST parser uses the WAT parser, so a build without the WAT loader
   // runs only the JSON scripts.
   const auto Script =
-      IsWast ? Expect<WAST::WastScript>(Unexpect(ErrCode::Value::IllegalPath))
+      IsWast ? Expect<WAST::Script>(Unexpect(ErrCode::Value::IllegalPath))
              : WAST::parseJson(Path, !IsComp);
 #endif
   if (Script && Script->Commands.empty()) {

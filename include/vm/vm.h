@@ -160,6 +160,10 @@ public:
     std::unique_lock Lock(Mutex);
     return unsafeLoadWasm(Module);
   }
+  Expect<void> loadWasm(std::unique_ptr<AST::Module> Module) {
+    std::unique_lock Lock(Mutex);
+    return unsafeLoadWasm(std::move(Module));
+  }
 
   /// ======= Functions can be called after the loaded stage. =======
   /// Validate loaded wasm module.
@@ -333,6 +337,7 @@ private:
   Expect<void> unsafeLoadWasm(const std::filesystem::path &Path);
   Expect<void> unsafeLoadWasm(Span<const Byte> Code);
   Expect<void> unsafeLoadWasm(const AST::Module &Module);
+  Expect<void> unsafeLoadWasm(std::unique_ptr<AST::Module> Module);
 
   Expect<void> unsafeValidate();
 

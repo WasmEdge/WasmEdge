@@ -47,8 +47,8 @@ int ValidateTool(struct DriverToolOptions &Opt) noexcept {
       return EXIT_FAILURE;
     }
   } else {
-    const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
-    if (auto Result = VM.loadWasm(*ModAST); !Result) {
+    auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+    if (auto Result = VM.loadWasm(std::move(ModAST)); !Result) {
       return EXIT_FAILURE;
     }
     if (auto Result = VM.validate(); !Result) {

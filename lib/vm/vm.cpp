@@ -400,6 +400,15 @@ Expect<void> VM::unsafeLoadWasm(const AST::Module &Module) {
   return {};
 }
 
+Expect<void> VM::unsafeLoadWasm(std::unique_ptr<AST::Module> Module) {
+  if (!Module) {
+    spdlog::error(ErrCode::Value::WrongVMWorkflow);
+    return Unexpect(ErrCode::Value::WrongVMWorkflow);
+  }
+  unsafeStoreModule(std::move(Module));
+  return {};
+}
+
 Expect<void> VM::unsafeValidate() {
   if (Stage < VMStage::Loaded) {
     // Do not validate when the module is not loaded.

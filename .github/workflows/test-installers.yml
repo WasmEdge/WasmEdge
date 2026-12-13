@@ -82,6 +82,28 @@ jobs:
         run: |
             black --check --verbose --diff ./utils/install.py
 
+      - name: Check Installer Version Ordering
+        working-directory: utils
+        run: |
+          python - <<'EOF'
+          from install import Compat, VersionString as V, get_tf_deps_version
+
+          assert V("0.14.1").compare("0.14.1-rc.1") == 1
+          assert V("0.14.1-rc.1").compare("0.14.1") == -1
+          assert V("0.14.1-beta.2").compare("0.14.1-rc.1") == -1
+          assert V("0.14.1-rc.2").compare("0.14.1-rc.10") == -1
+          assert V("0.14.1-rc.5").compare("0.14.1-rc.5") == 0
+          for version, package in [
+              ("0.14.1", "manylinux2014_x86_64.tar.gz"),
+              ("0.15.0-alpha.1", "manylinux_2_28_x86_64.tar.gz"),
+              ("0.15.0-rc.1", "manylinux_2_28_x86_64.tar.gz"),
+          ]:
+              compat = Compat("Linux", "x86_64", "manylinux_2_28", version)
+              assert compat.release_package == package, version
+          assert get_tf_deps_version("0.17.2") == "TF-2.12.0-CC"
+          assert get_tf_deps_version("0.18.0-alpha.1") == "TF-2.21.0-CC"
+          EOF
+
   # Test install.sh on Linux containers
   test-install-sh-linux:
     needs: get-latest-version

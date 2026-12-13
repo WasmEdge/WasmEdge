@@ -657,7 +657,8 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
                  "{}."sv,
                  *JITLevelName, JITLevel.Fallback, optimizationLevelNames());
   }
-  const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+  auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+  const AST::Module &Mod = *ModAST;
 
   // Get WASI module instance.
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
@@ -668,7 +669,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
 
   // Load and validate the WASM module.
-  if (auto Result = VM.loadWasm(*ModAST); !Result) {
+  if (auto Result = VM.loadWasm(std::move(ModAST)); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
@@ -676,7 +677,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
 
   auto HasValidCommandModStartFunc = [&]() {
-    const auto *StartType = findExportedFuncType(*ModAST, "_start"sv);
+    const auto *StartType = findExportedFuncType(Mod, "_start"sv);
     if (StartType == nullptr) {
       return false;
     }

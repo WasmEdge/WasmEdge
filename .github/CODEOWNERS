@@ -107,11 +107,8 @@ tools/                                  @ibmibmibm
 # Utils
 utils/                                  @hydai
 utils/corpus/                           @ibmibmibm
-utils/docker/                           @hydai @0yi0
 utils/install*                          @SAtacker
 utils/uninstall.sh                      @SAtacker
 utils/openwrt/                          @ibmibmibm
 utils/wasi-cpp-header/                  @ibmibmibm
-utils/wasi-crypto/                      @sonder-joker
-utils/wasi-nn/                          @dm4
 utils/wasi-test/                        @ibmibmibm

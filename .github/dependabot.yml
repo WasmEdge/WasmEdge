@@ -25,9 +25,7 @@ updates:
           - "github/codeql-action/*"
 
   - package-ecosystem: "docker"
-    directories:
-      - "/utils/docker"
-      - "/.devcontainer"
+    directory: "/.devcontainer"
     schedule:
       interval: "weekly"
     commit-message:

@@ -95,9 +95,6 @@ The following filters also apply outside these cases.
   [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml).
   Both RPC compilers build only `wasi_nn_rpcserver` and
   `wasmedgeWasiNNTests` and their dependencies, then run both RPC tests.
-- **`docker`** builds only the image set affected by the change on pull requests,
-  and all images on `push` or `schedule`. The manylinux plugins images build on
-  the published base image unless the base image inputs or the workflow change.
 
 ### Time limits
 
@@ -228,16 +225,22 @@ Triggered by changes to `utils/install.sh`, `utils/install_v2.sh`,
 
 ### Docker assets
 
-Triggered by changes under `utils/docker/`, `utils/ffmpeg/`,
-`utils/wasi-crypto/`, or `utils/wasi-nn/`.
+[WasmEdge/devcontainer](https://github.com/WasmEdge/devcontainer) owns image
+definitions and publication. To update packaging inputs, change the pinned
+checkout in the Alpine static, Debian static and manylinux workflows together
+with the revision and file hashes used by CMake. Static builds use the
+WasmEdge checkout as their build context.
 
-Changes to `utils/docker/*static*` also trigger **Core** because those static
-image files are included in `build.yml`'s path filter.
+Piper source builds and FFmpeg tests fetch individual files from that revision.
+To preseed these files, set `-DWASMEDGE_DEVCONTAINER_CACHE=/path/to/scripts`
+to the pinned checkout's `scripts` directory. CMake verifies the SHA256 of
+`wasi-nn/libpiper.patch` and `ffmpeg/download-ffmpeg-sample-video.sh` before
+use. With `FETCHCONTENT_FULLY_DISCONNECTED=ON`, required files must already
+be cached. Test video data and other dependencies are separate downloads.
 
-| Workflow | What it does | If it fails |
-| -------- | ------------ | ----------- |
-| **docker** (`docker.yml`) | Builds the base / CI container images affected by the change (all images on `push` or `schedule`); the scheduled run fires on days 1, 8, 15, 22, and 29 of each month (roughly weekly). | Fix the Dockerfile or bake configuration. |
-| **Core** (`build.yml`) | Also runs for `utils/docker/*static*` changes because those files affect static build images. | Fix any core build or test failure caused by the static image change. |
+The editor's `.devcontainer/Dockerfile` still uses `wasmedge/wasmedge:latest`
+on Docker Hub. Installer tests use the `manylinux_2_28_x86_64` and
+`manylinux_2_28_aarch64` tags there.
 
 ### Release automation
 
@@ -257,7 +260,7 @@ workflows are called by the entries below and are not listed here; see
 
 | Name | File | Triggers (events, branches, paths) | Notes |
 | ---- | ---- | ---------------------------------- | ----- |
-| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `ci-builds.mjs`, `include/`, `lib/`, `test/` (not `test/plugins/`), `utils/docker/*static*`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
+| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `ci-builds.mjs`, `include/`, `lib/`, `test/` (not `test/plugins/`), `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
 | Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, `ci-builds.mjs`, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Devcontainer.cmake`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
 | Commit Lint | `commitlint.yml` | `pull_request` (opened/synchronize/reopened/edited); no path filter | validates commit messages + PR title |
 | Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | Build selection tests, codespell and lineguard |
@@ -268,8 +271,7 @@ workflows are called by the entries below and are not listed here; see
 | Static Code Analysis | `static-code-analysis.yml` | `workflow_dispatch`, `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | Meta Infer; uploads report artifact |
 | Test Wasi Testsuite | `wasi-testsuite.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/wasi-testsuite.txt`, `lib/host/wasi/`, `include/host/wasi/`, `thirdparty/wasi/` | runs the WebAssembly wasi-testsuite |
 | Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `ci-builds.mjs`, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black and version-ordering checks + installer/uninstaller tests |
-| docker | `docker.yml` | `push` (`master`), `pull_request`, periodic `schedule` (days 1/8/15/22/29 of each month); paths: workflow, `utils/docker/`, `utils/ffmpeg/`, `utils/wasi-crypto/`, `utils/wasi-nn/` | builds the affected base/CI images |
-| Docker pin check | `docker-pin-check.yml` | weekly `schedule`, `workflow_dispatch` | resolves every `@sha256` base-image pin in `utils/docker/` and `.devcontainer/`; fails on dead or unmapped pins and tracks moved or stale pins in one `docker-pin-check` issue |
+| Docker pin check | `docker-pin-check.yml` | weekly `schedule`, `workflow_dispatch` | resolves base-image pins in `.devcontainer/Dockerfile`; fails on dead or unmapped pins and tracks moved or stale pins in one `docker-pin-check` issue |
 | Build and Test WasmEdge on riscv64 arch | `build_for_riscv.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: core engine paths (not `test/plugins/`) | emulated build/test |
 | Build and Test WasmEdge on s390x arch | `build_for_s390x.yml` | `workflow_dispatch` only | emulated build/test; run manually from the Actions tab |
 | Test WasmEdge on OpenWrt | `build_for_openwrt.yml` | `workflow_dispatch` only | build/test on OpenWrt; run manually from the Actions tab |

@@ -50,7 +50,7 @@ jobs:
     name: Run Static Code Analysis using Infer
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins@sha256:6df136c802fab5dad98ecdde26d96b9e4d51ab091579e477f6a3b3ced12750c2
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -70,11 +70,11 @@ jobs:
       run: |
         apt-get update
         apt-get upgrade -y
-        apt-get install -y libssl-dev
         curl -sSL "https://github.com/facebook/infer/releases/download/v1.2.0/infer-linux-x86_64-v1.2.0.tar.xz" | tar -C /opt -xJ && ln -s "/opt/infer-linux-x86_64-v1.2.0/bin/infer" /usr/local/bin/infer
 
     - name: Generate compilation database
       run: |
+        export OPENSSL_ROOT_DIR="${WASMEDGE_OPENSSL_35_PREFIX:?}"
         mkdir build
         cd build
         infer compile -- cmake -DCMAKE_BUILD_TYPE=Debug -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DWASMEDGE_PLUGIN_WASI_CRYPTO=ON ..

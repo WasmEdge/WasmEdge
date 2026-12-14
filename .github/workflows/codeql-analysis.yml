@@ -59,7 +59,7 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins@sha256:6df136c802fab5dad98ecdde26d96b9e4d51ab091579e477f6a3b3ced12750c2
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -97,8 +97,7 @@ jobs:
 
     - name: Build
       run: |
-        apt update
-        apt install -y libssl-dev
+        export OPENSSL_ROOT_DIR="${WASMEDGE_OPENSSL_35_PREFIX:?}"
         cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DWASMEDGE_PLUGIN_WASI_CRYPTO=ON .
         cmake --build build
 

@@ -7,6 +7,7 @@ all:
 shared_cmake:
   - 'cmake/Helper.cmake'
 wasi_crypto:
+  - '.github/scripts/package_wasi_crypto.sh'
   - 'plugins/wasi_crypto/**'
   - 'test/plugins/wasi_crypto/**'
   - 'thirdparty/wasi_crypto/**'

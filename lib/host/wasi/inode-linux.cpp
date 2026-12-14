@@ -200,7 +200,8 @@ WasiExpect<void> INode::fdAdvise(__wasi_filesize_t Offset,
                                  __wasi_advice_t Advice) const noexcept {
   if (auto Res = ::posix_fadvise(Fd, Offset, Len, toAdvice(Advice));
       unlikely(Res != 0)) {
-    return WasiUnexpect(fromErrNo(errno));
+    // posix_fadvise will not set errno, so use the return value directly.
+    return WasiUnexpect(fromErrNo(Res));
   }
 
   return {};

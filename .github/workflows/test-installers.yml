@@ -16,6 +16,7 @@ on:
       - 'utils/install_v2.sh'
       - 'utils/install.py'
       - 'utils/uninstall.sh'
+      - '.github/scripts/test-uninstall.sh'
   pull_request:
     branches:
       - master
@@ -27,7 +28,7 @@ on:
       - 'utils/install_v2.sh'
       - 'utils/install.py'
       - 'utils/uninstall.sh'
-
+      - '.github/scripts/test-uninstall.sh'
 permissions:
   contents: read
 

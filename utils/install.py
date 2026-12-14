@@ -277,22 +277,20 @@ class VersionString:
         # return -1 if self.version < version2
         # return False if not comparable
         """
-        if "rc" in self.version and not "rc" in version2:
-            a = self._preprocess(
-                self.version.split("rc")[0].strip("-"), separator, ignorecase
-            )
-            b = b = self._preprocess(version2, separator, ignorecase)
-            if ((a > b) - (a < b)) == 0:
-                return -1
-            else:
-                return (a > b) - (a < b)
-        else:
-            a = self._preprocess(self.version, separator, ignorecase)
-            b = self._preprocess(version2, separator, ignorecase)
-            try:
-                return (a > b) - (a < b)
-            except:
-                return False
+        release1, _, pre1 = self.version.partition("-")
+        release2, _, pre2 = version2.partition("-")
+        a = self._preprocess(release1, separator, ignorecase)
+        b = self._preprocess(release2, separator, ignorecase)
+        if a == b:
+            # A pre-release (alpha, beta, rc) precedes its release
+            if not pre1 or not pre2:
+                return (not pre1) - (not pre2)
+            a = self._preprocess(pre1, separator, ignorecase)
+            b = self._preprocess(pre2, separator, ignorecase)
+        try:
+            return (a > b) - (a < b)
+        except:
+            return False
 
 
 SUPPORTED_PLATFORM_MACHINE = {
@@ -301,14 +299,14 @@ SUPPORTED_PLATFORM_MACHINE = {
 }
 
 SUPPORTED_MIN_VERSION = {
-    "Linux" + "x86_64": VersionString("0.13.0"),
-    "Linux" + "amd64": VersionString("0.13.0"),
-    "Linux" + "arm64": VersionString("0.13.0"),
-    "Linux" + "armv8": VersionString("0.13.0"),
-    "Linux" + "aarch64": VersionString("0.13.0"),
-    "Darwin" + "x86_64": VersionString("0.13.0"),
-    "Darwin" + "arm64": VersionString("0.13.0"),
-    "Darwin" + "arm": VersionString("0.13.0"),
+    "Linux" + "x86_64": VersionString("0.13.0-alpha.1"),
+    "Linux" + "amd64": VersionString("0.13.0-alpha.1"),
+    "Linux" + "arm64": VersionString("0.13.0-alpha.1"),
+    "Linux" + "armv8": VersionString("0.13.0-alpha.1"),
+    "Linux" + "aarch64": VersionString("0.13.0-alpha.1"),
+    "Darwin" + "x86_64": VersionString("0.13.0-alpha.1"),
+    "Darwin" + "arm64": VersionString("0.13.0-alpha.1"),
+    "Darwin" + "arm": VersionString("0.13.0-alpha.1"),
 }
 
 DARWIN_X86_64_LAST_RELEASES = ["0.19.0-alpha.1", "0.18.2-rc.2"]
@@ -365,27 +363,27 @@ PLUGINS_AVAILABLE = [
 # Minimum WasmEdge version for each plugin on each (dist, arch) pair
 SUPPORTED_PLUGINS = {
     WASI_CRYPTO: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "aarch64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "aarch64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
     },
     WASI_NN_OPENVINO: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
     },
     WASI_NN_PYTORCH: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
     },
     WASI_NN_GGML: {
         ("ubuntu20.04", "x86_64"): VersionString("0.13.4"),
         ("ubuntu20.04", "aarch64"): VersionString("0.13.5"),
         ("manylinux2014", "x86_64"): VersionString("0.13.4"),
         ("manylinux2014", "aarch64"): VersionString("0.13.4"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
         ("darwin", "x86_64"): VersionString("0.13.4"),
         ("darwin", "arm64"): VersionString("0.13.4"),
     },
@@ -397,47 +395,47 @@ SUPPORTED_PLUGINS = {
         ("ubuntu20.04", "x86_64"): VersionString("0.13.5"),
     },
     WASI_NN_TENSORFLOW_LITE: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "aarch64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
-        ("darwin", "arm64"): VersionString("0.14.1"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "aarch64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
+        ("darwin", "arm64"): VersionString("0.14.1-rc.2"),
     },
     WASI_LOGGING: {
         ("ubuntu20.04", "x86_64"): VersionString("0.13.5"),
         ("ubuntu20.04", "aarch64"): VersionString("0.14.0"),
         ("manylinux2014", "x86_64"): VersionString("0.13.5"),
         ("manylinux2014", "aarch64"): VersionString("0.13.5"),
-        ("darwin", "x86_64"): VersionString("0.14.0"),
+        ("darwin", "x86_64"): VersionString("0.14.0-alpha.1"),
         ("darwin", "arm64"): VersionString("0.13.5"),
     },
     WASMEDGE_TENSORFLOW_PLUGIN: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "aarch64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
-        ("darwin", "x86_64"): VersionString("0.13.0"),
-        ("darwin", "arm64"): VersionString("0.13.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "aarch64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
+        ("darwin", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("darwin", "arm64"): VersionString("0.13.0-alpha.1"),
     },
     WASMEDGE_TENSORFLOW_LITE_PLUGIN: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "aarch64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
-        ("darwin", "x86_64"): VersionString("0.13.0"),
-        ("darwin", "arm64"): VersionString("0.13.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "aarch64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
+        ("darwin", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("darwin", "arm64"): VersionString("0.13.0-alpha.1"),
     },
     WASMEDGE_IMAGE_PLUGIN: {
-        ("ubuntu20.04", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "x86_64"): VersionString("0.13.0"),
-        ("manylinux2014", "aarch64"): VersionString("0.13.0"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
-        ("manylinux_2_28", "aarch64"): VersionString("0.15.0"),
-        ("darwin", "x86_64"): VersionString("0.13.0"),
-        ("darwin", "arm64"): VersionString("0.13.0"),
+        ("ubuntu20.04", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux2014", "aarch64"): VersionString("0.13.0-alpha.1"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
+        ("manylinux_2_28", "aarch64"): VersionString("0.15.0-alpha.1"),
+        ("darwin", "x86_64"): VersionString("0.13.0-alpha.1"),
+        ("darwin", "arm64"): VersionString("0.13.0-alpha.1"),
     },
     WASMEDGE_RUSTLS: {
         ("ubuntu20.04", "x86_64"): VersionString("0.13.4"),
@@ -450,7 +448,7 @@ SUPPORTED_PLUGINS = {
     WASM_BPF: {
         ("ubuntu20.04", "x86_64"): VersionString("0.13.2"),
         ("manylinux2014", "x86_64"): VersionString("0.13.2"),
-        ("manylinux_2_28", "x86_64"): VersionString("0.15.0"),
+        ("manylinux_2_28", "x86_64"): VersionString("0.15.0-alpha.1"),
     },
 }
 
@@ -745,9 +743,9 @@ def is_default_path(args):
 
 def get_tf_deps_version(version):
     # The tensorflow deps version is bound to the WasmEdge version
-    if VersionString(version).compare("0.18.0") >= 0:
+    if VersionString(version).compare("0.18.0-alpha.1") >= 0:
         return "TF-2.21.0-CC"
-    elif VersionString(version).compare("0.13.0") >= 0:
+    elif VersionString(version).compare("0.13.0-alpha.1") >= 0:
         return "TF-2.12.0-CC"
     reraise(Exception("Unsupported WasmEdge version: {0}".format(version)))
 
@@ -1227,7 +1225,7 @@ class Compat:
             else:
                 reraise(Exception("Unsupported arch: {0}".format(self.machine)))
 
-            if self.version.compare("0.15.0") >= 0:
+            if self.version.compare("0.15.0-alpha.1") >= 0:
                 self.release_package = "manylinux_2_28_{0}.tar.gz".format(self.arch)
             else:
                 self.release_package = "manylinux2014_{0}.tar.gz".format(self.arch)
@@ -1251,12 +1249,12 @@ class Compat:
                         ):
                             self.dist = "ubuntu20.04"
                         else:
-                            if self.version.compare("0.15.0") >= 0:
+                            if self.version.compare("0.15.0-alpha.1") >= 0:
                                 self.dist = "manylinux_2_28"
                             else:
                                 self.dist = "manylinux2014"
                     else:
-                        if self.version.compare("0.15.0") >= 0:
+                        if self.version.compare("0.15.0-alpha.1") >= 0:
                             self.dist = "manylinux_2_28"
                         else:
                             self.dist = "manylinux2014"
@@ -1276,12 +1274,12 @@ class Compat:
                         ):
                             self.dist = "ubuntu20.04"
                         else:
-                            if self.version.compare("0.15.0") >= 0:
+                            if self.version.compare("0.15.0-alpha.1") >= 0:
                                 self.dist = "manylinux_2_28"
                             else:
                                 self.dist = "manylinux2014"
                     else:
-                        if self.version.compare("0.15.0") >= 0:
+                        if self.version.compare("0.15.0-alpha.1") >= 0:
                             self.dist = "manylinux_2_28"
                         else:
                             self.dist = "manylinux2014"
@@ -1396,7 +1394,7 @@ def main(args):
 
         set_consts(args, compat)
 
-        if compat.version.compare("0.13.0") == -1:
+        if compat.version.compare("0.13.0-alpha.1") == -1:
             logging.error("Please install the 0.13.0 or above versions.")
             exit(1)
 

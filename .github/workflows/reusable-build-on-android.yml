@@ -21,6 +21,7 @@ jobs:
       packages: read
     name: Build on Android
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container:
       image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
       credentials:

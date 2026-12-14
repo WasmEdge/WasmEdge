@@ -25,6 +25,7 @@ jobs:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     env:
       BUILD_TESTS: OFF
       BUILD_TYPE: Debug
@@ -67,9 +68,11 @@ jobs:
           brew tap WasmEdge/llvm
           brew trust WasmEdge/llvm
       - name: Install Homebrew tools
+        timeout-minutes: 60
         run: |
           brew install llvm ninja wabt
       - name: Install grpc
+        timeout-minutes: 60
         if: ${{ !inputs.release }}
         run: |
           brew install grpc
@@ -108,6 +111,7 @@ jobs:
           restore-keys: |
             homebrew-cellar-lld-${{ runner.os }}-${{ matrix.arch }}-${{ steps.resolve-lld.outputs.llvm_version }}
       - name: Install or link lld and cmake
+        timeout-minutes: 60
         env:
           LLD_FORMULA: ${{ steps.resolve-lld.outputs.lld_formula }}
           LLD_KEG: ${{ steps.resolve-lld.outputs.lld_keg }}

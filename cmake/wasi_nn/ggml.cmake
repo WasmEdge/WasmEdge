@@ -28,15 +28,17 @@ function(wasmedge_setup_llama_target target)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
     if(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_NATIVE)
-      message(STATUS "WASI-NN GGML LLAMA backend: Enable GGML_NATIVE(AVX/AVX2/FMA/F16C)")
+      message(STATUS "WASI-NN GGML LLAMA backend: Enable GGML_NATIVE")
       set(GGML_NATIVE ON)
     else()
-      message(STATUS "WASI-NN GGML LLAMA backend: Disable GGML_NATIVE(AVX/AVX2/FMA/F16C)")
+      message(STATUS "WASI-NN GGML LLAMA backend: Disable GGML_NATIVE")
       set(GGML_NATIVE OFF)
-      set(GGML_AVX OFF)
-      set(GGML_AVX2 OFF)
-      set(GGML_FMA OFF)
-      set(GGML_F16C OFF)
+      foreach(FEATURE IN ITEMS
+          SSE42 AVX AVX2 AVX_VNNI FMA F16C BMI2
+          AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16
+          AMX_TILE AMX_INT8 AMX_BF16)
+        set(GGML_${FEATURE} OFF)
+      endforeach()
     endif()
 
     if(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_CUBLAS)
@@ -73,7 +75,7 @@ function(wasmedge_setup_llama_target target)
     FetchContent_Declare(
       llama
       GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-      GIT_TAG        b1b770d90d94cad9e9ea5b993bdbc383a522fb28  # v1.0.0
+      GIT_TAG        1579b02545274244eb159d204218d8dfab37baf0  # v1.1.1
       GIT_SHALLOW    FALSE
     )
     FetchContent_MakeAvailable(llama)

@@ -32,13 +32,23 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Checkout image definitions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: WasmEdge/devcontainer
+          ref: e11cae9491b893303e4b95ac4d99b14fb933e501
+          path: debug/devcontainer
+          persist-credentials: false
+      - name: Apply build context exclusions
+        run: cp debug/devcontainer/.dockerignore .
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build WasmEdge
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
           source: .
-          files: ./utils/docker/docker-bake.alpine-static.hcl
+          files: debug/devcontainer/docker-bake.alpine-static.hcl
+          set: "*.dockerfile=debug/devcontainer/Dockerfile.alpine-static"
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -560,7 +560,7 @@ main() {
 	# it'll probably be fine, but it's of course a good thing to keep in mind.
 
 	local OPTIND
-	OPTLIST="e:h:l:v:p:b:c:o:a:t:V-:"
+	OPTLIST="e:hlv:p:b:c:o:a:t:V-:"
 	while getopts $OPTLIST OPT; do
 		# support long options: https://stackoverflow.com/a/28466267/519360
 		if [ "$OPT" = "-" ]; then   # long option: reformulate OPT and OPTARG

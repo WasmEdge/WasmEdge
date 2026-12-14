@@ -155,6 +155,9 @@ public:
       spdlog::error(ErrInfo::InfoBoundary(Offset, Length, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
+    if (Length == 0) {
+      return Span<const RefVariant>(DataPtr ? DataPtr + Offset : nullptr, 0);
+    }
     return Span<const RefVariant>(DataPtr + Offset, Length);
   }
 
@@ -193,6 +196,10 @@ public:
       spdlog::error(ErrCode::Value::TableOutOfBounds);
       spdlog::error(ErrInfo::InfoBoundary(Offset, Length, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
+    }
+
+    if (Length == 0) {
+      return {};
     }
 
     // Fill the references.

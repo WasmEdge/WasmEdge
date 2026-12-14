@@ -61,4 +61,27 @@ TEST(TableInstanceTest, SizeLimit) {
   EXPECT_TRUE(Unlimited.growTable(7));
 }
 
+// Test zero-length operations on an empty table.
+// 1. A zero-length fill succeeds without allocating storage.
+// 2. A zero-length read returns an empty span.
+TEST(TableInstanceTest, ZeroLengthOperationsOnEmptyTable) {
+  {
+    // A zero-length fill succeeds without allocating table storage.
+    Runtime::Instance::TableInstance Table(
+        AST::TableType(TypeCode::FuncRef, 0));
+    EXPECT_EQ(Table.getDataPtr(), nullptr);
+    EXPECT_TRUE(Table.fillRefs(RefVariant(TypeCode::FuncRef), 0, 0));
+    EXPECT_EQ(Table.getSize(), 0U);
+  }
+
+  {
+    // A zero-length read from an empty table returns an empty span.
+    Runtime::Instance::TableInstance Table(
+        AST::TableType(TypeCode::FuncRef, 0));
+    auto Refs = Table.getRefs(0, 0);
+    ASSERT_TRUE(Refs);
+    EXPECT_TRUE(Refs->empty());
+  }
+}
+
 } // namespace

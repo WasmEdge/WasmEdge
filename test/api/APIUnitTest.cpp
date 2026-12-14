@@ -912,6 +912,55 @@ TEST(APIUnitTest, ValueRefRoundTrip) {
   WasmEdge_FunctionInstanceDelete(FuncCxt);
 }
 
+TEST(APIUnitTest, ValueGCRefRoundTrip) {
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (type $a (array i32))
+  //   (func (export "struct") (param i32) (result anyref)
+  //     (struct.new $s (local.get 0)))
+  //   (func (export "array") (param i32) (result anyref)
+  //     (array.new $a (local.get 0) (i32.const 1)))
+  //   (func (export "get") (param anyref) (result i32)
+  //     (struct.get $s 0 (ref.cast (ref $s) (local.get 0)))))
+  const std::array<uint8_t, 93> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5f,
+      0x01, 0x7f, 0x00, 0x5e, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60,
+      0x01, 0x6e, 0x01, 0x7f, 0x03, 0x04, 0x03, 0x02, 0x02, 0x03, 0x07, 0x18,
+      0x03, 0x06, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x00, 0x05, 0x61,
+      0x72, 0x72, 0x61, 0x79, 0x00, 0x01, 0x03, 0x67, 0x65, 0x74, 0x00, 0x02,
+      0x0a, 0x1f, 0x03, 0x07, 0x00, 0x20, 0x00, 0xfb, 0x00, 0x00, 0x0b, 0x09,
+      0x00, 0x20, 0x00, 0x41, 0x01, 0xfb, 0x06, 0x01, 0x0b, 0x0b, 0x00, 0x20,
+      0x00, 0xfb, 0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b};
+  WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  ASSERT_NE(VM, nullptr);
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBuffer(
+      VM, Wasm.data(), static_cast<uint32_t>(Wasm.size()))));
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+  const auto Call = [VM](const char *Name, WasmEdge_Value P,
+                         WasmEdge_Value &R) {
+    return WasmEdge_VMExecute(
+        VM, WasmEdge_StringWrap(Name, static_cast<uint32_t>(std::strlen(Name))),
+        &P, 1, &R, 1);
+  };
+
+  // The guest gets its own object back, not the one allocated after it.
+  WasmEdge_Value Struct = WasmEdge_ValueGenExternRef(nullptr);
+  WasmEdge_Value Array = WasmEdge_ValueGenExternRef(nullptr);
+  WasmEdge_Value R = WasmEdge_ValueGenI32(-1);
+  EXPECT_TRUE(
+      WasmEdge_ResultOK(Call("struct", WasmEdge_ValueGenI32(42), Struct)));
+  EXPECT_TRUE(WasmEdge_ResultOK(Call("array", WasmEdge_ValueGenI32(7), Array)));
+  EXPECT_FALSE(WasmEdge_ValueIsNullRef(Struct));
+  EXPECT_FALSE(WasmEdge_ValueIsNullRef(Array));
+  EXPECT_TRUE(WasmEdge_ResultOK(Call("get", Struct, R)));
+  EXPECT_EQ(WasmEdge_ValueGetI32(R), 42);
+
+  // The array keeps its type, so the cast to the struct type traps.
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_CastFailed, Call("get", Array, R)));
+  WasmEdge_VMDelete(VM);
+}
+
 TEST(APIUnitTest, String) {
   // Test to delete nullptr.
   WasmEdge_String Str = {/* Length */ 0, /* Buf */ nullptr};

@@ -189,7 +189,7 @@ Triggered by changes to `utils/install.sh`, `utils/install_v2.sh`,
 
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
-| **Installers** (`test-installers.yml`) | Runs a `black` format check on `install.py`, plus functional tests of the install and uninstall scripts across several Linux distributions and operating systems. | Fix the script; run `black` on `utils/install.py`. |
+| **Installers** (`test-installers.yml`) | Runs a `black` format check and a version-ordering check on `install.py`, plus functional tests of the install and uninstall scripts across several Linux distributions and operating systems. | Fix the script; run `black` on `utils/install.py`. |
 
 ### Docker assets
 
@@ -232,7 +232,7 @@ workflows are called by the entries below and are not listed here; see
 | IWYU checker | `IWYU_scan.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `CMakeLists.txt` | IWYU build scan on Fedora + macOS |
 | Static Code Analysis | `static-code-analysis.yml` | `workflow_dispatch`, `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | Meta Infer; uploads report artifact |
 | Test Wasi Testsuite | `wasi-testsuite.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/wasi-testsuite.txt`, `lib/host/wasi/`, `include/host/wasi/`, `thirdparty/wasi/` | runs the WebAssembly wasi-testsuite |
-| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black check + installer/uninstaller tests |
+| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black and version-ordering checks + installer/uninstaller tests |
 | docker | `docker.yml` | `push` (`master`), `pull_request`, periodic `schedule` (days 1/8/15/22/29 of each month); paths: workflow, `utils/docker/`, `utils/ffmpeg/`, `utils/wasi-crypto/`, `utils/wasi-nn/` | builds the affected base/CI images |
 | Docker pin check | `docker-pin-check.yml` | weekly `schedule`, `workflow_dispatch` | resolves every `@sha256` base-image pin in `utils/docker/` and `.devcontainer/`; fails on dead or unmapped pins and tracks moved or stale pins in one `docker-pin-check` issue |
 | Build and Test WasmEdge on riscv64 arch | `build_for_riscv.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: core engine paths (not `test/plugins/`) | emulated build/test |

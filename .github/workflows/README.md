@@ -171,7 +171,7 @@ group watch slightly different subsets — for example, `IWYU checker` does not 
 [Workflow reference](#workflow-reference) for each one's exact paths.
 
 A few paths in this group also trigger **Extensions**: the root
-`CMakeLists.txt`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`,
+`CMakeLists.txt`, `cmake/Devcontainer.cmake`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`,
 `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `thirdparty/wasi_crypto/`, and
 the WASI-NN RPC sources (the `wasi_nn_rpc` filter paths, including their
 `tools/` CMake wiring) are in
@@ -181,7 +181,7 @@ the WASI-NN RPC sources (the `wasi_nn_rpc` filter paths, including their
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
 | **Core** (`build.yml`) | The main build: clang-format gate, then build and unit tests across macOS, manylinux, Ubuntu (gcc/clang x Debug/Release), Windows (+MSVC), Android, Fedora, Debian, and Alpine (static). Its Ubuntu matrix also includes single-environment coverage and fuzzer-build checks; coverage uploads the **CodeCov** report. | Fix the build or unit-test failure on the reported platform. |
-| **Extensions** (`build-extensions.yml`) | Also triggered by the shared paths above (root `CMakeLists.txt`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `thirdparty/wasi_crypto/`, and the WASI-NN RPC sources); plugin matrix scope still follows the Extensions path filter. | Investigate like any triggered check; for failures clearly unrelated to your shared change, follow [Interpreting failures](#interpreting-failures). |
+| **Extensions** (`build-extensions.yml`) | Also triggered by the shared paths above. Changes to `cmake/Devcontainer.cmake` select Piper and FFmpeg. | Investigate like any triggered check; for failures clearly unrelated to your shared change, follow [Interpreting failures](#interpreting-failures). |
 | **CodeQL** (`codeql-analysis.yml`) | Security analysis of C/C++ sources (excludes `docs/`, `.github/`, `utils/`); also runs weekly. | Address the flagged security finding. |
 | **IWYU checker** (`IWYU_scan.yml`) | Include-what-you-use scan on Fedora and macOS; reports header suggestions as logs/artifacts. | Review the log and tidy includes where applicable. |
 | **Static Code Analysis** (`static-code-analysis.yml`) | Meta **Infer** analysis; uploads a report artifact. | Review the report for genuine defects (e.g. null dereferences). |
@@ -258,7 +258,7 @@ workflows are called by the entries below and are not listed here; see
 | Name | File | Triggers (events, branches, paths) | Notes |
 | ---- | ---- | ---------------------------------- | ----- |
 | Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `ci-builds.mjs`, `include/`, `lib/`, `test/` (not `test/plugins/`), `utils/docker/*static*`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
-| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, `ci-builds.mjs`, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
+| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, `ci-builds.mjs`, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Devcontainer.cmake`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
 | Commit Lint | `commitlint.yml` | `pull_request` (opened/synchronize/reopened/edited); no path filter | validates commit messages + PR title |
 | Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | Build selection tests, codespell and lineguard |
 | Requirements sync | `requirements-sync.yml` | `workflow_dispatch`, `pull_request`; paths: `.github/requirements/` | recompiles each `*.in` file with `uv pip compile` and fails when its `*.txt` file differs |

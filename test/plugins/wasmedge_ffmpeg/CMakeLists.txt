@@ -42,8 +42,12 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBAVUTIL REQUIRED IMPORTED_TARGET libavutil)
 
 # Downloading a sample file
+include(Devcontainer)
+wasmedge_devcontainer_file(ffmpeg/download-ffmpeg-sample-video.sh
+  494fa2c8c8ceb7a580daf3fa6190d17bb108ecfde8b391a70d0203beae790fe2
+  FFMPEG_SAMPLE_SCRIPT)
 execute_process(
-  COMMAND bash ${CMAKE_SOURCE_DIR}/utils/ffmpeg/download-ffmpeg-sample-video.sh ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-assets
+  COMMAND bash "${FFMPEG_SAMPLE_SCRIPT}" "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-assets"
   RESULT_VARIABLE DOWNLOAD_ERROR
   OUTPUT_STRIP_TRAILING_WHITESPACE
 )

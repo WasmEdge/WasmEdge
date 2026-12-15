@@ -51,13 +51,17 @@ function(wasmedge_setup_piper_target target)
     else()
       message(STATUS "Downloading piper source")
       find_program(GIT_CMD git REQUIRED)
+      include(Devcontainer)
+      wasmedge_devcontainer_file(wasi-nn/libpiper.patch
+        4818aff7d616fe7c053dac53802f225f708738c8edcf91421585356a0cc563fd
+        PIPER_PATCH)
       FetchContent_Declare(
         piper
         GIT_REPOSITORY https://github.com/OHF-Voice/piper1-gpl.git
         GIT_TAG 639388b6317fc4731e91d53da42aea68fd4166ff
         UPDATE_DISCONNECTED TRUE
         SOURCE_SUBDIR libpiper
-        PATCH_COMMAND "${GIT_CMD}" "apply" "${CMAKE_SOURCE_DIR}/utils/wasi-nn/libpiper.patch"
+        PATCH_COMMAND "${GIT_CMD}" "apply" "${PIPER_PATCH}"
       )
       set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "Piper not build shared")
       set(PIPER_BUILD_EXE OFF CACHE INTERNAL "Piper not build the command line tool")

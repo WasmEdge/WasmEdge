@@ -1180,28 +1180,50 @@ TEST(ComponentHostFunctionTest, StoreFindsNewestCompatibleVersion) {
   Runtime::Instance::ComponentInstance V029("wasi:x/y@0.2.9");
   Runtime::Instance::ComponentInstance V100("wasi:x/y@1.0.0");
   Runtime::Instance::ComponentInstance V210("wasi:x/y@2.1.0");
+  Runtime::Instance::ComponentInstance V300Rc("wasi:x/y@3.0.0-rc.1");
+  Runtime::Instance::ComponentInstance W04("wasi:x/w@0.4");
   Runtime::Component::StoreManager Store;
   Store.registerInstance(&V002);
   Store.registerInstance(&V029);
   Store.registerInstance(&V023);
   Store.registerInstance(&V100);
   Store.registerInstance(&V210);
+  Store.registerInstance(&V300Rc);
+  Store.registerInstance(&W04);
   // Each 0.0.z is a line of its own.
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.0.2"), &V002);
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.0.1"), nullptr);
+  // A line answers with its newest version, older or newer than the request.
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.3"), &V023);
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.6"), &V029);
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.9"), &V029);
-  EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.12"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.12"), &V029);
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.3.0"), nullptr);
   EXPECT_EQ(Store.findInstance("wasi:x/y@1.0.0"), &V100);
-  EXPECT_EQ(Store.findInstance("wasi:x/y@1.0.0-rc.1"), &V100);
-  EXPECT_EQ(Store.findInstance("wasi:x/y@1.2.0"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1.2.0"), &V100);
   EXPECT_EQ(Store.findInstance("wasi:x/y@2.0.0"), &V210);
   EXPECT_EQ(Store.findInstance("wasi:x/y@2.1.0+build"), &V210);
-  EXPECT_EQ(Store.findInstance("wasi:x/y@2.2.0"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@2.2.0"), &V210);
   EXPECT_EQ(Store.findInstance("wasi:x/y"), nullptr);
   EXPECT_EQ(Store.findInstance("wasi:x/z@0.2.3"), nullptr);
+  // A canonical version names its line, on either side.
+  EXPECT_EQ(Store.findInstance("wasi:x/y@0.2"), &V029);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1"), &V100);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@2"), &V210);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@0.3"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1.2"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@0"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1.0.0."), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1.0.0.1"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/w@0.4"), &W04);
+  EXPECT_EQ(Store.findInstance("wasi:x/w@0.4.7"), &W04);
+  // A pre-release is a line of its own, whatever its build.
+  EXPECT_EQ(Store.findInstance("wasi:x/y@1.0.0-rc.1"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@3.0.0-rc.1"), &V300Rc);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@3.0.0-rc.1+build"), &V300Rc);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@3.0.0-rc.2"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@3.0.0"), nullptr);
+  EXPECT_EQ(Store.findInstance("wasi:x/y@3"), nullptr);
   Store.reset();
   EXPECT_EQ(Store.findInstance("wasi:x/y@0.2.6"), nullptr);
 }

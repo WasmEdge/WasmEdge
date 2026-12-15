@@ -332,6 +332,61 @@ TEST(LLVMRegressionTest, MeteringRunsWithStatisticsOff) {
   VM.cleanup();
 }
 
+// Only the Linux link keeps an undefined symbol; lld rejects it on the others.
+#if WASMEDGE_OS_LINUX
+TEST(LLVMRegressionTest, WasmOutputIgnoresExternalSymbols) {
+  // On x86_64, the max inlined into function 1 becomes a call to the external
+  // fmaxf, which must not replace the address of function 0 (issue #5521).
+  // (module
+  //   (func (export "max") (param f32 f32) (result f32)
+  //     (f32.max (local.get 0) (local.get 1)))
+  //   (func (param f32 f32) (result f32)
+  //     (call 0 (local.get 0) (local.get 1))))
+  std::array<WasmEdge::Byte, 51> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01,
+      0x60, 0x02, 0x7d, 0x7d, 0x01, 0x7d, 0x03, 0x03, 0x02, 0x00, 0x00,
+      0x07, 0x07, 0x01, 0x03, 0x6d, 0x61, 0x78, 0x00, 0x00, 0x0a, 0x12,
+      0x02, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x97, 0x0b, 0x08, 0x00,
+      0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x0b};
+
+  const ScopedTempFile Artifact("AOTExternalSymbolTest", ".wasm"sv);
+  {
+    Configure Conf;
+    Conf.getCompilerConfigure().setOutputFormat(
+        CompilerConfigure::OutputFormat::Wasm);
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+
+    auto Module = LoaderEngine.parseModule(Wasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(ValidatorEngine.validate(**Module));
+    auto Data = Compiler.compile(**Module);
+    ASSERT_TRUE(Data);
+    ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Artifact.get()));
+  }
+
+  Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Artifact.get()));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  const auto *Func = VM.getActiveModule()->findFuncExports("max");
+  ASSERT_NE(Func, nullptr);
+  ASSERT_TRUE(Func->isCompiledFunction());
+  const std::array<ValVariant, 2> Args{ValVariant(1.5F), ValVariant(2.5F)};
+  const std::array<ValType, 2> ArgTypes{ValType(TypeCode::F32),
+                                        ValType(TypeCode::F32)};
+  auto Res = VM.execute("max", Args, ArgTypes);
+  ASSERT_TRUE(Res);
+  ASSERT_EQ(Res->size(), 1u);
+  EXPECT_EQ((*Res)[0].first.get<float>(), 2.5F);
+  VM.cleanup();
+}
+#endif
+
 TEST(LLVMRegressionTest, CrossModuleCalls) {
   // Test calls across modules.
   //

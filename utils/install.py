@@ -277,8 +277,9 @@ class VersionString:
         # return -1 if self.version < version2
         # return False if not comparable
         """
-        release1, _, pre1 = self.version.partition("-")
-        release2, _, pre2 = version2.partition("-")
+        # Build metadata has no precedence, even if it contains a hyphen.
+        release1, _, pre1 = self.version.partition("+")[0].partition("-")
+        release2, _, pre2 = version2.partition("+")[0].partition("-")
         a = self._preprocess(release1, separator, ignorecase)
         b = self._preprocess(release2, separator, ignorecase)
         if a == b:

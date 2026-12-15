@@ -106,6 +106,9 @@ jobs:
           assert V("0.14.1-beta.2").compare("0.14.1-rc.1") == -1
           assert V("0.14.1-rc.2").compare("0.14.1-rc.10") == -1
           assert V("0.14.1-rc.5").compare("0.14.1-rc.5") == 0
+          assert V("0.14.1+linux-x86").compare("0.14.1") == 0
+          assert V("0.14.1-rc.1+build.2").compare("0.14.1-rc.1+build.3") == 0
+          assert V("0.14.1-rc.1+build.2").compare("0.14.1+build.1") == -1
           for version, package in [
               ("0.14.1", "manylinux2014_x86_64.tar.gz"),
               ("0.15.0-alpha.1", "manylinux_2_28_x86_64.tar.gz"),

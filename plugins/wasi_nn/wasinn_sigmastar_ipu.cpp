@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 // SigmaStar IPU backend for WasmEdge WASI-NN (Phase 1 minimal implementation).
 #include "wasinn_sigmastar_ipu.h"
+#include "wasinn_sigmastar_ipu_utils.h"
 #include "wasinnenv.h"
 
 #include "spdlog/spdlog.h"
@@ -23,70 +24,14 @@
 #include <sys/stat.h> // mkdirat, S_IRWXU
 #include <unistd.h>   // mkdtemp, write, close
 
+using namespace WasmEdge::Host::WASINN::SigmaStarIPUDetail;
+
 namespace {
 
 using namespace WasmEdge;
 using namespace WasmEdge::Host;  // makes WASINN:: visible without pulling in bare Graph/Context
 
 constexpr const char *TAG = "[WASI-NN] SigmaStarIPU backend: ";
-
-// ---- minimal tar extractor (no system() call) -------------------------------
-// Parses a ustar archive from memory and extracts regular files into DestDir.
-// Rejects path traversal (absolute paths, "..", symlinks) for safety.
-bool octalToSize(const char *Field, size_t &Out) noexcept {
-  // tar size field: 12 bytes, leading spaces/NUL, octal digits.
-  size_t Value = 0;
-  bool Any = false;
-  for (int I = 0; I < 12; ++I) {
-    char C = Field[I];
-    if (C == ' ' || C == '\0')
-      continue;
-    if (C < '0' || C > '7')
-      return false;
-    Value = Value * 8 + static_cast<size_t>(C - '0');
-    Any = true;
-  }
-  Out = Value;
-  return Any || Value == 0;
-}
-
-bool safeRelativePath(const std::string &Name) noexcept {
-  // Tar names are interpreted by std::filesystem, so both separator styles,
-  // parent traversal and drive prefixes must be rejected.
-  if (Name.empty() || Name[0] == '/' || Name[0] == '\\')
-    return false;
-  if (Name.find("..") != std::string::npos || Name.find('\\') != std::string::npos ||
-      Name.find(':') != std::string::npos)
-    return false;
-  return true;
-}
-
-// Hard caps on host-side extraction. An untrusted guest can hand this backend
-// an arbitrary tar builder; without a budget it could fill the host disk or
-// exhaust inodes before model validation fails. The archive itself already
-// lives in wasm memory, so these bounds are generous for real model packages
-// while still preventing amplification. Files and newly created directories
-// share one entry budget so a crafted archive cannot inflate the directory
-// count beyond the file cap (review: inode exhaustion via many empty files).
-constexpr uint64_t MaxExtractedBytes = 2ULL * 1024 * 1024 * 1024; // 2 GiB
-constexpr size_t MaxExtractedEntries = 4096; // regular files + directories
-
-struct ExtractionBudget {
-  uint64_t Bytes = 0;
-  size_t Entries = 0;
-  bool addEntry() noexcept {
-    if (Entries >= MaxExtractedEntries)
-      return false;
-    ++Entries;
-    return true;
-  }
-  bool addBytes(uint64_t N) noexcept {
-    if (N > MaxExtractedBytes - Bytes)
-      return false;
-    Bytes += N;
-    return true;
-  }
-};
 
 // RAII owner for a file descriptor used during extraction.
 class ScopedFd {
@@ -252,40 +197,16 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     return false;
   }
   while (Off + Block <= Total) {
-    const uint8_t *Hdr = Tar.data() + Off;
-    // All-zero block => end of archive.
-    bool AllZero = true;
-    for (size_t I = 0; I < Block; ++I) {
-      if (Hdr[I] != 0) { AllZero = false; break; }
-    }
-    if (AllZero)
-      return true;
-
-    // POSIX ustar splits paths longer than 100 bytes into a 155-byte prefix
-    // (offset 345) and a 100-byte name. Combine both before validation so
-    // long paths are not silently extracted under a truncated name.
-    char NameBuf[101] = {};
-    std::memcpy(NameBuf, Hdr, 100);
-    char PrefixBuf[156] = {};
-    std::memcpy(PrefixBuf, Hdr + 345, 155);
-    auto stripTail = [](std::string &S) {
-      while (!S.empty() && (S.back() == '\0' || S.back() == ' '))
-        S.pop_back();
-    };
-    std::string Prefix(PrefixBuf);
-    stripTail(Prefix);
-    std::string Name(NameBuf);
-    stripTail(Name);
-    if (!Prefix.empty()) {
-      Name = Prefix + "/" + Name;
-    }
-
-    size_t FileSize = 0;
-    if (!octalToSize(reinterpret_cast<const char *>(Hdr + 124), FileSize)) {
-      spdlog::error("{}bad tar size field for '{}'", TAG, Name);
+    TarEntry Entry;
+    if (!parseTarEntry(Tar, Off, Entry)) {
+      spdlog::error("{}malformed tar header at offset {}", TAG, Off);
       return false;
     }
-    char TypeFlag = static_cast<char>(Hdr[156]);
+    if (Entry.End)
+      return true;
+    const std::string &Name = Entry.Name;
+    const size_t FileSize = Entry.Size;
+    const char TypeFlag = Entry.Type;
     Off += Block; // advance past header
 
     if (Off + FileSize > Total) {
@@ -315,255 +236,6 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
     Off += Padded;
   }
   return false; // no end-of-archive marker
-}
-
-// Return the length of the longest prefix of S that is well-formed UTF-8
-// according to Unicode scalar-value limits. Used to hold back a trailing
-// partial multibyte sequence between streamed tokens, matching GGML/BitNet
-// token-to-piece behaviour. Overlong encodings, surrogates and code points
-// above U+10FFFF are rejected rather than reported as a safe boundary.
-size_t utf8SafePrefixLength(const std::string &S) noexcept {
-  size_t I = 0;
-  while (I < S.size()) {
-    const unsigned char C0 = static_cast<unsigned char>(S[I]);
-    size_t Need = 0;
-    unsigned char Lo2 = 0x80, Hi2 = 0xBF; // accepted range of the 2nd byte
-    if (C0 < 0x80) {
-      ++I;
-      continue;
-    }
-    if (C0 >= 0xC2 && C0 <= 0xDF) {
-      Need = 2; // 0xC0/0xC1 would be overlong two-byte forms
-    } else if (C0 >= 0xE0 && C0 <= 0xEF) {
-      Need = 3;
-      if (C0 == 0xE0)
-        Lo2 = 0xA0; // reject overlong three-byte forms (E0 80..9F)
-      else if (C0 == 0xED)
-        Hi2 = 0x9F; // reject UTF-16 surrogates (ED A0..BF)
-    } else if (C0 >= 0xF0 && C0 <= 0xF4) {
-      Need = 4;
-      if (C0 == 0xF0)
-        Lo2 = 0x90; // reject overlong four-byte forms (F0 80..8F)
-      else if (C0 == 0xF4)
-        Hi2 = 0x8F; // reject code points above U+10FFFF (F4 90..BF)
-    } else {
-      return I; // invalid lead byte (0x80..0xC1, 0xF5..0xFF)
-    }
-    if (I + Need > S.size())
-      return I; // truncated sequence: keep for the next token
-    const unsigned char C1 = static_cast<unsigned char>(S[I + 1]);
-    if (C1 < Lo2 || C1 > Hi2)
-      return I;
-    bool Valid = true;
-    for (size_t J = 2; J < Need; ++J) {
-      const unsigned char C = static_cast<unsigned char>(S[I + J]);
-      if (C < 0x80 || C > 0xBF) {
-        Valid = false;
-        break;
-      }
-    }
-    if (!Valid)
-      return I;
-    I += Need;
-  }
-  return I;
-}
-
-// ---- metadata: only max_new_tokens is consumed in Phase 1 -------------------
-// The metadata builder is guest-controlled JSON. Parse only the top-level
-// integer field "max_new_tokens" with a bounded recursive scanner; a naive
-// substring search would match a nested key and honour the wrong value
-// (review: {"other":{"max_new_tokens":5},"max_new_tokens":64} must yield 64).
-size_t skipJsonWhitespace(const std::string &S, size_t I) noexcept {
-  while (I < S.size()) {
-    const char C = S[I];
-    if (C == ' ' || C == '\t' || C == '\n' || C == '\r')
-      ++I;
-    else
-      break;
-  }
-  return I;
-}
-
-bool skipJsonString(const std::string &S, size_t &I) noexcept {
-  if (I >= S.size() || S[I] != '"')
-    return false;
-  ++I;
-  while (I < S.size()) {
-    const char C = S[I++];
-    if (C == '\\') {
-      if (I >= S.size())
-        return false;
-      if (S[I] == 'u') {
-        if (I + 4 >= S.size())
-          return false;
-        I += 5; // 'u' plus four hex digits
-      } else {
-        ++I;
-      }
-    } else if (C == '"') {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool readJsonString(const std::string &S, size_t &I, std::string &Out) noexcept {
-  if (I >= S.size() || S[I] != '"')
-    return false;
-  ++I;
-  Out.clear();
-  while (I < S.size()) {
-    const unsigned char C = static_cast<unsigned char>(S[I++]);
-    if (C == '"')
-      return true;
-    if (C == '\\') {
-      if (I >= S.size())
-        return false;
-      const char E = S[I++];
-      switch (E) {
-      case '"':  Out += '"';  break;
-      case '\\': Out += '\\'; break;
-      case '/':  Out += '/';  break;
-      case 'b':  Out += '\b'; break;
-      case 'f':  Out += '\f'; break;
-      case 'n':  Out += '\n'; break;
-      case 'r':  Out += '\r'; break;
-      case 't':  Out += '\t'; break;
-      case 'u':
-        if (I + 4 > S.size())
-          return false;
-        I += 4;
-        Out += '?'; // non-ASCII keys cannot be "max_new_tokens"
-        break;
-      default:
-        return false;
-      }
-    } else {
-      Out += static_cast<char>(C);
-    }
-  }
-  return false;
-}
-
-// Skip one complete JSON value (string, number, object, array or literal).
-// Depth is capped to bound recursion on deeply nested guest input.
-bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
-  if (Depth > 32)
-    return false;
-  I = skipJsonWhitespace(S, I);
-  if (I >= S.size())
-    return false;
-  const char C = S[I];
-  if (C == '"')
-    return skipJsonString(S, I);
-  if (C == '{' || C == '[') {
-    const char Close = (C == '{') ? '}' : ']';
-    const bool IsObject = (C == '{');
-    ++I;
-    I = skipJsonWhitespace(S, I);
-    if (I < S.size() && S[I] == Close) {
-      ++I;
-      return true;
-    }
-    while (I < S.size()) {
-      I = skipJsonWhitespace(S, I);
-      if (I >= S.size())
-        return false;
-      if (IsObject) {
-        // Skip whitespace before each object key: after a comma the cursor
-        // sat on the space in `{"a":1, "b":2}` and the key parse failed
-        // (review: formatting must not change generation settings).
-        if (!skipJsonString(S, I))
-          return false;
-        I = skipJsonWhitespace(S, I);
-        if (I >= S.size() || S[I] != ':')
-          return false;
-        ++I;
-      }
-      if (!skipJsonValue(S, I, Depth + 1))
-        return false;
-      I = skipJsonWhitespace(S, I);
-      if (I < S.size() && S[I] == ',') {
-        ++I;
-        continue;
-      }
-      if (I < S.size() && S[I] == Close) {
-        ++I;
-        return true;
-      }
-      return false;
-    }
-    return false;
-  }
-  const size_t Start = I;
-  while (I < S.size()) {
-    const char D = S[I];
-    if (D == ',' || D == '}' || D == ']' || D == ' ' ||
-        D == '\t' || D == '\n' || D == '\r')
-      break;
-    ++I;
-  }
-  return I > Start;
-}
-
-int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
-  const std::string S(Meta.begin(), Meta.end());
-  size_t I = skipJsonWhitespace(S, 0);
-  if (I >= S.size() || S[I] != '{')
-    return 32;
-  ++I;
-  I = skipJsonWhitespace(S, I);
-  if (I < S.size() && S[I] == '}')
-    return 32;
-  while (I < S.size()) {
-    I = skipJsonWhitespace(S, I);
-    std::string Key;
-    if (!readJsonString(S, I, Key))
-      return 32;
-    I = skipJsonWhitespace(S, I);
-    if (I >= S.size() || S[I] != ':')
-      return 32;
-    ++I;
-    I = skipJsonWhitespace(S, I);
-    if (Key == "max_new_tokens") {
-      int Value = 0;
-      auto [Ptr, Ec] =
-          std::from_chars(S.data() + I, S.data() + S.size(), Value);
-      if (Ec != std::errc{} || Value <= 0)
-        return 32;
-      // from_chars accepts a numeric prefix, so `1e3` would yield 1 and
-      // `64.5` would yield 64. Require the next character to be a JSON value
-      // delimiter (or whitespace/end) before trusting the integer
-      // (review: reject non-integer numbers instead of truncating them).
-      const size_t End = static_cast<size_t>(Ptr - S.data());
-      const size_t After = skipJsonWhitespace(S, End);
-      if (After < S.size() && S[After] != ',' && S[After] != '}')
-        return 32;
-      return Value;
-    }
-    if (!skipJsonValue(S, I, 0))
-      return 32;
-    I = skipJsonWhitespace(S, I);
-    if (I < S.size() && S[I] == ',') {
-      ++I;
-      continue;
-    }
-    if (I < S.size() && S[I] == '}')
-      break;
-    return 32;
-  }
-  return 32;
-}
-
-bool hasRequiredModelFiles(const std::filesystem::path &Dir) noexcept {
-  std::error_code EC;
-  const bool HasConfig = std::filesystem::exists(Dir / "config.json", EC);
-  if (EC || !HasConfig)
-    return false;
-  const bool HasModel = std::filesystem::exists(
-      Dir / "decoder_model_fixed.sim_sgsimg.img", EC);
-  return !EC && HasModel;
 }
 
 } // namespace
@@ -964,9 +636,9 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   // reveal tokens that later compute_single calls have not produced yet,
   // breaking the accumulated-output behaviour of streaming clients
   // (review: expose only the generated streaming prefix).
-  const size_t Visible = SC.ComputeSingleStarted
-                             ? std::min(SC.NextTokenIndex + 1, SC.OutputIds.size())
-                             : SC.OutputIds.size();
+  const size_t Visible = visibleTokenCount(SC.ComputeSingleStarted,
+                                           SC.NextTokenIndex,
+                                           SC.OutputIds.size());
 
   // Text output: index 1 is always decoded UTF-8 (Path B); index 0 also
   // returns decoded text for U8 text-mode contexts so existing GGML/BitNet
@@ -985,8 +657,7 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       // Report the required size even on TooLarge so a size probe can tell
       // the guest how much memory to allocate. Leave the buffer and token
       // cursor untouched on failure.
-      BytesWritten = static_cast<uint32_t>(Text.size());
-      if (OutBuffer.size() < Text.size()) {
+      if (!outputBufferFits(OutBuffer.size(), Text.size(), BytesWritten)) {
         spdlog::error("{}text output buffer too small: {} < {}", TAG,
                       OutBuffer.size(), Text.size());
         return ErrNo::TooLarge;
@@ -1007,8 +678,7 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
   const size_t Need = Visible * sizeof(int32_t);
-  BytesWritten = static_cast<uint32_t>(Need);
-  if (OutBuffer.size() < Need) {
+  if (!outputBufferFits(OutBuffer.size(), Need, BytesWritten)) {
     spdlog::error("{}output buffer too small: {} < {}", TAG, OutBuffer.size(), Need);
     return ErrNo::TooLarge;
   }
@@ -1129,14 +799,14 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     std::vector<int> Prefix(SC.OutputIds.begin(),
                             SC.OutputIds.begin() + Cur + 1);
     const std::string Full = SG.Tokenizer->decode(Prefix);
-    const size_t FullSafe = utf8SafePrefixLength(Full);
-    size_t From = 0;
+    std::string Prev;
     if (Cur > 0) {
       Prefix.pop_back();
-      const std::string Prev = SG.Tokenizer->decode(Prefix);
-      From = std::min(utf8SafePrefixLength(Prev), FullSafe);
+      Prev = SG.Tokenizer->decode(Prefix);
     }
-    const std::string Text = Full.substr(From, FullSafe - From);
+    const StreamFragment Fragment = streamTextFragment(Prev, Full);
+    const size_t From = Fragment.Offset;
+    const std::string Text = Fragment.Text;
     SC.StreamTextBytesEmitted = From;
     SC.StreamTextFragment = Text;
     SC.StreamTextFragmentIndex = Cur;

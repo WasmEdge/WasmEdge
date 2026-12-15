@@ -1,4 +1,4 @@
-### 0.18.2-rc.2 (2026-12-11)
+### 0.18.2 (2026-12-16)
 
 Fixed issues:
 
@@ -28,6 +28,8 @@ Fixed issues:
 * [Plugin]
   * Opened the file of a logging context in the `wasi_logging` plug-in through the WASI filesystem of the calling module, which resolves the path within the preopened directories, and printed the message to stdout when the module has no writable preopened directory for it. (#5582)
   * Skipped the empty entries of `WASMEDGE_PLUGIN_PATH` and separated it by `;` on Windows (#5587), searched the plug-in install directory under the custom prefixes (#5665) and on Windows (#5675), and locked the registry in the plug-in registration (#5616).
+* [Installer]
+  * Checked that the release package exists before uninstalling the previous installation in `install.py` and `install_v2.sh`, which left no installation when the package is missing. (#5811)
 * [Build]
   * Packed `libLLVMDTLTO.a` into the static library on LLVM 22 or later, without which the applications failed to link against it. (#5633)
   * Turned off the new Clang 22 and 23 warnings that fail the Windows build, and stopped adding the source C API headers to the include path. (#5642)
@@ -35,6 +37,8 @@ Fixed issues:
 
 Misc:
 
+* [macOS]
+  * Stopped releasing the packages of WasmEdge and the plug-ins for macOS x86_64, of which `0.18.2-rc.2` and `0.19.0-alpha.1` are the last releases. The installers reject the later versions on Intel macOS, and the users there should build WasmEdge from source. (#5811)
 * [Dependencies]
   * Upgraded libpiper of the Piper backend to v1.8.0, which the plug-in build images carry. (#5447)
   * Downloaded ONNX Runtime 1.22.0 of the Piper backend from NuGet with a pinned checksum, as its GitHub release archives are no longer available, and dropped the unused ONNX Runtime 1.14.1 from the plug-in build images. (#5447, #5677)
@@ -47,8 +51,9 @@ CI:
   * Added the linking check of the Debian static library. (#5633)
   * Unlinked the Homebrew fmt in the macOS plug-in builds, so that the plug-ins link the fmt fetched with WasmEdge statically instead of depending on the Homebrew fmt library. (#5743)
   * Installed `libtbb-dev` in the Debian testing job, which the CMake package of the system BLAKE3 needs. (#5770)
+  * Removed the macOS x86_64 jobs (#5811), and installed only the dependencies which each macOS plug-in job needs (#5807).
 * [dependabot]
-  * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.5 (#5504, #5506, #5570, #5662, #5713)
+  * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.6 (#5504, #5506, #5570, #5662, #5713, #5827)
   * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.24.0 (#5507, #5525, #5571, #5663, #5763)
   * ci(dependabot): bump cachix/install-nix-action from 31.11.2 to 32.1.0 (#5511, #5629, #5664, #5714)
   * ci(dependabot): bump actions/setup-python from 7.0.0 to 7.1.0 (#5505)
@@ -59,7 +64,7 @@ Thank all the contributors who made this release possible!
 
 ama2in9, Ebel Thomas Seiko, Fayez Bast, hydai, Shen-Ta Hsieh(BestSteve), SHIVA SHARMA, Tuhin Mondal, Yi Huang, Yi-Ying He
 
-If you want to build from source, please use WasmEdge-0.18.2-rc.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.18.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.18.1 (2026-10-23)
 

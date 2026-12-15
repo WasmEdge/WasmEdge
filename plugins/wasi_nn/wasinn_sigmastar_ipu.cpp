@@ -199,17 +199,41 @@ bool writeFileAt(int ParentFd, const std::string &Leaf, const uint8_t *Data,
 // Create a fresh, owner-only directory atomically. mkdtemp() applies mode
 // 0700 at creation time, so there is no window in which a permissive umask
 // would let another local user open a model file between mkdir and chmod.
-std::filesystem::path createPrivateTempDir(const std::filesystem::path &Base,
-                                           const void *GraphId) noexcept {
-  const std::string Prefix =
-      "wasinn_sigs_ipu_" +
-      std::to_string(reinterpret_cast<uintptr_t>(GraphId)) + "_";
-  std::string Tmpl = (Base / (Prefix + "XXXXXX")).string();
+std::filesystem::path createPrivateTempDir(
+    const std::filesystem::path &Base) noexcept {
+  // The XXXXXX suffix from mkdtemp() already guarantees uniqueness. Do not
+  // embed a heap address in the name: another guest sharing /tmp (or any
+  // local user listing it) could recover a host pointer despite mode 0700
+  // (review: omit the pointer from the prefix).
+  constexpr const char *Prefix = "wasinn_sigs_ipu_";
+  std::string Tmpl = (Base / (std::string(Prefix) + "XXXXXX")).string();
   std::vector<char> Buf(Tmpl.begin(), Tmpl.end());
   Buf.push_back('\0');
   if (::mkdtemp(Buf.data()) == nullptr)
     return {};
   return std::filesystem::path(Buf.data());
+}
+
+// Verify that Path still refers to the very directory created for this graph
+// (device+inode match) and is reached without following any symlink. A guest
+// holding a writable preopen over the staging parent could otherwise rename
+// the staging directory and plant an absolute symlink pointing outside the
+// preopen; path-based model checks and SDK load would then follow it
+// (review: keep staged assets bound to their original descriptor).
+// Dev/Ino == 0 means a borrowed --nn-preload path with no owned staging dir.
+bool isUnchangedPrivateDir(const std::filesystem::path &Path, uint64_t Dev,
+                           uint64_t Ino) noexcept {
+  if (Dev == 0 && Ino == 0)
+    return true;
+  ScopedFd Fd(::open(Path.c_str(),
+                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!Fd.valid())
+    return false;
+  struct stat St {};
+  if (::fstat(Fd.get(), &St) != 0)
+    return false;
+  return static_cast<uint64_t>(St.st_dev) == Dev &&
+         static_cast<uint64_t>(St.st_ino) == Ino;
 }
 
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
@@ -443,7 +467,13 @@ bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
       return true;
     }
     while (I < S.size()) {
+      I = skipJsonWhitespace(S, I);
+      if (I >= S.size())
+        return false;
       if (IsObject) {
+        // Skip whitespace before each object key: after a comma the cursor
+        // sat on the space in `{"a":1, "b":2}` and the key parse failed
+        // (review: formatting must not change generation settings).
         if (!skipJsonString(S, I))
           return false;
         I = skipJsonWhitespace(S, I);
@@ -502,6 +532,14 @@ int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
           std::from_chars(S.data() + I, S.data() + S.size(), Value);
       if (Ec != std::errc{} || Value <= 0)
         return 32;
+      // from_chars accepts a numeric prefix, so `1e3` would yield 1 and
+      // `64.5` would yield 64. Require the next character to be a JSON value
+      // delimiter (or whitespace/end) before trusting the integer
+      // (review: reject non-integer numbers instead of truncating them).
+      const size_t End = static_cast<size_t>(Ptr - S.data());
+      const size_t After = skipJsonWhitespace(S, End);
+      if (After < S.size() && S[After] != ',' && S[After] != '}')
+        return 32;
       return Value;
     }
     if (!skipJsonValue(S, I, 0))
@@ -543,6 +581,10 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
   std::error_code EC;
   auto &SG = G.get<Graph>();
   std::filesystem::path ModelPath;
+  // Identity of the owned staging directory, captured at creation and checked
+  // again before any path-based access (symlink-swap defence).
+  uint64_t StagingDev = 0;
+  uint64_t StagingIno = 0;
 
   // Phase 3 unload/reload: release resources from a previous load before
   // replacing them. The framework may call load again on the same graph
@@ -615,19 +657,50 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       spdlog::error("{}temp_directory_path failed: {}", TAG, EC.message());
       return ErrNo::RuntimeError;
     }
-    ModelPath = createPrivateTempDir(Base, &G);
+    ModelPath = createPrivateTempDir(Base);
     if (ModelPath.empty()) {
       spdlog::error("{}cannot create a private temp dir under {}", TAG,
                     Base.string());
       return ErrNo::RuntimeError;
     }
     SG.ModelDir = ModelPath; // owned temp dir: removed on destruction/failure
+    // Capture the directory identity now, while the freshly created path is
+    // still the one we made. Every later path-based access re-verifies it.
+    {
+      ScopedFd Fresh(::open(ModelPath.c_str(),
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+      struct stat St {};
+      if (!Fresh.valid() || ::fstat(Fresh.get(), &St) != 0) {
+        spdlog::error("{}cannot stat private temp dir {}", TAG,
+                      ModelPath.string());
+        std::filesystem::remove_all(SG.ModelDir, EC);
+        SG.ModelDir.clear();
+        return ErrNo::RuntimeError;
+      }
+      StagingDev = static_cast<uint64_t>(St.st_dev);
+      StagingIno = static_cast<uint64_t>(St.st_ino);
+    }
     if (!extractTar(Builders[1], ModelPath)) {
       spdlog::error("{}tar extraction failed", TAG);
       std::filesystem::remove_all(SG.ModelDir, EC);
       SG.ModelDir.clear();
       return ErrNo::InvalidArgument;
     }
+  }
+
+  // Re-check the staging path identity before any path-based model access.
+  // If a guest renamed the directory and planted a symlink during extraction,
+  // this no-follow check fails and the load is refused instead of following
+  // the replacement outside the preopen.
+  if (!isUnchangedPrivateDir(ModelPath, StagingDev, StagingIno)) {
+    spdlog::error("{}staging dir changed during load; refusing path '{}'", TAG,
+                  ModelPath.string());
+    G.setInvalid();
+    if (!SG.ModelDir.empty()) {
+      std::filesystem::remove_all(SG.ModelDir, EC);
+      SG.ModelDir.clear();
+    }
+    return ErrNo::RuntimeError;
   }
 
   if (!hasRequiredModelFiles(ModelPath)) {
@@ -724,6 +797,16 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       spdlog::error("{}set_input: model not loaded", TAG);
       return ErrNo::RuntimeError;
     }
+    // A new U8 input invalidates any previous response and streaming state,
+    // including when tokenization below throws. Otherwise a later failed
+    // text input leaves the old output readable as raw I32 ids
+    // (review: invalidate output and streaming state with the failed input).
+    SC.OutputIds.clear();
+    SC.HasOutput = false;
+    SC.ComputeSingleStarted = false;
+    SC.NextTokenIndex = 0;
+    SC.StreamTextBytesEmitted = 0;
+    SC.StreamTextFragmentValid = false;
     try {
       // Lazy-create tokenizer: token-id callers never pay the 11MB parse cost.
       if (!SG.Tokenizer) {
@@ -759,11 +842,6 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       return ErrNo::RuntimeError;
     }
     SC.HasInput = true;
-    SC.HasOutput = false;
-    SC.ComputeSingleStarted = false;
-    SC.NextTokenIndex = 0;
-    SC.StreamTextBytesEmitted = 0;
-    SC.StreamTextFragmentValid = false;
     return ErrNo::Success;
   }
 

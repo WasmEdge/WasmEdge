@@ -3557,12 +3557,21 @@ TEST(ComponentRegressionTest, RootImportsResolveFromStore) {
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03,
       0x03, 0x01, 0x50, 0x00, 0x0a, 0x0a, 0x01, 0x00, 0x04,
       0x6e, 0x6f, 0x6e, 0x65, 0x00, 0x11, 0x00};
+  // An interface under its canonical name, held in a version of that line.
+  // (component (import "a:b/c@0.2" (version-suffix ".6") (instance)))
+  std::array<WasmEdge::Byte, 34> CanonicalWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x03, 0x01, 0x42,
+      0x00, 0x0a, 0x13, 0x01, 0x02, 0x09, 0x61, 0x3a, 0x62, 0x2f, 0x63, 0x40,
+      0x30, 0x2e, 0x32, 0x01, 0x01, 0x02, 0x2e, 0x36, 0x05, 0x00};
+  Runtime::Instance::ComponentInstance Provider("a:b/c@0.2.9");
+  ASSERT_TRUE(Store.registerInstance(&Provider));
 
   const std::pair<Span<const uint8_t>, ErrCode::Value> Importers[] = {
       {ResourceWasm, ErrCode::Value::Success},
       {EqTypeWasm, ErrCode::Value::Success},
       {ComponentWasm, ErrCode::Value::ComponentUnknownImport},
       {ModuleWasm, ErrCode::Value::ComponentUnknownImport},
+      {CanonicalWasm, ErrCode::Value::Success},
   };
   for (size_t I = 0; I < std::size(Importers); ++I) {
     auto Comp = VM.getLoader().parseComponent(Importers[I].first);

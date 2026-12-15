@@ -32,22 +32,14 @@ namespace WasmEdge {
 namespace Runtime {
 namespace Component {
 
-/// A semantic version; a pre-release sorts below the release it precedes.
+/// The numbers of a semantic version.
 struct SemVer {
   uint64_t Major = 0;
   uint64_t Minor = 0;
   uint64_t Patch = 0;
-  std::string PreRelease;
   bool operator<(const SemVer &Other) const noexcept {
-    if (std::tie(Major, Minor, Patch) !=
-        std::tie(Other.Major, Other.Minor, Other.Patch)) {
-      return std::tie(Major, Minor, Patch) <
-             std::tie(Other.Major, Other.Minor, Other.Patch);
-    }
-    if (PreRelease.empty() != Other.PreRelease.empty()) {
-      return !PreRelease.empty();
-    }
-    return PreRelease < Other.PreRelease;
+    return std::tie(Major, Minor, Patch) <
+           std::tie(Other.Major, Other.Minor, Other.Patch);
   }
 };
 
@@ -95,14 +87,14 @@ public:
     return NamedInst.find(Name) != NamedInst.cend();
   }
 
-  /// Find a component instance by name, or the newest compatible version.
+  /// Find a component instance by name, or by its canonical interface name.
   const Instance::ComponentInstance *findInstance(std::string_view Name) const {
     std::shared_lock Lock(Mutex);
     if (auto Iter = NamedInst.find(Name); likely(Iter != NamedInst.cend())) {
       return Iter->second;
     }
-    // The names of one interface are neighbours: the newest of the version
-    // line that is no older than the one asked for.
+    // The names of one interface are neighbours: the newest of those with
+    // the canonical name asked for, older or newer than the request.
     const Instance::ComponentInstance *Newest = nullptr;
     if (auto Versioned = parseVersion(Name)) {
       const std::string_view Prefix = Name.substr(0, Name.rfind('@') + 1);
@@ -112,10 +104,9 @@ public:
            ++Iter) {
         if (auto Other = parseVersion(Iter->first);
             Other.has_value() && Other->first == Versioned->first &&
-            (Newest == nullptr ? !(Other->second < Versioned->second)
-                               : Versioned->second < Other->second)) {
+            (Newest == nullptr || Versioned->second < Other->second)) {
           Newest = Iter->second;
-          Versioned->second = std::move(Other->second);
+          Versioned->second = Other->second;
         }
       }
     }
@@ -201,16 +192,25 @@ private:
     }
   }
 
-  /// Split `pkg/iface@x.y.z[-pre][+build]` into its compatible key and version.
+  /// Split `pkg/iface@<version>` into its canonical name and version numbers.
   std::optional<std::pair<std::string, SemVer>>
   parseVersion(std::string_view Name) const noexcept {
     const auto At = Name.rfind('@');
     if (At == std::string_view::npos) {
       return std::nullopt;
     }
+    std::string Key(Name.substr(0, At + 1));
+    // The build is never part of a canonical version.
     std::string_view Rest = Name.substr(At + 1);
+    Rest = Rest.substr(0, Rest.find('+'));
     SemVer Ver;
+    // A version with a pre-release is canonical as a whole.
+    if (Rest.find('-') != std::string_view::npos) {
+      Key += Rest;
+      return std::make_pair(std::move(Key), Ver);
+    }
     uint64_t *Parts[] = {&Ver.Major, &Ver.Minor, &Ver.Patch};
+    uint32_t Count = 0;
     for (uint32_t I = 0; I < 3; ++I) {
       size_t Digits = 0;
       while (Digits < Rest.size() && Rest[Digits] >= '0' &&
@@ -222,30 +222,26 @@ private:
         return std::nullopt;
       }
       Rest.remove_prefix(Digits);
-      if (I < 2) {
-        if (Rest.empty() || Rest[0] != '.') {
-          return std::nullopt;
-        }
-        Rest.remove_prefix(1);
+      Count = I + 1;
+      if (I == 2 || Rest.empty() || Rest[0] != '.') {
+        break;
       }
+      Rest.remove_prefix(1);
     }
-    if (!Rest.empty() && Rest[0] == '-') {
-      const auto Build = Rest.find('+');
-      Ver.PreRelease = std::string(Rest.substr(
-          1, Build == std::string_view::npos ? std::string_view::npos
-                                             : Build - 1));
-    } else if (!Rest.empty() && Rest[0] != '+') {
+    if (!Rest.empty()) {
       return std::nullopt;
     }
-    std::string Key(Name.substr(0, At + 1));
-    if (Ver.Major > 0) {
+    // A canonical version is `major`, `0.minor`, or `0.0.patch`.
+    if (Ver.Major > 0 && Count != 2) {
       Key += std::to_string(Ver.Major);
-    } else if (Ver.Minor > 0) {
+    } else if (Ver.Major == 0 && Ver.Minor > 0) {
       Key += "0." + std::to_string(Ver.Minor);
-    } else {
+    } else if (Ver.Major == 0 && Count == 3) {
       Key += "0.0." + std::to_string(Ver.Patch);
+    } else {
+      return std::nullopt;
     }
-    return std::make_pair(std::move(Key), std::move(Ver));
+    return std::make_pair(std::move(Key), Ver);
   }
 
   /// \name Mutex for thread-safe.

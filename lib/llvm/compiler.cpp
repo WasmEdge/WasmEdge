@@ -136,13 +136,14 @@ Compiler::createTargetMachine(LLVM::Module &LLModule,
   }
 #endif
 
-  // On RISC-V we use generic-rv64 as the CPU, so also use default
+  // On RISC-V we use generic-rv64 as the CPU, so also use fixed
   // features; host features under QEMU can be inconsistent (e.g.
-  // zvl*b without v) which LLVM >= 20 rejects.
+  // zvl*b without v) which LLVM >= 20 rejects. Without the A extension,
+  // atomic accesses become library calls, which an AOT section cannot link.
   TM = LLVM::TargetMachine::create(
       TheTarget, Triple, CPUName.c_str(),
 #if defined(__riscv) && __riscv_xlen == 64
-      "",
+      "+a",
 #else
       LLVM::getHostCPUFeatures().unwrap(),
 #endif

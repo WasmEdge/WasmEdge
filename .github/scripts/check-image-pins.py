@@ -10,8 +10,8 @@ can silently break or fall behind:
 * a mutable version tag (ubuntu:22.04, alpine:3.23) advances to pick up security
   fixes, leaving the static pin behind.
 
-This checker discovers every ``@sha256:`` digest across the Dockerfiles and the
-docker-bake ``.hcl`` files, maps each to its ``image:tag``, and classifies it:
+This checker discovers every ``@sha256:`` digest in ``.devcontainer/Dockerfile``,
+maps each to its ``image:tag``, and classifies it:
 
 * DEAD     - the pinned digest no longer resolves (build-critical).
 * MOVED    - a mutable tag now resolves to a different digest (security drift).
@@ -47,10 +47,6 @@ DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 REF_WITH_DIGEST_RE = re.compile(r"(?P<ref>[^\s\"']+)@(?P<digest>sha256:[0-9a-f]{64})")
 ARG_RE = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.*?)\s*$")
 FROM_RE = re.compile(r"^\s*FROM\s+(.*)$", re.IGNORECASE)
-HCL_LOOKUP_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*lookup\(\s*\{(.*?)\}", re.DOTALL
-)
-HCL_PAIR_RE = re.compile(r"\"([^\"]+)\"\s*=\s*\"(sha256:[0-9a-f]{64})\"")
 
 SEVERITY_ORDER = ("DEAD", "UNMAPPED", "MOVED", "STALE", "WARN")
 
@@ -167,37 +163,8 @@ def parse_dockerfile(path: Path, inv: Inventory) -> None:
     claim_digests(text, claimed, inv, str(path))
 
 
-def parse_hcl(path: Path, inv: Inventory) -> None:
-    text = path.read_text()
-    claimed: set[str] = set()
-
-    for ref in REF_WITH_DIGEST_RE.findall(text):
-        full = f"{ref[0]}@{ref[1]}"
-        parsed = parse_ref(full)
-        if parsed:
-            inv.add(*parsed, source=str(path))
-            claimed.add(parsed[2])
-
-    for varname, block in HCL_LOOKUP_RE.findall(text):
-        image = (
-            varname[: -len("_DIGEST")].lower()
-            if varname.upper().endswith("_DIGEST")
-            else varname.lower()
-        )
-        for tag, digest in HCL_PAIR_RE.findall(block):
-            inv.add(image, tag, digest, source=str(path))
-            claimed.add(digest)
-
-    claim_digests(text, claimed, inv, str(path))
-
-
 def build_inventory(root: Path) -> Inventory:
     inv = Inventory()
-    docker_dir = root / "utils" / "docker"
-    for path in sorted(docker_dir.glob("Dockerfile.*")):
-        parse_dockerfile(path, inv)
-    for path in sorted(docker_dir.glob("*.hcl")):
-        parse_hcl(path, inv)
     devcontainer = root / ".devcontainer" / "Dockerfile"
     if devcontainer.exists():
         parse_dockerfile(devcontainer, inv)
@@ -398,8 +365,8 @@ def render_report(findings: list[Finding], inv: Inventory, threshold_days: int) 
     lines = ["### Summary", ""]
     if not findings:
         lines.append(
-            f"Checked **{total}** pinned base images across the Dockerfiles and bake "
-            "files. All pins resolve, no mutable tag has moved, and no dated tag is "
+            f"Checked **{total}** base-image pin(s) in `.devcontainer/Dockerfile`. "
+            "All pins resolve, no mutable tag has moved, and no dated tag is "
             "stale. :white_check_mark:"
         )
         return "\n".join(lines) + "\n"
@@ -408,8 +375,8 @@ def render_report(findings: list[Finding], inv: Inventory, threshold_days: int) 
         f"{counts[sev]} {sev.lower()}" for sev in order if counts[sev]
     )
     lines.append(
-        f"Checked **{total}** pinned base images across the Dockerfiles and bake "
-        f"files. Found {breakdown}. Dead and unmapped pins fail the build; moved and "
+        f"Checked **{total}** base-image pin(s) in `.devcontainer/Dockerfile`. "
+        f"Found {breakdown}. Dead and unmapped pins fail the build; moved and "
         "stale pins are advisory."
     )
 

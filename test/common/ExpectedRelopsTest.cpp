@@ -7,6 +7,14 @@ using cxx20::unexpect;
 using cxx20::unexpected;
 
 TEST(ExpectedRelopsTest, RelationOperators) {
+  // Test the relational operators of expected.
+  //
+  //   1.  Compare expected with expected.
+  //   2.  Compare expected<void, E> with expected<void, E>.
+  //   3.  Compare expected with a plain value.
+  //   4.  Compare expected with unexpected.
+
+  // Compare expected with expected of the same and of another value type.
   {
     expected<int, int> o1 = 42;
     const expected<int, int> o2 = 42;
@@ -27,6 +35,7 @@ TEST(ExpectedRelopsTest, RelationOperators) {
     EXPECT_TRUE(o4 != o6);
   }
 
+  // Compare expected<void, E> with expected<void, E>.
   {
     expected<void, int> o1;
     expected<void, int> o2;
@@ -38,6 +47,7 @@ TEST(ExpectedRelopsTest, RelationOperators) {
     EXPECT_TRUE(o1 != o3);
   }
 
+  // Compare expected with a plain value of the same and of another type.
   {
     expected<int, int> o1 = 42;
     expected<int, int> o2{unexpect, 42};
@@ -51,6 +61,7 @@ TEST(ExpectedRelopsTest, RelationOperators) {
     EXPECT_TRUE(42 != o2);
   }
 
+  // Compare expected with unexpected.
   {
     expected<int, int> o1 = 42;
     expected<int, int> o2{unexpect, 42};

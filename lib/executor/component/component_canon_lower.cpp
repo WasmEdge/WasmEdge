@@ -117,7 +117,7 @@ ComponentExecutor::runCanonLower(const Component::CanonFunction &Canon,
       Rets[I] = RetFlat[I];
     }
     // The task of a callee that nested on this stack goes with the call.
-    if (!T->isFuncTypeAsync()) {
+    if (T->canNest()) {
       CalleeInst->getRoot()->drainEndedTask(*T);
     }
     return {};
@@ -132,7 +132,7 @@ ComponentExecutor::runCanonLower(const Component::CanonFunction &Canon,
   if (T->isResolved()) {
     Rets[0] = ValVariant(Code);
     // As above, for a callee that nested on this stack.
-    if (!T->isFuncTypeAsync()) {
+    if (T->canNest()) {
       CalleeInst->getRoot()->drainEndedTask(*T);
     }
     return {};

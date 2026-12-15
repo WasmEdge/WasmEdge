@@ -226,6 +226,10 @@ ComponentExecutor::invokeRealloc(const Runtime::Component::CanonOptions &Opts,
       Storage[Slot] = Cur->getStorage(Slot);
       Cur->setStorage(Slot, 0);
     }
+  } else {
+    auto *Entry = Opts.Inst->getEntryRoot();
+    Entry->ReallocStorage[0] = 0;
+    Entry->ReallocStorage[1] = 0;
   }
   Opts.Inst->setMayLeave(false);
   auto Res = invokeCore(Opts.Realloc, Args);

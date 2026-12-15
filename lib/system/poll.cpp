@@ -19,7 +19,7 @@
 
 namespace WasmEdge {
 
-void Poll::wait(
+bool Poll::wait(
     Span<PollEntry> Entries,
     std::optional<std::chrono::steady_clock::time_point> Deadline) noexcept {
   for (auto &Watched : Entries) {
@@ -38,7 +38,7 @@ void Poll::wait(
     if (Deadline.has_value()) {
       std::this_thread::sleep_until(*Deadline);
     }
-    return;
+    return true;
   }
 #if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
   std::vector<struct pollfd> Fds(Entries.size());
@@ -61,12 +61,13 @@ void Poll::wait(
   const int Res =
       ::WSAPoll(Fds.data(), static_cast<ULONG>(Fds.size()), GetTimeout());
 #endif
-  if (Res <= 0) {
-    return;
+  if (Res < 0) {
+    return false;
   }
-  for (size_t I = 0; I < Entries.size(); ++I) {
+  for (size_t I = 0; Res > 0 && I < Entries.size(); ++I) {
     Entries[I].Ready = Fds[I].revents != 0;
   }
+  return true;
 }
 
 } // namespace WasmEdge

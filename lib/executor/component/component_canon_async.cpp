@@ -6,6 +6,7 @@
 #include "common/spdlog.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -100,7 +101,11 @@ Expect<void>
 ComponentExecutor::runCanonContextGet(const Component::CanonFunction &Canon,
                                       Span<ValVariant> Rets) {
   Runtime::Component::Thread *Cur = getCurrentThread(*Canon.getInstance());
-  const uint64_t V = Cur->getStorage(Canon.getConstVal());
+  const uint32_t Slot = Canon.getConstVal() & UINT32_C(1);
+  const uint64_t V =
+      Cur != nullptr
+          ? Cur->getStorage(Slot)
+          : Canon.getInstance()->getEntryRoot()->ReallocStorage[Slot];
   if (Canon.getFuncType().getReturnTypes()[0].getCode() == TypeCode::I64) {
     Rets[0] = ValVariant(V);
   } else {
@@ -114,10 +119,15 @@ Expect<void>
 ComponentExecutor::runCanonContextSet(const Component::CanonFunction &Canon,
                                       Span<const ValVariant> Args) {
   Runtime::Component::Thread *Cur = getCurrentThread(*Canon.getInstance());
-  if (Canon.getFuncType().getParamTypes()[0].getCode() == TypeCode::I64) {
-    Cur->setStorage(Canon.getConstVal(), Args[0].get<uint64_t>());
+  const uint32_t Slot = Canon.getConstVal() & UINT32_C(1);
+  const uint64_t V =
+      Canon.getFuncType().getParamTypes()[0].getCode() == TypeCode::I64
+          ? Args[0].get<uint64_t>()
+          : Args[0].get<uint32_t>();
+  if (Cur != nullptr) {
+    Cur->setStorage(Slot, V);
   } else {
-    Cur->setStorage(Canon.getConstVal(), Args[0].get<uint32_t>());
+    Canon.getInstance()->getEntryRoot()->ReallocStorage[Slot] = V;
   }
   return {};
 }
@@ -259,7 +269,7 @@ Expect<void> ComponentExecutor::startStreamCopy(
   }
   const auto [Peer, N] = S.onCopy(Role);
   if (Peer == nullptr) {
-    return {};
+    return runPeerCopyBody(S, Role);
   }
   auto &Mine = S.getBuffer(Role);
   auto &Theirs = Peer->getBuffer(PeerRole);
@@ -268,7 +278,7 @@ Expect<void> ComponentExecutor::startStreamCopy(
   EXPECTED_TRY(
       moveElements(IsWriter ? Mine : Theirs, IsWriter ? Theirs : Mine, N));
   S.onMove(Role, N);
-  return {};
+  return runPeerCopyBody(S, Role);
 }
 
 // Move elements between the two buffers. See
@@ -386,10 +396,11 @@ Expect<uint32_t> ComponentExecutor::waitCopyResult(
   S.setSyncWaiter(Role, true);
   const Runtime::Component::Thread::WakeReason R =
       T->collect(*Cur, [&S, Role]() { return S.hasEvent(Role); }, 0);
+  // An aborted stack unwinds before any end goes: the stream is still there.
+  S.setSyncWaiter(Role, false);
   if (R == Runtime::Component::Thread::WakeReason::Aborted) {
     return Unexpect(ErrCode::Value::ComponentAsyncAborted);
   }
-  S.setSyncWaiter(Role, false);
   return takeCopyResult(S, Role);
 }
 
@@ -529,8 +540,17 @@ ComponentExecutor::runCanonStreamDrop(const Component::CanonFunction &Canon,
   if (S.getSetIdx(Role) != 0) {
     EXPECTED_TRY(joinWaitableSet(*Inst, Idx, 0));
   }
+  auto *Peer = S.getPeer(Role);
   S.onDrop(Role);
   Inst->removeStreamHandle(Idx);
+  // A peer that a copy body runs learns of the drop at once.
+  const auto PeerRole =
+      Runtime::Instance::Component::StreamInstance::getPeerRole(Role);
+  if (Peer != nullptr && Peer->hasCopyBody(PeerRole) &&
+      !Inst->getEntryRoot()->Aborting &&
+      Peer->getHolder(PeerRole)->getEntryRoot() == Inst->getEntryRoot()) {
+    static_cast<void>(runCopyBody(*Peer, PeerRole));
+  }
   return {};
 }
 
@@ -595,10 +615,35 @@ ComponentExecutor::runCanonStreamForward(const Component::CanonFunction &Canon,
       *Dst, Runtime::Instance::Component::StreamInstance::Role::Writer,
       IsStream));
   Inst->removeStreamHandle(WriteIdx);
+  auto *Writer =
+      Src->getPeer(Runtime::Instance::Component::StreamInstance::Role::Reader);
+  auto *Reader =
+      Dst->getPeer(Runtime::Instance::Component::StreamInstance::Role::Writer);
   // When both joined peers wait, the smaller copy runs again.
   const auto [Again, AgainRole] = Src->onForward(*Dst);
   if (Again != nullptr) {
     EXPECTED_TRY(startStreamCopy(*Again, AgainRole));
+  } else if (Writer != nullptr && Reader != nullptr &&
+             Writer->getPeer(
+                 Runtime::Instance::Component::StreamInstance::Role::Writer) ==
+                 Reader) {
+    // An end a copy body runs is asked for the copy its new peer waits in;
+    // with one at both ends and nothing loaded, the writer loads next turn.
+    EXPECTED_TRY(runPeerCopyBody(
+        *Writer, Runtime::Instance::Component::StreamInstance::Role::Writer));
+    EXPECTED_TRY(runPeerCopyBody(
+        *Reader, Runtime::Instance::Component::StreamInstance::Role::Reader));
+    if (Writer->hasCopyBody(
+            Runtime::Instance::Component::StreamInstance::Role::Writer) &&
+        Reader->hasCopyBody(
+            Runtime::Instance::Component::StreamInstance::Role::Reader) &&
+        !Writer->isCopying(
+            Runtime::Instance::Component::StreamInstance::Role::Writer)) {
+      Writer
+          ->getBuffer(
+              Runtime::Instance::Component::StreamInstance::Role::Writer)
+          .Deadline = std::chrono::steady_clock::now();
+    }
   }
   return {};
 }

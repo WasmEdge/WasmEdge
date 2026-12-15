@@ -32,8 +32,8 @@ Expect<Runtime::Component::Task *> ComponentExecutor::liftCall(
   auto *Store = Inst->getRoot();
   Runtime::Component::Task *T = Store->newTask(*FuncInst, std::move(OnStart),
                                                std::move(OnResolve), Caller);
-  // A synchronous callee shares the stack of its caller; others get one.
-  if (CallerThread != nullptr && !T->isFuncTypeAsync()) {
+  // A callee that may nest shares the stack of its caller; others get one.
+  if (CallerThread != nullptr && T->canNest()) {
     Runtime::Component::Thread *Nested = Store->newThread(*T, *CallerThread);
     auto Res =
         T->isHost() ? runHostTask(*T, *Nested) : runGuestTask(*T, *Nested);
@@ -57,6 +57,7 @@ Expect<Runtime::Component::Task *> ComponentExecutor::liftCall(
         }
       });
   if (Stack == nullptr) {
+    T->onAbort();
     spdlog::error(ErrCode::Value::ComponentTrap);
     spdlog::error("    the host cannot start another thread"sv);
     return Unexpect(ErrCode::Value::ComponentTrap);
@@ -178,7 +179,24 @@ Expect<void> ComponentExecutor::runHostTask(Runtime::Component::Task &T,
   std::vector<ComponentValVariant> Rets(T.getFuncType()->getResultArity());
   Runtime::Component::CallingFrame Frame(T, Cur, *this);
   EXPECTED_TRY(T.getHostFunction()->run(Frame, Args, Rets));
+  // A body that left a step resolves by it later, on no thread.
+  if (T.hasStep()) {
+    T.getInstance()->addHostStep(T);
+    T.onExit();
+    return {};
+  }
+  EXPECTED_TRY(returnHostResults(T, std::move(Rets)));
+  T.onExit();
+  return {};
+}
+
+// Return the results of a host task. See
+// "include/executor/component/executor.h".
+Expect<void>
+ComponentExecutor::returnHostResults(Runtime::Component::Task &T,
+                                     std::vector<ComponentValVariant> Rets) {
   const auto RetTypes = T.getFuncType()->getResultValTypes();
+  auto &HostRoot = *T.getInstance()->getRoot();
   for (size_t I = 0; I < Rets.size(); ++I) {
     EXPECTED_TRY(checkHostValue(*T.getTypeInstance(), RetTypes[I], Rets[I]));
     EXPECTED_TRY(liftHostValue(HostRoot, Rets[I]));
@@ -186,7 +204,6 @@ Expect<void> ComponentExecutor::runHostTask(Runtime::Component::Task &T,
   if (!T.isResolved()) {
     EXPECTED_TRY(T.onReturn(std::move(Rets)));
   }
-  T.onExit();
   return {};
 }
 
@@ -266,6 +283,7 @@ ComponentExecutor::runImplicitTask(Runtime::Instance::ComponentInstance *Inst,
         }
       });
   if (Stack == nullptr) {
+    T->onAbort();
     spdlog::error(ErrCode::Value::ComponentTrap);
     spdlog::error("    the host cannot start another thread"sv);
     return Unexpect(ErrCode::Value::ComponentTrap);
@@ -274,7 +292,8 @@ ComponentExecutor::runImplicitTask(Runtime::Instance::ComponentInstance *Inst,
   auto Res =
       pump(*Store, [Stack]() { return Stack->isEnded(); }, Stack, nullptr);
   // A trap leaves the stack parked on the frames of this call: the trapped
-  // stores unwind it before the body goes.
+  // stores unwind it before the body goes, and its own store when another
+  // one trapped.
   if (!Stack->isEnded()) {
     for (auto *Trapped : Store->getStoreRoots()) {
       if (Trapped->Trap.has_value()) {
@@ -282,6 +301,9 @@ ComponentExecutor::runImplicitTask(Runtime::Instance::ComponentInstance *Inst,
                             ErrCode::Value::Terminated);
       }
     }
+  }
+  if (!Stack->isEnded()) {
+    Store->abortTasks(/*IsPoisoning=*/true);
   }
   return Res;
 }
@@ -362,6 +384,12 @@ void ComponentExecutor::resumeThread(Runtime::Component::Thread &Target) {
       // The loop holds the call, which goes with it when nothing else does. A
       // trap latches on the store, where the caller finds it.
       auto *CallStore = Call.getInstance()->getRoot();
+      // The loop runs on this native stack, which must have room for it.
+      if (isStackLow()) {
+        spdlog::error(ErrCode::Value::CallStackExhausted);
+        setTrap(ErrCode(ErrCode::Value::CallStackExhausted), *CallStore);
+        return;
+      }
       Call.addDependent();
       auto Res = pump(
           *CallStore,
@@ -412,6 +440,24 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
   if (Pin != nullptr) {
     Pin->setPinned(true);
   }
+  // The outermost pump reclaims between turns, when no component frame runs.
+  auto *Entry = Root.getEntryRoot();
+  Entry->PumpDepth += 1;
+  auto CountOwned = [&Roots]() {
+    size_t Owned = 0;
+    for (const auto *Store : Roots) {
+      Owned += Store->OwnedTasks.size() + Store->OwnedThreads.size() +
+               Store->OwnedStreamInsts.size();
+    }
+    return Owned;
+  };
+  auto Reclaim = [&Roots, &CountOwned, Entry]() {
+    for (auto *Store : Roots) {
+      Store->drainEndedTasks();
+      Store->drainClosedStreams();
+    }
+    Entry->ReclaimMark = CountOwned();
+  };
   // The thread a switch named runs before any other.
   if (First != nullptr) {
     resumeThread(*First);
@@ -422,14 +468,35 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
       Res = Unexpect(*Trap);
       break;
     }
-    pollWaiting(Roots, Eligible, false);
+    // Reclaim once what the stores own doubled.
+    if (Entry->PumpDepth == 1 &&
+        CountOwned() >= std::max<size_t>(64, 2 * Entry->ReclaimMark)) {
+      Reclaim();
+    }
+    static_cast<void>(pollWaiting(Roots, Eligible, false));
+    // The host ends and steps that are due run before a thread takes the
+    // stack: what they did may end this loop, or have trapped a store.
+    const bool HasCopied = runReadyCopyBodies(Roots);
+    if ((runReadySteps(Roots) || HasCopied) &&
+        (Done() || getTrap(Roots).has_value())) {
+      continue;
+    }
     if (Runtime::Component::Thread *Next = findReadyThread(Roots, Eligible);
         Next != nullptr) {
       resumeThread(*Next);
       continue;
     }
+    if (Entry->PumpDepth == 1 && CountOwned() > Entry->ReclaimMark) {
+      Reclaim();
+    }
     // Nothing is ready: wait on the OS for a handle or the earliest sleep.
-    if (pollWaiting(Roots, Eligible, true)) {
+    auto Waited = pollWaiting(Roots, Eligible, true);
+    if (!Waited) {
+      setTrap(Waited.error(), Root);
+      Res = Unexpect(Waited);
+      break;
+    }
+    if (*Waited) {
       continue;
     }
     // Nothing may run: a synchronous call cannot block before it returns,
@@ -450,28 +517,80 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
   if (Pin != nullptr) {
     Pin->setPinned(false);
   }
+  Entry->PumpDepth -= 1;
   return Res;
 }
 
 // Poll the waiting threads. See "include/executor/component/executor.h".
-bool ComponentExecutor::pollWaiting(
+Expect<bool> ComponentExecutor::pollWaiting(
     Span<Runtime::Instance::ComponentInstance *const> Roots,
     const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
     bool Block) {
   std::vector<PollEntry> Entries;
   std::vector<std::pair<Runtime::Component::Thread *, size_t>> Owners;
+  // The interest of a host end behind an entry; null for one of a thread.
+  std::vector<PollEntry *> HostInterests;
   std::optional<std::chrono::steady_clock::time_point> Earliest;
   for (const auto *Store : Roots) {
+    // A host end waits only while its peer does or a copy body runs that
+    // peer; one whose peer went is told at once, a trapped store asks none.
+    for (const auto &End : Store->HostEnds) {
+      if (Store->isPoisoned() || !End.Stream->hasCopyBody(End.Role)) {
+        continue;
+      }
+      const auto PeerRole =
+          Runtime::Instance::Component::StreamInstance::getPeerRole(End.Role);
+      const auto *Peer = End.Stream->getPeer(End.Role);
+      if (Peer == nullptr) {
+        Earliest = std::chrono::steady_clock::now();
+        continue;
+      }
+      if (!Peer->isPending(PeerRole) && !Peer->hasCopyBody(PeerRole)) {
+        continue;
+      }
+      auto &Buffer = End.Stream->getBuffer(End.Role);
+      for (auto &Interest : Buffer.Interests) {
+        Entries.push_back(Interest);
+        Owners.emplace_back(nullptr, 0);
+        HostInterests.push_back(&Interest);
+      }
+      if (Buffer.Deadline.has_value()) {
+        Earliest = Earliest.has_value() ? std::min(*Earliest, *Buffer.Deadline)
+                                        : *Buffer.Deadline;
+      }
+    }
+    // A step waits for its handles and time, or not at all when cancelled.
+    for (auto *T : Store->HostSteps) {
+      if (Store->isPoisoned()) {
+        break;
+      }
+      if (T->hasPendingCancel()) {
+        Earliest = std::chrono::steady_clock::now();
+        continue;
+      }
+      auto &Wait = T->getStepWait();
+      for (auto &Interest : Wait.Interests) {
+        Entries.push_back(Interest);
+        Owners.emplace_back(nullptr, 0);
+        HostInterests.push_back(&Interest);
+      }
+      if (Wait.Deadline.has_value()) {
+        Earliest = Earliest.has_value() ? std::min(*Earliest, *Wait.Deadline)
+                                        : *Wait.Deadline;
+      }
+    }
     for (Runtime::Component::Thread *Parked : Store->Waiting) {
-      // A thread that may not take the stack is not waited for either.
-      if (!Parked->isWaiting() || !isStackEntered(*Store, *Parked) ||
-          !Eligible(*Parked)) {
+      // A thread that may not take the stack is not waited for either, nor
+      // one of a poisoned store, which runs no more.
+      if (Store->isPoisoned() || !Parked->isWaiting() ||
+          !isStackEntered(*Store, *Parked) || !Eligible(*Parked)) {
         continue;
       }
       const auto Interests = Parked->getInterests();
       for (size_t I = 0; I < Interests.size(); ++I) {
         Entries.push_back(Interests[I]);
         Owners.emplace_back(Parked, I);
+        HostInterests.push_back(nullptr);
       }
       if (const auto &Deadline = Parked->getDeadline(); Deadline.has_value()) {
         Earliest =
@@ -485,15 +604,117 @@ bool ComponentExecutor::pollWaiting(
     }
   } else if (Entries.empty() && !Earliest.has_value()) {
     return false;
-  } else {
-    Poll::wait(Entries, Earliest);
+  } else if (!Poll::wait(Entries, Earliest)) {
+    spdlog::error(ErrCode::Value::ComponentTrap);
+    spdlog::error("    the system refused to wait on {} handles"sv,
+                  Entries.size());
+    return Unexpect(ErrCode::Value::ComponentTrap);
   }
   for (size_t I = 0; I < Entries.size(); ++I) {
-    if (Entries[I].Ready) {
+    if (!Entries[I].Ready) {
+      continue;
+    }
+    if (HostInterests[I] != nullptr) {
+      HostInterests[I]->Ready = true;
+    } else {
       Owners[I].first->onIoReady(Owners[I].second);
     }
   }
   return true;
+}
+
+// Run the copy bodies that are due. See
+// "include/executor/component/executor.h".
+bool ComponentExecutor::runReadyCopyBodies(
+    Span<Runtime::Instance::ComponentInstance *const> Roots) {
+  bool HasRun = false;
+  const auto Now = std::chrono::steady_clock::now();
+  for (auto *Store : Roots) {
+    // A body that ends takes its end off the list: a copy is walked.
+    const auto Ends = Store->HostEnds;
+    for (const auto &End : Ends) {
+      if (Store->isPoisoned() || !End.Stream->hasCopyBody(End.Role)) {
+        continue;
+      }
+      const auto &Buffer = End.Stream->getBuffer(End.Role);
+      const bool IsDue =
+          End.Stream->getPeer(End.Role) == nullptr ||
+          (Buffer.Deadline.has_value() && Now >= *Buffer.Deadline) ||
+          std::any_of(Buffer.Interests.begin(), Buffer.Interests.end(),
+                      [](const PollEntry &Entry) { return Entry.Ready; });
+      if (!IsDue) {
+        continue;
+      }
+      HasRun = true;
+      // A failure of the buffer of the waiting peer latches on its store.
+      const auto *Peer = End.Stream->getPeer(End.Role);
+      const auto *Waiter =
+          Peer != nullptr
+              ? Peer->getHolder(
+                    Runtime::Instance::Component::StreamInstance::getPeerRole(
+                        End.Role))
+              : nullptr;
+      if (auto Res = runCopyBody(*End.Stream, End.Role);
+          !Res && Waiter != nullptr) {
+        setTrap(Res.error(), *Waiter);
+      }
+    }
+  }
+  return HasRun;
+}
+
+// Ask the due host steps. See "include/executor/component/executor.h".
+bool ComponentExecutor::runReadySteps(
+    Span<Runtime::Instance::ComponentInstance *const> Roots) {
+  bool HasRun = false;
+  const auto Now = std::chrono::steady_clock::now();
+  for (auto *Store : Roots) {
+    // A step that ends takes its task off the list: a copy is walked.
+    const auto Steps = Store->HostSteps;
+    for (auto *T : Steps) {
+      // A trap ends the turn, as it ends the pump: no step resolves after it.
+      if (getTrap(Roots).has_value()) {
+        return HasRun;
+      }
+      if (Store->isPoisoned() || !T->hasStep()) {
+        continue;
+      }
+      auto &Wait = T->getStepWait();
+      const bool IsDue =
+          T->hasPendingCancel() ||
+          (Wait.Deadline.has_value() && Now >= *Wait.Deadline) ||
+          std::any_of(Wait.Interests.begin(), Wait.Interests.end(),
+                      [](const PollEntry &Entry) { return Entry.Ready; });
+      if (!IsDue) {
+        continue;
+      }
+      HasRun = true;
+      // A step told of a cancellation resolves the task as cancelled.
+      auto Step = T->takeStep();
+      Wait.Interests.clear();
+      Wait.Deadline.reset();
+      const bool IsCancelled = T->onCancelDelivery();
+      auto *Inst = T->getInstance();
+      auto Res = Step(*this, Wait, IsCancelled);
+      if (Res && !IsCancelled && !Res->has_value()) {
+        T->setStep(std::move(Step));
+        continue;
+      }
+      Inst->removeHostStep(*T);
+      Expect<void> Done;
+      if (!Res) {
+        Done = Unexpect(Res);
+      } else if (IsCancelled) {
+        Done = T->onCancel();
+      } else {
+        Done = returnHostResults(*T, std::move(**Res));
+      }
+      if (!Done) {
+        setTrap(Done.error(), *Inst);
+      }
+    }
+  }
+  return HasRun;
 }
 
 // Start the spawned tasks. See "include/executor/component/executor.h".
@@ -536,6 +757,10 @@ Runtime::Component::Thread *ComponentExecutor::findReadyThread(
     const std::function<bool(const Runtime::Component::Thread &)> &Eligible)
     const noexcept {
   for (const auto *Store : Roots) {
+    // A poisoned store runs no thread again.
+    if (Store->isPoisoned()) {
+      continue;
+    }
     for (Runtime::Component::Thread *Parked : Store->Waiting) {
       if (!Parked->isEnded() && isStackEntered(*Store, *Parked) &&
           Parked->isReady() && Eligible(*Parked)) {

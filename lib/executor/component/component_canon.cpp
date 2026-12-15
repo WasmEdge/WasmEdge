@@ -412,8 +412,9 @@ Expect<void> ComponentExecutor::runCanon(const Component::CanonFunction &Canon,
     }
     break;
   }
-  // A built-in is called by a thread of a task.
-  if (getCurrentThread(*Canon.getInstance()) == nullptr) {
+  // A built-in is called by a thread of a task, or a realloc run on none.
+  if (getCurrentThread(*Canon.getInstance()) == nullptr &&
+      Canon.getInstance()->mayLeave()) {
     spdlog::error(ErrCode::Value::ComponentTrap);
     spdlog::error("    a canonical built-in ran outside any task"sv);
     return Unexpect(ErrCode::Value::ComponentTrap);

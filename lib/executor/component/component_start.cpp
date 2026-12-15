@@ -68,12 +68,19 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
           },
           nullptr, nullptr)
           .map_error(ReportError));
-  EXPECTED_TRY(pump(
-                   *CompInst.getRoot(),
-                   [T]() { return T->isResolved() || T->isAborted(); },
-                   T->isFuncTypeAsync() ? nullptr : T->getImplicitThread(),
-                   nullptr)
-                   .map_error(ReportError));
+  T->addDependent();
+  auto Res = pump(
+      *CompInst.getRoot(), [T]() { return T->isResolved() || T->isAborted(); },
+      T->isFuncTypeAsync() ? nullptr : T->getImplicitThread(), nullptr);
+  // An entry that ends first lets go of the task: its callbacks name this
+  // frame.
+  if (!T->isResolved() && !T->isAborted()) {
+    if (auto *Gated = T->onCallerAbort()) {
+      Gated->onReady();
+    }
+  }
+  T->releaseDependent();
+  EXPECTED_TRY(Res.map_error(ReportError));
 
   // The results become values of the instance.
   if (Results.size() != Start.getResult()) {

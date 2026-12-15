@@ -15,15 +15,24 @@
 
 #include "common/component_valtype.h"
 #include "common/component_variant.h"
+#include "common/errcode.h"
 #include "runtime/instance/component/function.h"
+#include "system/poll.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace WasmEdge {
+
+namespace Executor {
+class ComponentExecutor;
+} // namespace Executor
+
 namespace Runtime {
 namespace Instance {
 
@@ -47,6 +56,9 @@ struct StreamBuffer {
   std::vector<ComponentValVariant> HostVals;
   /// The first element of the current copy within HostBytes or HostVals.
   uint32_t HostBase = 0;
+  /// When the copy body runs next: an OS handle turns ready or the time comes.
+  std::vector<PollEntry> Interests;
+  std::optional<std::chrono::steady_clock::time_point> Deadline;
 };
 
 /// A stream, or a future as a stream carrying exactly one value; each end
@@ -66,6 +78,11 @@ public:
     Dropped = 1,
     Cancelled = 2,
   };
+
+  /// What copies for a host end no task holds, asked when the peer of the end
+  /// waits for a copy or went; see `ComponentExecutor::setCopyBody`.
+  using CopyBody = std::function<Expect<bool>(Executor::ComponentExecutor &,
+                                              StreamBuffer &, bool)>;
 
   StreamInstance(bool IsFuture, std::optional<ComponentValType> Elem,
                  const ComponentInstance *Inst) noexcept
@@ -144,6 +161,18 @@ public:
   void setSyncWaiter(Role Role, bool IsWaiter) noexcept {
     SyncWaiter[getIdx(Role)] = IsWaiter;
   }
+  /// The copy body that runs the end for its host; none for an end a guest
+  /// or a task holds.
+  bool hasCopyBody(Role Role) const noexcept {
+    return static_cast<bool>(CopyBodies[getIdx(Role)]);
+  }
+  void setCopyBody(Role Role, CopyBody Body) noexcept {
+    CopyBodies[getIdx(Role)] = std::move(Body);
+  }
+  /// The copy body of the end, which has none until it is set again.
+  CopyBody takeCopyBody(Role Role) noexcept {
+    return std::exchange(CopyBodies[getIdx(Role)], nullptr);
+  }
   /// @}
 
   /// \name The queries on the whole stream.
@@ -202,6 +231,14 @@ public:
     if (Other->Buffer[OtherIdx].getRemaining() == 0) {
       Other->Pending[OtherIdx] = false;
     }
+    // A detached end whose buffer is through goes with the copy.
+    if (Detached[Self] && Buffer[Self].getRemaining() == 0) {
+      onDrop(Role);
+    }
+    if (Other->Detached[OtherIdx] &&
+        Other->Buffer[OtherIdx].getRemaining() == 0) {
+      Other->onDrop(PeerRole);
+    }
   }
 
   /// Take the event of the end of Role: the result and the progress.
@@ -236,6 +273,30 @@ public:
     }
   }
 
+  /// The end of Role has nothing loaded but would copy now: a zero-length
+  /// copy its peer waits in completes.
+  void onReady(Role Role) noexcept {
+    StreamInstance *Other = Peer[getIdx(Role)];
+    const StreamInstance::Role PeerRole = getPeerRole(Role);
+    if (Other != nullptr && Other->Pending[getIdx(PeerRole)] &&
+        Other->Buffer[getIdx(PeerRole)].getRemaining() == 0) {
+      Other->notify(PeerRole, 0);
+      Other->Pending[getIdx(PeerRole)] = false;
+    }
+  }
+
+  /// The holder lets go of the end of Role while its buffer waits: the end
+  /// drops once the peer took the buffer or went.
+  void onDetach(Role Role) noexcept {
+    const size_t Self = getIdx(Role);
+    Detached[Self] = true;
+    Holder[Self] = nullptr;
+    CopyBodies[Self] = nullptr;
+    if (Peer[Self] == nullptr || Buffer[Self].getRemaining() == 0) {
+      onDrop(Role);
+    }
+  }
+
   /// Drop the end of Role: its peer learns of it unless it is done or
   /// already has an event.
   void onDrop(Role Role) noexcept {
@@ -245,6 +306,12 @@ public:
     Holder[Self] = nullptr;
     Pending[Self] = false;
     HasEvent[Self] = false;
+    CopyBodies[Self] = nullptr;
+    Buffer[Self].Interests.clear();
+    Buffer[Self].Deadline.reset();
+    // The elements a host end kept go with it.
+    std::vector<uint8_t>().swap(Buffer[Self].HostBytes);
+    std::vector<ComponentValVariant>().swap(Buffer[Self].HostVals);
   }
 
   /// Forward the reader end into the writer end of Dst: both ends go and
@@ -286,7 +353,9 @@ public:
     for (const auto Cur : {Role::Reader, Role::Writer}) {
       if (!Gone[getIdx(Cur)]) {
         unlinkPeer(Cur);
-        if (!isDone(Cur) && !hasEvent(Cur)) {
+        if (Detached[getIdx(Cur)]) {
+          onDrop(Cur);
+        } else if (!isDone(Cur) && !hasEvent(Cur)) {
           notify(Cur, 0);
         }
       }
@@ -322,7 +391,10 @@ private:
     const StreamInstance::Role PeerRole = getPeerRole(Role);
     const size_t OtherIdx = getIdx(PeerRole);
     Other->Peer[OtherIdx] = nullptr;
-    if (!Other->isDone(PeerRole) && !Other->hasEvent(PeerRole)) {
+    if (Other->Detached[OtherIdx]) {
+      // A detached end goes with its peer.
+      Other->onDrop(PeerRole);
+    } else if (!Other->isDone(PeerRole) && !Other->hasEvent(PeerRole)) {
       Other->notify(PeerRole, 0);
     }
   }
@@ -345,6 +417,10 @@ private:
   bool DoneByDrop[2] = {false, false};
   /// The end was dropped or forwarded away.
   bool Gone[2] = {false, false};
+  /// The end has no holder: it drops once its buffer is through.
+  bool Detached[2] = {false, false};
+  /// The copy body of a host end no task holds.
+  CopyBody CopyBodies[2];
   ComponentInstance *Holder[2] = {nullptr, nullptr};
   uint32_t SetIdx[2] = {0, 0};
   bool SyncWaiter[2] = {false, false};

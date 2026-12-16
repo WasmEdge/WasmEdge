@@ -2023,6 +2023,7 @@ TEST(DriverToolTest, DebugInfo) {
   // Test the warnings of the debug info option.
   //
   //   1.  A component ignores the options.
+  //   2.  The option warns where it has no effect.
 #ifndef WASMEDGE_USE_LLVM
   GTEST_SKIP() << "--debug-info needs a build with LLVM";
 #else
@@ -2059,6 +2060,44 @@ TEST(DriverToolTest, DebugInfo) {
     EXPECT_EQ(UnknownWarnings.find("Unknown --optimize value"),
               std::string::npos)
         << UnknownWarnings;
+  }
+
+  // The option warns where it has no effect.
+  {
+    int Status = EXIT_FAILURE;
+    const auto RunWarnings = loggedWarnings([&]() {
+      Status = callRun({"--run-mode=interpreter", "--debug-info", "--reactor",
+                        simplePath().c_str(), "add", "1", "2"});
+    });
+    EXPECT_EQ(Status, EXIT_SUCCESS);
+    EXPECT_NE(RunWarnings.find("--debug-info has an effect only with"),
+              std::string::npos)
+        << RunWarnings;
+    const std::string Output = TestDataPath + "/debug_info_universal.wasm";
+    Status = EXIT_FAILURE;
+    const auto CompileWarnings = loggedWarnings([&]() {
+      Status =
+          callCompile({"--debug-info", simplePath().c_str(), Output.c_str()});
+    });
+    EXPECT_EQ(Status, EXIT_SUCCESS);
+    EXPECT_NE(
+        CompileWarnings.find("universal wasm output gets no native debug"),
+        std::string::npos)
+        << CompileWarnings;
+    std::filesystem::remove(Output);
+    const std::string Library =
+        TestDataPath + "/debug_info_native" WASMEDGE_LIB_EXTENSION;
+    Status = EXIT_FAILURE;
+    const auto LinkerWarnings = loggedWarnings([&]() {
+      Status = callCompile({"--debug-info", "--enable-native-linker",
+                            simplePath().c_str(), Library.c_str()});
+    });
+    EXPECT_EQ(Status, EXIT_SUCCESS);
+    EXPECT_NE(
+        LinkerWarnings.find("the native linker does not write debug info"),
+        std::string::npos)
+        << LinkerWarnings;
+    std::filesystem::remove(Library);
   }
 #endif
 }

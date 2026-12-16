@@ -3,6 +3,7 @@
 
 #include "DebugInfoTestUtils.h"
 
+#include <array>
 #include <cstdlib>
 #include <memory>
 #include <set>
@@ -35,18 +36,23 @@ std::filesystem::path tempOutput(std::string_view Stem) {
   return outputDirectory() / fmt::format("{}" WASMEDGE_LIB_EXTENSION, Stem);
 }
 
+Expect<LLVM::Data> compileToIR(Configure &Conf, const AST::Module &Mod,
+                               CompilerConfigure::OptimizationLevel Level,
+                               bool Debug = true) {
+  Conf.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Conf.getCompilerConfigure().setOptimizationLevel(Level);
+  Conf.getCompilerConfigure().setDebugInfo(Debug);
+  return LLVM::Compiler(Conf).compile(Mod, LLVM::Compiler::Consumer::CodeGen);
+}
+
 std::filesystem::path
 compileModuleToSO(Configure Conf, const AST::Module &Mod, bool Debug,
                   CompilerConfigure::OptimizationLevel Level,
                   std::filesystem::path Out,
                   std::vector<Byte> Bytes = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00,
                                              0x00, 0x00}) {
-  Conf.getCompilerConfigure().setOutputFormat(
-      CompilerConfigure::OutputFormat::Native);
-  Conf.getCompilerConfigure().setOptimizationLevel(Level);
-  Conf.getCompilerConfigure().setDebugInfo(Debug);
-  LLVM::Compiler Compiler(Conf);
-  auto Data = Compiler.compile(Mod, LLVM::Compiler::Consumer::CodeGen);
+  auto Data = compileToIR(Conf, Mod, Level, Debug);
   if (!Data) {
     return {};
   }
@@ -316,238 +322,6 @@ TEST(DebugInfoAOTTest, ArtificialUnitComesLast) {
 #endif
 }
 
-TEST(DebugInfoAOTTest, SubprogramDeclaration) {
-  // Test the declarations of subprograms.
-  //
-  //   1.  C++ functions keep their scopes.
-  //   2.  The out-of-line copy of an inlined function keeps its types.
-  //   3.  A method with a local return type is emitted once.
-  SKIP_IF_NATIVE_GETS_ONLY_LINES();
-
-  // C++ functions keep their scopes.
-  {
-    namespace dwarf = llvm::dwarf;
-    auto SO = compileToSO(Configure{}, "dwarf_scopes_O0.wasm"sv, true,
-                          CompilerConfigure::OptimizationLevel::O0);
-    ASSERT_FALSE(SO.empty());
-    NativeDwarf D;
-    ASSERT_TRUE(D.open(SO));
-    auto NameOf = [](llvm::DWARFDie Die) {
-      const char *N = Die ? Die.getName(llvm::DINameKind::ShortName) : nullptr;
-      return std::string(N ? N : "");
-    };
-    std::set<std::string> RunScopes;
-    bool MethodInClass = false;
-    bool ScopedEnum = false;
-    bool ThisIsPlain = false;
-    for (const auto &CU : D.Ctx->compile_units()) {
-      for (const auto &Entry : CU->dies()) {
-        llvm::DWARFDie Die(CU.get(), &Entry);
-        const auto Name = NameOf(Die);
-        const auto Parent = Die.getParent();
-        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "run" &&
-            Parent.getTag() == dwarf::DW_TAG_namespace) {
-          RunScopes.insert(NameOf(Parent));
-        }
-        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "add" &&
-            Parent.getTag() == dwarf::DW_TAG_structure_type &&
-            NameOf(Parent) == "Counter") {
-          MethodInClass = true;
-        }
-        if (Die.getTag() == dwarf::DW_TAG_enumeration_type && Name == "Color") {
-          ScopedEnum = dwarf::toUnsigned(Die.find(dwarf::DW_AT_enum_class), 0);
-        }
-        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "add" &&
-            Die.find(dwarf::DW_AT_low_pc)) {
-          const auto This = Die.getFirstChild();
-          ThisIsPlain =
-              !Die.find(dwarf::DW_AT_object_pointer) &&
-              NameOf(This) == "__this" &&
-              dwarf::toUnsigned(This.find(dwarf::DW_AT_artificial), 0);
-        }
-      }
-    }
-    EXPECT_EQ(RunScopes, (std::set<std::string>{"a", "b"}));
-    EXPECT_TRUE(MethodInClass);
-    EXPECT_TRUE(ScopedEnum);
-    EXPECT_TRUE(ThisIsPlain);
-    removeOutput(SO);
-  }
-
-  // The out-of-line copy of an inlined function keeps its types.
-  {
-    auto SO = compileToSO(Configure{}, "dwarf_inline_O2.wasm"sv, true,
-                          CompilerConfigure::OptimizationLevel::O0);
-    ASSERT_FALSE(SO.empty());
-    NativeDwarf D;
-    ASSERT_TRUE(D.open(SO));
-    auto TypeName = [](llvm::DWARFDie Die) -> std::string_view {
-      while (Die) {
-        if (auto T =
-                Die.getAttributeValueAsReferencedDie(llvm::dwarf::DW_AT_type)) {
-          const char *Name = T.getName(llvm::DINameKind::ShortName);
-          return Name ? Name : ""sv;
-        }
-        Die = Die.getAttributeValueAsReferencedDie(
-            llvm::dwarf::DW_AT_abstract_origin);
-      }
-      return {};
-    };
-    uint32_t Checked = 0;
-    for (const auto &CU : D.Ctx->compile_units()) {
-      for (const auto &Entry : CU->dies()) {
-        llvm::DWARFDie Die(CU.get(), &Entry);
-        if (Die.getTag() != llvm::dwarf::DW_TAG_subprogram ||
-            !Die.find(llvm::dwarf::DW_AT_low_pc) ||
-            !Die.getName(llvm::DINameKind::ShortName) ||
-            "half"sv != Die.getName(llvm::DINameKind::ShortName)) {
-          continue;
-        }
-        EXPECT_EQ(TypeName(Die), "int"sv);
-        for (auto C : Die.children()) {
-          if (C.getTag() == llvm::dwarf::DW_TAG_formal_parameter) {
-            EXPECT_EQ(TypeName(C), "int"sv);
-            ++Checked;
-          }
-        }
-      }
-    }
-    EXPECT_EQ(Checked, 1U);
-    removeOutput(SO);
-  }
-
-  // A method with a local return type is emitted once.
-  {
-    namespace dwarf = llvm::dwarf;
-    Configure Conf;
-    uint64_t Start = 0;
-    {
-      auto Mod = moduleWithDwarf(
-          Conf, writeDwarfUnit(
-                    4, TestDie{dwarf::DW_TAG_compile_unit,
-                               {strAttr(dwarf::DW_AT_producer, "clang")}}));
-      ASSERT_NE(Mod, nullptr);
-      auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
-      ASSERT_NE(R, nullptr);
-      Start = R->toAddress(
-          Mod->getCodeSection().getContent().front().getSegOffset());
-    }
-    for (const std::string_view Returned :
-         {"Local"sv, "__wasm_ptr<Local>"sv, "Nested"sv}) {
-      const uint32_t ReturnId = Returned == "Local"sv    ? 3
-                                : Returned == "Nested"sv ? 6
-                                                         : 4;
-      TestDie Unit{
-          dwarf::DW_TAG_compile_unit,
-          {strAttr(dwarf::DW_AT_producer, "clang"),
-           {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
-            dwarf::DW_LANG_C_plus_plus_14}},
-          {{dwarf::DW_TAG_pointer_type, {refAttr(dwarf::DW_AT_type, 3)}, {}, 4},
-           {dwarf::DW_TAG_structure_type,
-            {strAttr(dwarf::DW_AT_name, "Outer"),
-             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
-            {{dwarf::DW_TAG_member,
-              {strAttr(dwarf::DW_AT_name, "Field"),
-               refAttr(dwarf::DW_AT_type, 3),
-               {dwarf::DW_AT_data_member_location, dwarf::DW_FORM_data1, 0}}},
-             {dwarf::DW_TAG_structure_type,
-              {strAttr(dwarf::DW_AT_name, "Nested"),
-               {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
-              {},
-              6}},
-            5},
-           {dwarf::DW_TAG_structure_type,
-            {strAttr(dwarf::DW_AT_name, "Box"),
-             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
-            {{dwarf::DW_TAG_subprogram,
-              {strAttr(dwarf::DW_AT_name, "make"),
-               refAttr(dwarf::DW_AT_type, ReturnId),
-               {dwarf::DW_AT_declaration, dwarf::DW_FORM_flag_present},
-               {dwarf::DW_AT_external, dwarf::DW_FORM_flag_present}},
-              {},
-              2}},
-            1},
-           {dwarf::DW_TAG_subprogram,
-            {refAttr(dwarf::DW_AT_specification, 2),
-             {dwarf::DW_AT_low_pc, dwarf::DW_FORM_addr, Start},
-             {dwarf::DW_AT_high_pc, dwarf::DW_FORM_data4, 2}},
-            {{dwarf::DW_TAG_structure_type,
-              {strAttr(dwarf::DW_AT_name, "Local"),
-               {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
-              {},
-              3}}}}};
-      auto Mod = moduleWithDwarf(Conf, writeDwarfUnit(4, Unit));
-      ASSERT_NE(Mod, nullptr);
-      const auto SO = compileModuleToSO(
-          Conf, *Mod, true, CompilerConfigure::OptimizationLevel::O0,
-          tempOutput(fmt::format("local-return-{}", ReturnId)));
-      ASSERT_FALSE(SO.empty());
-      NativeDwarf D;
-      ASSERT_TRUE(D.open(SO));
-      auto TypeOf = [](llvm::DWARFDie Die, dwarf::Attribute Attr) {
-        auto Value = Die.findRecursively({Attr});
-        return Value ? Die.getAttributeValueAsReferencedDie(*Value)
-                     : llvm::DWARFDie();
-      };
-      llvm::DWARFDie Declaration;
-      llvm::DWARFDie Definition;
-      uint32_t Declarations = 0;
-      uint32_t Definitions = 0;
-      for (const auto &CU : D.Ctx->compile_units()) {
-        for (const auto &Entry : CU->dies()) {
-          llvm::DWARFDie Die(CU.get(), &Entry);
-          if (Die.getTag() != dwarf::DW_TAG_subprogram) {
-            continue;
-          }
-          const char *Name = Die.getName(llvm::DINameKind::ShortName);
-          if (Name && Name != "make"sv) {
-            continue;
-          }
-          if (Die.find(dwarf::DW_AT_declaration)) {
-            ++Declarations;
-            Declaration = Die;
-          } else {
-            ++Definitions;
-            Definition = Die;
-          }
-        }
-      }
-#if LLVM_VERSION_MAJOR < 11
-      EXPECT_EQ(Declarations, 0U) << Returned;
-#else
-      EXPECT_EQ(Declarations, 1U) << Returned;
-#endif
-      ASSERT_EQ(Definitions, 1U) << Returned;
-      EXPECT_TRUE(Definition.find(dwarf::DW_AT_low_pc)) << Returned;
-      const char *Name = Definition.getName(llvm::DINameKind::ShortName);
-      EXPECT_STREQ(Name, "make") << Returned;
-      const char *Type = TypeOf(Definition, dwarf::DW_AT_type)
-                             .getName(llvm::DINameKind::ShortName);
-      ASSERT_NE(Type, nullptr) << Returned;
-      EXPECT_EQ(std::string_view(Type), Returned) << Returned;
-#if LLVM_VERSION_MAJOR < 11
-#else
-      ASSERT_TRUE(Declaration) << Returned;
-      EXPECT_EQ(Declaration.getParent().getTag(), dwarf::DW_TAG_structure_type);
-      EXPECT_EQ(TypeOf(Definition, dwarf::DW_AT_specification), Declaration)
-          << Returned;
-      const char *Declared = TypeOf(Declaration, dwarf::DW_AT_type)
-                                 .getName(llvm::DINameKind::ShortName);
-      ASSERT_NE(Declared, nullptr) << Returned;
-#if LLVM_VERSION_MAJOR < 22
-      EXPECT_STREQ(Declared, "auto") << Returned;
-#else
-      EXPECT_EQ(std::string_view(Declared), Returned) << Returned;
-#endif
-#endif
-      auto Local = findType(*D.Ctx, dwarf::DW_TAG_structure_type, "Local"sv);
-      ASSERT_TRUE(Local) << Returned;
-      EXPECT_EQ(Local.getParent(), Definition) << Returned;
-      removeOutput(SO);
-    }
-  }
-}
-
 TEST(DebugInfoAOTTest, InlinedSubroutine) {
   // Test the inlined subroutines.
   //
@@ -735,14 +509,9 @@ TEST(DebugInfoAOTTest, LinesAndSubprograms) {
     for (const auto Level : {CompilerConfigure::OptimizationLevel::O0,
                              CompilerConfigure::OptimizationLevel::O2}) {
       Configure Conf;
-      Conf.getCompilerConfigure().setOutputFormat(
-          CompilerConfigure::OutputFormat::Native);
-      Conf.getCompilerConfigure().setOptimizationLevel(Level);
-      Conf.getCompilerConfigure().setDebugInfo(true);
       auto Mod = loadFixture(Conf, "dwarf_basic_O0.wasm"sv);
       ASSERT_NE(Mod, nullptr);
-      LLVM::Compiler Compiler(Conf);
-      auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::CodeGen);
+      auto Data = compileToIR(Conf, *Mod, Level);
       ASSERT_TRUE(Data);
       auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
       const bool Optimized = Level != CompilerConfigure::OptimizationLevel::O0;
@@ -1340,181 +1109,15 @@ const llvm::Value *fakeUseOperand(const llvm::Instruction &I) {
   return nullptr;
 }
 
-TEST(DebugInfoAOTTest, OgLiveness) {
-  // Test the values that Og keeps alive.
-  //
-  //   1.  Variables keep their locations.
-  //   2.  Fake uses are at the scope exits.
-  SKIP_IF_NATIVE_GETS_ONLY_LINES();
-
-  // Variables keep their locations.
-  {
-    auto SO = compileToSO(Configure{}, "dwarf_basic_O0.wasm"sv, true,
-                          CompilerConfigure::OptimizationLevel::Og);
-    ASSERT_FALSE(SO.empty());
-    NativeDwarf D;
-    ASSERT_TRUE(D.open(SO));
-    for (auto [Fn, Var] :
-         {std::pair{"sumList"sv, "Head"sv}, std::pair{"sumList"sv, "Total"sv},
-          std::pair{"sumList"sv, "N"sv},
-          std::pair{"sumList"sv, "__wasm_memory"sv},
-          std::pair{""sv, "Counter"sv}}) {
-      auto V = findVariable(*D.Ctx, Fn, Var);
-      ASSERT_TRUE(V) << Fn << "::" << Var;
-      EXPECT_TRUE(V.find(llvm::dwarf::DW_AT_location)) << Fn << "::" << Var;
-    }
-
-    const auto Line = markerLine("BREAK_SUMLIST"sv);
-    std::vector<uint64_t> Addresses;
-    for (const auto &CU : D.Ctx->compile_units()) {
-      if (auto *LT = D.Ctx->getLineTableForUnit(CU.get())) {
-        for (const auto &Row : LT->Rows) {
-          if (Row.Line == Line && !Row.EndSequence) {
-            Addresses.push_back(Row.Address.Address);
-          }
-        }
-      }
-    }
-    ASSERT_FALSE(Addresses.empty());
-    auto Total = findVariable(*D.Ctx, "sumList"sv, "Total"sv);
-    ASSERT_TRUE(Total);
-    bool Covered = false;
-#if LLVM_VERSION_MAJOR < 10
-    auto Attr = Total.find(llvm::dwarf::DW_AT_location);
-    ASSERT_TRUE(Attr);
-    if (Attr->getAsBlock()) {
-      Covered = true;
-    } else if (auto Offset = Attr->getAsSectionOffset()) {
-      const auto *List = D.Ctx->getDebugLoc()->getLocationListAtOffset(*Offset);
-      ASSERT_NE(List, nullptr);
-      const auto Base = Total.getDwarfUnit()->getBaseAddress();
-      const uint64_t BaseAddress = Base ? Base->Address : 0;
-      for (const auto &E : List->Entries) {
-        for (const auto Address : Addresses) {
-          Covered |=
-              BaseAddress + E.Begin <= Address && Address < BaseAddress + E.End;
-        }
-      }
-    }
-#else
-    auto Locations = Total.getLocations(llvm::dwarf::DW_AT_location);
-    ASSERT_TRUE(static_cast<bool>(Locations));
-    for (const auto &Loc : *Locations) {
-      for (const auto Address : Addresses) {
-        Covered |= !Loc.Range ||
-                   (Loc.Range->LowPC <= Address && Address < Loc.Range->HighPC);
-      }
-    }
-#endif
-    EXPECT_TRUE(Covered);
-    removeOutput(SO);
-  }
-
-  // Fake uses are at the scope exits.
-  {
-    Configure Conf;
-    auto Mod = loadFixture(Conf, "dwarf_scope_Og.wasm"sv);
-    ASSERT_NE(Mod, nullptr);
-    auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
-    ASSERT_NE(R, nullptr);
-    auto Step = findVariable(R->getContext(), "scoped"sv, "Step"sv);
-    ASSERT_TRUE(Step);
-    auto Ranges = Step.getParent().getAddressRanges();
-    ASSERT_TRUE(static_cast<bool>(Ranges));
-    ASSERT_EQ(Ranges->size(), 1U);
-    const auto Low = Ranges->front().LowPC;
-    const auto High = Ranges->front().HighPC;
-    const auto &Seg = Mod->getCodeSection().getContent()[1];
-
-    llvm::LLVMContext Ctx;
-    llvm::Module M("t", Ctx);
-    auto DI = LLVM::DebugInfo::ModuleDebugInfo::create(
-        *Mod, llvm::wrap(&M), LLVM::DebugInfo::ModuleDebugInfo::Part::All);
-    ASSERT_NE(DI, nullptr);
-    auto *I32 = llvm::Type::getInt32Ty(Ctx);
-    auto *Fn = llvm::Function::Create(llvm::FunctionType::get(I32, {}, false),
-                                      llvm::Function::ExternalLinkage, "f", M);
-    auto FI = DI->beginFunction(1, 1, llvm::wrap(Fn), true);
-    ASSERT_NE(FI, nullptr);
-    auto *Entry = llvm::BasicBlock::Create(Ctx, "entry", Fn);
-    llvm::IRBuilder<> B(Entry);
-    std::vector<LLVMValueRef> Locals;
-    for (uint32_t I = 0; I < 5; ++I) {
-      Locals.push_back(llvm::wrap(B.CreateAlloca(I32)));
-    }
-    auto *Mark = B.CreateAlloca(I32);
-    FI->bindFrame(Locals, nullptr, {}, false);
-    auto *Body = llvm::BasicBlock::Create(Ctx, "body", Fn);
-    B.CreateBr(Body);
-    B.SetInsertPoint(Body);
-    llvm::Instruction *EarlyRet = nullptr;
-    llvm::Instruction *EndMark = nullptr;
-    for (const auto &Instr : Seg.getExpr().getInstrs()) {
-      FI->setLocation(llvm::wrap(&B), Instr.getOffset());
-      const auto Addr = R->toAddress(Instr.getOffset());
-      auto *Store = B.CreateStore(B.getInt32(Instr.getOffset()), Mark, true);
-      if (!EndMark && Addr >= High) {
-        EndMark = Store;
-      }
-      if (!EarlyRet && Low <= Addr && Addr < High) {
-        auto *Early = llvm::BasicBlock::Create(Ctx, "early", Fn);
-        auto *Next = llvm::BasicBlock::Create(Ctx, "next", Fn);
-        B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), Mark), Early, Next);
-        B.SetInsertPoint(Early);
-        EarlyRet = B.CreateRet(B.getInt32(0));
-        B.SetInsertPoint(Next);
-      }
-    }
-    auto *FinalRet = B.CreateRet(B.getInt32(0));
-    ASSERT_NE(EarlyRet, nullptr);
-    ASSERT_NE(EndMark, nullptr);
-    FI->finish(llvm::wrap(Entry));
-    DI->finalize();
-    EXPECT_FALSE(llvm::verifyModule(M, &llvm::errs()));
-
-    std::vector<std::pair<const llvm::Instruction *, LLVMValueRef>> Uses;
-    for (const auto &I : llvm::instructions(*Fn)) {
-      const auto *Op = fakeUseOperand(I);
-      if (!Op) {
-        continue;
-      }
-      EXPECT_FALSE(I.getDebugLoc());
-      const auto *Next = I.getNextNode();
-      while (llvm::isa<llvm::LoadInst>(Next) ||
-             llvm::isa<llvm::IntrinsicInst>(Next) || fakeUseOperand(*Next)) {
-        Next = Next->getNextNode();
-      }
-      const auto *Load = llvm::cast<llvm::LoadInst>(Op);
-      Uses.emplace_back(Next, llvm::wrap(Load->getPointerOperand()));
-    }
-    auto Has = [&](const llvm::Instruction *At, uint32_t Local) {
-      return std::count(Uses.begin(), Uses.end(), std::pair{At, Locals[Local]});
-    };
-    EXPECT_EQ(Has(EndMark, 2), 1);
-    EXPECT_EQ(Has(EndMark, 0), 0);
-    EXPECT_EQ(Has(EarlyRet, 2), 1);
-    EXPECT_EQ(Has(EarlyRet, 0), 1);
-    EXPECT_EQ(Has(FinalRet, 0), 1);
-    EXPECT_EQ(Has(FinalRet, 2), 0);
-    EXPECT_EQ(Uses.size(), 4U);
-  }
-}
-
 TEST(DebugInfoAOTTest, OgKeepsBlockVariablesUntilScopeEnd) {
   SKIP_IF_NATIVE_GETS_ONLY_LINES();
 #if LLVM_VERSION_MAJOR < 19
   GTEST_SKIP() << "debug records need LLVM 19 or newer";
 #else
   Configure Conf;
-  Conf.getCompilerConfigure().setOutputFormat(
-      CompilerConfigure::OutputFormat::Native);
-  Conf.getCompilerConfigure().setOptimizationLevel(
-      CompilerConfigure::OptimizationLevel::Og);
-  Conf.getCompilerConfigure().setDebugInfo(true);
   auto Mod = loadFixture(Conf, "dwarf_scope_Og.wasm"sv);
   ASSERT_NE(Mod, nullptr);
-  LLVM::Compiler Compiler(Conf);
-  auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::CodeGen);
+  auto Data = compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::Og);
   ASSERT_TRUE(Data);
   auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
   EXPECT_FALSE(llvm::verifyModule(M, &llvm::errs()));
@@ -1728,15 +1331,10 @@ TEST(DebugInfoAOTTest, VariableLocation) {
     removeOutput(SO);
 
     Configure Conf;
-    Conf.getCompilerConfigure().setOutputFormat(
-        CompilerConfigure::OutputFormat::Native);
-    Conf.getCompilerConfigure().setOptimizationLevel(
-        CompilerConfigure::OptimizationLevel::O0);
-    Conf.getCompilerConfigure().setDebugInfo(true);
     auto Mod = loadFixture(Conf, "dwarf_const_O2.wasm"sv);
     ASSERT_NE(Mod, nullptr);
-    LLVM::Compiler Compiler(Conf);
-    auto Data = Compiler.compile(*Mod, LLVM::Compiler::Consumer::CodeGen);
+    auto Data =
+        compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::O0);
     ASSERT_TRUE(Data);
     auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
     uint32_t Guarded = 0;
@@ -1927,6 +1525,238 @@ TEST(DebugInfoAOTTest, StartScope) {
   }
 }
 
+TEST(DebugInfoAOTTest, SubprogramDeclaration) {
+  // Test the declarations of subprograms.
+  //
+  //   1.  C++ functions keep their scopes.
+  //   2.  The out-of-line copy of an inlined function keeps its types.
+  //   3.  A method with a local return type is emitted once.
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+
+  // C++ functions keep their scopes.
+  {
+    namespace dwarf = llvm::dwarf;
+    auto SO = compileToSO(Configure{}, "dwarf_scopes_O0.wasm"sv, true,
+                          CompilerConfigure::OptimizationLevel::O0);
+    ASSERT_FALSE(SO.empty());
+    NativeDwarf D;
+    ASSERT_TRUE(D.open(SO));
+    auto NameOf = [](llvm::DWARFDie Die) {
+      const char *N = Die ? Die.getName(llvm::DINameKind::ShortName) : nullptr;
+      return std::string(N ? N : "");
+    };
+    std::set<std::string> RunScopes;
+    bool MethodInClass = false;
+    bool ScopedEnum = false;
+    bool ThisIsPlain = false;
+    for (const auto &CU : D.Ctx->compile_units()) {
+      for (const auto &Entry : CU->dies()) {
+        llvm::DWARFDie Die(CU.get(), &Entry);
+        const auto Name = NameOf(Die);
+        const auto Parent = Die.getParent();
+        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "run" &&
+            Parent.getTag() == dwarf::DW_TAG_namespace) {
+          RunScopes.insert(NameOf(Parent));
+        }
+        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "add" &&
+            Parent.getTag() == dwarf::DW_TAG_structure_type &&
+            NameOf(Parent) == "Counter") {
+          MethodInClass = true;
+        }
+        if (Die.getTag() == dwarf::DW_TAG_enumeration_type && Name == "Color") {
+          ScopedEnum = dwarf::toUnsigned(Die.find(dwarf::DW_AT_enum_class), 0);
+        }
+        if (Die.getTag() == dwarf::DW_TAG_subprogram && Name == "add" &&
+            Die.find(dwarf::DW_AT_low_pc)) {
+          const auto This = Die.getFirstChild();
+          ThisIsPlain =
+              !Die.find(dwarf::DW_AT_object_pointer) &&
+              NameOf(This) == "__this" &&
+              dwarf::toUnsigned(This.find(dwarf::DW_AT_artificial), 0);
+        }
+      }
+    }
+    EXPECT_EQ(RunScopes, (std::set<std::string>{"a", "b"}));
+    EXPECT_TRUE(MethodInClass);
+    EXPECT_TRUE(ScopedEnum);
+    EXPECT_TRUE(ThisIsPlain);
+    removeOutput(SO);
+  }
+
+  // The out-of-line copy of an inlined function keeps its types.
+  {
+    auto SO = compileToSO(Configure{}, "dwarf_inline_O2.wasm"sv, true,
+                          CompilerConfigure::OptimizationLevel::O0);
+    ASSERT_FALSE(SO.empty());
+    NativeDwarf D;
+    ASSERT_TRUE(D.open(SO));
+    auto TypeName = [](llvm::DWARFDie Die) -> std::string_view {
+      while (Die) {
+        if (auto T =
+                Die.getAttributeValueAsReferencedDie(llvm::dwarf::DW_AT_type)) {
+          const char *Name = T.getName(llvm::DINameKind::ShortName);
+          return Name ? Name : ""sv;
+        }
+        Die = Die.getAttributeValueAsReferencedDie(
+            llvm::dwarf::DW_AT_abstract_origin);
+      }
+      return {};
+    };
+    uint32_t Checked = 0;
+    for (const auto &CU : D.Ctx->compile_units()) {
+      for (const auto &Entry : CU->dies()) {
+        llvm::DWARFDie Die(CU.get(), &Entry);
+        if (Die.getTag() != llvm::dwarf::DW_TAG_subprogram ||
+            !Die.find(llvm::dwarf::DW_AT_low_pc) ||
+            !Die.getName(llvm::DINameKind::ShortName) ||
+            "half"sv != Die.getName(llvm::DINameKind::ShortName)) {
+          continue;
+        }
+        EXPECT_EQ(TypeName(Die), "int"sv);
+        for (auto C : Die.children()) {
+          if (C.getTag() == llvm::dwarf::DW_TAG_formal_parameter) {
+            EXPECT_EQ(TypeName(C), "int"sv);
+            ++Checked;
+          }
+        }
+      }
+    }
+    EXPECT_EQ(Checked, 1U);
+    removeOutput(SO);
+  }
+
+  // A method with a local return type is emitted once.
+  {
+    namespace dwarf = llvm::dwarf;
+    Configure Conf;
+    uint64_t Start = 0;
+    {
+      auto Mod = moduleWithDwarf(
+          Conf, writeDwarfUnit(
+                    4, TestDie{dwarf::DW_TAG_compile_unit,
+                               {strAttr(dwarf::DW_AT_producer, "clang")}}));
+      ASSERT_NE(Mod, nullptr);
+      auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+      ASSERT_NE(R, nullptr);
+      Start = R->toAddress(
+          Mod->getCodeSection().getContent().front().getSegOffset());
+    }
+    for (const std::string_view Returned :
+         {"Local"sv, "__wasm_ptr<Local>"sv, "Nested"sv}) {
+      const uint32_t ReturnId = Returned == "Local"sv    ? 3
+                                : Returned == "Nested"sv ? 6
+                                                         : 4;
+      TestDie Unit{
+          dwarf::DW_TAG_compile_unit,
+          {strAttr(dwarf::DW_AT_producer, "clang"),
+           {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+            dwarf::DW_LANG_C_plus_plus_14}},
+          {{dwarf::DW_TAG_pointer_type, {refAttr(dwarf::DW_AT_type, 3)}, {}, 4},
+           {dwarf::DW_TAG_structure_type,
+            {strAttr(dwarf::DW_AT_name, "Outer"),
+             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+            {{dwarf::DW_TAG_member,
+              {strAttr(dwarf::DW_AT_name, "Field"),
+               refAttr(dwarf::DW_AT_type, 3),
+               {dwarf::DW_AT_data_member_location, dwarf::DW_FORM_data1, 0}}},
+             {dwarf::DW_TAG_structure_type,
+              {strAttr(dwarf::DW_AT_name, "Nested"),
+               {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
+              {},
+              6}},
+            5},
+           {dwarf::DW_TAG_structure_type,
+            {strAttr(dwarf::DW_AT_name, "Box"),
+             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
+            {{dwarf::DW_TAG_subprogram,
+              {strAttr(dwarf::DW_AT_name, "make"),
+               refAttr(dwarf::DW_AT_type, ReturnId),
+               {dwarf::DW_AT_declaration, dwarf::DW_FORM_flag_present},
+               {dwarf::DW_AT_external, dwarf::DW_FORM_flag_present}},
+              {},
+              2}},
+            1},
+           {dwarf::DW_TAG_subprogram,
+            {refAttr(dwarf::DW_AT_specification, 2),
+             {dwarf::DW_AT_low_pc, dwarf::DW_FORM_addr, Start},
+             {dwarf::DW_AT_high_pc, dwarf::DW_FORM_data4, 2}},
+            {{dwarf::DW_TAG_structure_type,
+              {strAttr(dwarf::DW_AT_name, "Local"),
+               {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+              {},
+              3}}}}};
+      auto Mod = moduleWithDwarf(Conf, writeDwarfUnit(4, Unit));
+      ASSERT_NE(Mod, nullptr);
+      const auto SO = compileModuleToSO(
+          Conf, *Mod, true, CompilerConfigure::OptimizationLevel::O0,
+          tempOutput(fmt::format("local-return-{}", ReturnId)));
+      ASSERT_FALSE(SO.empty());
+      NativeDwarf D;
+      ASSERT_TRUE(D.open(SO));
+      auto TypeOf = [](llvm::DWARFDie Die, dwarf::Attribute Attr) {
+        auto Value = Die.findRecursively({Attr});
+        return Value ? Die.getAttributeValueAsReferencedDie(*Value)
+                     : llvm::DWARFDie();
+      };
+      llvm::DWARFDie Declaration;
+      llvm::DWARFDie Definition;
+      uint32_t Declarations = 0;
+      uint32_t Definitions = 0;
+      for (const auto &CU : D.Ctx->compile_units()) {
+        for (const auto &Entry : CU->dies()) {
+          llvm::DWARFDie Die(CU.get(), &Entry);
+          if (Die.getTag() != dwarf::DW_TAG_subprogram) {
+            continue;
+          }
+          const char *Name = Die.getName(llvm::DINameKind::ShortName);
+          if (Name && Name != "make"sv) {
+            continue;
+          }
+          if (Die.find(dwarf::DW_AT_declaration)) {
+            ++Declarations;
+            Declaration = Die;
+          } else {
+            ++Definitions;
+            Definition = Die;
+          }
+        }
+      }
+#if LLVM_VERSION_MAJOR < 11
+      EXPECT_EQ(Declarations, 0U) << Returned;
+#else
+      EXPECT_EQ(Declarations, 1U) << Returned;
+#endif
+      ASSERT_EQ(Definitions, 1U) << Returned;
+      EXPECT_TRUE(Definition.find(dwarf::DW_AT_low_pc)) << Returned;
+      const char *Name = Definition.getName(llvm::DINameKind::ShortName);
+      EXPECT_STREQ(Name, "make") << Returned;
+      const char *Type = TypeOf(Definition, dwarf::DW_AT_type)
+                             .getName(llvm::DINameKind::ShortName);
+      ASSERT_NE(Type, nullptr) << Returned;
+      EXPECT_EQ(std::string_view(Type), Returned) << Returned;
+#if LLVM_VERSION_MAJOR < 11
+#else
+      ASSERT_TRUE(Declaration) << Returned;
+      EXPECT_EQ(Declaration.getParent().getTag(), dwarf::DW_TAG_structure_type);
+      EXPECT_EQ(TypeOf(Definition, dwarf::DW_AT_specification), Declaration)
+          << Returned;
+      const char *Declared = TypeOf(Declaration, dwarf::DW_AT_type)
+                                 .getName(llvm::DINameKind::ShortName);
+      ASSERT_NE(Declared, nullptr) << Returned;
+#if LLVM_VERSION_MAJOR < 22
+      EXPECT_STREQ(Declared, "auto") << Returned;
+#else
+      EXPECT_EQ(std::string_view(Declared), Returned) << Returned;
+#endif
+#endif
+      auto Local = findType(*D.Ctx, dwarf::DW_TAG_structure_type, "Local"sv);
+      ASSERT_TRUE(Local) << Returned;
+      EXPECT_EQ(Local.getParent(), Definition) << Returned;
+      removeOutput(SO);
+    }
+  }
+}
+
 TEST(DebugInfoAOTTest, LocationListKeepsConstants) {
   SKIP_IF_NATIVE_GETS_ONLY_LINES();
 #if LLVM_VERSION_MAJOR < 10
@@ -1973,6 +1803,466 @@ TEST(DebugInfoAOTTest, LocationListKeepsConstants) {
     }
   }
   removeOutput(SO);
+#endif
+}
+
+TestDie variableAt(std::string_view Name, std::vector<uint8_t> Location) {
+  namespace dwarf = llvm::dwarf;
+  return {dwarf::DW_TAG_variable,
+          {strAttr(dwarf::DW_AT_name, Name),
+           refAttr(dwarf::DW_AT_type, 1),
+           {dwarf::DW_AT_location, dwarf::DW_FORM_exprloc, 0,
+            std::move(Location)}}};
+}
+
+/// The start and end offsets in the code section, with the size field.
+std::pair<uint32_t, uint32_t> functionRange(const AST::Module &Mod,
+                                            size_t Function) {
+  const auto &Code = Mod.getCodeSection();
+  const auto Bodies = Code.getContent();
+  const auto &Body = Bodies[Function];
+  const auto Base = Code.getContentOffset();
+  return {
+      static_cast<uint32_t>(Body.getSegOffset() - Base),
+      static_cast<uint32_t>(Body.getBodyOffset() + Body.getSegSize() - Base)};
+}
+
+TestDwarf dwarfOfFunction(const AST::Module &Mod, size_t Function,
+                          std::vector<TestDie> Variables,
+                          uint16_t Version = 4) {
+  namespace dwarf = llvm::dwarf;
+  const auto [Start, End] = functionRange(Mod, Function);
+  return writeDwarfUnit(
+      Version,
+      TestDie{
+          dwarf::DW_TAG_compile_unit,
+          {strAttr(dwarf::DW_AT_producer, "clang"),
+           {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+          {{dwarf::DW_TAG_base_type,
+            {strAttr(dwarf::DW_AT_name, "int"),
+             {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1,
+              dwarf::DW_ATE_signed},
+             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+            {},
+            1},
+           {dwarf::DW_TAG_subprogram,
+            {strAttr(dwarf::DW_AT_name, "traced"),
+             {dwarf::DW_AT_low_pc, dwarf::DW_FORM_addr, Start},
+             {dwarf::DW_AT_high_pc, dwarf::DW_FORM_data4, End - Start},
+             {dwarf::DW_AT_frame_base,
+              dwarf::DW_FORM_exprloc,
+              0,
+              {0xed, 0x03, 0, 0, 0, 0, dwarf::DW_OP_stack_value}}},
+            std::move(Variables)}}});
+}
+
+struct VariableRecord {
+  std::string Name;
+  bool Declare;
+  const llvm::Value *Value;
+  const llvm::DIExpression *Expression;
+};
+
+std::vector<VariableRecord> variableRecords(const llvm::Module &M) {
+  std::vector<VariableRecord> Result;
+  for (const auto &F : M) {
+    for (const auto &I : llvm::instructions(F)) {
+#if LLVM_VERSION_MAJOR < 19
+      if (const auto *D = llvm::dyn_cast<llvm::DbgDeclareInst>(&I)) {
+        Result.push_back({D->getVariable()->getName().str(), true,
+                          D->getAddress(), D->getExpression()});
+      } else if (const auto *V = llvm::dyn_cast<llvm::DbgValueInst>(&I)) {
+        Result.push_back({V->getVariable()->getName().str(), false,
+                          V->getValue(), V->getExpression()});
+      }
+#else
+      for (const llvm::DbgVariableRecord &DVR :
+           llvm::filterDbgVars(I.getDbgRecordRange())) {
+        Result.push_back(
+            {DVR.getVariable()->getName().str(),
+             DVR.getType() == llvm::DbgVariableRecord::LocationType::Declare,
+             DVR.getVariableLocationOp(0), DVR.getExpression()});
+      }
+#endif
+    }
+  }
+  return Result;
+}
+
+/// For each store to the slot of a declared variable, the last constant that
+/// the function stored before it, or 0.
+std::map<std::string, std::vector<uint64_t>>
+slotStores(const llvm::Module &M, const std::vector<VariableRecord> &Records) {
+  std::map<const llvm::Value *, std::vector<std::string>> Slots;
+  for (const auto &R : Records) {
+    if (R.Declare) {
+      Slots[R.Value].push_back(R.Name);
+    }
+  }
+  std::map<std::string, std::vector<uint64_t>> Result;
+  for (const auto &F : M) {
+    uint64_t Last = 0;
+    for (const auto &I : llvm::instructions(F)) {
+      const auto *Store = llvm::dyn_cast<llvm::StoreInst>(&I);
+      if (!Store) {
+        continue;
+      }
+      if (const auto *Constant =
+              llvm::dyn_cast<llvm::ConstantInt>(Store->getValueOperand())) {
+        Last = Constant->getZExtValue();
+      }
+      if (const auto Slot = Slots.find(Store->getPointerOperand());
+          Slot != Slots.end()) {
+        for (const auto &Name : Slot->second) {
+          Result[Name].push_back(Last);
+        }
+      }
+    }
+  }
+  return Result;
+}
+
+TEST(DebugInfoAOTTest, WasmLocation) {
+  // Test the variables in wasm globals and locals.
+  //
+  //   1.  Variables use wasm globals and locals.
+  //   2.  A write to an imported global updates its aliases.
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+
+  // Variables use wasm globals and locals.
+  {
+    namespace dwarf = llvm::dwarf;
+    Configure Conf;
+    auto Mod = loadFixture(Conf, "dwarf_basic_nodebug.wasm"sv);
+    ASSERT_NE(Mod, nullptr);
+    addDwarf(*Mod, dwarfOfFunction(
+                       *Mod, 1,
+                       {variableAt("InGlobal", {0xed, 3, 0, 0, 0, 0,
+                                                dwarf::DW_OP_stack_value}),
+                        variableAt("AtGlobal", {0xed, 3, 0, 0, 0, 0}),
+                        variableAt("AtLocal", {0xed, 0, 0}),
+                        variableAt("BelowFrame", {dwarf::DW_OP_fbreg, 0x7c}),
+                        variableAt("NoGlobal", {0xed, 3, 9, 0, 0, 0,
+                                                dwarf::DW_OP_stack_value}),
+                        variableAt("NoLocal", {0xed, 0, 9})}));
+    const auto SO = compileModuleToSO(Conf, *Mod, true,
+                                      CompilerConfigure::OptimizationLevel::O0,
+                                      tempOutput("wasm-globals"sv));
+    ASSERT_FALSE(SO.empty());
+    NativeDwarf D;
+    ASSERT_TRUE(D.open(SO));
+    for (const auto &[Name, Live] :
+         {std::pair{"InGlobal"sv, true}, std::pair{"AtGlobal"sv, true},
+          std::pair{"AtLocal"sv, true}, std::pair{"BelowFrame"sv, true},
+          std::pair{"NoGlobal"sv, false}, std::pair{"NoLocal"sv, false}}) {
+      auto V = findVariable(*D.Ctx, "traced"sv, Name);
+      ASSERT_TRUE(V) << Name;
+      EXPECT_EQ(static_cast<bool>(V.find(dwarf::DW_AT_location)), Live) << Name;
+    }
+    removeOutput(SO);
+    auto Data =
+        compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::O0);
+    ASSERT_TRUE(Data);
+    const auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
+    const auto Records = variableRecords(M);
+    auto Stores = slotStores(M, Records);
+    EXPECT_EQ(Stores["InGlobal"].size(), 1U);
+    EXPECT_GT(Stores["AtGlobal"].size(), 2U);
+    EXPECT_EQ(Stores["BelowFrame"], Stores["AtGlobal"]);
+    std::vector<uint64_t> Operations;
+    for (const auto &R : Records) {
+      if (R.Name == "BelowFrame" && R.Declare) {
+        Operations = R.Expression->getElements().vec();
+      }
+    }
+    EXPECT_EQ(Operations,
+              (std::vector<uint64_t>{dwarf::DW_OP_deref, dwarf::DW_OP_constu, 4,
+                                     dwarf::DW_OP_minus}));
+  }
+
+  // A write to an imported global updates its aliases.
+  {
+    // (module
+    //   (import "m" "a" (global (mut i32)))
+    //   (import "m" "b" (global (mut i32)))
+    //   (memory 1)
+    //   (global (mut i32) (i32.const 0))
+    //   (func
+    //     (global.set 0 (i32.const 8))
+    //     (global.set 2 (i32.const 16))))
+    const std::array<uint8_t, 62> Wasm = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x02, 0x0f, 0x02, 0x01, 0x6d, 0x01, 0x61, 0x03,
+        0x7f, 0x01, 0x01, 0x6d, 0x01, 0x62, 0x03, 0x7f, 0x01, 0x03, 0x02,
+        0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f,
+        0x01, 0x41, 0x00, 0x0b, 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x41, 0x08,
+        0x24, 0x00, 0x41, 0x10, 0x24, 0x02, 0x0b};
+    Configure Conf;
+    auto Mod = loadModule(Conf, Wasm);
+    ASSERT_NE(Mod, nullptr);
+    addDwarf(*Mod,
+             dwarfOfFunction(*Mod, 0,
+                             {variableAt("Written", {0xed, 3, 0, 0, 0, 0}),
+                              variableAt("Alias", {0xed, 3, 1, 0, 0, 0}),
+                              variableAt("Defined", {0xed, 3, 2, 0, 0, 0})}));
+    auto Data =
+        compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::O0);
+    ASSERT_TRUE(Data);
+    const auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
+    auto Stores = slotStores(M, variableRecords(M));
+    EXPECT_EQ(Stores["Written"], (std::vector<uint64_t>{0, 8}));
+    EXPECT_EQ(Stores["Alias"], (std::vector<uint64_t>{0, 8}));
+    EXPECT_EQ(Stores["Defined"], (std::vector<uint64_t>{0, 16}));
+  }
+}
+
+TEST(DebugInfoAOTTest, OgLiveness) {
+  // Test the values that Og keeps alive.
+  //
+  //   1.  Variables keep their locations.
+  //   2.  Fake uses are at the scope exits.
+  //   3.  Float and vector locals stay alive.
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+
+  // Variables keep their locations.
+  {
+    auto SO = compileToSO(Configure{}, "dwarf_basic_O0.wasm"sv, true,
+                          CompilerConfigure::OptimizationLevel::Og);
+    ASSERT_FALSE(SO.empty());
+    NativeDwarf D;
+    ASSERT_TRUE(D.open(SO));
+    for (auto [Fn, Var] :
+         {std::pair{"sumList"sv, "Head"sv}, std::pair{"sumList"sv, "Total"sv},
+          std::pair{"sumList"sv, "N"sv},
+          std::pair{"sumList"sv, "__wasm_memory"sv},
+          std::pair{""sv, "Counter"sv}}) {
+      auto V = findVariable(*D.Ctx, Fn, Var);
+      ASSERT_TRUE(V) << Fn << "::" << Var;
+      EXPECT_TRUE(V.find(llvm::dwarf::DW_AT_location)) << Fn << "::" << Var;
+    }
+
+    const auto Line = markerLine("BREAK_SUMLIST"sv);
+    std::vector<uint64_t> Addresses;
+    for (const auto &CU : D.Ctx->compile_units()) {
+      if (auto *LT = D.Ctx->getLineTableForUnit(CU.get())) {
+        for (const auto &Row : LT->Rows) {
+          if (Row.Line == Line && !Row.EndSequence) {
+            Addresses.push_back(Row.Address.Address);
+          }
+        }
+      }
+    }
+    ASSERT_FALSE(Addresses.empty());
+    auto Total = findVariable(*D.Ctx, "sumList"sv, "Total"sv);
+    ASSERT_TRUE(Total);
+    bool Covered = false;
+#if LLVM_VERSION_MAJOR < 10
+    auto Attr = Total.find(llvm::dwarf::DW_AT_location);
+    ASSERT_TRUE(Attr);
+    if (Attr->getAsBlock()) {
+      Covered = true;
+    } else if (auto Offset = Attr->getAsSectionOffset()) {
+      const auto *List = D.Ctx->getDebugLoc()->getLocationListAtOffset(*Offset);
+      ASSERT_NE(List, nullptr);
+      const auto Base = Total.getDwarfUnit()->getBaseAddress();
+      const uint64_t BaseAddress = Base ? Base->Address : 0;
+      for (const auto &E : List->Entries) {
+        for (const auto Address : Addresses) {
+          Covered |=
+              BaseAddress + E.Begin <= Address && Address < BaseAddress + E.End;
+        }
+      }
+    }
+#else
+    auto Locations = Total.getLocations(llvm::dwarf::DW_AT_location);
+    ASSERT_TRUE(static_cast<bool>(Locations));
+    for (const auto &Loc : *Locations) {
+      for (const auto Address : Addresses) {
+        Covered |= !Loc.Range ||
+                   (Loc.Range->LowPC <= Address && Address < Loc.Range->HighPC);
+      }
+    }
+#endif
+    EXPECT_TRUE(Covered);
+    removeOutput(SO);
+  }
+
+  // Fake uses are at the scope exits.
+  {
+    Configure Conf;
+    auto Mod = loadFixture(Conf, "dwarf_scope_Og.wasm"sv);
+    ASSERT_NE(Mod, nullptr);
+    auto R = LLVM::DebugInfo::DwarfReader::create(*Mod);
+    ASSERT_NE(R, nullptr);
+    auto Step = findVariable(R->getContext(), "scoped"sv, "Step"sv);
+    ASSERT_TRUE(Step);
+    auto Ranges = Step.getParent().getAddressRanges();
+    ASSERT_TRUE(static_cast<bool>(Ranges));
+    ASSERT_EQ(Ranges->size(), 1U);
+    const auto Low = Ranges->front().LowPC;
+    const auto High = Ranges->front().HighPC;
+    const auto &Seg = Mod->getCodeSection().getContent()[1];
+
+    llvm::LLVMContext Ctx;
+    llvm::Module M("t", Ctx);
+    auto DI = LLVM::DebugInfo::ModuleDebugInfo::create(
+        *Mod, llvm::wrap(&M), LLVM::DebugInfo::ModuleDebugInfo::Part::All);
+    ASSERT_NE(DI, nullptr);
+    auto *I32 = llvm::Type::getInt32Ty(Ctx);
+    auto *Fn = llvm::Function::Create(llvm::FunctionType::get(I32, {}, false),
+                                      llvm::Function::ExternalLinkage, "f", M);
+    auto FI = DI->beginFunction(1, 1, llvm::wrap(Fn), true);
+    ASSERT_NE(FI, nullptr);
+    auto *Entry = llvm::BasicBlock::Create(Ctx, "entry", Fn);
+    llvm::IRBuilder<> B(Entry);
+    std::vector<LLVMValueRef> Locals;
+    for (uint32_t I = 0; I < 5; ++I) {
+      Locals.push_back(llvm::wrap(B.CreateAlloca(I32)));
+    }
+    auto *Mark = B.CreateAlloca(I32);
+    FI->bindFrame(Locals, nullptr, {}, false);
+    auto *Body = llvm::BasicBlock::Create(Ctx, "body", Fn);
+    B.CreateBr(Body);
+    B.SetInsertPoint(Body);
+    llvm::Instruction *EarlyRet = nullptr;
+    llvm::Instruction *EndMark = nullptr;
+    for (const auto &Instr : Seg.getExpr().getInstrs()) {
+      FI->setLocation(llvm::wrap(&B), Instr.getOffset());
+      const auto Addr = R->toAddress(Instr.getOffset());
+      auto *Store = B.CreateStore(B.getInt32(Instr.getOffset()), Mark, true);
+      if (!EndMark && Addr >= High) {
+        EndMark = Store;
+      }
+      if (!EarlyRet && Low <= Addr && Addr < High) {
+        auto *Early = llvm::BasicBlock::Create(Ctx, "early", Fn);
+        auto *Next = llvm::BasicBlock::Create(Ctx, "next", Fn);
+        B.CreateCondBr(B.CreateLoad(B.getInt1Ty(), Mark), Early, Next);
+        B.SetInsertPoint(Early);
+        EarlyRet = B.CreateRet(B.getInt32(0));
+        B.SetInsertPoint(Next);
+      }
+    }
+    auto *FinalRet = B.CreateRet(B.getInt32(0));
+    ASSERT_NE(EarlyRet, nullptr);
+    ASSERT_NE(EndMark, nullptr);
+    FI->finish(llvm::wrap(Entry));
+    DI->finalize();
+    EXPECT_FALSE(llvm::verifyModule(M, &llvm::errs()));
+
+    std::vector<std::pair<const llvm::Instruction *, LLVMValueRef>> Uses;
+    for (const auto &I : llvm::instructions(*Fn)) {
+      const auto *Op = fakeUseOperand(I);
+      if (!Op) {
+        continue;
+      }
+      EXPECT_FALSE(I.getDebugLoc());
+      const auto *Next = I.getNextNode();
+      while (llvm::isa<llvm::LoadInst>(Next) ||
+             llvm::isa<llvm::IntrinsicInst>(Next) || fakeUseOperand(*Next)) {
+        Next = Next->getNextNode();
+      }
+      const auto *Load = llvm::cast<llvm::LoadInst>(Op);
+      Uses.emplace_back(Next, llvm::wrap(Load->getPointerOperand()));
+    }
+    auto Has = [&](const llvm::Instruction *At, uint32_t Local) {
+      return std::count(Uses.begin(), Uses.end(), std::pair{At, Locals[Local]});
+    };
+    EXPECT_EQ(Has(EndMark, 2), 1);
+    EXPECT_EQ(Has(EndMark, 0), 0);
+    EXPECT_EQ(Has(EarlyRet, 2), 1);
+    EXPECT_EQ(Has(EarlyRet, 0), 1);
+    EXPECT_EQ(Has(FinalRet, 0), 1);
+    EXPECT_EQ(Has(FinalRet, 2), 0);
+    EXPECT_EQ(Uses.size(), 4U);
+  }
+
+  // Float and vector locals stay alive.
+  {
+    namespace dwarf = llvm::dwarf;
+    // (module
+    //   (memory 1)
+    //   (func (param i32 f32 f64 v128)
+    //     (nop)))
+    const std::array<uint8_t, 34> Wasm = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
+        0x04, 0x7f, 0x7d, 0x7c, 0x7b, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03,
+        0x01, 0x00, 0x01, 0x0a, 0x05, 0x01, 0x03, 0x00, 0x01, 0x0b};
+    Configure Conf;
+    auto Mod = loadModule(Conf, Wasm);
+    ASSERT_NE(Mod, nullptr);
+    std::vector<TestDie> Variables;
+    for (const auto &[Name, Index] :
+         {std::pair{"Int"sv, 0}, std::pair{"Float"sv, 1},
+          std::pair{"Double"sv, 2}, std::pair{"Vector"sv, 3}}) {
+      Variables.push_back(
+          variableAt(Name, {0xed, 0, static_cast<uint8_t>(Index),
+                            dwarf::DW_OP_stack_value}));
+    }
+    addDwarf(*Mod, dwarfOfFunction(*Mod, 0, Variables));
+    auto Data =
+        compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::Og);
+    ASSERT_TRUE(Data);
+    uint32_t Uses = 0;
+    for (const auto &F : *llvm::unwrap(Data->extract().LLModule.unwrap())) {
+      for (const auto &I : llvm::instructions(F)) {
+        Uses += fakeUseOperand(I) != nullptr;
+      }
+    }
+    EXPECT_EQ(Uses, 4U);
+    const auto SO = compileModuleToSO(Conf, *Mod, true,
+                                      CompilerConfigure::OptimizationLevel::Og,
+                                      tempOutput("og-types"sv));
+    EXPECT_FALSE(SO.empty());
+    removeOutput(SO);
+  }
+}
+
+TEST(DebugInfoAOTTest, LocalWriteUpdatesVariable) {
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+#if LLVM_VERSION_MAJOR < 12
+  GTEST_SKIP() << "the test writes a DWARF 5 location list";
+#else
+  namespace dwarf = llvm::dwarf;
+  // (module
+  //   (memory 1)
+  //   (func (param i32 i32)
+  //     (local.set 0 (i32.const 7))
+  //     (local.set 1 (i32.const 9))))
+  const std::array<uint8_t, 39> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06,
+      0x01, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00,
+      0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x0c, 0x01, 0x0a, 0x00,
+      0x41, 0x07, 0x21, 0x00, 0x41, 0x09, 0x21, 0x01, 0x0b};
+  Configure Conf;
+  auto Mod = loadModule(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+  std::vector<uint8_t> LocLists = {0, 0, 0, 0, 5, 0, 4, 0, 0, 0, 0, 0};
+  LocLists.push_back(dwarf::DW_LLE_start_end);
+  const auto [Start, End] = functionRange(*Mod, 0);
+  for (const uint32_t Address : {Start, End}) {
+    for (uint32_t I = 0; I < 4; ++I) {
+      LocLists.push_back(static_cast<uint8_t>(Address >> (I * 8)));
+    }
+  }
+  LocLists.insert(LocLists.end(), {4, 0xed, 0, 0, dwarf::DW_OP_stack_value,
+                                   dwarf::DW_LLE_end_of_list});
+  LocLists[0] = static_cast<uint8_t>(LocLists.size() - 4);
+  auto Variable = variableAt("N", {});
+  Variable.Attributes.back() = {dwarf::DW_AT_location,
+                                dwarf::DW_FORM_sec_offset, 12};
+  addDwarf(*Mod, dwarfOfFunction(*Mod, 0, {Variable}, 5),
+           {{".debug_loclists", LocLists}});
+  auto Data = compileToIR(Conf, *Mod, CompilerConfigure::OptimizationLevel::O1);
+  ASSERT_TRUE(Data);
+  std::vector<uint64_t> Values;
+  for (const auto &[Name, Declare, Value, Expression] :
+       variableRecords(*llvm::unwrap(Data->extract().LLModule.unwrap()))) {
+    const auto *Constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(Value);
+    if (Name == "N" && !Declare && Constant) {
+      Values.push_back(Constant->getZExtValue());
+    }
+  }
+  EXPECT_EQ(Values, std::vector<uint64_t>{7});
 #endif
 }
 

@@ -479,37 +479,43 @@ TEST(ComponentCanonInvokeTest, LiftPostReturn) {
   }
 }
 
+// A lifted "strlen" is lowered back to core in a second component, called by
+// a core module there, and lifted again as "strlen-via-roundtrip".
 // (component
-//   ;; Module M1 exports a core function "echo-len" that takes (ptr, len) and
-//   ;; returns len. Lifted as comp-strlen with signature (string)->u32. Then
-//   ;; lowered back to a core function and re-imported by M2; M2 exports
-//   ;; "use-strlen" which calls it. We re-lift use-strlen so the host can
-//   ;; invoke "strlen-via-roundtrip" with a string and read back its length —
-//   ;; exercising the canon-lower path for string params (store_string).
-//   (core module $m1
-//     (memory (export "mem") 1)
-//     (func (export "echo-len") (param i32 i32) (result i32) local.get 1)
-//     (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const
-//     256))
-//   (core instance $i1 (instantiate $m1))
-//   (alias core export $i1 "mem" (core memory $mem1))
-//   (alias core export $i1 "realloc" (core func $r1))
-//   (alias core export $i1 "echo-len" (core func $cl))
-//   (type $strFt (func (param "s" string) (result u32)))
-//   (func $comp-strlen (type $strFt)
-//     (canon lift (core func $cl) (memory $mem1) (realloc $r1)))
-//   (core func $core-strlen-rt
-//     (canon lower (func $comp-strlen) (memory $mem1) (realloc $r1)))
-//
-//   (core module $m2
-//     (import "" "strlen" (func $im (param i32 i32) (result i32)))
-//     (func (export "use-strlen") (param i32 i32) (result i32)
-//       local.get 0 local.get 1 call $im))
-//   (core instance $i2 (instantiate $m2
-//     (with "" (instance (export "strlen" (func $core-strlen-rt))))))
-//   (alias core export $i2 "use-strlen" (core func $u))
-//   (func (export "strlen-via-roundtrip") (type $strFt)
-//     (canon lift (core func $u) (memory $mem1) (realloc $r1))))
+//   (component $A
+//     (core module $M1
+//       (memory (export "mem") 1)
+//       (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+//         i32.const 256)
+//       (func (export "strlen") (param i32 i32) (result i32) local.get 1))
+//     (core instance $I1 (instantiate $M1))
+//     (func (export "strlen") (param "s" string) (result u32)
+//       (canon lift (core func $I1 "strlen")
+//         (memory (core memory $I1 "mem"))
+//         (realloc (core func $I1 "realloc")))))
+//   (component $B
+//     (import "strlen" (func $F (param "s" string) (result u32)))
+//     (core module $Mem
+//       (memory (export "mem") 1)
+//       (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+//         i32.const 512))
+//     (core instance $IM (instantiate $Mem))
+//     (core func $StrlenL
+//       (canon lower (func $F) (memory (core memory $IM "mem"))
+//         (realloc (core func $IM "realloc"))))
+//     (core module $M2
+//       (import "" "strlen" (func $Strlen (param i32 i32) (result i32)))
+//       (func (export "call-strlen") (param i32 i32) (result i32)
+//         local.get 0 local.get 1 call $Strlen))
+//     (core instance $I2 (instantiate $M2 (with "" (instance
+//       (export "strlen" (func $StrlenL))))))
+//     (func (export "strlen-via-roundtrip") (param "s" string) (result u32)
+//       (canon lift (core func $I2 "call-strlen")
+//         (memory (core memory $IM "mem"))
+//         (realloc (core func $IM "realloc")))))
+//   (instance $IA (instantiate $A))
+//   (instance $IB (instantiate $B (with "strlen" (func $IA "strlen"))))
+//   (export "strlen-via-roundtrip" (func $IB "strlen-via-roundtrip")))
 const std::array<WasmEdge::Byte, 764> LowerStringWasm{
     0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0xd6, 0x01, 0x00,
     0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x59, 0x00, 0x61, 0x73,
@@ -636,6 +642,28 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
     VM::ComponentVM VM(Conf);
 
     // A component lifting core add, lowering it back, and re-lifting a caller.
+    // (component
+    //   (component $A
+    //     (core module $M1
+    //       (func (export "add") (param i32 i32) (result i32)
+    //         local.get 0 local.get 1 i32.add))
+    //     (core instance $I1 (instantiate $M1))
+    //     (func (export "add") (param "a" u32) (param "b" u32) (result u32)
+    //       (canon lift (core func $I1 "add"))))
+    //   (component $B
+    //     (import "add" (func $F (param "a" u32) (param "b" u32) (result u32)))
+    //     (core func $AddL (canon lower (func $F)))
+    //     (core module $M2
+    //       (import "" "add" (func $Add (param i32 i32) (result i32)))
+    //       (func (export "call-add") (param i32 i32) (result i32)
+    //         local.get 0 local.get 1 call $Add))
+    //     (core instance $I2 (instantiate $M2 (with "" (instance
+    //       (export "add" (func $AddL))))))
+    //     (func (export "add-via-roundtrip") (param "a" u32) (param "b" u32)
+    //       (result u32) (canon lift (core func $I2 "call-add"))))
+    //   (instance $IA (instantiate $A))
+    //   (instance $IB (instantiate $B (with "add" (func $IA "add"))))
+    //   (export "add-via-roundtrip" (func $IB "add-via-roundtrip")))
     std::array<WasmEdge::Byte, 534> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0x97, 0x01, 0x00,
         0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x35, 0x00, 0x61, 0x73,
@@ -723,50 +751,45 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
     VM::ComponentVM VM(Conf);
 
     // (component
-    //   ;; M1 exports core "get-pair" that returns ptr-to-laid-out
-    //   ;; tuple<u32,u32>.
-    //   ;; Lifted as comp-get-pair: () -> tuple<u32,u32>. Result is too wide
-    //   ;; for flat (2 i32 > MAX_FLAT_RESULTS=1), so the canon lower must
-    //   ;; allocate a return area via realloc on M2's memory and copy the
-    //   ;; lowered tuple there. M2 imports the lowered core form, calls it with
-    //   ;; an out-pointer into its own memory, then reads back the first u32.
-    //   (core module $m1
-    //     (memory (export "mem") 1)
-    //     (data (i32.const 16) "\07\00\00\00\05\00\00\00")
-    //     (func (export "get-pair") (result i32) i32.const 16)
-    //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
-    //       i32.const 256))
-    //   (core instance $i1 (instantiate $m1))
-    //   (alias core export $i1 "mem" (core memory $mem1))
-    //   (alias core export $i1 "realloc" (core func $r1))
-    //   (alias core export $i1 "get-pair" (core func $gp))
-    //   (type $tupT (tuple u32 u32))
-    //   (type $ft (func (result $tupT)))
-    //   (func $comp-get-pair (type $ft)
-    //     (canon lift (core func $gp) (memory $mem1) (realloc $r1)))
-    //
-    //   (core module $m2
-    //     (import "" "mem" (memory 1))
-    //     (import "" "get-pair" (func $im (param i32)))
-    //     (func (export "use-pair") (result i32)
-    //       ;; Hard-coded out-pointer at offset 1024 — well past the data
-    //       ;; segment at 16 and any realloc'd buffers from m1, which start at
-    //       ;; 256. Call the lowered core function with this ptr, then read
-    //       ;; back the first
-    //       u32 as
-    //       ;; the test signal.
-    //       i32.const 1024 call $im
-    //       i32.const 1024 i32.load))
-    //   (core func $core-get-pair-rt
-    //     (canon lower (func $comp-get-pair) (memory $mem1) (realloc $r1)))
-    //   (core instance $i2 (instantiate $m2
-    //     (with "" (instance
-    //       (export "mem" (memory $mem1))
-    //       (export "get-pair" (func $core-get-pair-rt))))))
-    //   (alias core export $i2 "use-pair" (core func $u))
-    //   (type $u32Ft (func (result u32)))
-    //   (func (export "first-u32") (type $u32Ft)
-    //     (canon lift (core func $u) (memory $mem1) (realloc $r1))))
+    //   (component $A
+    //     (core module $M1
+    //       (memory (export "mem") 1)
+    //       (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+    //         i32.const 256)
+    //       (func (export "get-pair") (result i32)
+    //         i32.const 64 i32.const 7 i32.store
+    //         i32.const 68 i32.const 9 i32.store
+    //         i32.const 64))
+    //     (core instance $I1 (instantiate $M1))
+    //     (type $Pair (tuple u32 u32))
+    //     (func (export "get-pair") (result $Pair)
+    //       (canon lift (core func $I1 "get-pair")
+    //         (memory (core memory $I1 "mem"))
+    //         (realloc (core func $I1 "realloc")))))
+    //   (component $B
+    //     (type $Pair (tuple u32 u32))
+    //     (import "get-pair" (func $F (result $Pair)))
+    //     (core module $Mem
+    //       (memory (export "mem") 1)
+    //       (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+    //         i32.const 512))
+    //     (core instance $IM (instantiate $Mem))
+    //     (core func $GetPairL
+    //       (canon lower (func $F) (memory (core memory $IM "mem"))
+    //         (realloc (core func $IM "realloc"))))
+    //     (core module $M2
+    //       (import "" "mem" (memory 1))
+    //       (import "" "get-pair" (func $GetPair (param i32)))
+    //       (func (export "first-u32") (result i32)
+    //         i32.const 32 call $GetPair i32.const 32 i32.load))
+    //     (core instance $I2 (instantiate $M2 (with "" (instance
+    //       (export "mem" (memory $IM "mem"))
+    //       (export "get-pair" (func $GetPairL))))))
+    //     (func (export "first-u32") (result u32)
+    //       (canon lift (core func $I2 "first-u32"))))
+    //   (instance $IA (instantiate $A))
+    //   (instance $IB (instantiate $B (with "get-pair" (func $IA "get-pair"))))
+    //   (export "first-u32" (func $IB "first-u32")))
     std::array<WasmEdge::Byte, 785> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0xf6, 0x01, 0x00,
         0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x6a, 0x00, 0x61, 0x73,
@@ -1430,12 +1453,12 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
     //     ;;   option<u32> → variant<none | some(u32)>:
     //     ;;     +0  i8  disc = 1 (Some)
     //     ;;     +4  i32 value = 42  (u32 alignment 4 → payload offset =
-    //     align_to(1, 4) = 4)
+    //     ;;     align_to(1, 4) = 4)
     //     ;;   result<u32,string> → variant<ok(u32) | err(string)>:
     //     ;; option size = align_to(4+4,4) = 8, alignment 4. Next field offset
-    //     = 8.
+    //     ;; = 8.
     //     ;;     +8  i8  disc = 1 (Err)        (alignment 4 for variant disc
-    //     max(string=4,u32=4)=4)
+    //     ;;     max(string=4,u32=4)=4)
     //     ;;     +12 i32 string ptr = 64
     //     ;;     +16 i32 string len = 5
     //     ;;   total = 20, padded to alignment 4 → 20.
@@ -1601,10 +1624,10 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
     //   ;; elem_size=1.
     //   ;; enum<3 cases>: discriminant 1 byte (≤256 cases).
     //   ;; tuple layout: flags @0 (1 byte), enum @1 (1 byte). Total size = 2 →
-    //   tuple
-    //   ;; aligned to max(1, 1) = 1.
+    //   ;; tuple aligned to max(1, 1) = 1.
     //   ;; Indirect-return area @16: 0b00000101 (alpha+gamma set), 0x01 (case
-    //   "beta"). (core module $m
+    //   ;; "beta").
+    //   (core module $m
     //     (memory (export "mem") 1)
     //     (data (i32.const 16) "\05\01")
     //     (func (export "g") (result i32) i32.const 16)
@@ -1827,7 +1850,10 @@ TEST(ComponentCanonInvokeTest, FixedList) {
     //     (memory (export "mem") 1)
     //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
     //       i32.const 256))
-    //   ...
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "make" (core func $f))
     //   (type $ft (func (result (list u8 1))))
     //   (func (export "make") (type $ft)
     //     (canon lift (core func $f) (memory $mem) (realloc $r))))
@@ -1880,7 +1906,10 @@ TEST(ComponentCanonInvokeTest, FixedList) {
     //     (func (export "get") (result i32) i32.const 16)
     //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
     //       i32.const 256))
-    //   ...
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "get" (core func $f))
     //   (type $ft (func (result (list u8 4))))
     //   (func (export "get") (type $ft)
     //     (canon lift (core func $f) (memory $mem) (realloc $r))))
@@ -1940,7 +1969,10 @@ TEST(ComponentCanonInvokeTest, FixedList) {
     //       (local.get $acc))
     //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
     //       i32.const 256))
-    //   ...
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "sum" (core func $f))
     //   (type $ft (func (param "xs" (list u8 20)) (result u32)))
     //   (func (export "sum") (type $ft)
     //     (canon lift (core func $f) (memory $mem) (realloc $r))))
@@ -2012,7 +2044,10 @@ TEST(ComponentCanonInvokeTest, FixedList) {
     //     (func (export "get") (result i32) i32.const 65534)
     //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
     //       i32.const 256))
-    //   ...
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "get" (core func $f))
     //   (type $ft (func (result (list u8 4))))
     //   (func (export "get") (type $ft)
     //     (canon lift (core func $f) (memory $mem) (realloc $r))))
@@ -2565,6 +2600,42 @@ TEST(ComponentCanonInvokeTest, StringEncoding) {
     VM::ComponentVM VM(Conf);
 
     // A component exporting roundtrip and cu lifted with string-encoding=utf16.
+    // (component
+    //   (core module $m
+    //     (memory (export "mem") 1)
+    //     (global $next (mut i32) (i32.const 8))
+    //     (func (export "realloc") (param $old i32) (param $osz i32)
+    //       (param $align i32) (param $nsz i32) (result i32) (local $r i32)
+    //       local.get $old
+    //       if
+    //         local.get $nsz local.get $osz i32.le_u
+    //         if local.get $old return end
+    //       end
+    //       global.get $next local.get $align i32.const 1 i32.sub i32.add
+    //       local.get $align i32.const 1 i32.sub i32.const -1 i32.xor i32.and
+    //       local.set $r
+    //       local.get $r local.get $nsz i32.add global.set $next
+    //       local.get $r local.get $old local.get $osz memory.copy
+    //       local.get $r)
+    //     (func (export "id") (param $ptr i32) (param $tag i32) (result i32)
+    //       i32.const 0 local.get $ptr i32.store
+    //       i32.const 4 local.get $tag i32.store
+    //       i32.const 0)
+    //     (func (export "cu") (param $ptr i32) (param $tag i32) (result i32)
+    //       local.get $tag))
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "id" (core func $fid))
+    //   (alias core export $i "cu" (core func $fcu))
+    //   (func (param "s" string) (result string)
+    //     (canon lift (core func $fid) (memory $mem) (realloc $r)
+    //       string-encoding=utf16))
+    //   (func (param "s" string) (result u32)
+    //     (canon lift (core func $fcu) (memory $mem) (realloc $r)
+    //       string-encoding=utf16))
+    //   (export "roundtrip" (func 0))
+    //   (export "cu" (func 1)))
     std::array<WasmEdge::Byte, 418> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0xe9, 0x01, 0x00,
         0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x02, 0x60, 0x04,
@@ -2635,6 +2706,42 @@ TEST(ComponentCanonInvokeTest, StringEncoding) {
     VM::ComponentVM VM(Conf);
 
     // A component exporting roundtrip and cu with string-encoding=latin1+utf16.
+    // (component
+    //   (core module $m
+    //     (memory (export "mem") 1)
+    //     (global $next (mut i32) (i32.const 8))
+    //     (func (export "realloc") (param $old i32) (param $osz i32)
+    //       (param $align i32) (param $nsz i32) (result i32) (local $r i32)
+    //       local.get $old
+    //       if
+    //         local.get $nsz local.get $osz i32.le_u
+    //         if local.get $old return end
+    //       end
+    //       global.get $next local.get $align i32.const 1 i32.sub i32.add
+    //       local.get $align i32.const 1 i32.sub i32.const -1 i32.xor i32.and
+    //       local.set $r
+    //       local.get $r local.get $nsz i32.add global.set $next
+    //       local.get $r local.get $old local.get $osz memory.copy
+    //       local.get $r)
+    //     (func (export "id") (param $ptr i32) (param $tag i32) (result i32)
+    //       i32.const 0 local.get $ptr i32.store
+    //       i32.const 4 local.get $tag i32.store
+    //       i32.const 0)
+    //     (func (export "cu") (param $ptr i32) (param $tag i32) (result i32)
+    //       local.get $tag))
+    //   (core instance $i (instantiate $m))
+    //   (alias core export $i "mem" (core memory $mem))
+    //   (alias core export $i "realloc" (core func $r))
+    //   (alias core export $i "id" (core func $fid))
+    //   (alias core export $i "cu" (core func $fcu))
+    //   (func (param "s" string) (result string)
+    //     (canon lift (core func $fid) (memory $mem) (realloc $r)
+    //       string-encoding=latin1+utf16))
+    //   (func (param "s" string) (result u32)
+    //     (canon lift (core func $fcu) (memory $mem) (realloc $r)
+    //       string-encoding=latin1+utf16))
+    //   (export "roundtrip" (func 0))
+    //   (export "cu" (func 1)))
     std::array<WasmEdge::Byte, 418> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0xe9, 0x01, 0x00,
         0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x02, 0x60, 0x04,
@@ -3803,7 +3910,7 @@ TEST(ComponentCanonInvokeTest, ResourceNewRepDropRoundtrip) {
   //     (func (export "dtor-count") (result i32) global.get $dtors))
   //   (core instance $i (instantiate $m))
   //   (alias core export $i "dtor" (core func $dtor))
-  //   (type $r (resource (rep i32) (dtor (func $dtor))))
+  //   (type $r (resource (rep i32) (dtor (core func $dtor))))
   //   (export $r2 "r" (type $r))
   //   (core func $new (canon resource.new $r))
   //   (core func $rep (canon resource.rep $r))
@@ -3812,23 +3919,32 @@ TEST(ComponentCanonInvokeTest, ResourceNewRepDropRoundtrip) {
   //     (import "" "new" (func $new (param i32) (result i32)))
   //     (import "" "rep" (func $rep (param i32) (result i32)))
   //     (import "" "drop" (func $drop (param i32)))
-  //     (func (export "make") (param i32) (result i32) ;; new + rep coverage
-  //     (func (export "peek") (param i32) (result i32) local.get 0) ;; owner
-  //     borrow = rep (func (export "free") (param i32) local.get 0 call $drop))
+  //     ;; new + rep coverage
+  //     (func (export "make") (param i32) (result i32) (local i32)
+  //       local.get 0 call $new local.set 1
+  //       local.get 1 call $rep drop
+  //       local.get 1)
+  //     ;; owner borrow = rep
+  //     (func (export "peek") (param i32) (result i32) local.get 0)
+  //     (func (export "free") (param i32) local.get 0 call $drop))
   //   (core instance $li (instantiate $logic (with "" (instance
   //     (export "new" (func $new)) (export "rep" (func $rep))
   //     (export "drop" (func $drop))))))
   //   (type $own (own $r2))
-  //   (func (export "make") (func (param "rep" u32) (result $own))
-  //     (canon lift (core func $li "make")))
+  //   (type $ft-make (func (param "rep" u32) (result $own)))
+  //   (func (type $ft-make) (canon lift (core func $li "make")))
   //   (type $borrow (borrow $r2))
-  //   (func (export "peek") (func (param "h" $borrow) (result u32))
-  //     (canon lift (core func $li "peek")))
-  //   (func (export "free") (func (param "h" $own))
-  //     (canon lift (core func $li "free")))
+  //   (type $ft-peek (func (param "h" $borrow) (result u32)))
+  //   (func (type $ft-peek) (canon lift (core func $li "peek")))
+  //   (type $ft-free (func (param "h" $own)))
+  //   (func (type $ft-free) (canon lift (core func $li "free")))
   //   (alias core export $i "dtor-count" (core func $dc))
-  //   (func (export "dtor-count") (func (result u32))
-  //     (canon lift (core func $dc))))
+  //   (type $ft-count (func (result u32)))
+  //   (func (type $ft-count) (canon lift (core func $dc)))
+  //   (export "make" (func 0))
+  //   (export "peek" (func 1))
+  //   (export "free" (func 2))
+  //   (export "dtor-count" (func 3)))
   std::array<WasmEdge::Byte, 633> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x5e, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x01, 0x7f,
@@ -4042,7 +4158,12 @@ TEST(ComponentCanonInvokeTest, BorrowRepI64IntoImplementer) {
     //   (func (export "make") (param "rep" u64) (result $o)
     //     (canon lift (core func $i "make")))
     //   (func (export "peek")
-    //     (param "a0" u32) (param "a1" u32) ... (param "a15" u32)
+    //     (param "a0" u32) (param "a1" u32) (param "a2" u32)
+    //     (param "a3" u32) (param "a4" u32) (param "a5" u32)
+    //     (param "a6" u32) (param "a7" u32) (param "a8" u32)
+    //     (param "a9" u32) (param "a10" u32) (param "a11" u32)
+    //     (param "a12" u32) (param "a13" u32) (param "a14" u32)
+    //     (param "a15" u32)
     //     (param "h" $b) (result u64)
     //     (canon lift (core func $i "peek") (memory $mem) (realloc $realloc))))
     std::array<WasmEdge::Byte, 439> BorrowRepI64MemoryWasm{
@@ -4179,12 +4300,16 @@ TEST(ComponentCanonInvokeTest, ValueTypeMismatchIsReported) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   VM::ComponentVM VM(Conf);
-  // Built by wit-component from:
+  // Built by wit-component 0.253.0 (`wasm-tools component embed`, then
+  // `component new`) from:
   //   package test:records@0.1.0;
   //   interface to-test { record point { x: u32, y: u32 }
   //                       sum: func(p: point) -> u32; }
   //   world test { export to-test; }
-  // over a core module exporting "test:records/to-test@0.1.0#sum".
+  // over the core module:
+  //   (module
+  //     (func (export "test:records/to-test@0.1.0#sum")
+  //       (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
   std::array<WasmEdge::Byte, 733> RecordParamWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x75, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f,
@@ -4528,8 +4653,8 @@ TEST(ComponentCanonInvokeTest, SpilledValuesRoundtrip) {
   //     (param "i" $q) (param "j" (tuple u64 u64 u64 u64 u64 u64))
   //     (result (tuple s8 s16 u16 s32 s64 $r (list u32 2) $p $q
   //       (tuple u64 u64 u64 u64 u64 u64)))
-  //     (canon lift (core func $m "run") (memory $m "mem")
-  //       (realloc (func $m "realloc")))))
+  //     (canon lift (core func $m "run") (memory (core memory $m "mem"))
+  //       (realloc (core func $m "realloc")))))
   std::array<WasmEdge::Byte, 383> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x09, 0x01, 0x72,
       0x02, 0x01, 0x61, 0x79, 0x01, 0x62, 0x79, 0x0b, 0x07, 0x01, 0x00, 0x01,
@@ -4633,9 +4758,10 @@ TEST(ComponentCanonInvokeTest, ErrorContextRoundtrip) {
   //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
   //       (i32.const 64)))
   //   (core instance $a (instantiate $A))
-  //   (core func $new (canon error-context.new (memory $a "mem")))
+  //   (core func $new
+  //     (canon error-context.new (memory (core memory $a "mem"))))
   //   (core func $msg (canon error-context.debug-message
-  //     (memory $a "mem") (realloc (func $a "realloc"))))
+  //     (memory (core memory $a "mem")) (realloc (core func $a "realloc"))))
   //   (core func $drop (canon error-context.drop))
   //   (core module $M
   //     (import "a" "mem" (memory 1))

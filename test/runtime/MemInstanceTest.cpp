@@ -160,7 +160,7 @@ TEST(MemInstanceTest, LimitPages) {
 // empty ranges; a forward-only copy would clobber unread source bytes.
 TEST(MemInstanceTest, CopyOverlap) {
   // (module
-  //   (memory (export "mem") 1)
+  //   (memory 1)
   //   (func (export "copy") (param $dst i32) (param $src i32) (param $len i32)
   //     local.get $dst
   //     local.get $src
@@ -172,7 +172,8 @@ TEST(MemInstanceTest, CopyOverlap) {
   //   (func (export "store8") (param $addr i32) (param $val i32)
   //     local.get $addr
   //     local.get $val
-  //     i32.store8))
+  //     i32.store8)
+  //   (export "mem" (memory 0)))
   std::array<WasmEdge::Byte, 105> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x11, 0x03, 0x60,
       0x03, 0x7f, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02,

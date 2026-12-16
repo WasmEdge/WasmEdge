@@ -300,7 +300,7 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       return ErrNo::ModelNotFound;
     }
     SG.MaxNewTokens =
-        Builders.size() > 1 ? parseMaxNewTokens(Builders[1]) : 32;
+        Builders.size() > 1 ? parseGenerationSettings(Builders[1]).MaxNewTokens : 32;
     SG.ModelDir.clear();
   } else if (B0.rfind(PreloadPrefix, 0) == 0) {
     // --nn-preload default:SIGMASTAR_IPU:CPU:<model path> passes the path as
@@ -314,7 +314,7 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     // max_new_tokens is not present in the model config files; a caller that
     // uses load_by_name_with_config supplies it in the metadata builder.
     SG.MaxNewTokens =
-        Builders.size() > 1 ? parseMaxNewTokens(Builders[1]) : 32;
+        Builders.size() > 1 ? parseGenerationSettings(Builders[1]).MaxNewTokens : 32;
     SG.ModelDir.clear(); // borrowed path: do not delete on destruction
   } else {
     // ---- Mode B: metadata + tar package -------------------------------------
@@ -323,7 +323,7 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
                     TAG, Builders.size());
       return ErrNo::InvalidArgument;
     }
-    SG.MaxNewTokens = parseMaxNewTokens(Builders[0]);
+    SG.MaxNewTokens = parseGenerationSettings(Builders[0]).MaxNewTokens;
     auto Base = std::filesystem::temp_directory_path(EC);
     if (EC) {
       spdlog::error("{}temp_directory_path failed: {}", TAG, EC.message());
@@ -453,8 +453,37 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                        WASINN::Context &C, uint32_t Index,
                        const WASINN::TensorData &Tensor) noexcept {
   auto &SC = C.get<Context>();
+
+  // Metadata tensor follows the GGML/BitNet convention: set_input(1) carries
+  // generation settings as a JSON U8 tensor. This also provides the only
+  // configuration path for use_chat_template, so clients can submit an
+  // already-formatted conversation without a second chat wrapper.
+  if (Index == 1) {
+    if (Tensor.RType != TensorType::U8 || Tensor.Tensor.empty()) {
+      spdlog::error("{}set_input: metadata must be a non-empty U8 tensor", TAG);
+      return ErrNo::InvalidArgument;
+    }
+    const auto Settings = parseGenerationSettings(
+        WasmEdge::Span<const uint8_t>(Tensor.Tensor.begin(), Tensor.Tensor.end()));
+    auto &SG = G.get<Graph>();
+    SG.MaxNewTokens = Settings.MaxNewTokens;
+    SC.UseChatTemplate = Settings.UseChatTemplate;
+    if (SG.Model) {
+      try {
+        SG.Model->set_max_new_tokens(SG.MaxNewTokens);
+      } catch (const std::exception &E) {
+        spdlog::error("{}set_input: set_max_new_tokens threw: {}", TAG, E.what());
+        return ErrNo::RuntimeError;
+      }
+    }
+    spdlog::info("{}set_input: metadata max_new_tokens={} use_chat_template={}",
+                 TAG, SG.MaxNewTokens, SC.UseChatTemplate);
+    return ErrNo::Success;
+  }
+
   if (Index != 0) {
-    spdlog::error("{}only index 0 supported, got {}", TAG, Index);
+    spdlog::error("{}only index 0 (prompt) and 1 (metadata) supported, got {}",
+                  TAG, Index);
     return ErrNo::InvalidArgument;
   }
 
@@ -640,10 +669,26 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                                            SC.NextTokenIndex,
                                            SC.OutputIds.size());
 
-  // Text output: index 1 is always decoded UTF-8 (Path B); index 0 also
-  // returns decoded text for U8 text-mode contexts so existing GGML/BitNet
-  // text clients work unchanged. Token-id mode keeps raw I32 ids at index 0.
-  const bool WantText = (Index == 1) || (Index == 0 && SC.InputIsText);
+  // Index 1 is reserved for generation/output metadata, matching GGML/BitNet.
+  if (Index == 1) {
+    auto &SG = G.get<Graph>();
+    const std::string Meta = buildOutputMetadata(
+        SC.InputIds.size(), SC.OutputIds.size(), SG.MaxNewTokens,
+        SC.UseChatTemplate);
+    if (!outputBufferFits(OutBuffer.size(), Meta.size(), BytesWritten))
+      return ErrNo::TooLarge;
+    std::memcpy(OutBuffer.data(), Meta.data(), Meta.size());
+    return ErrNo::Success;
+  }
+
+  // Text output stays at index 0 for U8 prompts; index 2 exposes decoded text
+  // for token-id contexts as well, without stealing the metadata slot.
+  if (Index != 0 && Index != 2) {
+    spdlog::error("{}get_output: only index 0 (ids/text), 1 (metadata) or 2 "
+                  "(text) supported, got {}", TAG, Index);
+    return ErrNo::InvalidArgument;
+  }
+  const bool WantText = (Index == 2) || (Index == 0 && SC.InputIsText);
   if (WantText) {
     auto &SG = G.get<Graph>();
     try {
@@ -672,11 +717,6 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     }
   }
 
-  if (Index != 0) {
-    spdlog::error("{}get_output: only index 0 (ids/text) or 1 (text), got {}",
-                  TAG, Index);
-    return ErrNo::InvalidArgument;
-  }
   const size_t Need = Visible * sizeof(int32_t);
   if (!outputBufferFits(OutBuffer.size(), Need, BytesWritten)) {
     spdlog::error("{}output buffer too small: {} < {}", TAG, OutBuffer.size(), Need);
@@ -747,11 +787,22 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                               WASINN::Context &C, uint32_t Index,
                               WasmEdge::Span<uint8_t> OutBuffer,
                               uint32_t &BytesWritten) noexcept {
-  if (Index != 0) {
-    spdlog::error("{}get_output_single: only index 0 supported, got {}", TAG, Index);
+  if (Index != 0 && Index != 1 && Index != 2) {
+    spdlog::error("{}get_output_single: only index 0 (token/text), 1 "
+                  "(metadata) or 2 (text) supported, got {}", TAG, Index);
     return ErrNo::InvalidArgument;
   }
   auto &SC = C.get<Context>();
+  if (Index == 1) {
+    auto &SG = G.get<Graph>();
+    const std::string Meta = buildOutputMetadata(
+        SC.InputIds.size(), SC.OutputIds.size(), SG.MaxNewTokens,
+        SC.UseChatTemplate);
+    if (!outputBufferFits(OutBuffer.size(), Meta.size(), BytesWritten))
+      return ErrNo::TooLarge;
+    std::memcpy(OutBuffer.data(), Meta.data(), Meta.size());
+    return ErrNo::Success;
+  }
   if (!SC.ComputeSingleStarted) {
     spdlog::error("{}get_output_single: compute_single not called", TAG);
     return ErrNo::InvalidArgument;
@@ -761,8 +812,9 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::Success;
   }
 
-  // Token-id mode (I32 input): return one raw id, as before.
-  if (!SC.InputIsText) {
+  // Token-id mode (I32 input): return one raw id, unless the caller asked for
+  // decoded text explicitly at index 2.
+  if (!SC.InputIsText && Index != 2) {
     constexpr size_t Need = sizeof(int32_t);
     BytesWritten = static_cast<uint32_t>(Need);
     if (OutBuffer.size() < Need) {

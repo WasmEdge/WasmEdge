@@ -225,6 +225,46 @@ TEST(WasiNNSigmaStarIPUTest, VisibleTokensFollowStreamingCursor) {
   EXPECT_EQ(visibleTokenCount(false, 9, 5), 5U);
 }
 
+// ---- generation settings and output metadata (index 1) --------------------
+
+TEST(WasiNNSigmaStarIPUTest, GenerationSettingsMetadataParsing) {
+  const auto settings = [](const std::string &JSON) {
+    const std::vector<uint8_t> Bytes(JSON.begin(), JSON.end());
+    return parseGenerationSettings(spanOf(Bytes));
+  };
+
+  GenerationSettings Defaults = settings("{}");
+  EXPECT_EQ(Defaults.MaxNewTokens, 32);
+  EXPECT_TRUE(Defaults.UseChatTemplate);
+
+  // Clients that supply an already-formatted conversation disable wrapping.
+  GenerationSettings Custom =
+      settings(R"({"max_new_tokens":64,"use_chat_template":false})");
+  EXPECT_EQ(Custom.MaxNewTokens, 64);
+  EXPECT_FALSE(Custom.UseChatTemplate);
+  EXPECT_EQ(maxNewTokens(R"({"max_new_tokens":64,"use_chat_template":false})"), 64);
+
+  Custom = settings(R"({"use_chat_template": true, "max_new_tokens": 7})");
+  EXPECT_EQ(Custom.MaxNewTokens, 7);
+  EXPECT_TRUE(Custom.UseChatTemplate);
+
+  // Invalid literals and malformed integers keep the documented defaults.
+  Custom = settings(R"({"use_chat_template":"false"})");
+  EXPECT_TRUE(Custom.UseChatTemplate);
+  Custom = settings(R"({"max_new_tokens":1e3})");
+  EXPECT_EQ(Custom.MaxNewTokens, 32);
+}
+
+TEST(WasiNNSigmaStarIPUTest, OutputMetadataMatchesGGMLIndexContract) {
+  const std::string Meta = buildOutputMetadata(11, 7, 64, false);
+  EXPECT_NE(Meta.find("\"input_tokens\": 11"), std::string::npos);
+  EXPECT_NE(Meta.find("\"output_tokens\": 7"), std::string::npos);
+  EXPECT_NE(Meta.find("\"max_new_tokens\": 64"), std::string::npos);
+  EXPECT_NE(Meta.find("\"use_chat_template\": false"), std::string::npos);
+  EXPECT_TRUE(buildOutputMetadata(0, 0, 32, true).find(
+                  "\"use_chat_template\": true") != std::string::npos);
+}
+
 // ---- buffer size probes and repeated reads --------------------------------
 
 TEST(WasiNNSigmaStarIPUTest, UndersizedBufferReportsRequiredSize) {

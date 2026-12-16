@@ -309,42 +309,62 @@ inline bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
   return I > Start;
 }
 
-// Read only the top-level integer field "max_new_tokens"; return 32 when the
-// metadata is malformed or the value is not a strict positive integer.
-inline int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
+// Generation settings supplied through the GGML/BitNet-compatible metadata
+// tensor (set_input index 1). Defaults preserve the original behaviour.
+struct GenerationSettings {
+  int MaxNewTokens = 32;
+  bool UseChatTemplate = true;
+};
+
+// Parse top-level "max_new_tokens" (strict positive integer) and
+// "use_chat_template" (JSON boolean). Malformed fields keep their defaults.
+inline GenerationSettings
+parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta) noexcept {
+  GenerationSettings Out;
   const std::string S(Meta.begin(), Meta.end());
   size_t I = skipJsonWhitespace(S, 0);
   if (I >= S.size() || S[I] != '{')
-    return 32;
+    return Out;
   ++I;
   I = skipJsonWhitespace(S, I);
   if (I < S.size() && S[I] == '}')
-    return 32;
+    return Out;
   while (I < S.size()) {
     I = skipJsonWhitespace(S, I);
     std::string Key;
     if (!readJsonString(S, I, Key))
-      return 32;
+      return Out;
     I = skipJsonWhitespace(S, I);
     if (I >= S.size() || S[I] != ':')
-      return 32;
+      return Out;
     ++I;
     I = skipJsonWhitespace(S, I);
     if (Key == "max_new_tokens") {
       int Value = 0;
       auto [Ptr, Ec] =
           std::from_chars(S.data() + I, S.data() + S.size(), Value);
-      if (Ec != std::errc{} || Value <= 0)
-        return 32;
-      // from_chars accepts a numeric prefix: require a JSON delimiter next.
-      const size_t End = static_cast<size_t>(Ptr - S.data());
-      const size_t After = skipJsonWhitespace(S, End);
-      if (After < S.size() && S[After] != ',' && S[After] != '}')
-        return 32;
-      return Value;
+      if (Ec == std::errc{} && Value > 0) {
+        // from_chars accepts a numeric prefix: require a JSON delimiter next.
+        const size_t End = static_cast<size_t>(Ptr - S.data());
+        const size_t After = skipJsonWhitespace(S, End);
+        if (After == S.size() || S[After] == ',' || S[After] == '}')
+          Out.MaxNewTokens = Value;
+        else
+          return Out;
+      } else {
+        return Out;
+      }
+    } else if (Key == "use_chat_template") {
+      const size_t Start = skipJsonWhitespace(S, I);
+      if (S.compare(Start, 5, "false") == 0)
+        Out.UseChatTemplate = false;
+      else if (S.compare(Start, 4, "true") == 0)
+        Out.UseChatTemplate = true;
+      else
+        return Out;
     }
     if (!skipJsonValue(S, I, 0))
-      return 32;
+      return Out;
     I = skipJsonWhitespace(S, I);
     if (I < S.size() && S[I] == ',') {
       ++I;
@@ -352,9 +372,26 @@ inline int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
     }
     if (I < S.size() && S[I] == '}')
       break;
-    return 32;
+    return Out;
   }
-  return 32;
+  return Out;
+}
+
+// Backward-compatible helper retained for existing callers and tests.
+inline int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
+  return parseGenerationSettings(Meta).MaxNewTokens;
+}
+
+// Output metadata at index 1, matching the GGML/BitNet token-count contract
+// so generic WASI-NN clients can read generation statistics unchanged.
+inline std::string buildOutputMetadata(size_t InputTokens, size_t OutputTokens,
+                                       int MaxNewTokens,
+                                       bool UseChatTemplate) noexcept {
+  return "{\"input_tokens\": " + std::to_string(InputTokens) +
+         ", \"output_tokens\": " + std::to_string(OutputTokens) +
+         ", \"max_new_tokens\": " + std::to_string(MaxNewTokens) +
+         ", \"use_chat_template\": " +
+         (UseChatTemplate ? "true" : "false") + "}";
 }
 
 // ---- stream state helpers --------------------------------------------------

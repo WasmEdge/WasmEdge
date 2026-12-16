@@ -9,7 +9,12 @@
 #include "common/span.h"
 #include "host/filesystem.h"
 
+#if !defined(__has_include) || __has_include(<spdlog/pattern_formatter.h>)
 #include <spdlog/pattern_formatter.h>
+#else
+// Fallback for spdlog before 1.6 (e.g. RHEL 8 / EPEL 8 spdlog 1.5).
+#include <spdlog/details/pattern_formatter.h>
+#endif
 
 #include <cstdint>
 #include <string>

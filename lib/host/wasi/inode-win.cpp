@@ -395,7 +395,7 @@ bool HandleHolder::reopen(const DWORD_ AccessFlags, const DWORD_ ShareFlags,
 }
 
 void HandleHolder::reset() noexcept {
-  if (likely(ok())) {
+  if (unlikely(ok())) {
     switch (Type) {
     case HandleType::NormalHandle:
       CloseHandle(Handle);

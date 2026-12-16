@@ -133,12 +133,8 @@ inline std::vector<uint8_t> readHexFixture(std::string_view Name) {
   return Bytes;
 }
 
-inline std::unique_ptr<AST::Module> loadFixture(const Configure &Conf,
-                                                std::string_view Name) {
-  auto Bytes = readHexFixture(Name);
-  if (Bytes.empty()) {
-    return nullptr;
-  }
+inline std::unique_ptr<AST::Module> loadModule(const Configure &Conf,
+                                               Span<const uint8_t> Bytes) {
   Loader::Loader Ldr(Conf, &Executor::Executor::Intrinsics);
   auto Mod = Ldr.parseModule(Bytes);
   if (!Mod) {
@@ -149,6 +145,12 @@ inline std::unique_ptr<AST::Module> loadFixture(const Configure &Conf,
     return nullptr;
   }
   return std::move(*Mod);
+}
+
+inline std::unique_ptr<AST::Module> loadFixture(const Configure &Conf,
+                                                std::string_view Name) {
+  const auto Bytes = readHexFixture(Name);
+  return Bytes.empty() ? nullptr : loadModule(Conf, Bytes);
 }
 
 /// Edit gets the positions of the attribute and form codes.
@@ -389,29 +391,35 @@ inline TestDwarf writeDwarfUnit(uint16_t Version, const TestDie &Root) {
   return writeDwarfUnits(Version, {Root});
 }
 
-inline std::unique_ptr<AST::Module>
-moduleWithDwarf(const Configure &Conf, const TestDwarf &Dwarf,
-                const std::vector<std::pair<std::string, std::vector<uint8_t>>>
-                    &Extra = {}) {
-  auto Mod = loadFixture(Conf, "dwarf_basic_nodebug.wasm"sv);
-  if (!Mod) {
-    return nullptr;
-  }
+inline void
+addDwarf(AST::Module &Mod, const TestDwarf &Dwarf,
+         const std::vector<std::pair<std::string, std::vector<uint8_t>>>
+             &Extra = {}) {
   for (const auto &[Name, Content] :
        {std::pair{".debug_info"sv, &Dwarf.Info},
         std::pair{".debug_abbrev"sv, &Dwarf.Abbrev},
         std::pair{".debug_line"sv,
                   static_cast<const std::vector<uint8_t> *>(nullptr)}}) {
-    auto &Custom = Mod->getCustomSections().emplace_back();
+    auto &Custom = Mod.getCustomSections().emplace_back();
     Custom.setName(Name);
     if (Content) {
       Custom.getContent() = *Content;
     }
   }
   for (const auto &[Name, Content] : Extra) {
-    auto &Custom = Mod->getCustomSections().emplace_back();
+    auto &Custom = Mod.getCustomSections().emplace_back();
     Custom.setName(Name);
     Custom.getContent() = Content;
+  }
+}
+
+inline std::unique_ptr<AST::Module>
+moduleWithDwarf(const Configure &Conf, const TestDwarf &Dwarf,
+                const std::vector<std::pair<std::string, std::vector<uint8_t>>>
+                    &Extra = {}) {
+  auto Mod = loadFixture(Conf, "dwarf_basic_nodebug.wasm"sv);
+  if (Mod) {
+    addDwarf(*Mod, Dwarf, Extra);
   }
   return Mod;
 }

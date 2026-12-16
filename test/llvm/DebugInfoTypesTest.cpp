@@ -49,6 +49,7 @@ TEST(DebugInfoTypesTest, WasmPointer) {
   //   1.  A recursive struct uses a wasm pointer.
   //   2.  A function pointer through a typedef is a funcref.
   //   3.  Native pointers use the width of the target.
+  //   4.  The name shows the whole pointee type.
 
   // A recursive struct uses a wasm pointer.
   {
@@ -129,6 +130,80 @@ TEST(DebugInfoTypesTest, WasmPointer) {
       EXPECT_EQ((*It)->getVariable()->getType()->getSizeInBits(), Bits)
           << Triple;
     }
+  }
+
+  // The name shows the whole pointee type.
+  {
+    namespace dwarf = llvm::dwarf;
+    const std::pair<dwarf::Tag, std::string_view> Cases[] = {
+        {dwarf::DW_TAG_const_type, "__wasm_ptr<int const>"sv},
+        {dwarf::DW_TAG_volatile_type, "__wasm_ptr<int volatile>"sv},
+        {dwarf::DW_TAG_restrict_type, "__wasm_ptr<int restrict>"sv},
+        {dwarf::DW_TAG_atomic_type, "__wasm_ptr<_Atomic int>"sv},
+        {dwarf::DW_TAG_pointer_type, "__wasm_ptr<int *>"sv},
+        {dwarf::DW_TAG_reference_type, "__wasm_ptr<int &>"sv},
+        {dwarf::DW_TAG_rvalue_reference_type, "__wasm_ptr<int &&>"sv},
+        {dwarf::DW_TAG_array_type, "__wasm_ptr<int[]>"sv},
+    };
+    constexpr uint32_t Int = 1;
+    constexpr uint32_t Nested = 2;
+    constexpr uint32_t ToNested = 3;
+    constexpr uint32_t ToVoid = 4;
+    constexpr uint32_t First = 10;
+    constexpr uint32_t Chain = 100;
+    constexpr uint32_t ChainLength = 20;
+    auto Type = [](dwarf::Tag Tag, uint32_t Target, uint32_t Id) {
+      return TestDie{Tag, {refAttr(dwarf::DW_AT_type, Target)}, {}, Id};
+    };
+    TestDie Unit{
+        dwarf::DW_TAG_compile_unit,
+        {strAttr(dwarf::DW_AT_producer, "clang"),
+         {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+          dwarf::DW_LANG_C_plus_plus_14}},
+        {{dwarf::DW_TAG_base_type,
+          {strAttr(dwarf::DW_AT_name, "int"),
+           {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1, dwarf::DW_ATE_signed},
+           {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+          {},
+          Int},
+         {dwarf::DW_TAG_namespace,
+          {},
+          {{dwarf::DW_TAG_structure_type,
+            {strAttr(dwarf::DW_AT_name, "Outer"),
+             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+            {{dwarf::DW_TAG_structure_type,
+              {strAttr(dwarf::DW_AT_name, "Inner"),
+               {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+              {},
+              Nested}}}}},
+         Type(dwarf::DW_TAG_pointer_type, Nested, ToNested),
+         {dwarf::DW_TAG_pointer_type, {}, {}, ToVoid}}};
+    for (uint32_t I = 0; I < std::size(Cases); ++I) {
+      Unit.Children.push_back(Type(Cases[I].first, Int, First + I * 2));
+      Unit.Children.push_back(
+          Type(dwarf::DW_TAG_pointer_type, First + I * 2, First + I * 2 + 1));
+    }
+    for (uint32_t I = 0; I < ChainLength; ++I) {
+      Unit.Children.push_back(Type(dwarf::DW_TAG_pointer_type,
+                                   I == 0 ? Int : Chain + I - 1, Chain + I));
+    }
+    const auto Dwarf = writeDwarfUnit(5, Unit);
+    TypeFixture F;
+    ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, Dwarf)));
+    auto Name = [&](uint32_t Id) {
+      return llvm::cast<llvm::DIType>(
+                 llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(Id))))
+          ->getName()
+          .str();
+    };
+    for (uint32_t I = 0; I < std::size(Cases); ++I) {
+      EXPECT_EQ(Name(First + I * 2 + 1), Cases[I].second);
+    }
+    EXPECT_EQ(Name(ToNested), "__wasm_ptr<(anonymous)::Outer::Inner>");
+    EXPECT_EQ(Name(ToVoid), "__wasm_ptr<void>");
+    EXPECT_EQ(Name(Chain + ChainLength - 1).substr(0, 14), "__wasm_ptr<...");
+    F.DI->finalize();
+    EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
   }
 }
 
@@ -560,6 +635,7 @@ TEST(DebugInfoTypesTest, Composite) {
   //   1.  A broken child ends the children.
   //   2.  A nested type translated first keeps the outer members.
   //   3.  A virtual base is omitted.
+  //   4.  A static member can be a DW_TAG_variable.
 
   // A broken child ends the children.
   {
@@ -653,6 +729,42 @@ TEST(DebugInfoTypesTest, Composite) {
         EXPECT_EQ(Member->getOffsetInBits(), 32U);
       }
     }
+    F.DI->finalize();
+    EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
+  }
+
+  // A static member can be a DW_TAG_variable.
+  {
+    namespace dwarf = llvm::dwarf;
+    TestDie Unit{
+        dwarf::DW_TAG_compile_unit,
+        {strAttr(dwarf::DW_AT_producer, "clang"),
+         {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+          dwarf::DW_LANG_C_plus_plus_14}},
+        {{dwarf::DW_TAG_unspecified_type,
+          {strAttr(dwarf::DW_AT_name, "decltype(nullptr)")},
+          {},
+          1},
+         {dwarf::DW_TAG_structure_type,
+          {strAttr(dwarf::DW_AT_name, "S"),
+           {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 1}},
+          {{dwarf::DW_TAG_variable,
+            {strAttr(dwarf::DW_AT_name, "Null"),
+             refAttr(dwarf::DW_AT_type, 1),
+             {dwarf::DW_AT_external, dwarf::DW_FORM_flag_present},
+             {dwarf::DW_AT_declaration, dwarf::DW_FORM_flag_present}}}},
+          2}}};
+    const auto Dwarf = writeDwarfUnit(5, Unit);
+    TypeFixture F;
+    ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, Dwarf)));
+    auto *T = llvm::cast<llvm::DICompositeType>(
+        llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(2))));
+    ASSERT_EQ(T->getElements().size(), 1U);
+    auto *Member = llvm::cast<llvm::DIDerivedType>(T->getElements()[0]);
+    EXPECT_EQ(Member->getName(), "Null");
+    EXPECT_TRUE(Member->isStaticMember());
+    EXPECT_EQ(Member->getBaseType()->getTag(), dwarf::DW_TAG_unspecified_type);
+    EXPECT_EQ(Member->getBaseType()->getName(), "decltype(nullptr)");
     F.DI->finalize();
     EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
   }
@@ -1295,15 +1407,42 @@ void loadWithLanguage(TypeFixture &F, uint16_t Language) {
   ASSERT_TRUE(F.adopt(std::move(F.Mod)));
 }
 
+/// The bounds of the only dimension, or nothing if they are not constant.
+std::optional<std::pair<int64_t, int64_t>>
+lowerBoundAndCount(const llvm::DICompositeType &Array) {
+  auto constant = [](const llvm::Metadata *M) {
+    return llvm::mdconst::dyn_extract_or_null<llvm::ConstantInt>(M);
+  };
+  const auto Elements = Array.getElements();
+  if (Elements.size() != 1) {
+    return std::nullopt;
+  }
+  const auto *Sub = llvm::dyn_cast_or_null<llvm::DISubrange>(Elements[0]);
+  const auto *Count = Sub ? constant(Sub->getRawCountNode()) : nullptr;
+  if (!Count) {
+    return std::nullopt;
+  }
+#if LLVM_VERSION_MAJOR < 11
+  return std::pair{Sub->getLowerBound(), Count->getSExtValue()};
+#else
+  const auto *Lower = constant(Sub->getRawLowerBound());
+  if (!Lower) {
+    return std::nullopt;
+  }
+  return std::pair{Lower->getSExtValue(), Count->getSExtValue()};
+#endif
+}
+
 TEST(DebugInfoTypesTest, Array) {
   // Test the array types.
   //
   //   1.  An array of a one-based language starts at one.
   //   2.  A stride keeps the layout, or the layout is omitted.
-  //   3.  An enumeration dimension makes the array opaque.
-  //   4.  A dynamic rank makes the array opaque.
-  //   5.  A nested array keeps an explicit stride.
-  //   6.  The storage order matches the strides.
+  //   3.  The bounds set the size.
+  //   4.  An enumeration dimension makes the array opaque.
+  //   5.  A dynamic rank makes the array opaque.
+  //   6.  A nested array keeps an explicit stride.
+  //   7.  The storage order matches the strides.
 
   // An array of a one-based language starts at one.
   {
@@ -1326,20 +1465,9 @@ TEST(DebugInfoTypesTest, Array) {
       ASSERT_TRUE(ArrayDie);
       auto *Arr = llvm::cast<llvm::DICompositeType>(
           llvm::unwrap(F.DI->translateType(ArrayDie.getOffset())));
-      ASSERT_EQ(Arr->getElements().size(), 1U) << Language;
-      auto *Sub = llvm::cast<llvm::DISubrange>(Arr->getElements()[0]);
-#if LLVM_VERSION_MAJOR < 11
-      EXPECT_EQ(Sub->getLowerBound(), 1) << Language;
-#elif LLVM_VERSION_MAJOR < 17
-      auto *Lower = Sub->getLowerBound().dyn_cast<llvm::ConstantInt *>();
-      ASSERT_NE(Lower, nullptr) << Language;
-      EXPECT_EQ(Lower->getSExtValue(), 1) << Language;
-#else
-      auto *Lower =
-          llvm::dyn_cast_if_present<llvm::ConstantInt *>(Sub->getLowerBound());
-      ASSERT_NE(Lower, nullptr) << Language;
-      EXPECT_EQ(Lower->getSExtValue(), 1) << Language;
-#endif
+      const auto Bounds = lowerBoundAndCount(*Arr);
+      ASSERT_TRUE(Bounds) << Language;
+      EXPECT_EQ(Bounds->first, 1) << Language;
       F.DI->finalize();
       EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs())) << Language;
     }
@@ -1415,6 +1543,76 @@ TEST(DebugInfoTypesTest, Array) {
       EXPECT_EQ(Base->getName() == "int", C.KeepsLayout) << I;
       if (!C.KeepsLayout) {
         EXPECT_EQ(T->getSizeInBits(), 256U) << I;
+      }
+      F.DI->finalize();
+      EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs())) << I;
+    }
+  }
+
+  // The bounds set the size.
+  {
+    namespace dwarf = llvm::dwarf;
+    using Attr = TestDie::Attribute;
+    auto Lower = [](int64_t V) {
+      return Attr{dwarf::DW_AT_lower_bound, dwarf::DW_FORM_sdata,
+                  static_cast<uint64_t>(V)};
+    };
+    auto Upper = [](int64_t V) {
+      return Attr{dwarf::DW_AT_upper_bound, dwarf::DW_FORM_sdata,
+                  static_cast<uint64_t>(V)};
+    };
+    using Bounds = std::pair<int64_t, int64_t>;
+    const std::pair<std::vector<Attr>, std::optional<Bounds>> Cases[] = {
+        {{{dwarf::DW_AT_upper_bound, dwarf::DW_FORM_data1, 7}}, Bounds{0, 8}},
+        {{Lower(-2), Upper(1)}, Bounds{-2, 4}},
+        {{Lower(1), Upper(0)}, Bounds{1, 0}},
+        {{Lower(1), Upper(-5)}, Bounds{1, -1}},
+        {{{dwarf::DW_AT_upper_bound, dwarf::DW_FORM_data8, UINT64_MAX}},
+         std::nullopt},
+        {{{dwarf::DW_AT_lower_bound,
+           dwarf::DW_FORM_exprloc,
+           0,
+           {dwarf::DW_OP_lit0}},
+          Upper(1)},
+         std::nullopt},
+        {{{dwarf::DW_AT_count, dwarf::DW_FORM_sdata,
+           static_cast<uint64_t>(INT64_C(-1))}},
+         std::nullopt},
+        {{{dwarf::DW_AT_count, dwarf::DW_FORM_data1, 2},
+          {dwarf::DW_AT_byte_stride, dwarf::DW_FORM_data1, 0}},
+         std::nullopt},
+    };
+    for (size_t I = 0; I < std::size(Cases); ++I) {
+      const auto &[Attributes, Expected] = Cases[I];
+      TestDie Unit{
+          dwarf::DW_TAG_compile_unit,
+          {strAttr(dwarf::DW_AT_producer, "clang"),
+           {dwarf::DW_AT_language, dwarf::DW_FORM_data2, dwarf::DW_LANG_C11}},
+          {{dwarf::DW_TAG_base_type,
+            {strAttr(dwarf::DW_AT_name, "int"),
+             {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1,
+              dwarf::DW_ATE_signed},
+             {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+            {},
+            1},
+           {dwarf::DW_TAG_array_type,
+            {refAttr(dwarf::DW_AT_type, 1)},
+            {{dwarf::DW_TAG_subrange_type, Attributes}},
+            2}}};
+      const auto Dwarf = writeDwarfUnit(4, Unit);
+      TypeFixture F;
+      ASSERT_TRUE(F.adopt(moduleWithDwarf(F.Conf, Dwarf))) << I;
+      auto *T = llvm::cast<llvm::DICompositeType>(
+          llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(2))));
+      EXPECT_EQ(T->getBaseType()->getName() == "int", Expected.has_value())
+          << I;
+      EXPECT_EQ(T->getSizeInBits(),
+                Expected && Expected->second > 0
+                    ? static_cast<uint64_t>(Expected->second) * 32
+                    : 0U)
+          << I;
+      if (Expected) {
+        EXPECT_EQ(lowerBoundAndCount(*T), Expected) << I;
       }
       F.DI->finalize();
       EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs())) << I;
@@ -2090,6 +2288,53 @@ TEST(DebugInfoTypesTest, UsesLocalType) {
         {refAttr(dwarf::DW_AT_type, Local)},
         {},
         Returned}},
+      {"reference to a local type",
+       false,
+       true,
+       {dwarf::DW_TAG_reference_type,
+        {refAttr(dwarf::DW_AT_type, Local)},
+        {},
+        Returned}},
+      {"qualified local type",
+       false,
+       true,
+       {dwarf::DW_TAG_const_type,
+        {refAttr(dwarf::DW_AT_type, Local)},
+        {},
+        Returned}},
+      {"function with a local parameter",
+       false,
+       true,
+       {dwarf::DW_TAG_subroutine_type,
+        {refAttr(dwarf::DW_AT_type, Int)},
+        {{dwarf::DW_TAG_formal_parameter, {refAttr(dwarf::DW_AT_type, Local)}}},
+        Returned}},
+      {"local base class",
+       false,
+       true,
+       {dwarf::DW_TAG_structure_type,
+        {strAttr(dwarf::DW_AT_name, "Holder"), Size},
+        {{dwarf::DW_TAG_inheritance,
+          {refAttr(dwarf::DW_AT_type, Local), Offset}}},
+        Returned}},
+      {"local virtual base class",
+       false,
+       false,
+       {dwarf::DW_TAG_structure_type,
+        {strAttr(dwarf::DW_AT_name, "Holder"), Size},
+        {{dwarf::DW_TAG_inheritance,
+          {refAttr(dwarf::DW_AT_type, Local),
+           Offset,
+           {dwarf::DW_AT_virtuality, dwarf::DW_FORM_data1,
+            dwarf::DW_VIRTUALITY_virtual}}}},
+        Returned}},
+      {"static member of a local type",
+       false,
+       true,
+       {dwarf::DW_TAG_structure_type,
+        {strAttr(dwarf::DW_AT_name, "Holder"), Size},
+        {{dwarf::DW_TAG_variable, {refAttr(dwarf::DW_AT_type, Local)}}},
+        Returned}},
       {"pointer inside the function",
        true,
        false,
@@ -2116,6 +2361,13 @@ TEST(DebugInfoTypesTest, UsesLocalType) {
        true,
        {dwarf::DW_TAG_array_type,
         {refAttr(dwarf::DW_AT_type, Local)},
+        {Subrange},
+        Returned}},
+      {"array of a global type",
+       false,
+       false,
+       {dwarf::DW_TAG_array_type,
+        {refAttr(dwarf::DW_AT_type, Int)},
         {Subrange},
         Returned}},
       {"array of unknown rank",
@@ -2236,6 +2488,9 @@ TEST(DebugInfoTypesTest, VariadicSubroutine) {
         {refAttr(dwarf::DW_AT_type, 1)},
         {{dwarf::DW_TAG_formal_parameter},
          {dwarf::DW_TAG_formal_parameter, {refAttr(dwarf::DW_AT_type, 1)}},
+         {dwarf::DW_TAG_formal_parameter,
+          {refAttr(dwarf::DW_AT_type, 1),
+           {dwarf::DW_AT_artificial, dwarf::DW_FORM_flag_present}}},
          {dwarf::DW_TAG_unspecified_parameters}},
         2}}};
   const auto Dwarf = writeDwarfUnit(5, Unit);
@@ -2244,10 +2499,13 @@ TEST(DebugInfoTypesTest, VariadicSubroutine) {
   auto *T = llvm::cast<llvm::DISubroutineType>(
       llvm::unwrap(F.DI->translateType(Dwarf.Offsets.at(2))));
   const auto Types = T->getTypeArray();
-  ASSERT_EQ(Types.size(), 4U);
+  ASSERT_EQ(Types.size(), 5U);
   EXPECT_NE(Types[1], nullptr);
-  EXPECT_NE(Types[2], nullptr);
-  EXPECT_EQ(Types[3], nullptr);
+  ASSERT_NE(Types[2], nullptr);
+  EXPECT_FALSE(Types[2]->isArtificial());
+  ASSERT_NE(Types[3], nullptr);
+  EXPECT_TRUE(Types[3]->isArtificial());
+  EXPECT_EQ(Types[4], nullptr);
   F.DI->finalize();
   EXPECT_FALSE(llvm::verifyModule(*F.M, &llvm::errs()));
 }

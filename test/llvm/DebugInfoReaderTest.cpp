@@ -359,6 +359,8 @@ TEST(DebugInfoReaderTest, DecodeLocation) {
   //   1.  DW_OP_stack_value drops a memory location.
   //   2.  DW_OP_WASM_location operands follow the convention.
   //   3.  Malformed expressions give no location.
+  //   4.  Constant operations give their value.
+  //   5.  An address index reads the address section.
 
   // DW_OP_stack_value drops a memory location.
   {
@@ -438,6 +440,77 @@ TEST(DebugInfoReaderTest, DecodeLocation) {
     EXPECT_EQ(decode(LocalOver32Bits).K, Kind::None);
     EXPECT_EQ(decode(GlobalOver32Bits).K, Kind::None);
     EXPECT_EQ(decode(LargestLocal).Index, UINT32_MAX);
+  }
+
+  // Constant operations give their value.
+  {
+    namespace dwarf = llvm::dwarf;
+    using namespace LLVM::DebugInfo;
+    using Kind = WasmLocation::Kind;
+    const std::pair<std::vector<uint8_t>, int64_t> Cases[] = {
+        {{dwarf::DW_OP_const1u, 0xfe}, 0xfe},
+        {{dwarf::DW_OP_const1s, 0xfe}, -2},
+        {{dwarf::DW_OP_const2u, 0xfe, 0xff}, 0xfffe},
+        {{dwarf::DW_OP_const2s, 0xfe, 0xff}, -2},
+        {{dwarf::DW_OP_const4u, 0xfe, 0xff, 0xff, 0xff}, 0xfffffffe},
+        {{dwarf::DW_OP_const4s, 0xfe, 0xff, 0xff, 0xff}, -2},
+        {{dwarf::DW_OP_const8u, 1, 0, 0, 0, 1, 0, 0, 0}, 0x100000001},
+        {{dwarf::DW_OP_const8s, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+         -2},
+        {{dwarf::DW_OP_constu, 0xfe, 0x01}, 0xfe},
+        {{dwarf::DW_OP_consts, 0x7e}, -2},
+    };
+    for (const auto &[Operation, Value] : Cases) {
+      auto Bytes = Operation;
+      Bytes.push_back(dwarf::DW_OP_stack_value);
+      const auto L = decodeLocation(Bytes, nullptr);
+      EXPECT_EQ(L.K, Kind::Constant) << unsigned(Operation.front());
+      EXPECT_EQ(L.Index, static_cast<uint64_t>(Value))
+          << unsigned(Operation.front());
+      // The short expression also has no DW_OP_stack_value.
+      auto Truncated = Operation;
+      Truncated.pop_back();
+      EXPECT_EQ(decodeLocation(Truncated, nullptr).K, Kind::None)
+          << unsigned(Operation.front());
+    }
+    EXPECT_EQ(decodeLocation({}, nullptr).K, Kind::None);
+  }
+
+  // An address index reads the address section.
+  {
+    namespace dwarf = llvm::dwarf;
+    using namespace LLVM::DebugInfo;
+    using Kind = WasmLocation::Kind;
+    auto Variable = [](uint8_t Index, uint32_t Id) {
+      return TestDie{dwarf::DW_TAG_variable,
+                     {{dwarf::DW_AT_location,
+                       dwarf::DW_FORM_exprloc,
+                       0,
+                       {dwarf::DW_OP_addrx, Index}}},
+                     {},
+                     Id};
+    };
+    const auto Dwarf = writeDwarfUnit(
+        5, TestDie{dwarf::DW_TAG_compile_unit,
+                   {strAttr(dwarf::DW_AT_producer, "clang"),
+                    {dwarf::DW_AT_addr_base, dwarf::DW_FORM_sec_offset, 8}},
+                   {Variable(1, 1), Variable(2, 2)}});
+    Configure Conf;
+    auto Mod = moduleWithDwarf(
+        Conf, Dwarf,
+        {{".debug_addr",
+          {12, 0, 0, 0, 5, 0, 4, 0, 0x00, 0x04, 0, 0, 0x10, 0x04, 0, 0}}});
+    ASSERT_NE(Mod, nullptr);
+    auto R = DwarfReader::create(*Mod);
+    ASSERT_NE(R, nullptr);
+    auto Location = [&](uint32_t Id) {
+      auto Die = R->getContext().getDIEForOffset(Dwarf.Offsets.at(Id));
+      return decodeLocation(*dwarf::toBlock(Die.find(dwarf::DW_AT_location)),
+                            Die.getDwarfUnit());
+    };
+    EXPECT_EQ(Location(1).K, Kind::Address);
+    EXPECT_EQ(Location(1).Index, 0x410U);
+    EXPECT_EQ(Location(2).K, Kind::None);
   }
 }
 
@@ -720,18 +793,28 @@ TEST(DebugInfoReaderTest, StartScopeRanges) {
     }
 
     std::vector<uint8_t> List;
-    for (const uint32_t V : {0x40U, 0x50U, 0x10U, 0x20U, 0U, 0U}) {
+    for (const uint32_t V : {0x40U, 0x50U, 0x10U, 0x20U, 0U, 0U, 0x18U, 0x30U,
+                             0x10U, 0x20U, 0U, 0U}) {
       for (unsigned I = 0; I < 4; ++I) {
         List.push_back(static_cast<uint8_t>(V >> (I * 8)));
       }
     }
-    TestDie Unit{dwarf::DW_TAG_compile_unit,
-                 {strAttr(dwarf::DW_AT_producer, "clang")},
-                 {{dwarf::DW_TAG_subprogram,
-                   {strAttr(dwarf::DW_AT_name, "f"),
-                    {dwarf::DW_AT_ranges, dwarf::DW_FORM_sec_offset, 0}},
-                   {Variable(dwarf::DW_FORM_data1)},
-                   1}}};
+    TestDie Unit{
+        dwarf::DW_TAG_compile_unit,
+        {strAttr(dwarf::DW_AT_producer, "clang")},
+        {{dwarf::DW_TAG_subprogram,
+          {strAttr(dwarf::DW_AT_name, "f"),
+           {dwarf::DW_AT_ranges, dwarf::DW_FORM_sec_offset, 0}},
+          {Variable(dwarf::DW_FORM_data1),
+           {dwarf::DW_TAG_variable,
+            {{dwarf::DW_AT_start_scope, dwarf::DW_FORM_data1, 0x10}},
+            {},
+            3},
+           {dwarf::DW_TAG_variable,
+            {{dwarf::DW_AT_start_scope, dwarf::DW_FORM_sec_offset, 24}},
+            {},
+            4}},
+          1}}};
     const auto Dwarf = writeDwarfUnit(4, Unit);
     Configure Conf;
     auto Mod = moduleWithDwarf(Conf, Dwarf, {{".debug_ranges", List}});
@@ -739,10 +822,16 @@ TEST(DebugInfoReaderTest, StartScopeRanges) {
     auto R = DwarfReader::create(*Mod);
     ASSERT_NE(R, nullptr);
     auto &Ctx = R->getContext();
-    const auto Got = startScopeRanges(Ctx.getDIEForOffset(Dwarf.Offsets.at(1)),
-                                      Ctx.getDIEForOffset(Dwarf.Offsets.at(2)));
-    ASSERT_TRUE(Got);
-    EXPECT_EQ(*Got, (Ranges{{0x10, 0x20}, {0x48, 0x50}}));
+    for (const auto &[Id, Want] :
+         {std::pair{2U, Ranges{{0x10, 0x20}, {0x48, 0x50}}},
+          std::pair{3U, Ranges{{0x10, 0x20}}},
+          std::pair{4U, Ranges{{0x10, 0x30}}}}) {
+      const auto Got =
+          startScopeRanges(Ctx.getDIEForOffset(Dwarf.Offsets.at(1)),
+                           Ctx.getDIEForOffset(Dwarf.Offsets.at(Id)));
+      ASSERT_TRUE(Got) << Id;
+      EXPECT_EQ(*Got, Want) << Id;
+    }
   }
 }
 

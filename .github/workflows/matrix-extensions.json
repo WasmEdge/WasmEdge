@@ -5,10 +5,9 @@
             "bin": "libwasmedgePluginWasiCrypto",
             "dir": "wasi_crypto",
             "target": "wasmedgePluginWasiCrypto",
-            "testBin": "wasiCryptoTests",
+            "testBin": "wasmedgeWasiCryptoTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_CRYPTO=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -21,7 +20,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=GGML",
             "platforms": [
                 "manylinux_2_28_x86_64",
@@ -35,7 +34,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=OpenVINO",
             "platforms": [
                 "ubuntu2004_x86_64",
@@ -47,7 +46,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=OpenVINOGenAI",
             "platforms": [
                 "ubuntu2004_x86_64",
@@ -59,7 +58,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=Piper",
             "platforms": [
                 "manylinux_2_28_x86_64",
@@ -73,7 +72,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=PyTorch",
             "platforms": [
                 "manylinux_2_28_x86_64",
@@ -86,10 +85,9 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=TensorFlowLite",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -102,10 +100,9 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=Whisper",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -118,7 +115,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=MLX -DCMAKE_POLICY_VERSION_MINIMUM=3.5",
             "platforms": [
                 "macos_arm64"
@@ -129,7 +126,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=ChatTTS",
             "platforms": [
                 "ubuntu_latest"
@@ -140,7 +137,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=BitNet -DWASMEDGE_PLUGIN_WASI_NN_BITNET_X86_TL2=ON",
             "platforms": [
                 "manylinux_2_28_x86_64",
@@ -153,7 +150,7 @@
             "bin": "libwasmedgePluginWasiNN",
             "dir": "wasi_nn",
             "target": "wasmedgePluginWasiNN",
-            "testBin": "wasiNNTests",
+            "testBin": "wasmedgeWasiNNTests",
             "options": "-DWASMEDGE_PLUGIN_WASI_NN_BACKEND=BitNet -DWASMEDGE_PLUGIN_WASI_NN_BITNET_ARM_TL1=ON",
             "platforms": [
                 "manylinux_2_28_aarch64"
@@ -164,7 +161,7 @@
             "bin": "libwasmedgePluginWasmBpf",
             "dir": "wasm_bpf",
             "target": "wasmedgePluginWasmBpf",
-            "testBin": "wasmBpfTests",
+            "testBin": "wasmedgeWasmBpfTests",
             "options": "-DWASMEDGE_PLUGIN_WASM_BPF=ON -DWASMEDGE_PLUGIN_WASM_BPF_BUILD_LIBBPF_WITH_PKG_CONF=OFF",
             "platforms": [
                 "manylinux_2_28_x86_64",
@@ -180,7 +177,6 @@
             "testBin": "wasmedgeFFmpegTests",
             "options": "-DWASMEDGE_PLUGIN_FFMPEG=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -196,7 +192,6 @@
             "testBin": "wasmedgeImageTests",
             "options": "-DWASMEDGE_PLUGIN_IMAGE=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -209,7 +204,7 @@
             "bin": "libwasmedgePluginWasmEdgeOpenCVMini",
             "dir": "wasmedge_opencvmini",
             "target": "wasmedgePluginWasmEdgeOpenCVMini",
-            "testBin": "wasmedgeOpencvminiTests",
+            "testBin": "wasmedgeOpenCVMiniTests",
             "options": "-DWASMEDGE_PLUGIN_OPENCVMINI=ON",
             "platforms": [
                 "macos_arm64"
@@ -223,7 +218,6 @@
             "testBin": "wasmedgeStableDiffusionTests",
             "options": "-DWASMEDGE_PLUGIN_STABLEDIFFUSION=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -259,7 +253,6 @@
             "testBin": "wasmedgeTensorflowTests",
             "options": "-DWASMEDGE_PLUGIN_TENSORFLOW=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",
@@ -275,7 +268,6 @@
             "testBin": "wasmedgeTensorflowLiteTests",
             "options": "-DWASMEDGE_PLUGIN_TENSORFLOWLITE=ON",
             "platforms": [
-                "macos_x86_64",
                 "macos_arm64",
                 "manylinux_2_28_x86_64",
                 "manylinux_2_28_aarch64",

@@ -2,17 +2,30 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 wasmedge_add_executable(wasmedgeCommonTests
-  int128Test.cpp
-  hashTest.cpp
-  spdlogTest.cpp
-  roundevenTest.cpp
-  spareEnumMapTest.cpp
-  byteswapTest.cpp
-  statisticsTest.cpp
-  denseEnumMapTest.cpp
-  bitTest.cpp
-  simdTest.cpp
-  utf8Test.cpp
+  BitTest.cpp
+  ByteswapTest.cpp
+  DenseEnumMapTest.cpp
+  ErrInfoTest.cpp
+  ExpectedAssignmentTest.cpp
+  ExpectedBasesTest.cpp
+  ExpectedConstexprTest.cpp
+  ExpectedConstructorsTest.cpp
+  ExpectedEmplaceTest.cpp
+  ExpectedExtensionsTest.cpp
+  ExpectedIssuesTest.cpp
+  ExpectedNoexceptTest.cpp
+  ExpectedObserversTest.cpp
+  ExpectedRelopsTest.cpp
+  ExpectedSwapTest.cpp
+  HashTest.cpp
+  Int128Test.cpp
+  RoundevenTest.cpp
+  SimdTest.cpp
+  SpanTest.cpp
+  SpareEnumMapTest.cpp
+  SpdlogTest.cpp
+  StatisticsTest.cpp
+  UTF8Test.cpp
 )
 
 add_test(wasmedgeCommonTests wasmedgeCommonTests)
@@ -92,7 +105,7 @@ if(WASMEDGE_SIMD_TEST_STRICT_FP)
   endforeach()
   # Xcode rejects source properties that differ by configuration.
   if(NOT WASMEDGE_SIMD_TEST_FAILED_CONFIGS)
-    set_source_files_properties(simdTest.cpp
+    set_source_files_properties(SimdTest.cpp
       PROPERTIES
       COMPILE_OPTIONS "${WASMEDGE_SIMD_TEST_STRICT_FP}"
       COMPILE_DEFINITIONS WASMEDGE_SIMD_TEST_STRICT_FP

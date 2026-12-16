@@ -172,7 +172,7 @@ std::optional<float> getEnd(const std::vector<TranscribeSegment> &Segments) {
 
 // Decoding functions
 DecodingResult
-decodeWithFallback(std::shared_ptr<whisper::Whisper> Model,
+decodeWithFallback(const std::shared_ptr<whisper::Whisper> &Model,
                    const mx::array &MelSegment,
                    const DecodingOptions &DecodeOptions,
                    const std::vector<float> &Temperatures,
@@ -228,7 +228,7 @@ decodeWithFallback(std::shared_ptr<whisper::Whisper> Model,
 
 // Word-level timestamp functions.
 void addWordTimestamps(std::vector<TranscribeSegment> &Segments,
-                       std::shared_ptr<whisper::Whisper> Model,
+                       const std::shared_ptr<whisper::Whisper> &Model,
                        std::unique_ptr<whisper::Tokenizer> &Tokenizer,
                        const mx::array &Mel, int NumFrames,
                        const std::string &PrependPunctuations,
@@ -321,7 +321,8 @@ nextWordsSegment(const std::vector<TranscribeSegment> &Segments) {
 
 // Main transcribe function
 TranscribeResult
-transcribe(const mx::array &Audio, std::shared_ptr<whisper::Whisper> Model,
+transcribe(const mx::array &Audio,
+           const std::shared_ptr<whisper::Whisper> &Model,
            std::optional<bool> Verbose,
            std::variant<float, std::vector<float>> Temperature,
            std::optional<float> CompressionRatioThreshold,

@@ -98,6 +98,9 @@ public:
       const mx::array &Mask,
       const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache =
           std::nullopt) = 0;
+  // Token ids that end generation. Models override this with their EOS /
+  // end-of-turn ids; the default never stops early.
+  virtual std::vector<int> eosTokenIds() const { return {}; }
   struct GenerationResult {
     std::string Text;
     int Token;
@@ -168,8 +171,13 @@ public:
 };
 
 std::optional<mx::array> createAttentionMask(
-    mx::array H,
+    const mx::array &H,
     std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> = std::nullopt);
+
+// Boolean causal mask of shape (N, Offset + N), optionally limited to a
+// sliding window.
+mx::array createCausalMask(int N, int Offset = 0,
+                           std::optional<int> WindowSize = std::nullopt);
 
 mx::array createAdditiveCausalMask(int N, int Offset = 0);
 

@@ -41,34 +41,34 @@ target_include_directories(wasmedgePluginTestModuleCPP
 )
 
 # The test executable for C API
-wasmedge_add_executable(wasmedgePluginUnittestsC
-  unittest_c.cpp
+wasmedge_add_executable(wasmedgePluginCTests
+  PluginCTest.cpp
 )
 
-target_include_directories(wasmedgePluginUnittestsC
+target_include_directories(wasmedgePluginCTests
   PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
 )
 
-target_link_libraries(wasmedgePluginUnittestsC
+target_link_libraries(wasmedgePluginCTests
   PRIVATE
   ${GTEST_BOTH_LIBRARIES}
 )
 
 # The test executable for C++ API
-wasmedge_add_executable(wasmedgePluginUnittestsCPP
-  unittest_cpp.cpp
-  resource_table_test.cpp
+wasmedge_add_executable(wasmedgePluginCPPTests
+  PluginCPPTest.cpp
+  PluginResourceTableTest.cpp
 )
 
-target_include_directories(wasmedgePluginUnittestsCPP
+target_include_directories(wasmedgePluginCPPTests
   PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
 )
 
-target_link_libraries(wasmedgePluginUnittestsCPP
+target_link_libraries(wasmedgePluginCPPTests
   PRIVATE
   ${GTEST_BOTH_LIBRARIES}
 )
@@ -83,11 +83,11 @@ if(WASMEDGE_LINK_PLUGINS_STATIC)
     PRIVATE
     wasmedgeCAPI
   )
-  target_link_libraries(wasmedgePluginUnittestsC
+  target_link_libraries(wasmedgePluginCTests
     PRIVATE
     wasmedgeCAPI
   )
-  target_link_libraries(wasmedgePluginUnittestsCPP
+  target_link_libraries(wasmedgePluginCPPTests
     PRIVATE
     wasmedgeCAPI
   )
@@ -100,11 +100,11 @@ else()
     PRIVATE
     wasmedge_shared
   )
-  target_link_libraries(wasmedgePluginUnittestsC
+  target_link_libraries(wasmedgePluginCTests
     PRIVATE
     wasmedge_shared
   )
-  target_link_libraries(wasmedgePluginUnittestsCPP
+  target_link_libraries(wasmedgePluginCPPTests
     PRIVATE
     wasmedge_shared
   )
@@ -112,14 +112,14 @@ endif()
 
 # The directory of the WasmEdge library, for the default plug-in paths.
 if(WASMEDGE_LINK_PLUGINS_STATIC)
-  set(WASMEDGE_LIB_DIR $<TARGET_FILE_DIR:wasmedgePluginUnittestsC>)
+  set(WASMEDGE_LIB_DIR $<TARGET_FILE_DIR:wasmedgePluginCTests>)
 else()
   set(WASMEDGE_LIB_DIR $<TARGET_FILE_DIR:wasmedge_shared>)
 endif()
-target_compile_definitions(wasmedgePluginUnittestsC
+target_compile_definitions(wasmedgePluginCTests
   PRIVATE
   WASMEDGE_LIB_DIR="${WASMEDGE_LIB_DIR}"
 )
 
-add_test(wasmedgePluginUnittestsC wasmedgePluginUnittestsC)
-add_test(wasmedgePluginUnittestsCPP wasmedgePluginUnittestsCPP)
+add_test(wasmedgePluginCTests wasmedgePluginCTests)
+add_test(wasmedgePluginCPPTests wasmedgePluginCPPTests)

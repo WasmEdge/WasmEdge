@@ -19,13 +19,19 @@ jobs:
   build_on_manylinux:
     permissions:
       contents: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    container: wasmedge/wasmedge:${{ matrix.docker_tag }}
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/wasmedge/devcontainer/${{ matrix.docker_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
     steps:
@@ -35,9 +41,16 @@ jobs:
       - name: Ensure git safe directory
         run: |
           git config --global --add safe.directory $(pwd)
+      - name: Checkout packaging helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: WasmEdge/devcontainer
+          ref: e11cae9491b893303e4b95ac4d99b14fb933e501
+          path: debug/devcontainer
+          persist-credentials: false
       - name: Build ${{ matrix.asset_tag }} package
         run: |
-          bash utils/docker/build-manylinux.sh
+          bash debug/devcontainer/build-manylinux.sh
           ./build/tools/wasmedge/wasmedge -v
       - name: Check symbol exposure
         run: |

@@ -289,13 +289,6 @@ struct Compiler::CompileContext {
 bool isVoidReturn(WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const WasmEdge::ValType &ValType) noexcept;
-std::vector<LLVM::Type>
-toLLVMArgsType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
-               LLVM::Type ExecCtxPtrTy,
-               WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
-LLVM::Type
-toLLVMRetsType(LLVM::Context LLContext,
-               WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const WasmEdge::AST::FunctionType &FuncType) noexcept;
@@ -303,8 +296,6 @@ LLVM::Value
 toLLVMConstantZero(LLVM::Context LLContext, const WasmEdge::ValType &ValType,
                    WasmEdge::Span<const WasmEdge::AST::CompositeType *const>
                        CompositeTypes) noexcept;
-std::vector<LLVM::Value> unpackStruct(LLVM::Builder &Builder,
-                                      LLVM::Value Struct) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const WasmEdge::AddressType AddrType) noexcept;
 std::vector<LLVM::Type>

@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 wasmedge_add_executable(wasmedgeWatTests
-  maybeWATTest.cpp
-  converterTest.cpp
+  MaybeWATTest.cpp
+  WatConverterTest.cpp
 )
 
 add_test(wasmedgeWatTests wasmedgeWatTests)

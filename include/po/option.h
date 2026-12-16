@@ -46,6 +46,7 @@ public:
   Option(DefaultValue<T> &&V, ArgsT &&...Args) noexcept
       : Option(std::forward<ArgsT>(Args)...) {
     Default.emplace(std::move(V.Value));
+    Store = *Default;
   }
 
   template <typename... ArgsT>

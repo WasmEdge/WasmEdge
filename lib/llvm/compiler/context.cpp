@@ -184,38 +184,19 @@ toLLVMTypeVector(LLVM::Context LLContext,
   return Result;
 }
 
-std::vector<LLVM::Type> toLLVMArgsType(LLVM::Context LLContext,
-                                       LLVM::Type ModCtxPtrTy,
-                                       LLVM::Type ExecCtxPtrTy,
-                                       Span<const ValType> ValTypes) noexcept {
-  auto Result = toLLVMTypeVector(LLContext, ValTypes);
-  Result.insert(Result.begin(), ExecCtxPtrTy);
-  Result.insert(Result.begin(), ModCtxPtrTy);
-  return Result;
-}
-
-LLVM::Type toLLVMRetsType(LLVM::Context LLContext,
-                          Span<const ValType> ValTypes) noexcept {
-  if (isVoidReturn(ValTypes)) {
-    return LLContext.getVoidTy();
-  }
-  if (ValTypes.size() == 1) {
-    return toLLVMType(LLContext, ValTypes.front());
-  }
-  std::vector<LLVM::Type> Result;
-  Result.reserve(ValTypes.size());
-  for (const auto &Type : ValTypes) {
-    Result.push_back(toLLVMType(LLContext, Type));
-  }
-  return LLVM::Type::getStructType(Result);
-}
-
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const AST::FunctionType &FuncType) noexcept {
-  auto ArgsTy = toLLVMArgsType(LLContext, ModCtxPtrTy, ExecCtxPtrTy,
-                               FuncType.getParamTypes());
-  auto RetTy = toLLVMRetsType(LLContext, FuncType.getReturnTypes());
+  const auto &ReturnTypes = FuncType.getReturnTypes();
+  auto ArgsTy = toLLVMTypeVector(LLContext, FuncType.getParamTypes());
+  ArgsTy.insert(ArgsTy.begin(), ExecCtxPtrTy);
+  ArgsTy.insert(ArgsTy.begin(), ModCtxPtrTy);
+  if (ReturnTypes.size() > 1) {
+    ArgsTy.push_back(LLContext.getInt8Ty().getPointerTo());
+  }
+  auto RetTy = ReturnTypes.size() == 1
+                   ? toLLVMType(LLContext, ReturnTypes.front())
+                   : LLContext.getVoidTy();
   return LLVM::Type::getFunctionType(RetTy, ArgsTy);
 }
 
@@ -255,17 +236,6 @@ LLVM::Value toLLVMConstantZero(
   default:
     assumingUnreachable();
   }
-}
-
-std::vector<LLVM::Value> unpackStruct(LLVM::Builder &Builder,
-                                      LLVM::Value Struct) noexcept {
-  const auto N = Struct.getType().getStructNumElements();
-  std::vector<LLVM::Value> Ret;
-  Ret.reserve(N);
-  for (unsigned I = 0; I < N; ++I) {
-    Ret.push_back(Builder.createExtractValue(Struct, I));
-  }
-  return Ret;
 }
 
 } // namespace WasmEdge::LLVM

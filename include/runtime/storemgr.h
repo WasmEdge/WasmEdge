@@ -92,7 +92,7 @@ public:
                               std::string_view Name) {
     std::unique_lock Lock(Mutex);
     auto Iter = NamedMod.find(Name);
-    if (likely(Iter != NamedMod.cend())) {
+    if (unlikely(Iter != NamedMod.cend())) {
       return Unexpect(ErrCode::Value::ModuleNameConflict);
     }
     NamedMod.emplace(std::string(Name), ModInst);

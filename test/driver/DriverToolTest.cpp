@@ -16,6 +16,7 @@
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "driver/compiler.h"
 #include "driver/tool.h"
 #include "driver/unitool.h"
 #include "po/argument_parser.h"
@@ -1178,6 +1179,7 @@ TEST(DriverToolTest, Compile) {
   //   2.  Proposal flags.
   //   3.  Compiler specific flags.
   //   4.  Output format.
+  //   5.  Default optimization level.
 
   // Valid and invalid modules.
   {
@@ -1326,6 +1328,17 @@ TEST(DriverToolTest, Compile) {
     std::string NativeOutput = TestDataPath + "/fmt_out" WASMEDGE_LIB_EXTENSION;
     EXPECT_EQ(callCompile({Path, NativeOutput.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(NativeOutput.c_str());
+  }
+
+  // Default optimization level.
+  {
+    WasmEdge::Driver::DriverCompilerOptions Opt;
+    WasmEdge::PO::ArgumentParser Parser;
+    Opt.addOptions(Parser);
+
+    const char *Argv[] = {"wasmedgec", "in.wasm", "out.wasm"};
+    EXPECT_TRUE(Parser.parse(stdout, 3, Argv));
+    EXPECT_EQ(Opt.PropOptimizationLevel.value(), "2");
   }
 }
 #endif // WASMEDGE_USE_LLVM

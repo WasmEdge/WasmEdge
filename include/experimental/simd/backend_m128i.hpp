@@ -352,7 +352,7 @@ template <class T, simd_size_type N> struct simd_backend<T, m128i_abi<N>> {
     const storage_type Zero = _mm_setzero_si128();
     const storage_type SignMask = Splat(std::numeric_limits<int_type>::min());
     constexpr int_type OneBits = exponent_bias << mantissa_bits;
-    const storage_type One = Splat(OneBits);
+    [[maybe_unused]] const storage_type One = Splat(OneBits);
     const storage_type Sign = bit_and(A, SignMask);
     const storage_type Abs = _mm_andnot_si128(SignMask, A);
     constexpr bool Directed =

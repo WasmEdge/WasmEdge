@@ -3,6 +3,7 @@
 
 #include "DebugInfoTestUtils.h"
 
+#include <array>
 #include <cstdlib>
 #include <memory>
 #include <spdlog/sinks/ostream_sink.h>
@@ -808,6 +809,9 @@ TEST(DebugInfoAOT, FailedRebuildWithoutDebugInfoKeepsTheEarlierBuild) {
 }
 
 TEST(DebugInfoAOT, FailedPublicationLeavesNoFiles) {
+#if LLVM_VERSION_MAJOR < 12
+  GTEST_SKIP() << "every link after a failed one fails in this process";
+#else
   auto Dir = tempOutput("publication"sv);
   Dir += ".d";
   const auto SO = Dir / ("library" WASMEDGE_LIB_EXTENSION);
@@ -835,6 +839,7 @@ TEST(DebugInfoAOT, FailedPublicationLeavesNoFiles) {
   EXPECT_TRUE(std::filesystem::is_empty(SO));
   std::error_code Error;
   std::filesystem::remove_all(Dir, Error);
+#endif
 }
 
 TEST(DebugInfoAOT, PercentInTheLibraryPathStays) {
@@ -1814,6 +1819,270 @@ TEST(DebugInfoAOT, LocationListKeepsConstants) {
     }
   }
   removeOutput(SO);
+#endif
+}
+
+TestDie variableAt(std::string_view Name, std::vector<uint8_t> Location) {
+  namespace dwarf = llvm::dwarf;
+  return {dwarf::DW_TAG_variable,
+          {strAttr(dwarf::DW_AT_name, Name),
+           refAttr(dwarf::DW_AT_type, 1),
+           {dwarf::DW_AT_location, dwarf::DW_FORM_exprloc, 0,
+            std::move(Location)}}};
+}
+
+uint64_t functionAddress(const AST::Module &Mod, size_t Function) {
+  const auto &Code = Mod.getCodeSection();
+  return Code.getContent()[Function].getSegOffset() - Code.getContentOffset();
+}
+
+TestDwarf dwarfOfFunction(const AST::Module &Mod, size_t Function,
+                          std::vector<TestDie> Variables,
+                          uint16_t Version = 4) {
+  namespace dwarf = llvm::dwarf;
+  return writeDwarfUnit(
+      Version, TestDie{dwarf::DW_TAG_compile_unit,
+                       {strAttr(dwarf::DW_AT_producer, "clang"),
+                        {dwarf::DW_AT_language, dwarf::DW_FORM_data2,
+                         dwarf::DW_LANG_C11}},
+                       {{dwarf::DW_TAG_base_type,
+                         {strAttr(dwarf::DW_AT_name, "int"),
+                          {dwarf::DW_AT_encoding, dwarf::DW_FORM_data1,
+                           dwarf::DW_ATE_signed},
+                          {dwarf::DW_AT_byte_size, dwarf::DW_FORM_data1, 4}},
+                         {},
+                         1},
+                        {dwarf::DW_TAG_subprogram,
+                         {strAttr(dwarf::DW_AT_name, "traced"),
+                          {dwarf::DW_AT_low_pc, dwarf::DW_FORM_addr,
+                           functionAddress(Mod, Function)},
+                          {dwarf::DW_AT_high_pc, dwarf::DW_FORM_data4, 2},
+                          {dwarf::DW_AT_frame_base,
+                           dwarf::DW_FORM_exprloc,
+                           0,
+                           {0xed, 0x03, 0, 0, 0, 0, dwarf::DW_OP_stack_value}}},
+                         std::move(Variables)}}});
+}
+
+struct VariableRecord {
+  std::string Name;
+  bool Declare;
+  const llvm::Value *Value;
+};
+
+std::vector<VariableRecord> variableRecords(const llvm::Module &M) {
+  std::vector<VariableRecord> Result;
+  for (const auto &F : M) {
+    for (const auto &I : llvm::instructions(F)) {
+#if LLVM_VERSION_MAJOR < 19
+      if (const auto *D = llvm::dyn_cast<llvm::DbgDeclareInst>(&I)) {
+        Result.push_back(
+            {D->getVariable()->getName().str(), true, D->getAddress()});
+      } else if (const auto *V = llvm::dyn_cast<llvm::DbgValueInst>(&I)) {
+        Result.push_back(
+            {V->getVariable()->getName().str(), false, V->getValue()});
+      }
+#else
+      for (const llvm::DbgVariableRecord &DVR :
+           llvm::filterDbgVars(I.getDbgRecordRange())) {
+        Result.push_back(
+            {DVR.getVariable()->getName().str(),
+             DVR.getType() == llvm::DbgVariableRecord::LocationType::Declare,
+             DVR.getVariableLocationOp(0)});
+      }
+#endif
+    }
+  }
+  return Result;
+}
+
+Expect<LLVM::Data>
+compileWithDebugInfo(Configure &Conf, const AST::Module &Mod,
+                     CompilerConfigure::OptimizationLevel L) {
+  Conf.getCompilerConfigure().setOutputFormat(
+      CompilerConfigure::OutputFormat::Native);
+  Conf.getCompilerConfigure().setOptimizationLevel(L);
+  Conf.getCompilerConfigure().setDebugInfo(true);
+  return LLVM::Compiler(Conf).compile(Mod);
+}
+
+/// Counts the stores to the slot of each declared variable.
+std::map<std::string, uint32_t> slotStores(Configure Conf,
+                                           const AST::Module &Mod) {
+  std::map<std::string, uint32_t> Result;
+  auto Data =
+      compileWithDebugInfo(Conf, Mod, CompilerConfigure::OptimizationLevel::O0);
+  if (!Data) {
+    ADD_FAILURE() << "compile failed";
+    return Result;
+  }
+  const auto &M = *llvm::unwrap(Data->extract().LLModule.unwrap());
+  for (const auto &[Name, Declare, Slot] : variableRecords(M)) {
+    if (!Declare) {
+      continue;
+    }
+    for (const auto *U : Slot->users()) {
+      const auto *Store = llvm::dyn_cast<llvm::StoreInst>(U);
+      Result[Name] += Store && Store->getPointerOperand() == Slot;
+    }
+  }
+  return Result;
+}
+
+TEST(DebugInfoAOT, VariablesUseWasmGlobalsAndLocals) {
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+  namespace dwarf = llvm::dwarf;
+  Configure Conf;
+  auto Mod = loadFixture(Conf, "dwarf_basic_nodebug.wasm"sv);
+  ASSERT_NE(Mod, nullptr);
+  addDwarf(*Mod, dwarfOfFunction(
+                     *Mod, 1,
+                     {variableAt("InGlobal", {0xed, 3, 0, 0, 0, 0,
+                                              dwarf::DW_OP_stack_value}),
+                      variableAt("AtGlobal", {0xed, 3, 0, 0, 0, 0}),
+                      variableAt("AtLocal", {0xed, 0, 0}),
+                      variableAt("BelowFrame", {dwarf::DW_OP_fbreg, 0x7c}),
+                      variableAt("NoGlobal", {0xed, 3, 9, 0, 0, 0,
+                                              dwarf::DW_OP_stack_value}),
+                      variableAt("NoLocal", {0xed, 0, 9})}));
+  const auto SO = compileModuleToSO(Conf, *Mod, true,
+                                    CompilerConfigure::OptimizationLevel::O0,
+                                    tempOutput("wasm-globals"sv));
+  ASSERT_FALSE(SO.empty());
+  NativeDwarf D;
+  ASSERT_TRUE(D.open(SO));
+  for (const auto &[Name, Live] :
+       {std::pair{"InGlobal"sv, true}, std::pair{"AtGlobal"sv, true},
+        std::pair{"AtLocal"sv, true}, std::pair{"BelowFrame"sv, true},
+        std::pair{"NoGlobal"sv, false}, std::pair{"NoLocal"sv, false}}) {
+    auto V = findVariable(*D.Ctx, "traced"sv, Name);
+    ASSERT_TRUE(V) << Name;
+    EXPECT_EQ(static_cast<bool>(V.find(dwarf::DW_AT_location)), Live) << Name;
+  }
+  removeOutput(SO);
+  auto Stores = slotStores(Conf, *Mod);
+  EXPECT_EQ(Stores["InGlobal"], 1U);
+  EXPECT_GT(Stores["AtGlobal"], 2U);
+  EXPECT_EQ(Stores["BelowFrame"], Stores["AtGlobal"]);
+}
+
+TEST(DebugInfoAOT, ImportedGlobalWriteUpdatesItsAliases) {
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+  // (module
+  //   (import "m" "a" (global (mut i32)))
+  //   (import "m" "b" (global (mut i32)))
+  //   (memory 1)
+  //   (global (mut i32) (i32.const 0))
+  //   (func
+  //     (global.set 0 (i32.const 8))
+  //     (global.set 2 (i32.const 16))))
+  const std::array<uint8_t, 62> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x02, 0x0f, 0x02, 0x01, 0x6d, 0x01, 0x61, 0x03,
+      0x7f, 0x01, 0x01, 0x6d, 0x01, 0x62, 0x03, 0x7f, 0x01, 0x03, 0x02,
+      0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f,
+      0x01, 0x41, 0x00, 0x0b, 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x41, 0x08,
+      0x24, 0x00, 0x41, 0x10, 0x24, 0x02, 0x0b};
+  Configure Conf;
+  auto Mod = loadModule(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+  addDwarf(*Mod,
+           dwarfOfFunction(*Mod, 0,
+                           {variableAt("Written", {0xed, 3, 0, 0, 0, 0}),
+                            variableAt("Alias", {0xed, 3, 1, 0, 0, 0}),
+                            variableAt("Defined", {0xed, 3, 2, 0, 0, 0})}));
+  auto Stores = slotStores(Conf, *Mod);
+  EXPECT_EQ(Stores["Written"], 2U);
+  EXPECT_EQ(Stores["Alias"], 2U);
+  EXPECT_EQ(Stores["Defined"], 2U);
+}
+
+TEST(DebugInfoAOT, OgKeepsFloatAndVectorLocals) {
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+  namespace dwarf = llvm::dwarf;
+  // (module
+  //   (memory 1)
+  //   (func (param i32 f32 f64 v128)
+  //     (nop)))
+  const std::array<uint8_t, 34> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x01, 0x60,
+      0x04, 0x7f, 0x7d, 0x7c, 0x7b, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03,
+      0x01, 0x00, 0x01, 0x0a, 0x05, 0x01, 0x03, 0x00, 0x01, 0x0b};
+  Configure Conf;
+  auto Mod = loadModule(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+  std::vector<TestDie> Variables;
+  for (const auto &[Name, Index] :
+       {std::pair{"Int"sv, 0}, std::pair{"Float"sv, 1},
+        std::pair{"Double"sv, 2}, std::pair{"Vector"sv, 3}}) {
+    Variables.push_back(variableAt(Name, {0xed, 0, static_cast<uint8_t>(Index),
+                                          dwarf::DW_OP_stack_value}));
+  }
+  addDwarf(*Mod, dwarfOfFunction(*Mod, 0, Variables));
+  auto Data = compileWithDebugInfo(Conf, *Mod,
+                                   CompilerConfigure::OptimizationLevel::Og);
+  ASSERT_TRUE(Data);
+  uint32_t Uses = 0;
+  for (const auto &F : *llvm::unwrap(Data->extract().LLModule.unwrap())) {
+    for (const auto &I : llvm::instructions(F)) {
+      Uses += fakeUseOperand(I) != nullptr;
+    }
+  }
+  EXPECT_EQ(Uses, 4U);
+  const auto SO = compileModuleToSO(Conf, *Mod, true,
+                                    CompilerConfigure::OptimizationLevel::Og,
+                                    tempOutput("og-types"sv));
+  EXPECT_FALSE(SO.empty());
+  removeOutput(SO);
+}
+
+TEST(DebugInfoAOT, LocalWriteUpdatesTheVariable) {
+  SKIP_IF_NATIVE_GETS_ONLY_LINES();
+#if LLVM_VERSION_MAJOR < 12
+  GTEST_SKIP() << "the test writes a DWARF 5 location list";
+#else
+  namespace dwarf = llvm::dwarf;
+  // (module
+  //   (memory 1)
+  //   (func (param i32 i32)
+  //     (local.set 0 (i32.const 7))
+  //     (local.set 1 (i32.const 9))))
+  const std::array<uint8_t, 39> Wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06,
+      0x01, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00,
+      0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x0c, 0x01, 0x0a, 0x00,
+      0x41, 0x07, 0x21, 0x00, 0x41, 0x09, 0x21, 0x01, 0x0b};
+  Configure Conf;
+  auto Mod = loadModule(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+  std::vector<uint8_t> LocLists = {0, 0, 0, 0, 5, 0, 4, 0, 0, 0, 0, 0};
+  LocLists.push_back(dwarf::DW_LLE_start_end);
+  const auto Start = static_cast<uint32_t>(functionAddress(*Mod, 0));
+  for (const uint32_t Address : {Start, Start + 64}) {
+    for (uint32_t I = 0; I < 4; ++I) {
+      LocLists.push_back(static_cast<uint8_t>(Address >> (I * 8)));
+    }
+  }
+  LocLists.insert(LocLists.end(), {4, 0xed, 0, 0, dwarf::DW_OP_stack_value,
+                                   dwarf::DW_LLE_end_of_list});
+  LocLists[0] = static_cast<uint8_t>(LocLists.size() - 4);
+  auto Variable = variableAt("N", {});
+  Variable.Attributes.back() = {dwarf::DW_AT_location,
+                                dwarf::DW_FORM_sec_offset, 12};
+  addDwarf(*Mod, dwarfOfFunction(*Mod, 0, {Variable}, 5),
+           {{".debug_loclists", LocLists}});
+  auto Data = compileWithDebugInfo(Conf, *Mod,
+                                   CompilerConfigure::OptimizationLevel::O1);
+  ASSERT_TRUE(Data);
+  std::vector<uint64_t> Values;
+  for (const auto &[Name, Declare, Value] :
+       variableRecords(*llvm::unwrap(Data->extract().LLModule.unwrap()))) {
+    const auto *Constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(Value);
+    if (Name == "N" && !Declare && Constant) {
+      Values.push_back(Constant->getZExtValue());
+    }
+  }
+  EXPECT_EQ(Values, std::vector<uint64_t>{7});
 #endif
 }
 

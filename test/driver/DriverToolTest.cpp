@@ -2056,6 +2056,30 @@ TEST(DriverToolTest, DebugInfoWarnsForComponent) {
 #endif
 }
 
+TEST(DriverToolTest, DebugInfoWarnsWithoutEffect) {
+#ifndef WASMEDGE_USE_LLVM
+  GTEST_SKIP() << "--debug-info needs a build with LLVM";
+#else
+  const auto RunWarnings = loggedWarnings([&]() {
+    callRun({"--run-mode=interpreter", "--debug-info", simplePath().c_str()});
+  });
+  EXPECT_NE(RunWarnings.find("--debug-info has an effect only with"),
+            std::string::npos)
+      << RunWarnings;
+  const std::string Output = TestDataPath + "/debug_info_universal.wasm";
+  int Status = EXIT_FAILURE;
+  const auto CompileWarnings = loggedWarnings([&]() {
+    Status =
+        callCompile({"--debug-info", simplePath().c_str(), Output.c_str()});
+  });
+  EXPECT_EQ(Status, EXIT_SUCCESS);
+  EXPECT_NE(CompileWarnings.find("universal wasm output gets no native debug"),
+            std::string::npos)
+      << CompileWarnings;
+  std::filesystem::remove(Output);
+#endif
+}
+
 TEST(DriverToolTest, RunOptimizeLevel) {
   std::string PathStr = simplePath();
   const char *Path = PathStr.c_str();

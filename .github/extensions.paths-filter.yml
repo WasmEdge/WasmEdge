@@ -79,6 +79,7 @@ wasi_nn-openvino-genai:
   - 'plugins/wasi_nn/wasinn_openvino_genai.cpp'
   - 'plugins/wasi_nn/wasinn_openvino_genai.h'
 wasi_nn-piper:
+  - 'cmake/Devcontainer.cmake'
   - 'cmake/wasi_nn/piper.cmake'
   - 'plugins/wasi_nn/wasinn_piper.cpp'
   - 'plugins/wasi_nn/wasinn_piper.h'
@@ -118,6 +119,7 @@ wasm_bpf:
   - 'plugins/wasm_bpf/**'
   - 'test/plugins/wasm_bpf/**'
 wasmedge_ffmpeg:
+  - 'cmake/Devcontainer.cmake'
   - 'plugins/wasmedge_ffmpeg/**'
   - 'test/plugins/wasmedge_ffmpeg/**'
 wasmedge_image:

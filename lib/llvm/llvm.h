@@ -642,9 +642,6 @@ public:
   bool isIntegerTy() const noexcept {
     return LLVMGetTypeKind(Ref) == LLVMIntegerTypeKind;
   }
-  bool isStructTy() const noexcept {
-    return LLVMGetTypeKind(Ref) == LLVMStructTypeKind;
-  }
   bool isVectorTy() const noexcept {
     return LLVMGetTypeKind(Ref) == LLVMVectorTypeKind;
   }
@@ -713,12 +710,6 @@ public:
   Type getIntegerTruncatedType() const noexcept {
     return LLVMIntTypeInContext(LLVMGetTypeContext(Ref),
                                 getIntegerBitWidth() / 2);
-  }
-  unsigned int getStructNumElements() const noexcept {
-    return LLVMCountStructElementTypes(Ref);
-  }
-  Type getStructElementType(unsigned int Index) const noexcept {
-    return LLVMStructGetTypeAtIndex(Ref, Index);
   }
   Type getPointerTo(unsigned int AddressSpace = 0) const noexcept {
     return LLVMPointerType(Ref, AddressSpace);
@@ -1257,12 +1248,6 @@ public:
 
   Value createRetVoid() noexcept { return LLVMBuildRetVoid(Ref); }
   Value createRet(Value V) noexcept { return LLVMBuildRet(Ref, V.unwrap()); }
-  Value createAggregateRet(Span<const Value> RetVals) noexcept {
-    const auto Data = const_cast<LLVMValueRef *>(
-        reinterpret_cast<const LLVMValueRef *>(RetVals.data()));
-    const auto Size = static_cast<unsigned int>(RetVals.size());
-    return LLVMBuildAggregateRet(Ref, Data, Size);
-  }
   Value createBr(BasicBlock Dest) noexcept {
     return LLVMBuildBr(Ref, Dest.unwrap());
   }
@@ -1774,16 +1759,15 @@ public:
     createStore(V, createBitCast(VPtr, V.getType().getPointerTo(), Name));
   }
 
-  std::vector<Value> createArrayPtrLoad(size_t RetSize, Type Ty, Value Ptr,
+  std::vector<Value> createArrayPtrLoad(Span<const Type> Tys, Value Ptr,
                                         Type PtrTy, uint32_t Align = 1,
                                         const char *Name = "") noexcept {
     std::vector<Value> ValVec;
-    ValVec.reserve(RetSize);
-    for (size_t I = 0; I < RetSize; ++I) {
+    ValVec.reserve(Tys.size());
+    for (size_t I = 0; I < Tys.size(); ++I) {
       auto VPtr = createConstInBoundsGEP1_64(PtrTy, Ptr, I * Align, Name);
-      auto TargetTy = Ty.getStructElementType(static_cast<unsigned int>(I));
       ValVec.push_back(
-          createLoad(TargetTy, createBitCast(VPtr, TargetTy.getPointerTo())));
+          createLoad(Tys[I], createBitCast(VPtr, Tys[I].getPointerTo())));
     }
     return ValVec;
   }
@@ -1793,7 +1777,7 @@ public:
     for (size_t I = 0; I < Vals.size(); ++I) {
       auto VPtr = createConstInBoundsGEP1_64(PtrTy, Ptr, I * Align, Name);
       auto Val = Vals[I];
-      createStore(Val, createBitCast(VPtr, Val.getType().getPointerTo()), Name);
+      createStore(Val, createBitCast(VPtr, Val.getType().getPointerTo()));
     }
   }
 

@@ -29,6 +29,7 @@ jobs:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }} ${{ matrix.arch }} (${{ matrix.compiler }}, ${{ matrix.build_type }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       BUILD_TESTS: OFF
       SCCACHE_GHA_ENABLED: "true"

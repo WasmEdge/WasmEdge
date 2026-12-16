@@ -9,6 +9,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-24.04 # https://github.com/actions/runner-images/issues/10636
+    timeout-minutes: 10
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0

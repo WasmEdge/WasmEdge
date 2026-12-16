@@ -18,8 +18,9 @@ class FunctionCompiler {
 public:
   FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                    LLVM::FunctionCallee F, Span<const ValType> Locals,
-                   bool Interruptible, bool InstructionCounting,
-                   bool GasMeasuring, bool IsLazyJIT, bool StackCheck) noexcept;
+                   size_t ReturnArity, bool Interruptible,
+                   bool InstructionCounting, bool GasMeasuring, bool IsLazyJIT,
+                   bool StackCheck) noexcept;
 
   LLVM::BasicBlock getTrapBB(ErrCode::Value Error) noexcept;
 
@@ -251,6 +252,8 @@ private:
 
   LLVM::Compiler::CompileContext &Context;
   LLVM::Context LLContext;
+  size_t ReturnArity;
+  LLVM::Value ReturnBuffer = nullptr;
   std::vector<std::pair<LLVM::Type, LLVM::Value>> Local;
   std::vector<LLVM::Value> Stack;
   LLVM::Value LocalInstrCount = nullptr;

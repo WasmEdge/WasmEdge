@@ -10,6 +10,7 @@ on:
       - master
     paths:
       - '.github/workflows/test-installers.yml'
+      - '.github/scripts/ci-builds.mjs'
       - '.github/requirements/black.txt'
       - 'utils/install.sh'
       - 'utils/install_v2.sh'
@@ -20,6 +21,7 @@ on:
       - master
     paths:
       - '.github/workflows/test-installers.yml'
+      - '.github/scripts/ci-builds.mjs'
       - '.github/requirements/black.txt'
       - 'utils/install.sh'
       - 'utils/install_v2.sh'
@@ -42,7 +44,10 @@ env:
 jobs:
   # Get latest release version
   get-latest-version:
+    needs: lint-python
+    if: ${{ !cancelled() && needs.lint-python.outputs.black_only != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.get-version.outputs.version }}
     steps:
@@ -61,6 +66,9 @@ jobs:
   # Python code formatting check
   lint-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      black_only: ${{ steps.scope.outputs.black_only }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -72,6 +80,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check for a Black-only update
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: node .github/scripts/ci-builds.mjs scope >> "$GITHUB_OUTPUT"
+
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
 
@@ -81,6 +94,28 @@ jobs:
       - name: Check Python Code Formatting
         run: |
             black --check --verbose --diff ./utils/install.py
+
+      - name: Check Installer Version Ordering
+        working-directory: utils
+        run: |
+          python - <<'EOF'
+          from install import Compat, VersionString as V, get_tf_deps_version
+
+          assert V("0.14.1").compare("0.14.1-rc.1") == 1
+          assert V("0.14.1-rc.1").compare("0.14.1") == -1
+          assert V("0.14.1-beta.2").compare("0.14.1-rc.1") == -1
+          assert V("0.14.1-rc.2").compare("0.14.1-rc.10") == -1
+          assert V("0.14.1-rc.5").compare("0.14.1-rc.5") == 0
+          for version, package in [
+              ("0.14.1", "manylinux2014_x86_64.tar.gz"),
+              ("0.15.0-alpha.1", "manylinux_2_28_x86_64.tar.gz"),
+              ("0.15.0-rc.1", "manylinux_2_28_x86_64.tar.gz"),
+          ]:
+              compat = Compat("Linux", "x86_64", "manylinux_2_28", version)
+              assert compat.release_package == package, version
+          assert get_tf_deps_version("0.17.2") == "TF-2.12.0-CC"
+          assert get_tf_deps_version("0.18.0-alpha.1") == "TF-2.21.0-CC"
+          EOF
 
   # Test install.sh on Linux containers
   test-install-sh-linux:
@@ -108,6 +143,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -207,6 +243,7 @@ jobs:
 
     name: install.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -337,6 +374,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -449,6 +487,7 @@ jobs:
 
     name: install_v2.sh ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner
@@ -603,6 +642,7 @@ jobs:
 
     name: install.py ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     container:
       image: ${{ matrix.image }}
 
@@ -717,6 +757,7 @@ jobs:
 
     name: install.py on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
 
     steps:
     - name: Harden Runner

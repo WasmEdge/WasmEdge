@@ -1,4 +1,4 @@
-### 0.19.0-rc.1 (2026-12-16)
+### 0.19.0-rc.2 (2026-12-16)
 
 Breaking changes:
 
@@ -53,8 +53,10 @@ Fixed issues:
   * Kept the compiled functions written into an imported table valid after a failed instantiation (#5600), reported the name conflicts of the registered modules (#5614), and logged the table64 indices of the traps without truncation (#5449).
   * Corrected the `likely` and `unlikely` hints, which never reached the branches, and trimmed the dispatch loop, which made the interpreter 12% to 24% faster. (#5400)
 * [AOT]
-  * Lowered `return_call` to the imported functions as the native tail calls (#5437), and corrected the address operand of the atomic stores (#5593) and the out-of-bounds traps of the atomic read-modify-write instructions (#5543).
-  * Ran the code compiled with the instruction counting or the gas measuring when the statistics are disabled, which trapped on its first call (#5779), and detected the stable memory allocator on x86-64 Linux, without which the compiled code reloaded the memory base before each access (#5765).
+  * Lowered `return_call` to the imported functions as the native tail calls (#5437), and returned the multiple results of a compiled function through a buffer of the caller, without which LLVM aborted on the tail calls with more results than the return registers hold (#5440).
+  * Corrected the address operand of the atomic stores (#5593) and the out-of-bounds traps of the atomic read-modify-write instructions (#5543).
+  * Ran the code compiled with the instruction counting or the gas measuring when the statistics are disabled, which trapped on its first call (#5779), and skipped the external symbols such as `fmaxf` in the universal wasm output, which replaced the address of the function 0 or the type 0 (#5834).
+  * Detected the stable memory allocator on x86-64 Linux, without which the compiled code reloaded the memory base before each access (#5765), and exchanged the stop token of the interruptible code only when it is set, instead of at every loop iteration (#5772).
 * [VM]
   * Compiled the registered modules and the modules of `runWasmFile` in the JIT mode (#5608), and kept the stage and the tag types valid for the module which the VM holds (#5621, #5661).
 * [CAPI]
@@ -75,13 +77,13 @@ Fixed issues:
   * Corrected the signature verification (#5610), the checks of the OpenSSL results (#5622), the array outputs (#5451), and the secret cleansing (#5327) of the `wasi_crypto` plug-in.
   * Hardened the input checks and the resource handling of the `wasmedge_ffmpeg` (#4904), `wasm_bpf` (#5627), `wasmedge_tensorflow`, `wasmedge_tensorflowlite` (#5618), and `wasmedge_ocr` (#5562) plug-ins.
 * [Tools]
-  * Applied the options given before a subcommand and the `--disable-*` options given with `--enable-all`, and corrected the range checks of the numeric options and the function arguments. (#5409, #5637, #5687)
+  * Applied the options given before a subcommand, the `--disable-*` options given with `--enable-all`, and the default values of the options absent from the command line, and corrected the range checks of the numeric options and the function arguments. (#5409, #5637, #5687, #5835)
   * Corrected the hang of the help message, the name section reading of the `parse` subcommand, the repeated warning of the component model, and the exit code of `proc_exit` in the reactor mode. (#5409, #5684, #5708)
 * [Installer]
   * Checked that the release package exists before uninstalling the previous installation in `install.py` and `install_v2.sh`, which left no installation when the package is missing. (#5811)
   * Ordered the pre-releases before their release in the version comparison of `install.py`, which selected the wrong packages and plug-ins for some versions (#5816), and corrected its invalid escape sequence warnings (#5648).
 * [Misc]
-  * Packed `libLLVMDTLTO.a` into the static library on LLVM 22 or later (#5633), corrected the builds with GCC 11 (#5645), with Clang 22 and 23 on Windows (#5642), and of the MLX backend with a packaged fmt (#5736), and replaced the deprecated GCC detection in CMake (#5658).
+  * Packed `libLLVMDTLTO.a` into the static library on LLVM 22 or later (#5633), corrected the builds with GCC 11 (#5645), with spdlog 1.5 (#5836), with Clang 22 and 23 on Windows (#5642), and of the MLX backend with a packaged fmt (#5736), and replaced the deprecated GCC detection in CMake (#5658).
   * Corrected the `uint128` shifts by 128 bits or more and its `numeric_limits`. (#5474)
 
 Tests:
@@ -94,7 +96,7 @@ Tests:
 Refactored:
 
 * [Executor]
-  * Implemented the SIMD instructions of the interpreter once with `cxx26::simd`, a C++17 subset of the C++26 `std::simd` (#5410, #5554, #5671), and moved the matching of the runtime objects against the types into `Runtime::Matcher` (#5654).
+  * Implemented the SIMD instructions of the interpreter once with `cxx26::simd`, a C++17 subset of the C++26 `std::simd` (#5410, #5554, #5671, #5788), and moved the matching of the runtime objects against the types into `Runtime::Matcher` (#5654).
 * [Loader]
   * Shared the UTF-8 validation, the block closing, and the tag type linking with the WAT loader (#4708), and aligned the flags of `loadHeapType()` and `loadLimit()` with the other loaders (#5630).
 * [Component Model]
@@ -140,9 +142,77 @@ CI:
 
 Thank all the contributors who made this release possible!
 
-Abhiraj Singh, Adarsh Kumar, ama2in9, Aman Maurya, ANEEK DAS, Anish Mehta, Arin Ahuja, Divyanshu, Ebel Thomas Seiko, Elvand-Lie, Fayez Bast, grorge, hydai, Manikesh, Naren Sirigere, Nikhil Singh, Panda, Parth Dagia, Roshan Pradhan, Shen-Ta Hsieh(BestSteve), SHIGRAF SALIK, SHIVA SHARMA, shubham kumar, Somay kousis, Sourav Rajvi, StavanRKhobare, Toka Nani, Tuhin Mondal, Utkarsh Sharma, Wang-Yang Li, yash., Yi Huang, Yi-Ying He
+Abhiraj Singh, Adarsh Kumar, ama2in9, Aman Maurya, ANEEK DAS, Anish Mehta, Arin Ahuja, Byte Naut, Divyanshu, Ebel Thomas Seiko, Elvand-Lie, Fayez Bast, grorge, hydai, Manikesh, Naren Sirigere, Nikhil Singh, ottawa-dan, Panda, Parth Dagia, Roshan Pradhan, Shen-Ta Hsieh(BestSteve), SHIGRAF SALIK, SHIVA SHARMA, shubham kumar, Somay kousis, Sourav Rajvi, StavanRKhobare, Toka Nani, Tuhin Mondal, Utkarsh Sharma, Wang-Yang Li, yash., Yi Huang, Yi-Ying He
 
-If you want to build from source, please use WasmEdge-0.19.0-rc.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.19.0-rc.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+
+### 0.18.2 (2026-12-16)
+
+Fixed issues:
+
+* [Loader]
+  * Left the AOT section empty when its loading fails or is repeated (#5615), and stopped the walk of the macOS unwind section at a record which does not fit (#5678).
+* [Validator]
+  * Checked the type of the locals with a zero count. (#5581)
+* [Executor]
+  * Bounded the growth of the 64-bit memories within the region which the allocator reserves. (#5584)
+  * Reported the allocation failures of the tables and the arrays by the new `AllocationFailed` error instead of terminating the process. (#5577)
+  * Kept the compiled functions written into an imported table valid after a failed instantiation. (#5600)
+  * Made the compare and the enqueue of `memory.atomic.wait` atomic against `memory.atomic.notify`. (#5612)
+* [AOT]
+  * Popped the address operand of the atomic store instructions. (#5593)
+  * Ran the code compiled with the instruction counting or the gas measuring when the statistics are disabled, which trapped on its first call. (#5779)
+* [VM]
+  * Kept the tag types valid in the module copied by the VM, which dangled after the caller released its module. (#5661)
+* [CAPI]
+  * Returned `NULL` from `WasmEdge_TagTypeGetFunctionType()` for a tag without a defined type. (#5661)
+  * Checked the null and the unsupported inputs (#5561), and corrected `wasm_val_vec_copy()` (#5496), the re-exported imports in `wasm_module_exports()` (#5695), the function imports that follow a host function of the same module name in `wasm_instance_new()` (#5712), and the empty result of `wasm_instance_exports()` for the modules which export a tag (#5739) in the WASM C API.
+* [WASI]
+  * Corrected `poll_oneoff` blocking on a failed subscription, its stale `epoll` registrations, and its overwritten subscription errors. (#5626)
+  * Accepted the `guest::host[::readonly]` form of the preopened directories for the paths with colons, such as the Windows drive paths, and rejected the unknown preopen modes instead of binding them read-write. (#5628)
+* [WASI-NN]
+  * Loaded a model from a `preload:` path only when the host registered it, and wrote the models given as bytes into the unique temporary files. (#5582)
+  * Failed the model loading of the Piper backend instead of exiting the process when espeak-ng finds no data, and released the synthesizer when the model loading throws. (#5447)
+* [Plugin]
+  * Opened the file of a logging context in the `wasi_logging` plug-in through the WASI filesystem of the calling module, which resolves the path within the preopened directories, and printed the message to stdout when the module has no writable preopened directory for it. (#5582)
+  * Skipped the empty entries of `WASMEDGE_PLUGIN_PATH` and separated it by `;` on Windows (#5587), searched the plug-in install directory under the custom prefixes (#5665) and on Windows (#5675), and locked the registry in the plug-in registration (#5616).
+* [Installer]
+  * Checked that the release package exists before uninstalling the previous installation in `install.py` and `install_v2.sh`, which left no installation when the package is missing. (#5811)
+* [Build]
+  * Packed `libLLVMDTLTO.a` into the static library on LLVM 22 or later, without which the applications failed to link against it. (#5633)
+  * Turned off the new Clang 22 and 23 warnings that fail the Windows build, and stopped adding the source C API headers to the include path. (#5642)
+  * Built the MLX backend against the fmt package that spdlog uses, instead of the fmt which MLX fetches, without which the plug-in failed to link on macOS with a packaged fmt. (#5736)
+
+Misc:
+
+* [macOS]
+  * Stopped releasing the packages of WasmEdge and the plug-ins for macOS x86_64, of which `0.18.2-rc.2` and `0.19.0-alpha.1` are the last releases. The installers reject the later versions on Intel macOS, and the users there should build WasmEdge from source. (#5811)
+* [Dependencies]
+  * Upgraded libpiper of the Piper backend to v1.8.0, which the plug-in build images carry. (#5447)
+  * Downloaded ONNX Runtime 1.22.0 of the Piper backend from NuGet with a pinned checksum, as its GitHub release archives are no longer available, and dropped the unused ONNX Runtime 1.14.1 from the plug-in build images. (#5447, #5677)
+
+CI:
+
+* [Runner]
+  * Started the sccache server up front with a fallback to the plain compiler (#5509), and built the WASI test suite for the `wasm32-wasip1` target (#5657).
+  * Updated the Windows runners to LLVM 23.1.6, which the STL of Visual Studio 18.12 needs (#5642), pinned CMake 4.4.5 in the Ubuntu 20.04 test jobs (#5602), and ran the Windows tests with ctest 4.5.1 (#5642) to avoid the slow ctest 4.5.0.
+  * Added the linking check of the Debian static library. (#5633)
+  * Unlinked the Homebrew fmt in the macOS plug-in builds, so that the plug-ins link the fmt fetched with WasmEdge statically instead of depending on the Homebrew fmt library. (#5743)
+  * Installed `libtbb-dev` in the Debian testing job, which the CMake package of the system BLAKE3 needs. (#5770)
+  * Removed the macOS x86_64 jobs (#5811), and installed only the dependencies which each macOS plug-in job needs (#5807).
+* [dependabot]
+  * ci(dependabot): bump github/codeql-action from 4.39.0 to 4.39.6 (#5504, #5506, #5570, #5662, #5713, #5827)
+  * ci(dependabot): bump step-security/harden-runner from 2.22.1 to 2.24.0 (#5507, #5525, #5571, #5663, #5763)
+  * ci(dependabot): bump cachix/install-nix-action from 31.11.2 to 32.1.0 (#5511, #5629, #5664, #5714)
+  * ci(dependabot): bump actions/setup-python from 7.0.0 to 7.1.0 (#5505)
+  * ci(dependabot): bump crazy-max/ghaction-chocolatey from 4.1.0 to 4.2.0 (#5785)
+  * ci(dependabot): bump docker/login-action from 4.6.0 to 4.8.0 in the docker group (#5503, #5569)
+
+Thank all the contributors who made this release possible!
+
+ama2in9, Ebel Thomas Seiko, Fayez Bast, hydai, Shen-Ta Hsieh(BestSteve), SHIVA SHARMA, Tuhin Mondal, Yi Huang, Yi-Ying He
+
+If you want to build from source, please use WasmEdge-0.18.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.18.1 (2026-10-23)
 

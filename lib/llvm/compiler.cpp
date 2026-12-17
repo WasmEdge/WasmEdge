@@ -254,6 +254,9 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
   LLVM::Data D;
   auto LLContext = initLLVMModule(D);
   auto &LLModule = D.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = D.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -271,8 +274,6 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
 
-  auto &TM = D.extract().TM;
-  EXPECTED_TRY(createTargetMachine(LLModule, TM));
   D.extract().NativeLinker =
       Destination == Consumer::CodeGen && CodeGen::usesNativeLinker(Conf);
   if (Destination == Consumer::CodeGen) {
@@ -727,6 +728,9 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   Data D;
   auto LLContext = initLLVMModule(D);
   auto &LLModule = D.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = D.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -779,6 +783,9 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   LLData.extract().resetModule();
   auto LLContext = initLLVMModule(LLData);
   auto &LLModule = LLData.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = LLData.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -801,8 +808,6 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   }
   spdlog::info("[lazy-jit]: verify batch ({} funcs) done"sv, Sorted.size());
 
-  auto &TM = LLData.extract().TM;
-  EXPECTED_TRY(createTargetMachine(LLModule, TM));
   EXPECTED_TRY(optimize(LLModule, TM));
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,

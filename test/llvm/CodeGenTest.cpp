@@ -410,6 +410,18 @@ TEST_F(CodeGenTest, ManyZeroResults) {
   });
 }
 
+TEST_F(CodeGenTest, LeafFunction) {
+  // On Windows, the image has no unwind data, and the data section has no bytes
+  // in the file.
+  // (module (func (export "f")))
+  const std::array<Byte, 31> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+  checkLibcallArtifacts(Wasm, false,
+                        [](VM::VM &VM) { EXPECT_TRUE(VM.execute("f"sv)); });
+}
+
 TEST_F(CodeGenTest, NativeLinkerFollowsBuildAndConfigure) {
   Configure Conf;
 #ifdef WASMEDGE_USE_LLD

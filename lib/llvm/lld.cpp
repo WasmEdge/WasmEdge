@@ -68,6 +68,21 @@ static_assert(AOT::kHostOSType != AOT::OSType::Unsupported,
 static_assert(AOT::kHostArchitecture != AOT::Architecture::Unsupported,
               "Unsupported hardware architecture!");
 
+// Size of a section in memory. For a COFF image, LLVM reports only the part
+// that has data in the file.
+uint64_t getSectionSize([[maybe_unused]] const Binary &ObjFile,
+                        const SectionIterator &Section) noexcept {
+#if WASMEDGE_OS_WINDOWS
+  const auto &Ref = **reinterpret_cast<const llvm::object::section_iterator *>(
+      Section.unwrap());
+  return llvm::object::unwrap<llvm::object::COFFObjectFile>(ObjFile.unwrap())
+      ->getCOFFSection(Ref)
+      ->VirtualSize;
+#else
+  return Section.getSize();
+#endif
+}
+
 #if WASMEDGE_OS_MACOS
 // Get current OS version
 std::string getOSVersion() noexcept {
@@ -410,7 +425,8 @@ Expect<void> outputWasmLibrary(Context LLContext,
   std::vector<Linker::UniversalWasmSection> Sections;
   for (auto Section = ObjFile.sections(); !ObjFile.isSectionEnd(Section);
        Section.next()) {
-    if (Section.getSize() == 0) {
+    const uint64_t Size = getSectionSize(ObjFile, Section);
+    if (Size == 0) {
       continue;
     }
     AOT::SectionKind Kind;
@@ -425,8 +441,7 @@ Expect<void> outputWasmLibrary(Context LLContext,
     } else {
       continue;
     }
-    Linker::UniversalWasmSection Output{
-        Kind, Section.getAddress(), Section.getSize(), {}};
+    Linker::UniversalWasmSection Output{Kind, Section.getAddress(), Size, {}};
     if (!Section.isVirtual()) {
       Output.Chunks.push_back(
           Linker::UniversalWasmChunk{0, Section.getContents()});

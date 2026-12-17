@@ -549,7 +549,7 @@ TEST(ValidatorRegressionTest, ReferenceInstruction) {
     Validator::Validator ValidEngine(Conf);
     // (module
     //   (type (func))
-    //   (func (type 0) unreachable  ref.cast (ref null func)  drop  end))
+    //   (func (type 0) unreachable  ref.cast (ref null func)  drop))
     std::array<WasmEdge::Byte, 29> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
         0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x09,

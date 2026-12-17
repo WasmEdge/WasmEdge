@@ -944,8 +944,12 @@ WasiExpect<void> INode::fdPread(Span<Span<uint8_t>> IOVs,
     Query.hEvent = nullptr;
     if (!ReadFile(Handle, IOV.data(), static_cast<uint32_t>(IOV.size()),
                   nullptr, &Query)) {
-      if (unlikely(GetLastError() != ERROR_IO_PENDING_)) {
-        Result = WasiUnexpect(detail::fromLastError(GetLastError()));
+      if (const auto Error = GetLastError();
+          unlikely(Error != ERROR_IO_PENDING_)) {
+        // At the end of the file, no read is pending and nothing is left.
+        if (Error != ERROR_HANDLE_EOF_) {
+          Result = WasiUnexpect(detail::fromLastError(Error));
+        }
         Queries.resize(I);
         break;
       }
@@ -1041,8 +1045,12 @@ WasiExpect<void> INode::fdRead(Span<Span<uint8_t>> IOVs,
     Query.hEvent = nullptr;
     if (!ReadFile(Handle, IOV.data(), static_cast<uint32_t>(IOV.size()),
                   nullptr, &Query)) {
-      if (unlikely(GetLastError() != ERROR_IO_PENDING_)) {
-        Result = WasiUnexpect(detail::fromLastError(GetLastError()));
+      if (const auto Error = GetLastError();
+          unlikely(Error != ERROR_IO_PENDING_)) {
+        // At the end of the file, no read is pending and nothing is left.
+        if (Error != ERROR_HANDLE_EOF_) {
+          Result = WasiUnexpect(detail::fromLastError(Error));
+        }
         Queries.resize(I);
         break;
       }

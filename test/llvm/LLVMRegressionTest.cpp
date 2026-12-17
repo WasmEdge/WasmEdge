@@ -2381,7 +2381,8 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
   {
     // An atomic store consumes an address and a value and pushes nothing, so
     // the compiled code must pop the address too, or it stays behind (issue
-    // #5559). (module
+    // #5559).
+    // (module
     //   (memory 1 1 shared)
     //   (func (export "i32_store") (result i32)
     //     i32.const 10 i32.const 0 i32.const 1 i32.atomic.store i32.const 5

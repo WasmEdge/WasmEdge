@@ -1953,7 +1953,7 @@ public:
                                    Reloc, CodeModel);
   }
 
-#if LLVM_VERSION_MAJOR < 16 || UINTPTR_MAX == UINT32_MAX
+#if LLVM_VERSION_MAJOR < 16 || UINTPTR_MAX == UINT32_MAX || defined(__s390x__)
   void setModuleDataLayout(Module &M) noexcept {
     auto DL = LLVMCreateTargetDataLayout(Ref);
     LLVMSetModuleDataLayout(M.unwrap(), DL);

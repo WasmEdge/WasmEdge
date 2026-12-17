@@ -41,20 +41,23 @@ $ wasmedge --reactor factorial.wasm fac 12
 
 ## Hello World
 
-The `hello.wasm` example is a WebAssembly which compiled from a Rust application called `hello`, you can find it under the `hello` folder..
+The `hello.wasm` example is built from the Rust application in `examples/wasm/hello`.
 
 ### Build from source
 
-If you want to compile it, please [install Rust toolchain](https://www.rust-lang.org/tools/install). And then use the following commands in the `hello` folder:
+[Install Rust with rustup](https://www.rust-lang.org/tools/install), then run these commands from the repository root:
 
 ```bash
+cd examples/wasm/hello
+rustup target add wasm32-wasip1
 cargo build --offline --release --target=wasm32-wasip1
-# The hello.wasm will be located at `target/wasm32-wasip1/release/hello.wasm`
 ```
+
+Run the following commands from the same directory:
 
 ```bash
 # Run it in the interpreter mode
-$ wasmedge hello.wasm WasmEdge 1 2 3
+$ wasmedge target/wasm32-wasip1/release/hello.wasm WasmEdge 1 2 3
 hello
 WasmEdge
 1
@@ -62,7 +65,7 @@ WasmEdge
 3
 
 # Run it in the AOT mode
-$ wasmedge compile hello.wasm hello.aot.wasm
+$ wasmedge compile --optimize=2 target/wasm32-wasip1/release/hello.wasm hello.aot.wasm
 $ wasmedge --run-mode=aot hello.aot.wasm WasmEdge 1 2 3
 hello
 WasmEdge

@@ -114,9 +114,6 @@ Expect<uint32_t> GetOutput::body(const Runtime::CallingFrame &Frame,
               std::min<size_t>(std::strlen(outText.get()), Buf.size()),
               Buf.begin());
 
-  // remaining free and deltee memory stuff
-  Env.TesseractApi->End();
-
   return static_cast<uint32_t>(ErrNo::Success);
   // return outText;
 }

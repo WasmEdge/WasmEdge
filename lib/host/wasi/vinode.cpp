@@ -53,6 +53,7 @@ VINode::fromFd(int32_t Fd, __wasi_rights_t FRB, __wasi_rights_t FRI) {
 }
 std::string VINode::canonicalGuest(std::string_view Path) {
   std::vector<std::string_view> Parts;
+  const bool IsAbs = !Path.empty() && Path.front() == '/';
 
   while (!Path.empty() && Path.front() == '/') {
     Path = Path.substr(1);
@@ -64,11 +65,11 @@ std::string VINode::canonicalGuest(std::string_view Path) {
     while (!Remain.empty() && Remain.front() == '/') {
       Remain = Remain.substr(1);
     }
-    if (Part.front() == '.' && Part.size() == 2 && Part[1] == '.') {
+    if (Part == ".."sv) {
       if (!Parts.empty()) {
         Parts.pop_back();
       }
-    } else if (Part != "."sv || Parts.size() != 1) {
+    } else if (Part != "."sv) {
       Parts.push_back(Part);
     }
     if (Remain.empty()) {
@@ -77,7 +78,9 @@ std::string VINode::canonicalGuest(std::string_view Path) {
     Path = Remain;
   }
   if (Parts.empty()) {
-    Parts.push_back({});
+    // Preserve standalone relative "." (e.g. "--dir .:."), while empty, "/",
+    // and "/." canonicalize to the root preopen "".
+    return IsAbs || Path.empty() ? std::string{} : "."s;
   }
 
   std::string Result;

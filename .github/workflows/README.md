@@ -199,8 +199,7 @@ Triggered by changes under `plugins/` or `test/plugins/`.
 
 Plugin-only changes do **not** trigger `Core`, `riscv64`, or `Nix`.
 The macOS extension build installs `ffmpeg@7` only for the FFmpeg plugin, which
-is built only on ARM. It installs `opencv@5` and unlinks Homebrew `fmt` only for
-the OpenCVMini plugin. It does not explicitly install Rust.
+is built only on ARM. It does not explicitly install Rust.
 
 ### WASI host implementation
 

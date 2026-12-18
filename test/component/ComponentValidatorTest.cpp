@@ -2367,7 +2367,8 @@ TEST(ComponentValidatorTest, EndToEndCanonLiftOptions) {
 
   {
     // The tuple result spills into the return area, but the lift omits
-    // 'memory'. (component
+    // 'memory'.
+    // (component
     //   (core module $m
     //     (memory (export "mem") 1)
     //     (func (export "g") (result i32) i32.const 16)
@@ -2454,6 +2455,7 @@ TEST(ComponentValidatorTest, EndToEndCanonLiftOptions) {
 // A value definition whose type transitively contains a handle is rejected
 // even when its payload carries none.
 TEST(ComponentValidatorTest, EndToEndValueHandleTypeRejected) {
+  // wasm-tools cannot emit value sections: the components are encoded by hand.
   // (component
   //   (type $s (stream u8))
   //   (type $t (option $s))
@@ -2568,7 +2570,7 @@ TEST(ComponentValidatorTest, EndToEndThreadNewIndirectTableType) {
   //   (core module $m (table (export "t") 1 funcref))
   //   (core instance $i (instantiate $m))
   //   (alias core export $i "t" (core table $t))
-  //   (core func (canon thread.new-indirect $start (table $t))))
+  //   (core func (canon thread.new-indirect $start (core table $t))))
   std::array<WasmEdge::Byte, 59> FuncRefWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x05, 0x01, 0x60,
       0x01, 0x7f, 0x00, 0x01, 0x15, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
@@ -2584,10 +2586,15 @@ TEST(ComponentValidatorTest, EndToEndThreadNewIndirectTableType) {
     EXPECT_TRUE(V.validate(*Comp));
   }
 
-  // The same with a table of the non-nullable `(ref func)`:
+  // The same with a table of the non-nullable `(ref func)`.
+  // (component
+  //   (core type $start (func (param i32)))
   //   (core module $m
   //     (func $f)
   //     (table (export "t") 1 (ref func) (ref.func $f)))
+  //   (core instance $i (instantiate $m))
+  //   (alias core export $i "t" (core table $t))
+  //   (core func (canon thread.new-indirect $start (core table $t))))
   std::array<WasmEdge::Byte, 81> NonNullFuncRefWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x05, 0x01, 0x60,
       0x01, 0x7f, 0x00, 0x01, 0x2b, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
@@ -3528,6 +3535,9 @@ TEST(ComponentValidatorTest, ElemSizeLimit) {
         0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e,
         0x61, 0x6d, 0x65, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x72};
     // The same list with one element fewer.
+    // (component
+    //   (type $r (resource (rep i32)))
+    //   (type (list (borrow $r) 33554431)))
     std::array<WasmEdge::Byte, 46> BelowLimitWasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0c, 0x03, 0x3f,
         0x7f, 0x00, 0x68, 0x00, 0x67, 0x01, 0xff, 0xff, 0xff, 0x0f, 0x00, 0x16,
@@ -4705,6 +4715,13 @@ TEST(ComponentValidatorTest, BorrowOfRepI64ResourceLiftsAsI64) {
       0x11, 0x01, 0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01,
       0x69, 0x01, 0x09, 0x03, 0x02, 0x00, 0x01, 0x72, 0x01, 0x02, 0x72, 0x32};
   // The same component with a core function taking an i32 handle.
+  // (component
+  //   (type $r (resource (rep i64)))
+  //   (export $r2 "r" (type $r))
+  //   (core module $m (func (export "f") (param i32)))
+  //   (core instance $i (instantiate $m))
+  //   (func (export "f") (param "h" (borrow $r2))
+  //     (canon lift (core func $i "f"))))
   std::array<WasmEdge::Byte, 156> HandleI32Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x04, 0x01, 0x3f,
       0x7e, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x72, 0x03, 0x00, 0x00, 0x01,
@@ -4782,7 +4799,7 @@ TEST(ComponentValidatorTest, CanonLiftCoreFuncs) {
   //   (core module $m (func (export "f")))
   //   (core instance $i (instantiate $m))
   //   (func (export "f")
-  //     (canon lift (core func $i "f") (post-return (func 7)))))
+  //     (canon lift (core func $i "f") (post-return (core func 7)))))
   std::array<WasmEdge::Byte, 126> PostReturnWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2a, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
@@ -4802,7 +4819,8 @@ TEST(ComponentValidatorTest, CanonLiftCoreFuncs) {
   //     (func (export "p")))
   //   (core instance $i (instantiate $m))
   //   (func (export "f") async
-  //     (canon lift (core func $i "f") async (post-return (func $i "p")))))
+  //     (canon lift (core func $i "f") async
+  //       (post-return (core func $i "p")))))
   std::array<WasmEdge::Byte, 141> AsyncPostReturnWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x32, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
@@ -4821,7 +4839,7 @@ TEST(ComponentValidatorTest, CanonLiftCoreFuncs) {
   //   (core module $m (func (export "f") (result i32) (i32.const 0)))
   //   (core instance $i (instantiate $m))
   //   (func (export "f") async
-  //     (canon lift (core func $i "f") async (callback (func 7)))))
+  //     (canon lift (core func $i "f") async (callback (core func 7)))))
   std::array<WasmEdge::Byte, 130> CallbackWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2d, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01,
@@ -4839,7 +4857,7 @@ TEST(ComponentValidatorTest, CanonLiftCoreFuncs) {
   //   (core module $m (func (export "f") (result i32) (i32.const 0)))
   //   (core instance $i (instantiate $m))
   //   (func (export "f") async
-  //     (canon lift (core func $i "f") async (callback (func $i "f")))))
+  //     (canon lift (core func $i "f") async (callback (core func $i "f")))))
   std::array<WasmEdge::Byte, 136> CallbackTypeWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2d, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01,
@@ -4894,7 +4912,7 @@ TEST(ComponentValidatorTest, CanonBuiltinImmediates) {
   //       (i32.const 0)))
   //   (core instance $i (instantiate $m))
   //   (core func (canon task.return (result u32)
-  //     (memory $i "mem") (realloc (func $i "realloc")))))
+  //     (memory (core memory $i "mem")) (realloc (core func $i "realloc")))))
   std::array<WasmEdge::Byte, 149> TaskReturnWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x42, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x01, 0x60, 0x04, 0x7f,
@@ -4916,9 +4934,9 @@ TEST(ComponentValidatorTest, CanonBuiltinImmediates) {
   //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
   //       (i32.const 0)))
   //   (core instance $i (instantiate $m))
-  //   (core func (canon error-context.new (memory $i "mem")))
+  //   (core func (canon error-context.new (memory (core memory $i "mem"))))
   //   (core func (canon error-context.debug-message
-  //     (memory $i "mem") (realloc (func $i "realloc"))))
+  //     (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
   //   (core func (canon error-context.drop)))
   std::array<WasmEdge::Byte, 166> ErrorContextWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x42, 0x00, 0x61,
@@ -4946,7 +4964,7 @@ TEST(ComponentValidatorTest, CanonBuiltinImmediates) {
   //   (core type $start (func (param i64)))
   //   (core module $m (table (export "t") 1 funcref))
   //   (core instance $i (instantiate $m))
-  //   (core func (canon thread.new-indirect $start (table $i "t"))))
+  //   (core func (canon thread.new-indirect $start (core table $i "t"))))
   std::array<WasmEdge::Byte, 115> ThreadStartWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x05, 0x01, 0x60,
       0x01, 0x7e, 0x00, 0x01, 0x20, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
@@ -4961,7 +4979,7 @@ TEST(ComponentValidatorTest, CanonBuiltinImmediates) {
   // Thread new indirect table index out of bounds.
   // (component
   //   (core type $start (func (param i32)))
-  //   (core func (canon thread.new-indirect $start (table 3))))
+  //   (core func (canon thread.new-indirect $start (core table 3))))
   std::array<WasmEdge::Byte, 50> ThreadTableWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x03, 0x05,
       0x01, 0x60, 0x01, 0x7f, 0x00, 0x08, 0x04, 0x01, 0x27, 0x00,

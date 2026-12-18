@@ -1,4 +1,4 @@
-### 0.19.0-rc.2 (2026-12-16)
+### 0.19.0 (2026-12-18)
 
 Breaking changes:
 
@@ -51,7 +51,7 @@ Fixed issues:
   * Reported the allocation failures of the memories, the tables, and the arrays by the new `AllocationFailed` error instead of terminating the process, and bounded the growth of the 64-bit memories. (#5577, #5584)
   * Corrected the atomicity of `memory.atomic.wait` (#5612), the ordering of `atomic.fence` (#5670), the NaN results of the rounding, `min`, and `max` instructions, and the SIMD lane order on the big-endian targets (#5410).
   * Kept the compiled functions written into an imported table valid after a failed instantiation (#5600), reported the name conflicts of the registered modules (#5614), and logged the table64 indices of the traps without truncation (#5449).
-  * Corrected the `likely` and `unlikely` hints, which never reached the branches, and trimmed the dispatch loop, which made the interpreter 12% to 24% faster. (#5400)
+  * Corrected the `likely` and `unlikely` hints, which never reached the branches, and trimmed the dispatch loop, which made the interpreter 12% to 24% faster (#5400), and corrected the hints which contradicted the measured branch results (#5838).
 * [AOT]
   * Lowered `return_call` to the imported functions as the native tail calls (#5437), and returned the multiple results of a compiled function through a buffer of the caller, without which LLVM aborted on the tail calls with more results than the return registers hold (#5440).
   * Corrected the address operand of the atomic stores (#5593) and the out-of-bounds traps of the atomic read-modify-write instructions (#5543).
@@ -68,7 +68,7 @@ Fixed issues:
   * Corrected the path resolution with the empty symbolic link targets, and with the trailing slashes after the symbolic links, `.`, `..`, and the paths of `path_rename`, failed the exclusive creation on a symbolic link, and followed up to 40 symbolic links in a path. (#5759, #5778)
   * Corrected the blocking, the stale registrations, the subscription errors, and the readable byte counts of `poll_oneoff`. (#5566, #5580, #5626)
   * Accepted the `guest::host[::readonly]` form of the preopened directories for the paths with colons, such as the Windows drive paths, rejected the unknown preopen modes (#5628), and kept the preopen order of the command line (#5582).
-  * Corrected the stat cached after a failed `fstat` (#5623), and the offset after an append write on Windows (#5576).
+  * Corrected the stat cached after a failed `fstat` (#5623), and, on Windows, the offset after an append write (#5576) and the reads at the end of a file, which could fail instead of returning 0 bytes (#5843).
 * [WASI-NN]
   * Loaded the `preload:` models only when the host registered them (#5582), kept the GGML contexts valid after the failed computations and the model reloads (#5624), failed the Piper model loading instead of terminating the process (#5447), and reported the model loading failures of the ChatTTS backend (#5723).
   * Corrected the attention masks, the padding, the rotating KV cache, and the embedding type of the Gemma3 models in the MLX backend. (#5784)
@@ -91,12 +91,12 @@ Tests:
 * Updated the spec test suite to the 2026/12/02 version, and ran the core spec tests directly from the `.wast` sources and the component model spec tests through all the phases. (#4708, #5404, #5547, #5583, #5639, #5710)
 * Added the fuzzer target of the WAT loader (#4708), the WASI path resolution tests (#5531), the failure path tests of the Piper backend (#5548), and the tests of the uncovered option types, C API functions, and error paths (#5405).
 * Split the WASI-NN tests into the per-backend files (#5565), and skipped the `compile` subcommand tests in the builds without LLVM (#5462).
-* Reorganized the tests into one directory and one `wasmedge<Area>Tests` target per area with the `unit`, `spec`, and `plugin` ctest labels, unified the names and the wasm binaries of the tests, merged the tests of the same subject, and shared the execution contexts of the spec test runners. (#5405)
+* Reorganized the tests into one directory and one `wasmedge<Area>Tests` target per area with the `unit`, `spec`, and `plugin` ctest labels, unified the names and the wasm binaries of the tests, merged the tests of the same subject, and shared the execution contexts of the spec test runners (#5405), and repaired the module text above the wasm binaries of the tests, which did not assemble to them (#5841).
 
 Refactored:
 
 * [Executor]
-  * Implemented the SIMD instructions of the interpreter once with `cxx26::simd`, a C++17 subset of the C++26 `std::simd` (#5410, #5554, #5671, #5788), and moved the matching of the runtime objects against the types into `Runtime::Matcher` (#5654).
+  * Implemented the SIMD instructions of the interpreter once with `cxx26::simd`, a C++17 subset of the C++26 `std::simd` (#5410, #5554, #5671, #5788, #5839), and moved the matching of the runtime objects against the types into `Runtime::Matcher` (#5654).
 * [Loader]
   * Shared the UTF-8 validation, the block closing, and the tag type linking with the WAT loader (#4708), and aligned the flags of `loadHeapType()` and `loadLimit()` with the other loaders (#5630).
 * [Component Model]
@@ -127,7 +127,7 @@ CI:
   * Ran the WASI test suite again, which skipped all its tests, and built it for the `wasm32-wasip1` target (#5576, #5657), and scoped the WASI-NN jobs to the changed backends (#5565).
   * Updated the Windows runners to LLVM 23.1.6 (#5642), pinned CMake 4.4.5 in the Ubuntu 20.04 test jobs (#5602), and shortened the Docker image builds (#5549, #5553).
   * Fell back to the plain compiler when sccache fails to start (#5509), skipped the Codecov upload on the Dependabot runs (#5508), grouped the `github/codeql-action` updates (#5510), and corrected the downloads of the apt.llvm.org key and the ONNX Runtime (#5447, #5549, #5677).
-  * Ran the Linux jobs in the `ghcr.io/wasmedge/devcontainer` images pinned by digest (#5781), built the static and the manylinux packages with the definitions of the pinned `WasmEdge/devcontainer` commit, and removed the `docker` workflow, since that repository publishes the images now (#5825).
+  * Ran the Linux jobs in the `ghcr.io/wasmedge/devcontainer` images pinned by digest (#5781), built the static and the manylinux packages with the definitions of the pinned `WasmEdge/devcontainer` commit, removed the `docker` workflow, since that repository publishes the images now (#5825), and built the Debian static packages on the runners of their own architectures instead of cross-building the aarch64 one (#5842).
   * Published the OSSF Scorecard results, pinned the container base images, the Python and commitlint dependencies, and the uninstall script fetched by `install_v2.sh`, restricted the token permissions of the workflows, and extended Dependabot to the docker, pip, and npm ecosystems. (#4160)
   * Removed the macOS x86_64 jobs (#5811), installed only the dependencies which each macOS plug-in job needs (#5807), selected the builds by the changed files of the pull requests, and set the time limits of the build and the installer jobs (#5814).
   * Excluded the exception branches and the fetched dependencies from the coverage report (#5760), closed the new issues without a template label (#5693), and corrected the fmt linking of the macOS plug-in builds (#5743), the system BLAKE3 check on Debian testing (#5770), and the apt sources of the riscv64 jobs (#5780).
@@ -144,7 +144,7 @@ Thank all the contributors who made this release possible!
 
 Abhiraj Singh, Adarsh Kumar, ama2in9, Aman Maurya, ANEEK DAS, Anish Mehta, Arin Ahuja, Byte Naut, Divyanshu, Ebel Thomas Seiko, Elvand-Lie, Fayez Bast, grorge, hydai, Manikesh, Naren Sirigere, Nikhil Singh, ottawa-dan, Panda, Parth Dagia, Roshan Pradhan, Shen-Ta Hsieh(BestSteve), SHIGRAF SALIK, SHIVA SHARMA, shubham kumar, Somay kousis, Sourav Rajvi, StavanRKhobare, Toka Nani, Tuhin Mondal, Utkarsh Sharma, Wang-Yang Li, yash., Yi Huang, Yi-Ying He
 
-If you want to build from source, please use WasmEdge-0.19.0-rc.2-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+If you want to build from source, please use WasmEdge-0.19.0-src.tar.gz instead of the zip or tarball provided by GitHub directly.
 
 ### 0.18.2 (2026-12-16)
 

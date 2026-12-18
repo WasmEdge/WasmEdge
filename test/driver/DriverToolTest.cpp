@@ -897,6 +897,25 @@ TEST(DriverToolTest, Parse) {
     std::string BadPath = TestDataPath + "/no_such_dir/parse_out.wat";
     EXPECT_NE(callParse({"-o", BadPath.c_str(), sectionsTestPath().c_str()}),
               EXIT_SUCCESS);
+
+    // A module that does not print leaves the output file as it is.
+    // (module (func (local i32 ... i32))) with 50001 locals.
+    std::array<uint8_t, 28> LocalsWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08,
+        0x01, 0x06, 0x01, 0xd1, 0x86, 0x03, 0x7f, 0x0b};
+    std::string LocalsPath =
+        writeWasmToFile(LocalsWasm.data(), LocalsWasm.size(), "locals.wasm");
+    writeTextToFile("(module)\n", "parse_out.wat");
+    EXPECT_NE(callParse({"-o", OutPath.c_str(), LocalsPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module)\n");
+    EXPECT_EQ(
+        callParse({"--skeleton", "-o", OutPath.c_str(), LocalsPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_NE(readFile(OutPath), "(module)\n");
+    std::filesystem::remove(OutPath);
+    std::filesystem::remove(LocalsPath);
   }
 
   // Output form flags.
@@ -947,6 +966,7 @@ TEST(DriverToolTest, ParseOutput) {
   //   6.  Table memory start element data.
   //   7.  Imported tag type.
   //   8.  Tag section.
+  //   9.  Module that does not print.
 
   // Module fields.
   {
@@ -1043,6 +1063,22 @@ TEST(DriverToolTest, ParseOutput) {
         containsAll(R.Stdout, {"  (tag (;0;) (type 0) (param i32))\n"}));
     EXPECT_TRUE(containsNone(
         R.Stdout, {"(table", "(memory", "(start", "(elem", "(data"}));
+  }
+
+  // Module that does not print.
+  {
+    // (module (func) (func (local i32 ... i32))) with 50001 locals in the
+    // second function.
+    std::array<uint8_t, 32> LocalsWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x0a, 0x0b, 0x02,
+        0x02, 0x00, 0x0b, 0x06, 0x01, 0xd1, 0x86, 0x03, 0x7f, 0x0b};
+    std::string Path = writeWasmToFile(LocalsWasm.data(), LocalsWasm.size(),
+                                       "locals_out.wasm");
+    auto R = callParseCaptureStdout({Path.c_str()});
+    std::filesystem::remove(Path.c_str());
+    EXPECT_NE(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_TRUE(containsNone(R.Stdout, {"(module"}));
   }
 }
 #endif

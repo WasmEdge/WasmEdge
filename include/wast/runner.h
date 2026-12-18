@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -158,11 +159,19 @@ private:
   // The failures of a thread: the line of each command and its message.
   using FailureList = std::vector<std::pair<uint32_t, std::string>>;
 
+  // The contexts of the threads of a script, in the order of their creation.
+  // They live until the script ends, as the instances of the script do.
+  struct ThreadContexts {
+    std::mutex Mutex;
+    std::vector<ContextHandle> Handles;
+  };
+
   // Run the WAST commands or JSON commands of the parser on a context. A
   // thread gives ThreadFailures, and its parent reports them after the join.
   void executeCommands(Span<const ScriptCommand> Commands,
                        const Configure &Conf, bool IsComponent,
                        ContextHandle RootCtx, std::string TestFile,
+                       ThreadContexts &Threads,
                        FailureList *ThreadFailures = nullptr);
 };
 

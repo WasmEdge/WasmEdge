@@ -1376,6 +1376,7 @@ TEST(DriverToolTest, Wast) {
   //   9.  Forbidden plugin flag.
   //   10. Keep going flag.
   //   11. Run flag.
+  //   12. Instance lifetime.
 
   const std::string OutDir = TestDataPath + "/wast_run_out";
   std::error_code Error;
@@ -1570,6 +1571,36 @@ TEST(DriverToolTest, Wast) {
         callWast({"--run", "--to-wat", "-o", OutDir.c_str(), FailPath.c_str()}),
         EXIT_SUCCESS);
     EXPECT_TRUE(std::filesystem::exists(OutDir + "/wast_fail-000.wat"));
+  }
+
+  // Instance lifetime.
+  {
+    // A table keeps the function of an anonymous module after the next
+    // module, and the function of a module of a thread after the thread.
+    std::string TablePath = writeTextToFile(
+        "(module $t\n"
+        "  (type $f (func (result i32)))\n"
+        "  (table (export \"tab\") 2 funcref)\n"
+        "  (func (export \"call\") (param i32) (result i32)\n"
+        "    (call_indirect (type $f) (local.get 0))))\n"
+        "(register \"t\" $t)\n"
+        "(module\n"
+        "  (import \"t\" \"tab\" (table 2 funcref))\n"
+        "  (func $f (result i32) (i32.const 42))\n"
+        "  (elem (i32.const 0) func $f))\n"
+        "(module)\n"
+        "(assert_return (invoke $t \"call\" (i32.const 0)) (i32.const 42))\n"
+        "(thread $th (shared (module $t))\n"
+        "  (register \"t\" $t)\n"
+        "  (module\n"
+        "    (import \"t\" \"tab\" (table 2 funcref))\n"
+        "    (func $g (result i32) (i32.const 43))\n"
+        "    (elem (i32.const 1) func $g)))\n"
+        "(wait $th)\n"
+        "(assert_return (invoke $t \"call\" (i32.const 1)) (i32.const 43))\n",
+        "wast_table.wast");
+    EXPECT_EQ(callWast({TablePath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(TablePath);
   }
 #else
   // A build without the WAT loader cannot read a script.

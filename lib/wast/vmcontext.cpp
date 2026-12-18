@@ -61,16 +61,17 @@ Expect<void> VMContext::validate(Runner::WasmUnit &Unit) {
 Expect<void> VMContext::instantiate(const std::string &ModName,
                                     Runner::WasmUnit &Unit) {
   using namespace std::literals;
-  // A named module is registered in the store, and an anonymous module
-  // becomes the active module of the VM.
+  // A module is registered in the store, an anonymous one under a name of its
+  // own: the other instances can refer to it for as long as the script runs.
   if (std::holds_alternative<std::unique_ptr<AST::Module>>(Unit)) {
     const auto &Mod = *std::get<std::unique_ptr<AST::Module>>(Unit);
     if (!ModName.empty()) {
       return VM.registerModule(ModName, Mod);
     }
-    return VM.loadWasm(Mod)
-        .and_then([this]() { return VM.validate(); })
-        .and_then([this]() { return VM.instantiate(); });
+    std::string AnonName = "\xFF*"s + std::to_string(ActiveModCount++);
+    EXPECTED_TRY(VM.registerModule(AnonName, Mod));
+    ActiveModName = std::move(AnonName);
+    return {};
   }
   // The component VM instantiates a parsed component only under a name. An
   // anonymous one replaces the latest one only after it instantiates.
@@ -101,28 +102,22 @@ Expect<void> VMContext::registerAlias(const std::string &ModName,
   if (StoreMgr.findModule(Alias) != nullptr) {
     EXPECTED_TRY(StoreMgr.unregisterModule(Alias));
   }
-  // The executor adds the name, because VM::registerModule resets the stage
-  // of the VM, and the active module must stay usable.
+  // The executor adds the name to the instance, which stays in the store.
   return VM.getExecutor().registerModule(StoreMgr, *ModInst, Alias);
 }
 
-// A named module is registered in the store manager, and an anonymous module
-// is the active module of the VM.
+// An action without a module name is for the latest anonymous module.
 Expect<std::vector<std::pair<ValVariant, ValType>>>
 VMContext::invoke(const std::string &ModName, const std::string &Field,
                   const std::vector<ValVariant> &Params,
                   const std::vector<ValType> &ParamTypes) {
-  if (!ModName.empty()) {
-    return VM.execute(ModName, Field, Params, ParamTypes);
-  }
-  return VM.execute(Field, Params, ParamTypes);
+  return VM.execute(getModName(ModName), Field, Params, ParamTypes);
 }
 
 Expect<std::pair<ValVariant, ValType>>
 VMContext::get(const std::string &ModName, const std::string &Field) {
   const Runtime::Instance::ModuleInstance *ModInst =
-      ModName.empty() ? VM.getActiveModule()
-                      : VM.getStoreManager().findModule(ModName);
+      VM.getStoreManager().findModule(getModName(ModName));
   if (ModInst == nullptr) {
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
@@ -147,6 +142,10 @@ VMContext::findComponentFunction(const std::string &ModName,
   const auto *CompInst =
       CompVM.getStoreManager().findInstance(getCompName(ModName));
   return CompInst != nullptr ? CompInst->findExportedFunction(Field) : nullptr;
+}
+
+const std::string &VMContext::getModName(const std::string &ModName) const {
+  return ModName.empty() ? ActiveModName : ModName;
 }
 
 const std::string &VMContext::getCompName(const std::string &ModName) const {

@@ -58,6 +58,8 @@ public:
   findComponentFunction(const std::string &ModName, const std::string &Field);
 
 private:
+  // The name in the store of the module instance that an action calls.
+  const std::string &getModName(const std::string &ModName) const;
   // The name in the store of the component instance that an action calls.
   const std::string &getCompName(const std::string &ModName) const;
 
@@ -65,6 +67,9 @@ private:
   WasmEdge::VM::VM VM;
   // A component runs on the component VM, over a core executor of its own.
   WasmEdge::VM::ComponentVM CompVM;
+  // The store name of the latest anonymous module, and the count of them.
+  std::string ActiveModName;
+  uint32_t ActiveModCount = 0;
   // The store name of the latest anonymous component, and the count of them.
   std::string ActiveCompName;
   uint32_t ActiveCompCount = 0;

@@ -416,7 +416,14 @@ void Runner::runCommands(Span<const ScriptCommand> Commands,
                          const Configure &Conf, bool IsComponent,
                          std::string TestFile) {
   ContextHandle RootCtx = OnInit(nullptr, {});
-  executeCommands(Commands, Conf, IsComponent, RootCtx, std::move(TestFile));
+  ThreadContexts Threads;
+  executeCommands(Commands, Conf, IsComponent, RootCtx, std::move(TestFile),
+                  Threads);
+  // A context can refer to the instances of the one that made it, so the
+  // latest one goes first.
+  for (auto It = Threads.Handles.rbegin(); It != Threads.Handles.rend(); ++It) {
+    OnFini(*It);
+  }
   OnFini(RootCtx);
 }
 
@@ -645,6 +652,7 @@ bool Runner::stringContains(std::string_view Expected,
 void Runner::executeCommands(Span<const WAST::ScriptCommand> Commands,
                              const Configure &Conf, bool IsComponent,
                              ContextHandle RootCtx, std::string TestFile,
+                             ThreadContexts &Threads,
                              FailureList *ThreadFailures) {
   // The state of the script.
 
@@ -1298,17 +1306,22 @@ void Runner::executeCommands(Span<const WAST::ScriptCommand> Commands,
         SharedModules.emplace_back(StoreName(OrigName), SharedName(OrigName));
       }
 
+      // The context stays after the thread: a shared module can refer to the
+      // instances that the thread made.
       auto ChildCtx = OnInit(RootCtx, SharedModules);
+      {
+        std::lock_guard<std::mutex> Lock(Threads.Mutex);
+        Threads.Handles.push_back(ChildCtx);
+      }
 
       ThreadMap.emplace(
           ThreadName,
           std::thread([this, ChildCtx, SubCmds = Cmd.SubCommands, Conf,
-                       IsComponent, TestFile, &ThreadResultMutex,
+                       IsComponent, TestFile, &Threads, &ThreadResultMutex,
                        &ThreadResults]() mutable {
             FailureList Results;
             executeCommands(SubCmds, Conf, IsComponent, ChildCtx, TestFile,
-                            &Results);
-            OnFini(ChildCtx);
+                            Threads, &Results);
             std::lock_guard<std::mutex> Lock(ThreadResultMutex);
             ThreadResults.insert(ThreadResults.end(),
                                  std::make_move_iterator(Results.begin()),

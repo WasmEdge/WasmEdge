@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #if !WASMEDGE_OS_WINDOWS
 #include <netinet/in.h>
@@ -214,6 +215,86 @@ void expectSockaddrFieldsEqual(const __wasi_sockaddr_t &Actual,
   EXPECT_EQ(Actual.sa_data_len, Expected.sa_data_len);
   EXPECT_EQ(Actual.sa_data, Expected.sa_data);
 }
+
+// A stream socket and a memory whose sock_getopt output buffer is unaligned.
+struct SockGetOptTestEnv {
+  static constexpr uint32_t FdPtr = 0;
+  static constexpr uint32_t SizePtr = 12;
+  static constexpr uint32_t BufPtr = 25;
+  static constexpr uint32_t BufCapacity = 16;
+  static constexpr uint32_t SockType = __WASI_SOCK_TYPE_SOCK_STREAM;
+
+  SockGetOptTestEnv() {
+    Env.init({}, "test"s, {}, {});
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    MemInst = Mod.findMemoryExports("memory");
+  }
+
+  ~SockGetOptTestEnv() {
+    if (Fd >= 0) {
+      WasmEdge::Host::WasiFdClose WasiFdClose(Env);
+      WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{Fd},
+                      Errno);
+    }
+    Env.fini();
+  }
+
+  bool open() {
+    if (MemInst == nullptr) {
+      return false;
+    }
+    writeDummyMemoryContent(*MemInst);
+    WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
+    if (!WasiSockOpen.run(
+            CallFrame,
+            std::array<WasmEdge::ValVariant, 3>{
+                static_cast<uint32_t>(__WASI_ADDRESS_FAMILY_INET4), SockType,
+                FdPtr},
+            Errno) ||
+        error() != __WASI_ERRNO_SUCCESS) {
+      return false;
+    }
+    Fd = WasmEdge::EndianValue(*MemInst->getPointer<const int32_t *>(FdPtr))
+             .le();
+    return true;
+  }
+
+  WasmEdge::Expect<void> getOpt(uint32_t OptName, uint32_t Size) {
+    *MemInst->getPointer<uint32_t *>(SizePtr) =
+        WasmEdge::EndianValue(Size).le();
+    return WasiSockGetOpt.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 5>{
+            Fd, static_cast<uint32_t>(__WASI_SOCK_OPT_LEVEL_SOL_SOCKET),
+            OptName, BufPtr, SizePtr},
+        Errno);
+  }
+
+  int32_t error() const { return Errno[0].get<int32_t>(); }
+  uint32_t size() const {
+    return WasmEdge::EndianValue(
+               *MemInst->getPointer<const uint32_t *>(SizePtr))
+        .le();
+  }
+  WasmEdge::Span<uint8_t> buffer() {
+    return MemInst->getSpan<uint8_t>(BufPtr, BufCapacity);
+  }
+  bool bufferUntouched(size_t Offset = 0) {
+    const auto Buf = buffer();
+    return std::all_of(Buf.begin() + Offset, Buf.end(),
+                       [](uint8_t Byte) { return Byte == UINT8_C(0xa5); });
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod{""};
+  WasmEdge::Runtime::CallingFrame CallFrame{nullptr, &Mod};
+  WasmEdge::Runtime::Instance::MemoryInstance *MemInst = nullptr;
+  WasmEdge::Host::WasiSockGetOpt WasiSockGetOpt{Env};
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  int32_t Fd = -1;
+};
 
 } // namespace
 
@@ -1412,6 +1493,97 @@ TEST(WasiSocketTest, SockOpt) {
     EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
     Env.fini();
   }
+}
+
+TEST(WasiSocketTest, SockGetOptRejectsShortBuffer) {
+  // Test sock_getopt with an output buffer shorter than the option.
+  //
+  //   1.  SO_ERROR and SO_TYPE.
+  //   2.  SO_LINGER, SO_SNDTIMEO, and SO_RCVTIMEO on Windows.
+
+  SockGetOptTestEnv Test;
+  ASSERT_TRUE(Test.open());
+
+  // SO_ERROR and SO_TYPE.
+  for (auto OptName : {__WASI_SOCK_OPT_SO_ERROR, __WASI_SOCK_OPT_SO_TYPE}) {
+    for (uint32_t Size = 0; Size < sizeof(int32_t); ++Size) {
+      SCOPED_TRACE(OptName);
+      SCOPED_TRACE(Size);
+      ASSERT_TRUE(Test.getOpt(OptName, Size));
+      EXPECT_EQ(Test.error(), __WASI_ERRNO_NOMEM);
+      EXPECT_EQ(Test.size(), Size);
+      EXPECT_TRUE(Test.bufferUntouched());
+    }
+  }
+
+#if WASMEDGE_OS_WINDOWS
+  // SO_LINGER, SO_SNDTIMEO, and SO_RCVTIMEO on Windows.
+  {
+    const std::array<std::pair<uint32_t, uint32_t>, 3> Options = {{
+        {__WASI_SOCK_OPT_SO_LINGER, 2 * sizeof(int32_t)},
+        {__WASI_SOCK_OPT_SO_SNDTIMEO, 2 * sizeof(int64_t)},
+        {__WASI_SOCK_OPT_SO_RCVTIMEO, 2 * sizeof(int64_t)},
+    }};
+    for (const auto &[OptName, Size] : Options) {
+      SCOPED_TRACE(OptName);
+      ASSERT_TRUE(Test.getOpt(OptName, Size - 1));
+      EXPECT_EQ(Test.error(), __WASI_ERRNO_NOMEM);
+      EXPECT_EQ(Test.size(), Size - 1);
+      EXPECT_TRUE(Test.bufferUntouched());
+    }
+  }
+#endif
+}
+
+TEST(WasiSocketTest, SockGetOptWritesUnalignedBuffer) {
+  // Test sock_getopt with an unaligned output buffer.
+  //
+  //   1.  SO_ERROR and SO_TYPE.
+  //   2.  SO_LINGER, SO_SNDTIMEO, and SO_RCVTIMEO on Windows.
+
+  SockGetOptTestEnv Test;
+  ASSERT_TRUE(Test.open());
+
+  // SO_ERROR and SO_TYPE.
+  {
+    const std::array<std::pair<uint32_t, int32_t>, 2> Options = {{
+        {__WASI_SOCK_OPT_SO_ERROR, __WASI_ERRNO_SUCCESS},
+        {__WASI_SOCK_OPT_SO_TYPE, SockGetOptTestEnv::SockType},
+    }};
+    for (const auto &[OptName, ExpectedValue] : Options) {
+      SCOPED_TRACE(OptName);
+      auto Buf = Test.buffer();
+      std::fill(Buf.begin(), Buf.end(), UINT8_C(0xa5));
+      ASSERT_TRUE(Test.getOpt(OptName, SockGetOptTestEnv::BufCapacity));
+      EXPECT_EQ(Test.error(), __WASI_ERRNO_SUCCESS);
+      EXPECT_EQ(Test.size(), sizeof(int32_t));
+      int32_t Value;
+      std::memcpy(&Value, Buf.data(), sizeof(Value));
+      EXPECT_EQ(WasmEdge::EndianValue(Value).le(), ExpectedValue);
+      EXPECT_TRUE(Test.bufferUntouched(sizeof(Value)));
+    }
+  }
+
+#if WASMEDGE_OS_WINDOWS
+  // SO_LINGER, SO_SNDTIMEO, and SO_RCVTIMEO on Windows.
+  {
+    const std::array<std::pair<uint32_t, uint32_t>, 3> Options = {{
+        {__WASI_SOCK_OPT_SO_LINGER, 2 * sizeof(int32_t)},
+        {__WASI_SOCK_OPT_SO_SNDTIMEO, 2 * sizeof(int64_t)},
+        {__WASI_SOCK_OPT_SO_RCVTIMEO, 2 * sizeof(int64_t)},
+    }};
+    for (const auto &[OptName, Size] : Options) {
+      SCOPED_TRACE(OptName);
+      auto Buf = Test.buffer();
+      std::fill(Buf.begin(), Buf.end(), UINT8_C(0xa5));
+      ASSERT_TRUE(Test.getOpt(OptName, SockGetOptTestEnv::BufCapacity));
+      EXPECT_EQ(Test.error(), __WASI_ERRNO_SUCCESS);
+      EXPECT_EQ(Test.size(), Size);
+      EXPECT_EQ(Buf[0], 0);
+      EXPECT_TRUE(Test.bufferUntouched(Size));
+    }
+  }
+#endif
 }
 
 TEST(WasiSocketTest, SockGetLocalAddr4) {

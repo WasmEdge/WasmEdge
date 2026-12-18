@@ -40,5 +40,5 @@ Information regarding supported versions of WasmEdge are in the below table:
 
 | Version | Supported |
 | ------- | --------- |
-| 0.18.1  | :white_check_mark: |
-| 0.17.2  | :white_check_mark: |
+| 0.19.0  | :white_check_mark: |
+| 0.18.2  | :white_check_mark: |

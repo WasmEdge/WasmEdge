@@ -157,7 +157,7 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
 // EnableWAT flag.
 bool Loader::isWatInput([[maybe_unused]] Span<const uint8_t> Code) const {
 #ifdef WASMEDGE_BUILD_WAT
-  return EnableWAT && WAT::maybeWAT(Code);
+  return EnableWAT && WAT::Parser::maybeWAT(Code);
 #else
   return false;
 #endif
@@ -169,10 +169,11 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
 #ifdef WASMEDGE_BUILD_WAT
   // The text is a WASM module, so the input type is WASM.
   WASMType = InputType::WASM;
-  EXPECTED_TRY(auto Mod, WAT::parseWat(Code, Conf).map_error([](auto E) {
-    spdlog::error(E);
-    return E;
-  }));
+  EXPECTED_TRY(auto Mod,
+               WAT::Parser(Conf).parseModule(Code).map_error([](auto E) {
+                 spdlog::error(E);
+                 return E;
+               }));
   return std::make_unique<AST::Module>(std::move(Mod));
 #else
   return Unexpect(ErrCode::Value::MalformedMagic);

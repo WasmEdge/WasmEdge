@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Tests of the wasmedge driver subcommands: parse, validate, compile,
-/// instantiate, and run.
+/// Tests of the wasmedge driver subcommands: parse, encode, objdump, strip,
+/// wast, validate, compile, instantiate, and run.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -30,6 +30,7 @@
 #include <gtest/gtest.h>
 #include <iterator>
 #include <string>
+#include <string_view>
 #if !WASMEDGE_OS_WINDOWS
 #include <unistd.h>
 #endif
@@ -58,8 +59,36 @@ int callTool(WasmEdge::Driver::ToolType Type,
                                    Type);
 }
 
+std::string writeTextToFile(std::string_view Text,
+                            const std::string &FileName) {
+  return writeWasmToFile(reinterpret_cast<const uint8_t *>(Text.data()),
+                         Text.size(), FileName);
+}
+
+std::string readFile(const std::string &Path) {
+  std::ifstream Ifs(Path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(Ifs),
+                     std::istreambuf_iterator<char>());
+}
+
 int callParse(std::initializer_list<const char *> Args) {
   return callTool(WasmEdge::Driver::ToolType::Parse, Args);
+}
+
+int callEncode(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Encode, Args);
+}
+
+int callObjdump(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Objdump, Args);
+}
+
+int callStrip(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Strip, Args);
+}
+
+int callWast(std::initializer_list<const char *> Args) {
+  return callTool(WasmEdge::Driver::ToolType::Wast, Args);
 }
 
 int callValidate(std::initializer_list<const char *> Args) {
@@ -88,15 +117,17 @@ struct ToolResult {
   std::string Stdout;
 };
 
-ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+ToolResult callToolCaptureStdout(WasmEdge::Driver::ToolType Type,
+                                 std::initializer_list<const char *> Args) {
   int Pipe[2];
   if (pipe(Pipe) != 0) {
     return {-1, {}};
   }
+  fflush(stdout);
   int SavedStdout = dup(STDOUT_FILENO);
   dup2(Pipe[1], STDOUT_FILENO);
   close(Pipe[1]);
-  int Ret = callParse(Args);
+  int Ret = callTool(Type, Args);
   fflush(stdout);
   dup2(SavedStdout, STDOUT_FILENO);
   close(SavedStdout);
@@ -108,6 +139,10 @@ ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
   }
   close(Pipe[0]);
   return {Ret, std::move(Output)};
+}
+
+ToolResult callParseCaptureStdout(std::initializer_list<const char *> Args) {
+  return callToolCaptureStdout(WasmEdge::Driver::ToolType::Parse, Args);
 }
 
 ::testing::AssertionResult
@@ -344,6 +379,24 @@ static const std::array<uint8_t, 29> TagImportTestWasm{
 static const std::array<uint8_t, 20> TagSectionTestWasm{
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
     0x01, 0x60, 0x01, 0x7f, 0x00, 0x0d, 0x03, 0x01, 0x00, 0x00};
+
+// (module $m
+//   (@custom "first" (before first) "a")
+//   (type (;0;) (func))
+//   (@custom "dylink.0" (after type) "b")
+//   (func (;0;) (type 0))
+//   (@custom "component-type:x" (after code) "c")
+//   (@custom "producers" (after code) "de")
+// )
+static const std::array<uint8_t, 90> CustomSectionsWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x07, 0x05, 0x66,
+    0x69, 0x72, 0x73, 0x74, 0x61, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x00,
+    0x0a, 0x08, 0x64, 0x79, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x30, 0x62, 0x03,
+    0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x12, 0x10,
+    0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x74, 0x79,
+    0x70, 0x65, 0x3a, 0x78, 0x63, 0x00, 0x0c, 0x09, 0x70, 0x72, 0x6f, 0x64,
+    0x75, 0x63, 0x65, 0x72, 0x73, 0x64, 0x65, 0x00, 0x09, 0x04, 0x6e, 0x61,
+    0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d};
 
 // (module
 //   (type (;0;) (func (param i32 i32) (result i32)))
@@ -630,6 +683,8 @@ TEST(DriverToolTest, Parse) {
   //   7.  Forbidden plugin flag.
   //   8.  Extra section modules.
   //   9.  Malformed name section.
+  //   10. Output file.
+  //   11. Output form flags.
 
   // Error handling.
   {
@@ -653,6 +708,11 @@ TEST(DriverToolTest, Parse) {
     EXPECT_NE(callParse({"--no-such-flag", parseTestPath().c_str()}),
               EXIT_SUCCESS);
     EXPECT_NE(callParse({parseTestPath().c_str(), "extra-arg"}), EXIT_SUCCESS);
+
+    // An option after the module is an argument out of place, and the output
+    // option takes the name of a file.
+    EXPECT_NE(callParse({parseTestPath().c_str(), "--skeleton"}), EXIT_SUCCESS);
+    EXPECT_NE(callParse({"-o", parseTestPath().c_str()}), EXIT_SUCCESS);
   }
 
   // Valid modules.
@@ -799,9 +859,98 @@ TEST(DriverToolTest, Parse) {
 #if !WASMEDGE_OS_WINDOWS
     auto R = callParseCaptureStdout({OversizedPath.c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(containsAll(R.Stdout, {"func[0] size=2 <f>"}));
+    EXPECT_TRUE(containsAll(R.Stdout, {"(func $f (;0;) (type 0))"}));
 #endif
     std::filesystem::remove(OversizedPath);
+  }
+
+  // Output file.
+  {
+    std::string OutPath = TestDataPath + "/parse_out.wat";
+    EXPECT_EQ(callParse({"-o", OutPath.c_str(), sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module\n"
+                                 "  (type (;0;) (func))\n"
+                                 "  (table (;0;) 2 3 funcref)\n"
+                                 "  (memory (;0;) 1 2)\n"
+                                 "  (start 0)\n"
+                                 "  (elem (;0;) (i32.const 0) func 0)\n"
+                                 "  (elem (;1;) func 0)\n"
+                                 "  (func (;0;) (type 0))\n"
+                                 "  (data (;0;) (i32.const 0) \"ab\")\n"
+                                 "  (data (;1;) \"cd\")\n"
+                                 ")\n");
+    std::filesystem::remove(OutPath);
+
+    // The long name of the option, in both of its forms.
+    EXPECT_EQ(
+        callParse({"--output", OutPath.c_str(), sectionsTestPath().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutPath));
+    std::filesystem::remove(OutPath);
+    const std::string OutOption = "--output=" + OutPath;
+    EXPECT_EQ(callParse({OutOption.c_str(), sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutPath));
+    std::filesystem::remove(OutPath);
+
+    std::string BadPath = TestDataPath + "/no_such_dir/parse_out.wat";
+    EXPECT_NE(callParse({"-o", BadPath.c_str(), sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
+
+    // A module that does not print leaves the output file as it is.
+    // (module (func (local i32 ... i32))) with 50001 locals.
+    std::array<uint8_t, 28> LocalsWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+        0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08,
+        0x01, 0x06, 0x01, 0xd1, 0x86, 0x03, 0x7f, 0x0b};
+    std::string LocalsPath =
+        writeWasmToFile(LocalsWasm.data(), LocalsWasm.size(), "locals.wasm");
+    writeTextToFile("(module)\n", "parse_out.wat");
+    EXPECT_NE(callParse({"-o", OutPath.c_str(), LocalsPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module)\n");
+    EXPECT_EQ(
+        callParse({"--skeleton", "-o", OutPath.c_str(), LocalsPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_NE(readFile(OutPath), "(module)\n");
+    std::filesystem::remove(OutPath);
+    std::filesystem::remove(LocalsPath);
+  }
+
+  // Output form flags.
+  {
+    std::string OutPath = TestDataPath + "/parse_form.wat";
+    EXPECT_EQ(callParse({"--skeleton", "-o", OutPath.c_str(),
+                         sectionsTestPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), "(module\n"
+                                 "  (type (;0;) (func))\n"
+                                 "  (table (;0;) 2 3 funcref)\n"
+                                 "  (memory (;0;) 1 2)\n"
+                                 "  (start 0)\n"
+                                 "  (elem (;0;) (i32.const 0) ...)\n"
+                                 "  (elem (;1;) ...)\n"
+                                 "  (func (;0;) (type 0) ...)\n"
+                                 "  (data (;0;) (i32.const 0) ...)\n"
+                                 "  (data (;1;) ...)\n"
+                                 ")\n");
+
+    EXPECT_EQ(callParse({"--fold-instructions", "--name-unnamed", "-o",
+                         OutPath.c_str(), providerPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              "(module\n"
+              "  (type $#type0 (;0;) (func (param i32 i32) (result i32)))\n"
+              "  (export \"add\" (func $#func0))\n"
+              "  (func $#func0 (;0;) (type $#type0) (param $#local0 i32) "
+              "(param $#local1 i32) (result i32)\n"
+              "    (i32.add\n"
+              "      (local.get $#local0)\n"
+              "      (local.get $#local1))\n"
+              "  )\n"
+              ")\n");
+    std::filesystem::remove(OutPath);
   }
 }
 
@@ -809,33 +958,40 @@ TEST(DriverToolTest, Parse) {
 TEST(DriverToolTest, ParseOutput) {
   // Test the output of the parse subcommand.
   //
-  //   1.  Section headers.
-  //   2.  Name annotations.
+  //   1.  Module fields.
+  //   2.  Identifiers of the name section.
   //   3.  Imports and exports.
   //   4.  Global init expressions.
-  //   5.  Minimal module empty counts.
+  //   5.  Minimal module.
   //   6.  Table memory start element data.
   //   7.  Imported tag type.
   //   8.  Tag section.
+  //   9.  Module that does not print.
 
-  // Section headers.
+  // Module fields.
   {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
         R.Stdout,
-        {"file format wasm 0x1", "Section Details:", "Type[4]:", "Import[5]:",
-         "Function[4]:", "Global[6]:", "Export[12]:", "Code[4]:", "Custom:"}));
+        {"(module\n",
+         "  (type $swap_type (;0;) (func (param i32 i32) (result i32 i32)))\n",
+         "  (type (;1;) (func (param i32)))\n", "  (type (;2;) (func))\n",
+         "  (func $nop_func (;1;) (type 2)\n    nop\n  )\n",
+         "  (func $add_func (;2;) (type 3) (param i32 i32) (result i32)\n"
+         "    local.get 0\n    local.get 1\n    i32.add\n  )\n",
+         "    call $imported_func\n  )\n)\n"}));
   }
 
-  // Name annotations.
+  // Identifiers of the name section.
   {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
-        R.Stdout, {"<imported_func>", "<nop_func>", "<add_func>", "<swap_func>",
-                   "<call_import>", "<imported_g_mut>", "<imported_g_const>",
-                   "<g_i32>", "<g_f64>", "<g_mut_local>", "- name: \"name\""}));
+        R.Stdout, {"$imported_func", "$nop_func", "$add_func", "$swap_func",
+                   "$call_import", "$imported_g_mut", "$imported_g_const",
+                   "$g_i32", "$g_f64", "$g_mut_local", "$swap_type"}));
+    EXPECT_TRUE(containsNone(R.Stdout, {"(@custom"}));
   }
 
   // Imports and exports.
@@ -843,10 +999,18 @@ TEST(DriverToolTest, ParseOutput) {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
-        R.Stdout, {"<- env.log", "<- env.memory", "<- env.table",
-                   "<- env.g_mut", "<- env.g_const", "-> \"nop_func\"",
-                   "-> \"add_func\"", "-> \"swap_func\"", "-> \"call_import\"",
-                   "-> \"memory\"", "-> \"table\"", "-> \"g_i32\""}));
+        R.Stdout,
+        {"(import \"env\" \"log\" (func $imported_func (;0;) (type 1)))",
+         "(import \"env\" \"memory\" (memory (;0;) 1 10))",
+         "(import \"env\" \"table\" (table (;0;) 1 funcref))",
+         "(import \"env\" \"g_mut\" (global $imported_g_mut (;0;) (mut i32)))",
+         "(import \"env\" \"g_const\" (global $imported_g_const (;1;) i32))",
+         "(export \"nop_func\" (func $nop_func))",
+         "(export \"add_func\" (func $add_func))",
+         "(export \"swap_func\" (func $swap_func))",
+         "(export \"call_import\" (func $call_import))",
+         "(export \"memory\" (memory 0))", "(export \"table\" (table 0))",
+         "(export \"g_i32\" (global $g_i32))"}));
   }
 
   // Global init expressions.
@@ -854,23 +1018,20 @@ TEST(DriverToolTest, ParseOutput) {
     auto R = callParseCaptureStdout({parseTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(
-        containsAll(R.Stdout, {"init i32=42", "init i64=100",
-                               "init f32=", "init f64=", "init global.get 1"}));
+        containsAll(R.Stdout, {"i32 i32.const 42)", "i64 i64.const 100)",
+                               "f32 f32.const 0x1.91eb86p+1 (;=3.14;))",
+                               "f64 f64.const 0x1.5be76c8b43958p+1 (;=2.718;))",
+                               "i32 global.get $imported_g_const)"}));
   }
 
-  // Minimal module empty counts.
+  // Minimal module.
   {
     std::string Path = writeWasmToFile(MinimalWasm.data(), MinimalWasm.size(),
                                        "minimal_out.wasm");
     auto R = callParseCaptureStdout({Path.c_str()});
     std::filesystem::remove(Path.c_str());
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(
-        containsAll(R.Stdout, {"file format wasm 0x1", "Section Details:"}));
-    EXPECT_TRUE(containsNone(R.Stdout, {"Type[", "Import[", "Function[",
-                                        "Global[", "Export[", "Code[", "Table[",
-                                        "Memory[", "Start:", "Element[",
-                                        "DataCount section", "Data[", "Tag["}));
+    EXPECT_EQ(R.Stdout, "(module)\n");
   }
 
   // Table memory start element data.
@@ -879,40 +1040,991 @@ TEST(DriverToolTest, ParseOutput) {
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
     EXPECT_TRUE(containsAll(
         R.Stdout,
-        {"Table[1]:", " - table[0] type=ref_null func initial=2 max=3",
-         "Memory[1]:", " - memory[0] pages: initial=1 max=2",
-         "Start:", " - func[0]"}));
-    EXPECT_TRUE(containsAll(
-        R.Stdout, {"Element[2]:",
-                   " - segment[0] flags=0 table=0 type=ref func count=1"
-                   " - init i32=0",
-                   "  - elem[0] = func[0]",
-                   " - segment[1] flags=1 passive type=ref func count=1",
-                   "DataCount section: 2"}));
-    EXPECT_TRUE(containsAll(
-        R.Stdout, {"Data[2]:", " - segment[0] memory=0 size=2 - init i32=0",
-                   " - segment[1] passive size=2"}));
+        {"  (table (;0;) 2 3 funcref)\n", "  (memory (;0;) 1 2)\n",
+         "  (start 0)\n", "  (elem (;0;) (i32.const 0) func 0)\n",
+         "  (elem (;1;) func 0)\n", "  (func (;0;) (type 0))\n",
+         "  (data (;0;) (i32.const 0) \"ab\")\n", "  (data (;1;) \"cd\")\n"}));
   }
 
   // Imported tag type.
   {
     auto R = callParseCaptureStdout({tagImportTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(
-        containsAll(R.Stdout, {"Import[1]:", " - tag[0] sig=0 <- env.tag"}));
+    EXPECT_TRUE(containsAll(
+        R.Stdout,
+        {"  (import \"env\" \"tag\" (tag (;0;) (type 0) (param i32)))\n"}));
   }
 
   // Tag section.
   {
     auto R = callParseCaptureStdout({tagSectionTestPath().c_str()});
     ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
-    EXPECT_TRUE(containsAll(R.Stdout, {"Tag[1]:", " - tag[0] sig=0"}));
     EXPECT_TRUE(
-        containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
-                                "DataCount section", "Data["}));
+        containsAll(R.Stdout, {"  (tag (;0;) (type 0) (param i32))\n"}));
+    EXPECT_TRUE(containsNone(
+        R.Stdout, {"(table", "(memory", "(start", "(elem", "(data"}));
+  }
+
+  // Module that does not print.
+  {
+    // (module (func) (func (local i32 ... i32))) with 50001 locals in the
+    // second function.
+    std::array<uint8_t, 32> LocalsWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x0a, 0x0b, 0x02,
+        0x02, 0x00, 0x0b, 0x06, 0x01, 0xd1, 0x86, 0x03, 0x7f, 0x0b};
+    std::string Path = writeWasmToFile(LocalsWasm.data(), LocalsWasm.size(),
+                                       "locals_out.wasm");
+    auto R = callParseCaptureStdout({Path.c_str()});
+    std::filesystem::remove(Path.c_str());
+    EXPECT_NE(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_TRUE(containsNone(R.Stdout, {"(module"}));
   }
 }
 #endif
+
+TEST(DriverToolTest, Encode) {
+  // Test the encode subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Text module.
+  //   3.  Proposal flags.
+
+  // (module
+  //   (type (;0;) (func (param i32 i32) (result i32)))
+  //   (export "add" (func 0))
+  //   (func (;0;) (type 0) (param i32 i32) (result i32)
+  //     local.get 0
+  //     local.get 1
+  //     i32.add
+  //   )
+  // )
+  const std::string ProviderText =
+      "(module\n"
+      "  (type (;0;) (func (param i32 i32) (result i32)))\n"
+      "  (export \"add\" (func 0))\n"
+      "  (func (;0;) (type 0) (param i32 i32) (result i32)\n"
+      "    local.get 0\n"
+      "    local.get 1\n"
+      "    i32.add\n"
+      "  )\n"
+      ")\n";
+  const std::string WatPath = writeTextToFile(ProviderText, "provider.wat");
+  const std::string OutPath = TestDataPath + "/encode_out.wasm";
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callEncode({}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({WatPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", "", WatPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), nonExistPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), WatPath.c_str(), "extra-arg"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(
+        callEncode({"--no-such-flag", "-o", OutPath.c_str(), WatPath.c_str()}),
+        EXIT_SUCCESS);
+    // The output is the file of the option, not a second argument.
+    EXPECT_NE(callEncode({WatPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+
+    // A binary module and a text with an unclosed function are not text
+    // modules.
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), providerPath().c_str()}),
+              EXIT_SUCCESS);
+    std::string BadPath = writeTextToFile("(module (func", "unclosed.wat");
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+
+    std::string NoDirPath = TestDataPath + "/no_such_dir/encode_out.wasm";
+    EXPECT_NE(callEncode({"-o", NoDirPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Text module.
+  {
+    EXPECT_EQ(callEncode({"-o", OutPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(ProviderWasm.begin(), ProviderWasm.end()));
+
+    // The text of the binary is the text of its source.
+    std::string TextPath = TestDataPath + "/encode_out.wat";
+    EXPECT_EQ(callParse({"-o", TextPath.c_str(), OutPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(TextPath), ProviderText);
+    std::filesystem::remove(TextPath);
+    std::filesystem::remove(OutPath);
+
+    // The long name of the option.
+    EXPECT_EQ(callEncode({"--output", OutPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(ProviderWasm.begin(), ProviderWasm.end()));
+    std::filesystem::remove(OutPath);
+
+    // The module is not validated.
+    std::string InvalidPath = writeTextToFile(
+        "(module (func (result i32) (i32.const 1) (i32.const 2)))",
+        "invalid.wat");
+    EXPECT_EQ(callEncode({"-o", OutPath.c_str(), InvalidPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(InvalidWasm.begin(), InvalidWasm.end()));
+    std::filesystem::remove(InvalidPath);
+    std::filesystem::remove(OutPath);
+  }
+
+  // Proposal flags.
+  {
+    std::string WidePath = writeTextToFile(
+        "(module (func (export \"wide\") (param i64 i64 i64 i64) "
+        "(result i64 i64) (i64.add128 (local.get 0) (local.get 1) "
+        "(local.get 2) (local.get 3))))",
+        "wide_add128.wat");
+    EXPECT_NE(callEncode({"-o", OutPath.c_str(), WidePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"--enable-wide-arithmetic", "-o", OutPath.c_str(),
+                          WidePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(Add128Wasm.begin(), Add128Wasm.end()));
+    EXPECT_EQ(
+        callEncode({"--enable-all", "-o", OutPath.c_str(), WidePath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(callEncode({"--wasm-1", "-o", OutPath.c_str(), WatPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(WidePath);
+    std::filesystem::remove(OutPath);
+  }
+#else
+  // A build without the WAT loader cannot read a text module.
+  EXPECT_NE(callEncode({"-o", OutPath.c_str(), WatPath.c_str()}), EXIT_SUCCESS);
+#endif
+  std::filesystem::remove(WatPath);
+}
+
+TEST(DriverToolTest, Objdump) {
+  // Test the objdump subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Section headers.
+  //   3.  Custom sections.
+
+  const std::string CustomPath =
+      writeWasmToFile(CustomSectionsWasm.data(), CustomSectionsWasm.size(),
+                      "custom_sections.wasm");
+
+  // Error handling.
+  {
+    EXPECT_NE(callObjdump({}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({""}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({nonExistPath().c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({CustomPath.c_str(), "extra-arg"}), EXIT_SUCCESS);
+    EXPECT_NE(callObjdump({"--no-such-flag", CustomPath.c_str()}),
+              EXIT_SUCCESS);
+
+    // A file of another format, and a module with a truncated section.
+    std::string ElfPath =
+        writeWasmToFile(NotWasmBytes.data(), NotWasmBytes.size(), "elf.wasm");
+    EXPECT_NE(callObjdump({ElfPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(ElfPath);
+    std::string TruncatedPath = writeWasmToFile(
+        TruncatedWasm.data(), TruncatedWasm.size(), "trunc.wasm");
+    EXPECT_NE(callObjdump({TruncatedPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(TruncatedPath);
+  }
+
+  EXPECT_EQ(callObjdump({sectionsTestPath().c_str()}), EXIT_SUCCESS);
+  EXPECT_EQ(callObjdump({CustomPath.c_str()}), EXIT_SUCCESS);
+
+#if !WASMEDGE_OS_WINDOWS
+  // Section headers.
+  {
+    auto R = callToolCaptureStdout(WasmEdge::Driver::ToolType::Objdump,
+                                   {sectionsTestPath().c_str()});
+    ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_EQ(
+        R.Stdout,
+        "sections_test.wasm:  file format wasm 0x1\n"
+        "\n"
+        "Sections:\n"
+        "\n"
+        "     Type start=0x0000000a end=0x0000000e (size=0x00000004) count: 1\n"
+        " Function start=0x00000010 end=0x00000012 (size=0x00000002) count: 1\n"
+        "    Table start=0x00000014 end=0x00000019 (size=0x00000005) count: 1\n"
+        "   Memory start=0x0000001b end=0x0000001f (size=0x00000004) count: 1\n"
+        "    Start start=0x00000021 end=0x00000022 (size=0x00000001) start: 0\n"
+        "     Elem start=0x00000024 end=0x0000002f (size=0x0000000b) count: 2\n"
+        "DataCount start=0x00000031 end=0x00000032 (size=0x00000001) count: 2\n"
+        "     Code start=0x00000034 end=0x00000038 (size=0x00000004) count: 1\n"
+        "     Data start=0x0000003a end=0x00000046 (size=0x0000000c) count: "
+        "2\n");
+  }
+
+  // Custom sections.
+  {
+    auto R = callToolCaptureStdout(WasmEdge::Driver::ToolType::Objdump,
+                                   {CustomPath.c_str()});
+    ASSERT_EQ(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_TRUE(containsAll(
+        R.Stdout,
+        {"   Custom start=0x0000000a end=0x00000011 (size=0x00000007) "
+         "\"first\"\n"
+         "     Type start=0x00000013 end=0x00000017 (size=0x00000004) "
+         "count: 1\n"
+         "   Custom start=0x00000019 end=0x00000023 (size=0x0000000a) "
+         "\"dylink.0\"\n",
+         "   Custom start=0x0000002f end=0x00000041 (size=0x00000012) "
+         "\"component-type:x\"\n"
+         "   Custom start=0x00000043 end=0x0000004f (size=0x0000000c) "
+         "\"producers\"\n"
+         "   Custom start=0x00000051 end=0x0000005a (size=0x00000009) "
+         "\"name\"\n"}));
+  }
+#endif
+  std::filesystem::remove(CustomPath);
+}
+
+TEST(DriverToolTest, Strip) {
+  // Test the strip subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Default sections.
+  //   3.  All flag.
+  //   4.  Delete flag.
+  //   5.  AOT section.
+
+  // The module has "first" at [8, 17), type, "dylink.0" at [23, 35), function,
+  // code, "component-type:x" at [45, 65), "producers", and "name" at [79, 90).
+  const std::string Input(CustomSectionsWasm.begin(), CustomSectionsWasm.end());
+  const std::string InPath = writeWasmToFile(
+      CustomSectionsWasm.data(), CustomSectionsWasm.size(), "strip_in.wasm");
+  const std::string OutPath = TestDataPath + "/strip_out.wasm";
+
+  // Error handling.
+  {
+    EXPECT_NE(callStrip({}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({InPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", "", InPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), nonExistPath().c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), InPath.c_str(), "extra-arg"}),
+              EXIT_SUCCESS);
+    EXPECT_NE(
+        callStrip({"--no-such-flag", "-o", OutPath.c_str(), InPath.c_str()}),
+        EXIT_SUCCESS);
+    // The output is the file of the option, not a second argument.
+    EXPECT_NE(callStrip({InPath.c_str(), OutPath.c_str()}), EXIT_SUCCESS);
+
+    // A file of another format, and a module with a truncated section.
+    std::string ElfPath =
+        writeWasmToFile(NotWasmBytes.data(), NotWasmBytes.size(), "elf.wasm");
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), ElfPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(ElfPath);
+    std::string TruncatedPath = writeWasmToFile(
+        TruncatedWasm.data(), TruncatedWasm.size(), "trunc.wasm");
+    EXPECT_NE(callStrip({"-o", OutPath.c_str(), TruncatedPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(TruncatedPath);
+
+    std::string NoDirPath = TestDataPath + "/no_such_dir/strip_out.wasm";
+    EXPECT_NE(callStrip({"-o", NoDirPath.c_str(), InPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Default sections.
+  {
+    EXPECT_EQ(callStrip({"-o", OutPath.c_str(), InPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              Input.substr(0, 8) + Input.substr(17, 48) + Input.substr(79));
+
+    // A module without custom sections keeps its bytes.
+    EXPECT_EQ(
+        callStrip({"--output", OutPath.c_str(), sectionsTestPath().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(SectionsTestWasm.begin(), SectionsTestWasm.end()));
+  }
+
+  // All flag.
+  {
+    EXPECT_EQ(callStrip({"--all", "-o", OutPath.c_str(), InPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              Input.substr(0, 8) + Input.substr(17, 6) + Input.substr(35, 10));
+  }
+
+  // Delete flag.
+  {
+    EXPECT_EQ(callStrip({"--delete", "producers", "-o", OutPath.c_str(),
+                         InPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input.substr(0, 65) + Input.substr(79));
+    EXPECT_EQ(callStrip({"--delete", "first", "--delete", "name", "-o",
+                         OutPath.c_str(), InPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input.substr(0, 8) + Input.substr(17, 62));
+    EXPECT_EQ(callStrip({"--delete", "absent", "-o", OutPath.c_str(),
+                         InPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), Input);
+  }
+
+  // AOT section.
+  {
+    // (module) with the custom section "wasmedge" of one byte.
+    std::array<uint8_t, 20> AOTWasm{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+                                    0x00, 0x00, 0x0a, 0x08, 0x77, 0x61, 0x73,
+                                    0x6d, 0x65, 0x64, 0x67, 0x65, 0x78};
+    std::string AOTPath =
+        writeWasmToFile(AOTWasm.data(), AOTWasm.size(), "strip_aot.wasm");
+    EXPECT_EQ(callStrip({"-o", OutPath.c_str(), AOTPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath), std::string(AOTWasm.begin(), AOTWasm.end()));
+    EXPECT_EQ(callStrip({"--all", "-o", OutPath.c_str(), AOTPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutPath),
+              std::string(MinimalWasm.begin(), MinimalWasm.end()));
+    std::filesystem::remove(AOTPath);
+  }
+  std::filesystem::remove(InPath);
+  std::filesystem::remove(OutPath);
+}
+
+TEST(DriverToolTest, Wast) {
+  // Test the wast subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Passing script.
+  //   3.  Failing scripts.
+  //   4.  Script list.
+  //   5.  Script directory.
+  //   6.  Proposal flags.
+  //   7.  Run mode flag.
+  //   8.  Limit flags.
+  //   9.  Forbidden plugin flag.
+  //   10. Keep going flag.
+  //   11. Run flag.
+  //   12. Instance lifetime.
+
+  const std::string OutDir = TestDataPath + "/wast_run_out";
+  std::error_code Error;
+  std::filesystem::remove_all(OutDir, Error);
+  // A script with a module, the assertions, and the registered modules.
+  const std::string PassPath = writeTextToFile(
+      "(module $m\n"
+      "  (func (export \"add\") (param i32 i32) (result i32)\n"
+      "    (i32.add (local.get 0) (local.get 1)))\n"
+      "  (func (export \"trap\") unreachable))\n"
+      "(assert_return (invoke \"add\" (i32.const 1) (i32.const 2))\n"
+      "  (i32.const 3))\n"
+      "(assert_trap (invoke \"trap\") \"unreachable\")\n"
+      "(assert_invalid (module (func (result i32))) \"type mismatch\")\n"
+      "(assert_malformed (module quote \"(typo)\") \"unexpected token\")\n"
+      "(assert_unlinkable (module (import \"n\" \"f\" (func)))\n"
+      "  \"unknown import\")\n"
+      "(register \"m\" $m)\n"
+      "(module\n"
+      "  (import \"m\" \"add\" (func $add (param i32 i32) (result i32)))\n"
+      "  (import \"spectest\" \"print_i32\" (func $print (param i32)))\n"
+      "  (func (export \"run\") (result i32)\n"
+      "    (call $print (i32.const 1))\n"
+      "    (call $add (i32.const 3) (i32.const 4))))\n"
+      "(assert_return (invoke \"run\") (i32.const 7))\n",
+      "wast_pass.wast");
+  const std::string FailPath = writeTextToFile(
+      "(module (func (export \"one\") (result i32) (i32.const 1)))\n"
+      "(assert_return (invoke \"one\") (i32.const 2))\n",
+      "wast_fail.wast");
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callWast({}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({""}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({nonExistPath().c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--no-such-flag", PassPath.c_str()}), EXIT_SUCCESS);
+
+    // A script with an unclosed command does not run.
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast({BadPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+
+    // The output directory goes with a conversion, and a conversion needs it.
+    EXPECT_NE(callWast({"-o", OutDir.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", PassPath.c_str()}), EXIT_SUCCESS);
+  }
+
+  // Passing script.
+  EXPECT_EQ(callWast({PassPath.c_str()}), EXIT_SUCCESS);
+
+  // Failing scripts.
+  {
+    EXPECT_NE(callWast({FailPath.c_str()}), EXIT_SUCCESS);
+
+    // An assertion takes the error of its phase only.
+    std::string PhasePath =
+        writeTextToFile("(assert_trap (module (import \"n\" \"f\" (func))) "
+                        "\"unknown import\")\n",
+                        "wast_phase.wast");
+    EXPECT_NE(callWast({PhasePath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(PhasePath);
+  }
+
+  // Script list.
+  {
+    EXPECT_EQ(callWast({PassPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({PassPath.c_str(), FailPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({FailPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({nonExistPath().c_str(), PassPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Script directory.
+  {
+    // A directory gives the scripts under it and no other file, and a
+    // directory without a script is an error.
+    const std::string InDir = TestDataPath + "/wast_run_in";
+    std::filesystem::remove_all(InDir, Error);
+    std::filesystem::create_directories(InDir + "/sub");
+    EXPECT_NE(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    std::filesystem::copy_file(PassPath, InDir + "/pass.wast");
+    std::filesystem::copy_file(PassPath, InDir + "/sub/pass.wast");
+    writeTextToFile("(typo)\n", "wast_run_in/sub/skipped.txt");
+    EXPECT_EQ(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({InDir.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::copy_file(FailPath, InDir + "/sub/fail.wast");
+    EXPECT_NE(callWast({InDir.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove_all(InDir, Error);
+  }
+
+  // Proposal flags.
+  {
+    std::string WidePath = writeTextToFile(
+        "(module (func (export \"wide\") (param i64 i64 i64 i64) "
+        "(result i64 i64) (i64.add128 (local.get 0) (local.get 1) "
+        "(local.get 2) (local.get 3))))\n"
+        "(assert_return (invoke \"wide\" (i64.const 1) (i64.const 0) "
+        "(i64.const 2) (i64.const 0)) (i64.const 3) (i64.const 0))\n",
+        "wast_wide.wast");
+    EXPECT_NE(callWast({WidePath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--enable-wide-arithmetic", WidePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--enable-all", WidePath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--wasm-1", PassPath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(WidePath);
+  }
+
+  // Run mode flag.
+  {
+    EXPECT_EQ(callWast({"--run-mode", "interpreter", PassPath.c_str()}),
+              EXIT_SUCCESS);
+#ifdef WASMEDGE_USE_LLVM
+    EXPECT_EQ(callWast({"--run-mode", "jit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--run-mode=lazyjit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode", "jit", FailPath.c_str()}), EXIT_SUCCESS);
+#else
+    // A build without LLVM has no compiler to run the scripts with.
+    EXPECT_NE(callWast({"--run-mode", "jit", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode=lazyjit", PassPath.c_str()}), EXIT_SUCCESS);
+#endif
+    // A script has no compiled module for the AOT mode.
+    EXPECT_NE(callWast({"--run-mode", "aot", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run-mode", "jti", PassPath.c_str()}), EXIT_SUCCESS);
+  }
+
+  // Limit flags.
+  {
+    // The growth of a memory or of a table over its limit gives -1.
+    std::string GrowPath = writeTextToFile(
+        "(module (memory 1) (table 1 funcref)\n"
+        "  (func (export \"mem\") (result i32) (memory.grow (i32.const 1)))\n"
+        "  (func (export \"tab\") (result i32)\n"
+        "    (table.grow (ref.null func) (i32.const 1))))\n"
+        "(assert_return (invoke \"mem\") (i32.const 1))\n"
+        "(assert_return (invoke \"tab\") (i32.const 1))\n",
+        "wast_grow.wast");
+    EXPECT_EQ(callWast({GrowPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--memory-page-limit", "2", "--table-size-limit", "2",
+                        GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--memory-page-limit", "1", GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--table-size-limit", "1", GrowPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--stack-size-limit", "1048576", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--memory-page-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--table-size-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--stack-size-limit=-1", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(GrowPath);
+  }
+
+  // Forbidden plugin flag.
+  {
+    EXPECT_EQ(callWast({"--forbidden-plugin", "someplugin", PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callUniToolAll({"--forbidden-plugin", "someplugin", "wast",
+                              PassPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Keep going flag.
+  {
+    // A script that does not parse is skipped, and a failed script still
+    // fails.
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast({BadPath.c_str(), PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--keep-going", BadPath.c_str(), PassPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--keep-going", BadPath.c_str(), FailPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+  }
+
+  // Run flag.
+  {
+    EXPECT_EQ(callWast({"--run", PassPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--run", FailPath.c_str()}), EXIT_SUCCESS);
+
+    // A conversion alone does not run the script, and the flag runs it too.
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), FailPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/wast_fail-000.wat"));
+    std::filesystem::remove_all(OutDir, Error);
+    EXPECT_NE(
+        callWast({"--run", "--to-wat", "-o", OutDir.c_str(), FailPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/wast_fail-000.wat"));
+  }
+
+  // Instance lifetime.
+  {
+    // A table keeps the function of an anonymous module after the next
+    // module, and the function of a module of a thread after the thread.
+    std::string TablePath = writeTextToFile(
+        "(module $t\n"
+        "  (type $f (func (result i32)))\n"
+        "  (table (export \"tab\") 2 funcref)\n"
+        "  (func (export \"call\") (param i32) (result i32)\n"
+        "    (call_indirect (type $f) (local.get 0))))\n"
+        "(register \"t\" $t)\n"
+        "(module\n"
+        "  (import \"t\" \"tab\" (table 2 funcref))\n"
+        "  (func $f (result i32) (i32.const 42))\n"
+        "  (elem (i32.const 0) func $f))\n"
+        "(module)\n"
+        "(assert_return (invoke $t \"call\" (i32.const 0)) (i32.const 42))\n"
+        "(thread $th (shared (module $t))\n"
+        "  (register \"t\" $t)\n"
+        "  (module\n"
+        "    (import \"t\" \"tab\" (table 2 funcref))\n"
+        "    (func $g (result i32) (i32.const 43))\n"
+        "    (elem (i32.const 1) func $g)))\n"
+        "(wait $th)\n"
+        "(assert_return (invoke $t \"call\" (i32.const 1)) (i32.const 43))\n",
+        "wast_table.wast");
+    EXPECT_EQ(callWast({TablePath.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(TablePath);
+  }
+#else
+  // A build without the WAT loader cannot read a script.
+  EXPECT_NE(callWast({PassPath.c_str()}), EXIT_SUCCESS);
+#endif
+  std::filesystem::remove(PassPath);
+  std::filesystem::remove(FailPath);
+  std::filesystem::remove_all(OutDir, Error);
+}
+
+TEST(DriverToolTest, WastToJson) {
+  // Test the JSON conversion of the wast subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Commands and module files.
+  //   3.  Values.
+  //   4.  Threads and module instances.
+  //   5.  Commands without a JSON form.
+  //   6.  Script directory.
+
+  const std::string InDir = TestDataPath + "/json_in";
+  const std::string OutDir = TestDataPath + "/json_out";
+  std::error_code Error;
+  std::filesystem::remove_all(InDir, Error);
+  std::filesystem::remove_all(OutDir, Error);
+  std::filesystem::create_directories(InDir + "/sub");
+  // The text module is the one of the provider module.
+  const std::string ScriptText =
+      "(module $m\n"
+      "  (type (;0;) (func (param i32 i32) (result i32)))\n"
+      "  (export \"add\" (func 0))\n"
+      "  (func (;0;) (type 0) (param i32 i32) (result i32)\n"
+      "    local.get 0\n"
+      "    local.get 1\n"
+      "    i32.add))\n"
+      "(register \"m\" $m)\n"
+      "(assert_return (invoke $m \"add\" (i32.const 1) (i32.const -1))\n"
+      "  (i32.const 0))\n"
+      "(assert_trap (invoke \"add\" (i32.const 0) (i32.const 0)) \"a\\\"b\")\n"
+      "(assert_malformed (module quote \"(typo)\") \"unexpected token\")\n"
+      "(assert_invalid (module (func (result i32))) \"type mismatch\")\n"
+      "(assert_trap (module (func unreachable) (start 0)) \"unreachable\")\n"
+      "(module binary \"\\00asm\\01\\00\\00\\00\")\n"
+      "(invoke \"add\" (i32.const 1) (i32.const 2))\n"
+      "(get $m \"g\")\n";
+  const std::string ScriptPath =
+      writeTextToFile(ScriptText, "json_in/unit.wast");
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callWast({"--to-json"}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", ScriptPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", "", ScriptPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(
+        callWast({"--to-json", "-o", OutDir.c_str(), nonExistPath().c_str()}),
+        EXIT_SUCCESS);
+
+    std::string BadPath = writeTextToFile("(module (func)\n", "unclosed.wast");
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(BadPath);
+
+    // The output directory cannot be a file, and the file keeps its content.
+    EXPECT_NE(
+        callWast({"--to-json", "-o", ScriptPath.c_str(), ScriptPath.c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(readFile(ScriptPath), ScriptText);
+  }
+
+  // Commands and module files.
+  {
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutDir + "/unit.json"),
+              "{\"source_filename\": \"unit.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"module\", \"line\": 1, \"name\": \"$m\", "
+              "\"filename\": \"unit.0.wasm\", \"module_type\": \"binary\"},\n"
+              "  {\"type\": \"register\", \"line\": 8, \"name\": \"$m\", "
+              "\"as\": \"m\"},\n"
+              "  {\"type\": \"assert_return\", \"line\": 9, \"action\": "
+              "{\"type\": \"invoke\", \"module\": \"$m\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"4294967295\"}]}, "
+              "\"expected\": [{\"type\": \"i32\", \"value\": \"0\"}]},\n"
+              "  {\"type\": \"assert_trap\", \"line\": 11, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"0\"}, "
+              "{\"type\": \"i32\", \"value\": \"0\"}]}, "
+              "\"text\": \"a\\\"b\"},\n"
+              "  {\"type\": \"assert_malformed\", \"line\": 12, "
+              "\"filename\": \"unit.1.wat\", \"module_type\": \"text\", "
+              "\"text\": \"unexpected token\"},\n"
+              "  {\"type\": \"assert_invalid\", \"line\": 13, "
+              "\"filename\": \"unit.2.wat\", \"module_type\": \"text\", "
+              "\"text\": \"type mismatch\"},\n"
+              "  {\"type\": \"assert_uninstantiable\", \"line\": 14, "
+              "\"filename\": \"unit.3.wasm\", \"module_type\": \"binary\", "
+              "\"text\": \"unreachable\"},\n"
+              "  {\"type\": \"module\", \"line\": 15, "
+              "\"filename\": \"unit.4.wasm\", \"module_type\": \"binary\"},\n"
+              "  {\"type\": \"action\", \"line\": 16, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"add\", "
+              "\"args\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"2\"}]}},\n"
+              "  {\"type\": \"action\", \"line\": 17, \"action\": "
+              "{\"type\": \"get\", \"module\": \"$m\", \"field\": \"g\"}}]}\n");
+
+    // A text module is a binary, and the text of an assertion on the form
+    // or on the validity of a module stays text.
+    EXPECT_EQ(readFile(OutDir + "/unit.0.wasm"),
+              std::string(ProviderWasm.begin(), ProviderWasm.end()));
+    EXPECT_EQ(readFile(OutDir + "/unit.1.wat"), "(typo)");
+    EXPECT_EQ(readFile(OutDir + "/unit.2.wat"), "(module (func (result i32)))");
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.3.wasm"));
+    EXPECT_EQ(readFile(OutDir + "/unit.4.wasm"),
+              std::string(MinimalWasm.begin(), MinimalWasm.end()));
+    EXPECT_FALSE(std::filesystem::exists(OutDir + "/unit.5.wasm"));
+  }
+
+  // Values.
+  {
+    std::string ValuePath = writeTextToFile(
+        "(assert_return (invoke \"f\" (i64.const -1) (f32.const 1) "
+        "(f64.const -0) (v128.const i32x4 1 2 3 4) (ref.null func) "
+        "(ref.extern 7) (ref.host 8) (ref.null extern))\n"
+        "  (f32.const nan:canonical) (f64.const nan:arithmetic)\n"
+        "  (v128.const f64x2 nan:canonical 1) (v128.const i8x16 1 2 3 4 5 6 "
+        "7 8 9 10 11 12 13 14 15 255)\n"
+        "  (ref.null) (ref) (ref.func) (ref.extern 3) (ref.null any) "
+        "(ref.struct))\n"
+        "(assert_return (invoke \"g\") (either (i32.const 1) (i32.const 2)))\n",
+        "json_in/value.wast");
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ValuePath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutDir + "/value.json"),
+              "{\"source_filename\": \"value.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"assert_return\", \"line\": 1, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": ["
+              "{\"type\": \"i64\", \"value\": \"18446744073709551615\"}, "
+              "{\"type\": \"f32\", \"value\": \"1065353216\"}, "
+              "{\"type\": \"f64\", \"value\": \"9223372036854775808\"}, "
+              "{\"type\": \"v128\", \"lane_type\": \"i32\", "
+              "\"value\": [\"1\", \"2\", \"3\", \"4\"]}, "
+              "{\"type\": \"funcref\", \"value\": \"null\"}, "
+              "{\"type\": \"externref\", \"value\": \"7\"}, "
+              "{\"type\": \"anyref\", \"value\": \"8\"}, "
+              "{\"type\": \"externref\", \"value\": \"null\"}]}, "
+              "\"expected\": ["
+              "{\"type\": \"f32\", \"value\": \"nan:canonical\"}, "
+              "{\"type\": \"f64\", \"value\": \"nan:arithmetic\"}, "
+              "{\"type\": \"v128\", \"lane_type\": \"f64\", "
+              "\"value\": [\"nan:canonical\", \"4607182418800017408\"]}, "
+              "{\"type\": \"v128\", \"lane_type\": \"i8\", "
+              "\"value\": [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", "
+              "\"8\", \"9\", \"10\", \"11\", \"12\", \"13\", \"14\", \"15\", "
+              "\"255\"]}, "
+              "{\"type\": \"ref\", \"value\": \"null\"}, "
+              "{\"type\": \"ref\"}, "
+              "{\"type\": \"funcref\"}, "
+              "{\"type\": \"externref\", \"value\": \"3\"}, "
+              "{\"type\": \"anyref\", \"value\": \"null\"}, "
+              "{\"type\": \"structref\"}]},\n"
+              "  {\"type\": \"assert_return\", \"line\": 5, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"g\", \"args\": []}, "
+              "\"either\": [{\"type\": \"i32\", \"value\": \"1\"}, "
+              "{\"type\": \"i32\", \"value\": \"2\"}]}]}\n");
+    std::filesystem::remove(ValuePath);
+  }
+
+  // Threads and module instances.
+  {
+    std::string ThreadPath = writeTextToFile(
+        "(module definition $d (memory 1))\n"
+        "(module instance $i $d)\n"
+        "(thread $t (shared (module $i))\n"
+        "  (register \"i\" $i)\n"
+        "  (assert_exception (invoke \"f\")))\n"
+        "(wait $t)\n"
+        "(assert_exhaustion (invoke \"f\") \"call stack exhausted\")\n",
+        "json_in/thread.wast");
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), ThreadPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutDir + "/thread.json"),
+              "{\"source_filename\": \"thread.wast\",\n"
+              " \"commands\": [\n"
+              "  {\"type\": \"module_definition\", \"line\": 1, "
+              "\"name\": \"$d\", \"filename\": \"thread.0.wasm\", "
+              "\"module_type\": \"binary\"},\n"
+              "  {\"type\": \"module_instance\", \"line\": 2, "
+              "\"name\": \"$i\", \"definition\": \"$d\"},\n"
+              "  {\"type\": \"thread\", \"line\": 3, \"name\": \"$t\", "
+              "\"shared\": [{\"module\": \"$i\"}], \"commands\": ["
+              "{\"type\": \"register\", \"line\": 4, \"name\": \"$i\", "
+              "\"as\": \"i\"}, "
+              "{\"type\": \"assert_exception\", \"line\": 5, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": []}}]},\n"
+              "  {\"type\": \"wait\", \"line\": 6, \"thread\": \"$t\"},\n"
+              "  {\"type\": \"assert_exhaustion\", \"line\": 7, \"action\": "
+              "{\"type\": \"invoke\", \"field\": \"f\", \"args\": []}, "
+              "\"text\": \"call stack exhausted\"}]}\n");
+    std::filesystem::remove(ThreadPath);
+  }
+
+  // Commands without a JSON form.
+  {
+    std::string EitherPath =
+        writeTextToFile("(assert_return (invoke \"f\") (i32.const 0) "
+                        "(either (i32.const 1) (i32.const 2)))\n",
+                        "json_in/either.wast");
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), EitherPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(EitherPath);
+
+    std::string InstancePath = writeTextToFile(
+        "(module definition $d (import \"n\" \"f\" (func)))\n"
+        "(assert_unlinkable (module instance $d) \"unknown import\")\n",
+        "json_in/instance.wast");
+    EXPECT_NE(
+        callWast({"--to-json", "-o", OutDir.c_str(), InstancePath.c_str()}),
+        EXIT_SUCCESS);
+    std::filesystem::remove(InstancePath);
+  }
+
+  // Script directory.
+  {
+    // The files of a script keep the path of the script under the directory.
+    const std::string SubPath =
+        writeTextToFile("(module (memory 1))\n", "json_in/sub/unit.wast");
+    std::filesystem::remove_all(OutDir, Error);
+    EXPECT_EQ(callWast({"--to-json", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.json"));
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit.0.wasm"));
+    EXPECT_EQ(
+        readFile(OutDir + "/sub/unit.json"),
+        "{\"source_filename\": \"unit.wast\",\n"
+        " \"commands\": [\n"
+        "  {\"type\": \"module\", \"line\": 1, "
+        "\"filename\": \"unit.0.wasm\", \"module_type\": \"binary\"}]}\n");
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit.0.wasm"));
+
+    // Two scripts of one name do not write to one directory.
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str(),
+                        SubPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+#else
+  // A build without the WAT loader cannot read a script.
+  EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), ScriptPath.c_str()}),
+            EXIT_SUCCESS);
+#endif
+  std::filesystem::remove_all(InDir, Error);
+  std::filesystem::remove_all(OutDir, Error);
+}
+
+TEST(DriverToolTest, WastToWat) {
+  // Test the text module extraction of the wast subcommand.
+  //
+  //   1.  Error handling.
+  //   2.  Script file.
+  //   3.  Script directory.
+  //   4.  Keep going flag.
+
+  const std::string InDir = TestDataPath + "/wast_in";
+  const std::string OutDir = TestDataPath + "/wast_out";
+  std::error_code Error;
+  std::filesystem::remove_all(InDir, Error);
+  std::filesystem::remove_all(OutDir, Error);
+  std::filesystem::create_directories(InDir + "/sub");
+  // A text module, a quoted module, and a binary module, which has no text.
+  const std::string ScriptPath = writeTextToFile(
+      "(module $m (func (export \"f\")))\n"
+      "(assert_malformed (module quote \"(func\" \" $f)\") \"msg\")\n"
+      "(module binary \"\\00asm\\01\\00\\00\\00\")\n",
+      "wast_in/unit.wast");
+  const std::string SubPath =
+      writeTextToFile("(module (memory 1))\n", "wast_in/sub/unit.wast");
+  writeTextToFile("(module)\n", "wast_in/sub/skipped.txt");
+
+#ifdef WASMEDGE_BUILD_WAT
+  // Error handling.
+  {
+    EXPECT_NE(callWast({"--to-wat"}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", "", InDir.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), ""}), EXIT_SUCCESS);
+    EXPECT_NE(
+        callWast({"--to-wat", "-o", OutDir.c_str(), nonExistPath().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--no-such-flag", "--to-wat", "-o", OutDir.c_str(),
+                        InDir.c_str()}),
+              EXIT_SUCCESS);
+    // The output directory cannot be under a file.
+    EXPECT_NE(callWast({"--to-wat", "-o", (ScriptPath + "/out").c_str(),
+                        ScriptPath.c_str()}),
+              EXIT_SUCCESS);
+  }
+
+  // Script file.
+  {
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), ScriptPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutDir + "/unit-000.wat"),
+              "(module $m (func (export \"f\")))");
+    EXPECT_EQ(readFile(OutDir + "/unit-001.wat"), "(func $f)");
+    EXPECT_FALSE(std::filesystem::exists(OutDir + "/unit-002.wat"));
+    std::filesystem::remove_all(OutDir, Error);
+
+    // Two scripts of one name do not write to one directory.
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), ScriptPath.c_str(),
+                        SubPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove_all(OutDir, Error);
+  }
+
+  // Script directory.
+  {
+    // A link to a script out of the directory writes at the place of the
+    // link. The link is absent where the system does not permit it.
+    const std::string LinkedPath =
+        writeTextToFile("(module (table 1 funcref))\n", "linked.wast");
+    std::error_code LinkError;
+    std::filesystem::create_symlink(std::filesystem::absolute(LinkedPath),
+                                    InDir + "/sub/link.wast", LinkError);
+
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(readFile(OutDir + "/unit-000.wat"),
+              "(module $m (func (export \"f\")))");
+    EXPECT_EQ(readFile(OutDir + "/unit-001.wat"), "(func $f)");
+    EXPECT_EQ(readFile(OutDir + "/sub/unit-000.wat"), "(module (memory 1))");
+    EXPECT_FALSE(std::filesystem::exists(OutDir + "/sub/skipped-000.wat"));
+    if (!LinkError) {
+      EXPECT_EQ(readFile(OutDir + "/sub/link-000.wat"),
+                "(module (table 1 funcref))");
+    }
+    EXPECT_FALSE(std::filesystem::exists(TestDataPath + "/linked-000.wat"));
+    std::filesystem::remove(InDir + "/sub/link.wast", Error);
+    std::filesystem::remove_all(OutDir, Error);
+
+    // A directory and a script out of it, in one run.
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str(),
+                        LinkedPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
+    EXPECT_EQ(readFile(OutDir + "/linked-000.wat"),
+              "(module (table 1 funcref))");
+    std::filesystem::remove(LinkedPath, Error);
+    std::filesystem::remove_all(OutDir, Error);
+  }
+
+  // Keep going flag.
+  {
+    const std::string BadPath =
+        writeTextToFile("(module (func)\n", "wast_in/sub/unclosed.wast");
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), BadPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callWast({"--keep-going", "--to-wat", "-o", OutDir.c_str(),
+                        BadPath.c_str()}),
+              EXIT_SUCCESS);
+
+    // The other scripts of the directory still give their modules.
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
+    std::filesystem::remove_all(OutDir, Error);
+    EXPECT_EQ(callWast({"--keep-going", "--to-wat", "-o", OutDir.c_str(),
+                        InDir.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/unit-000.wat"));
+    EXPECT_TRUE(std::filesystem::exists(OutDir + "/sub/unit-000.wat"));
+    EXPECT_FALSE(std::filesystem::exists(OutDir + "/sub/unclosed-000.wat"));
+  }
+#else
+  // A build without the WAT loader cannot read a script.
+  EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), InDir.c_str()}),
+            EXIT_SUCCESS);
+#endif
+  std::filesystem::remove_all(InDir, Error);
+  std::filesystem::remove_all(OutDir, Error);
+}
 
 TEST(DriverToolTest, Validate) {
   // Test the validate subcommand.
@@ -1941,6 +3053,13 @@ TEST(DriverToolTest, UniTool) {
     callUniToolAll({"--log-level", "error", "compile", Path, OutPath.c_str()});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::err);
     callUniToolAll({"compile", "--log-level", "off", Path, OutPath.c_str()});
+    EXPECT_EQ(spdlog::get_level(), spdlog::level::off);
+    // The module is not a text, so the two tools fail; only the level is
+    // checked.
+    callUniToolAll(
+        {"--log-level", "error", "encode", "-o", OutPath.c_str(), Path});
+    EXPECT_EQ(spdlog::get_level(), spdlog::level::err);
+    callUniToolAll({"wast", "--log-level", "off", Path});
     EXPECT_EQ(spdlog::get_level(), spdlog::level::off);
     std::filesystem::remove(OutPath);
     spdlog::set_level(spdlog::level::info);

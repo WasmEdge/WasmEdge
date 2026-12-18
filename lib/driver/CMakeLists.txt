@@ -10,6 +10,10 @@ set(SOURCES
   uniTool.cpp
   validateTool.cpp
   parseTool.cpp
+  encodeTool.cpp
+  objdumpTool.cpp
+  stripTool.cpp
+  wastTool.cpp
   instantiateTool.cpp
   toolConfig.cpp
 )
@@ -33,6 +37,13 @@ target_link_libraries(wasmedgeDriver
   PUBLIC
   wasmedgeVM
 )
+
+if(WASMEDGE_BUILD_WAT)
+  target_link_libraries(wasmedgeDriver
+    PRIVATE
+    wasmedgeWast
+  )
+endif()
 
 if(WASMEDGE_USE_LLVM)
   target_compile_definitions(wasmedgeDriver

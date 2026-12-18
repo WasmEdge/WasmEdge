@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+//===-- wasmedge/wast/script.h - WAST script definitions ------------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// The commands, the actions, and the expected results of a WebAssembly
+/// script (.wast).
+///
+//===----------------------------------------------------------------------===//
 #pragma once
 
 #include "common/types.h"
@@ -14,7 +25,7 @@
 #include <vector>
 
 namespace WasmEdge {
-namespace Wast {
+namespace WAST {
 
 /// Make the opaque host reference that a spec test names by a number. The
 /// offset keeps the pointer of reference 0 away from null.
@@ -142,21 +153,21 @@ struct ScriptCommand {
   std::optional<std::string_view> ThreadName;
 };
 
-struct WastScript {
+struct Script {
   // The WAST source, which the commands hold views into. A unique_ptr keeps
   // its address in a move, and a short std::string would move its bytes.
   std::unique_ptr<std::string> Source;
   std::vector<ScriptCommand> Commands;
   std::deque<std::string> OwnedStrings;
 
-  WastScript() = default;
-  WastScript(WastScript &&) noexcept = default;
-  WastScript &operator=(WastScript &&) noexcept = default;
+  Script() = default;
+  Script(Script &&) noexcept = default;
+  Script &operator=(Script &&) noexcept = default;
   // A copy is not permitted. The Commands and OwnedStrings string_views of the
   // copy point into the Source and OwnedStrings buffers of the original.
-  WastScript(const WastScript &) = delete;
-  WastScript &operator=(const WastScript &) = delete;
+  Script(const Script &) = delete;
+  Script &operator=(const Script &) = delete;
 };
 
-} // namespace Wast
+} // namespace WAST
 } // namespace WasmEdge

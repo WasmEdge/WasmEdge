@@ -16,6 +16,10 @@
 
 #include "common/configure.h"
 #include "common/filesystem.h"
+#include "loader/print.h"
+#include "loader/serialize.h"
+#include "wast/parser.h"
+#include "wat/parser.h"
 
 #include "spectest.h"
 #include "vmcontext.h"
@@ -31,6 +35,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -48,6 +53,49 @@ TEST_P(SpecWastTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
   setVMCallbacks(TWast, Config);
   TWast.run(Proposal, UnitName);
+}
+
+// Print the text modules of Commands in the plain form and in the folded form
+// with made identifiers. Each text must give the binary of its module.
+void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
+                      const Configure &Conf) {
+  const Loader::Serializer Ser;
+  for (const auto &Cmd : Commands) {
+    printTextModules(Cmd.SubCommands, Conf);
+    if (Cmd.ModType != WAST::ModuleType::Text || Cmd.ModuleSource.empty()) {
+      continue;
+    }
+    // A module of an assertion can be malformed, and then it has no AST.
+    const auto Mod = WAT::Parser(Conf).parseModule(Cmd.ModuleSource);
+    if (!Mod) {
+      continue;
+    }
+    // The identifier of a segment needs the proposals that give it one.
+    const bool HasSegmentIds =
+        Conf.hasProposal(Proposal::BulkMemoryOperations) ||
+        Conf.hasProposal(Proposal::ReferenceTypes);
+    for (const bool IsFolded : {false, true}) {
+      Loader::Printer Printer;
+      Printer.setFoldInstructions(IsFolded);
+      Printer.setNameUnnamed(IsFolded && HasSegmentIds);
+      const auto Text = Printer.printModule(*Mod);
+      ASSERT_TRUE(Text) << "line " << Cmd.Line;
+      const auto Printed = WAT::Parser(Conf).parseModule(*Text);
+      ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
+      EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
+          << "line " << Cmd.Line << '\n'
+          << *Text;
+    }
+  }
+}
+
+TEST_P(SpecWastTest, PrintModules) {
+  const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
+  const auto Script =
+      WAST::Parser().parseScript(u8path("testSuites"sv) / u8path(Proposal) /
+                                 u8path(UnitName) / u8path(UnitName + ".wast"));
+  ASSERT_TRUE(Script);
+  printTextModules(Script->Commands, Config);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -403,7 +451,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 
@@ -429,7 +477,7 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result funcref) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastBareRefTypedFunc",
                     R"wast((module (type $t (func)) (func $f (type $t))
@@ -437,13 +485,13 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result (ref $t)) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(runWastScript("wasmedgeWastBareRefExtern",
                                         R"wast((module
   (func (export "f") (param externref) (result externref) (local.get 0)))
 (assert_return (invoke "f" (ref.extern 1)) (ref))
 )wast"),
-                          "compareResults");
+                          "assert_return mismatch");
 
   // A reference result matches by the hierarchy and the runtime heap type of
   // the value, not by the declared type. A null matches its own hierarchy only.
@@ -498,7 +546,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 

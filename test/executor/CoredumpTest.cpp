@@ -18,8 +18,7 @@
 #include "executor/restore.h"
 #include "loader/serialize.h"
 #include "vm/vm.h"
-
-#include "../spec/hostfunc.h"
+#include "wast/spectestmodule.h"
 
 #include <gtest/gtest.h>
 
@@ -1140,7 +1139,7 @@ TEST(CoredumpTest, References) {
 
   // Foreign function.
   {
-    SpecTestModule Spectest;
+    WAST::SpecTestModule Spectest;
     CoredumpState State;
     // (module
     //   (import "spectest" "print" (func $print)) (table 1 funcref)

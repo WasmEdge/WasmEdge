@@ -49,36 +49,21 @@ foreach(PROPOSAL ${WASMEDGE_SPECTEST_FOLDERS})
   wasmedge_copy_spec_testsuite(${PROPOSAL})
 endforeach()
 
-set(WASMEDGE_TESTSPEC_SOURCES
+wasmedge_add_library(wasmedgeTestSpec
   spectest.cpp
   json_parser.cpp
 )
-if(WASMEDGE_BUILD_WAT)
-  list(APPEND WASMEDGE_TESTSPEC_SOURCES wast_parser.cpp)
-endif()
 
-wasmedge_add_library(wasmedgeTestSpec
-  ${WASMEDGE_TESTSPEC_SOURCES}
-)
-
+# The script runner is in wasmedgeWast. With the WAT loader, it also brings
+# wasmedgeWat and the WASMEDGE_BUILD_WAT macro to a test that links it.
 target_link_libraries(wasmedgeTestSpec
   PRIVATE
   simdjson::simdjson
-  wasmedgeLoader
   PUBLIC
   std::filesystem
-  wasmedgeCommon
+  wasmedgeWast
   ${GTEST_BOTH_LIBRARIES}
 )
-
-# The WAST runner and the tests of the WAT loader need wasmedgeWat. A test
-# that links wasmedgeTestSpec gets the WASMEDGE_BUILD_WAT macro with it.
-if(WASMEDGE_BUILD_WAT)
-  target_link_libraries(wasmedgeTestSpec
-    PUBLIC
-    wasmedgeWat
-  )
-endif()
 
 wasmedge_add_library(wasmedgeTestSpecVM
   vmcontext.cpp
@@ -87,7 +72,6 @@ wasmedge_add_library(wasmedgeTestSpecVM
 target_link_libraries(wasmedgeTestSpecVM
   PUBLIC
   wasmedgeTestSpec
-  wasmedgeVM
 )
 
 set(WASMEDGE_SPEC_INTERPRETER_SOURCES
@@ -106,7 +90,6 @@ add_test(wasmedgeSpecInterpreterTests wasmedgeSpecInterpreterTests)
 target_link_libraries(wasmedgeSpecInterpreterTests
   PRIVATE
   wasmedgeTestSpecVM
-  wasmedgeVM
 )
 
 if(WASMEDGE_USE_LLVM)
@@ -119,7 +102,6 @@ if(WASMEDGE_USE_LLVM)
   target_link_libraries(wasmedgeSpecAOTTests
     PRIVATE
     wasmedgeTestSpecVM
-    wasmedgeVM
   )
 
   wasmedge_add_executable(wasmedgeSpecJITTests
@@ -131,7 +113,6 @@ if(WASMEDGE_USE_LLVM)
   target_link_libraries(wasmedgeSpecJITTests
     PRIVATE
     wasmedgeTestSpecVM
-    wasmedgeVM
   )
 endif()
 

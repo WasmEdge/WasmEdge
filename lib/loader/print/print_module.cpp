@@ -3,10 +3,13 @@
 
 #include "loader/print.h"
 
+#include "common/errinfo.h"
 #include "common/spdlog.h"
 
 #include <algorithm>
+#include <ios>
 #include <iterator>
+#include <sstream>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -19,7 +22,20 @@ namespace Loader {
 
 // Print module. See "include/loader/print.h".
 Expect<std::string> Printer::printModule(const AST::Module &Mod) {
+  std::ostringstream OS;
+  EXPECTED_TRY(printModule(Mod, OS));
+  return OS.str();
+}
+
+// Print module to stream. See "include/loader/print.h".
+Expect<void> Printer::printModule(const AST::Module &Mod, std::ostream &OS) {
+  // The check is before the text, so that the stream has no part of a module
+  // that does not print.
+  EXPECTED_TRY(checkModule(Mod));
+
   CurMod = &Mod;
+  OutStream = &OS;
+  WrittenSize = 0;
   Out.clear();
   Indent = 1;
   ImportCounts.fill(0);
@@ -49,7 +65,7 @@ Expect<std::string> Printer::printModule(const AST::Module &Mod) {
     Out += ' ';
     printName(ModuleName);
   }
-  const size_t HeadSize = Out.size();
+  const uint64_t HeadSize = getTextSize();
 
   using SecVariant =
       std::variant<const AST::TypeSection *, const AST::ImportSection *,
@@ -109,18 +125,51 @@ Expect<std::string> Printer::printModule(const AST::Module &Mod) {
   }
 
   // The fields are on lines of their own, and then the module closes on one.
-  if (Out.size() != HeadSize) {
+  if (getTextSize() != HeadSize) {
     Out += '\n';
   }
   Out += ")\n"sv;
+  writePiece();
   CurMod = nullptr;
-  return std::move(Out);
+  OutStream = nullptr;
+  return {};
+}
+
+// Check module. See "include/loader/print.h".
+Expect<void> Printer::checkModule(const AST::Module &Mod) const {
+  // The text has one token for each local, and the outline has none.
+  if (IsSkeleton) {
+    return {};
+  }
+  for (const auto &Seg : Mod.getCodeSection().getContent()) {
+    uint64_t LocalCnt = 0;
+    for (const auto &Locals : Seg.getLocals()) {
+      LocalCnt += Locals.first;
+    }
+    if (LocalCnt > MaxLocals) {
+      spdlog::error(ErrCode::Value::TooManyLocals);
+      spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
+      spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Sec_Code));
+      return Unexpect(ErrCode::Value::TooManyLocals);
+    }
+  }
+  return {};
 }
 
 // Start a line. See "include/loader/print.h".
 void Printer::startLine() {
+  if (Out.size() >= PieceSize) {
+    writePiece();
+  }
   Out += '\n';
   Out.append(static_cast<size_t>(std::min(Indent, MaxIndent)) * 2, ' ');
+}
+
+// Write piece. See "include/loader/print.h".
+void Printer::writePiece() {
+  OutStream->write(Out.data(), static_cast<std::streamsize>(Out.size()));
+  WrittenSize += Out.size();
+  Out.clear();
 }
 
 // Print string literal. See "include/loader/print.h".

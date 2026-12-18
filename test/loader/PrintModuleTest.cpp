@@ -15,8 +15,13 @@
 
 #include "loader/print.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <ios>
+#include <ostream>
+#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1047,6 +1052,70 @@ TEST(PrintModuleTest, PrintNameUnnamed) {
             "    local.get 5\n"
             "  )\n"
             ")\n");
+}
+
+TEST(PrintModuleTest, PrintToStream) {
+  // 16. Test print module to a stream.
+  //
+  //   1.  Print the text of the string form.
+  //   2.  Print a long module a piece at a time.
+  //   3.  Print nothing of a module that does not print.
+
+  using WasmEdge::OpCode;
+  using WasmEdge::TypeCode;
+
+  // A stream buffer that keeps the text and the size of its largest piece.
+  struct PieceBuf : std::streambuf {
+    std::streamsize xsputn(const char *Str, std::streamsize Size) override {
+      Text.append(Str, static_cast<size_t>(Size));
+      MaxPiece = std::max(MaxPiece, Size);
+      return Size;
+    }
+    std::string Text;
+    std::streamsize MaxPiece = 0;
+  };
+
+  {
+    WasmEdge::AST::Module Module = createFuncModule(
+        {createI32Const(1), WasmEdge::AST::Instruction(OpCode::Drop)});
+    std::ostringstream OS;
+    ASSERT_TRUE(Prt.printModule(Module, OS));
+    EXPECT_EQ(OS.str(), funcModuleText("    i32.const 1\n    drop\n"));
+  }
+
+  {
+    // Each of the 8 functions has 50000 locals, which are one long line.
+    WasmEdge::AST::Module Module = createFuncModule({});
+    WasmEdge::AST::CodeSegment CodeSeg =
+        Module.getCodeSection().getContent()[0];
+    CodeSeg.getLocals() = {{50000, TypeCode::I32}};
+    Module.getFunctionSection().getContent().assign(8, 0x00U);
+    Module.getCodeSection().getContent().assign(8, CodeSeg);
+    PieceBuf Buf;
+    std::ostream OS(&Buf);
+    ASSERT_TRUE(Prt.printModule(Module, OS));
+    const auto Text = Prt.printModule(Module);
+    ASSERT_TRUE(Text);
+    EXPECT_EQ(Buf.Text, *Text);
+    EXPECT_LT(static_cast<size_t>(Buf.MaxPiece), Text->size() / 4);
+  }
+
+  {
+    // The second function has too many locals.
+    WasmEdge::AST::Module Module = createFuncModule({});
+    WasmEdge::AST::CodeSegment CodeSeg =
+        Module.getCodeSection().getContent()[0];
+    CodeSeg.getLocals() = {{50001, TypeCode::I32}};
+    Module.getFunctionSection().getContent().push_back(0x00U);
+    Module.getCodeSection().getContent().push_back(CodeSeg);
+    EXPECT_FALSE(Prt.checkModule(Module));
+    PieceBuf Buf;
+    std::ostream OS(&Buf);
+    auto Res = Prt.printModule(Module, OS);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::TooManyLocals);
+    EXPECT_TRUE(Buf.Text.empty());
+  }
 }
 
 } // namespace

@@ -3,7 +3,7 @@
 
 #include "loader/print.h"
 
-#include "common/errinfo.h"
+#include "common/spdlog.h"
 
 #include <array>
 #include <iterator>
@@ -170,10 +170,7 @@ Expect<void> Printer::printSection(const AST::CodeSection &Sec) {
   // Code section: (func ...)*.
   uint32_t Idx = ImportCounts[static_cast<size_t>(ExternalType::Function)];
   for (const auto &Seg : Sec.getContent()) {
-    EXPECTED_TRY(printSegment(Seg, Idx++).map_error([](auto E) {
-      spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Sec_Code));
-      return E;
-    }));
+    printSegment(Seg, Idx++);
   }
   return {};
 }

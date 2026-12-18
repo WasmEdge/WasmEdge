@@ -3,8 +3,6 @@
 
 #include "loader/print.h"
 
-#include "common/errinfo.h"
-
 #include <algorithm>
 
 using namespace std::literals;
@@ -92,7 +90,7 @@ void Printer::printSegment(const AST::ElementSegment &Seg, uint32_t Idx) {
 }
 
 // Print code segment. See "include/loader/print.h".
-Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
+void Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
   // Code segment: (func id typeuse local* instr*).
   const auto Funcs = CurMod->getFunctionSection().getContent();
   const uint32_t DefIdx =
@@ -128,16 +126,10 @@ Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
   if (IsSkeleton) {
     Out += " ...)"sv;
     Leave();
-    return {};
+    return;
   }
 
   // Locals: the text has one token for each local.
-  if (LocalCnt > MaxLocals) {
-    spdlog::error(ErrCode::Value::TooManyLocals);
-    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
-    Leave();
-    return Unexpect(ErrCode::Value::TooManyLocals);
-  }
   Indent++;
   if (LocalCnt > 0) {
     // Each clause starts with a space, so the line starts one space short.
@@ -155,18 +147,17 @@ Expect<void> Printer::printSegment(const AST::CodeSegment &Seg, uint32_t Idx) {
   }
 
   // Body: one instruction on each line.
-  const size_t BodySize = Out.size();
+  const uint64_t BodySize = getTextSize();
   IsInBody = true;
   LabelDepth = 0;
   printExpression(Seg.getExpr(), true);
   IsInBody = false;
   Indent--;
-  if (LocalCnt > 0 || Out.size() != BodySize) {
+  if (LocalCnt > 0 || getTextSize() != BodySize) {
     startLine();
   }
   Out += ')';
   Leave();
-  return {};
 }
 
 // Print data segment. See "include/loader/print.h".

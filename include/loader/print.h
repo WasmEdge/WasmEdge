@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -38,6 +39,11 @@ public:
 
   /// Print a WASM module in the text format.
   Expect<std::string> printModule(const AST::Module &Mod);
+  /// Print a WASM module in the text format to a stream, a piece at a time.
+  Expect<void> printModule(const AST::Module &Mod, std::ostream &OS);
+  /// Check that a WASM module prints. A function with too many locals does
+  /// not print, unless the printer prints only the outline.
+  Expect<void> checkModule(const AST::Module &Mod) const;
 
   /// Print only the outline of a module: "..." is in place of the body of a
   /// function, and of the content of a segment or of a custom section.
@@ -105,7 +111,7 @@ private:
   void printSegment(const AST::TableSegment &Seg, uint32_t Idx);
   void printSegment(const AST::GlobalSegment &Seg, uint32_t Idx);
   void printSegment(const AST::ElementSegment &Seg, uint32_t Idx);
-  Expect<void> printSegment(const AST::CodeSegment &Seg, uint32_t Idx);
+  void printSegment(const AST::CodeSegment &Seg, uint32_t Idx);
   void printSegment(const AST::DataSegment &Seg, uint32_t Idx);
   void printDesc(const AST::ImportDesc &Desc, uint32_t Idx);
   void printDesc(const AST::ExportDesc &Desc);
@@ -129,6 +135,10 @@ private:
   /// @{
   /// Start a line at the current indentation.
   void startLine();
+  /// Write the piece of the text in Out to the stream.
+  void writePiece();
+  /// Give the size of the text in print, with the pieces in the stream.
+  uint64_t getTextSize() const noexcept { return WrittenSize + Out.size(); }
   /// Print Str as a string literal. Bytes is the same for a byte sequence.
   void printString(std::string_view Str);
   void printString(Span<const Byte> Bytes);
@@ -191,6 +201,10 @@ private:
   /// @{
   /// The module in print. It is null outside of printModule.
   const AST::Module *CurMod = nullptr;
+  /// The stream of the text, the size of the pieces that it has, and the
+  /// piece in print.
+  std::ostream *OutStream = nullptr;
+  uint64_t WrittenSize = 0;
   std::string Out;
   uint32_t Indent = 0;
   /// The count of the open blocks of the function body in print.
@@ -218,6 +232,9 @@ private:
   bool IsFolded = false;
   bool IsNameUnnamed = false;
 
+  /// A piece of the text goes to the stream at the first line start after it
+  /// reaches this size.
+  static inline constexpr size_t PieceSize = 65536;
   /// The text does not indent deeper than this level, which bounds its size
   /// for deeply nested blocks.
   static inline constexpr uint32_t MaxIndent = 50;

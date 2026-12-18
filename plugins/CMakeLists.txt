@@ -64,12 +64,7 @@ endif()
 
 # WasmEdge plug-in: OpenCV-mini.
 if(WASMEDGE_PLUGIN_OPENCVMINI)
-  # wasmedge_opencvmini is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
-    add_subdirectory(wasmedge_opencvmini)
-  else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_OpenCVMini plug-in now.")
-  endif()
+  add_subdirectory(wasmedge_opencvmini)
 endif()
 
 # WasmEdge plug-in: Process.

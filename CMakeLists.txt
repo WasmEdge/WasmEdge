@@ -93,7 +93,7 @@ option(WASMEDGE_PLUGIN_WASI_HTTP "Removed (deprecated option kept for compatibil
 option(WASMEDGE_PLUGIN_WASI_LOGGING "Enable and build WasmEdge wasi-logging plugin." ON)
 #   WASI plug-in: WASI-NN proposal with backends.
 set(WASMEDGE_PLUGIN_WASI_NN_BACKEND "" CACHE STRING "Enable and build WasmEdge Wasi-NN plugin with backends.")
-option(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_NATIVE "Enable LLAMA_NATIVE(AVX/AVX2/FMA) in the WASI-NN GGML backend." ON)
+option(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_NATIVE "Optimize the WASI-NN GGML backend for the build host CPU instead of using the default no-AVX x86 build." OFF)
 option(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_BLAS "Enable LLAMA_BLAS in the WASI-NN GGML backend." OFF)
 option(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_CUBLAS "Enable LLAMA_CUBLAS in the WASI-NN GGML backend." OFF)
 option(WASMEDGE_PLUGIN_WASI_NN_GGML_LLAMA_METAL "Enable LLAMA_METAL in the WASI-NN GGML backend. Available on MacOS arm64 only." ON)
@@ -115,7 +115,7 @@ option(WASMEDGE_PLUGIN_LLMC "Removed (deprecated option kept for compatibility):
 #   WasmEdge plug-in: OCR.
 option(WASMEDGE_PLUGIN_OCR "Enable and build WasmEdge OCR plugin." OFF)
 #   WasmEdge plug-in: OpenCV-mini.
-option(WASMEDGE_PLUGIN_OPENCVMINI "Enable and build WasmEdge opencvmini plugin." OFF)
+option(WASMEDGE_PLUGIN_OPENCVMINI "Removed (deprecated option kept for compatibility): WasmEdge opencvmini plugin." OFF)
 #   WasmEdge plug-in: Process.
 option(WASMEDGE_PLUGIN_PROCESS "Removed (deprecated option kept for compatibility): WasmEdge process plugin." OFF)
 #   WasmEdge plug-in: Stable-diffusion.

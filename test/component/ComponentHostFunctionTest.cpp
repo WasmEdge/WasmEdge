@@ -473,7 +473,8 @@ const std::array<WasmEdge::Byte, 618> HostSyncWasm{
 //                     (i32.shl (local.get $code) (i32.const 8))))))
 //
 //       ;; async export cancelling the async-lowered sleep: returns the cancel
-//       result (func (export "run-cancel") (param i64)
+//       ;; result
+//       (func (export "run-cancel") (param i64)
 //         (local $ret i32) (local $idx i32)
 //         (local.set $ret (call $sleep-async (local.get 0)))
 //         (if (i32.ne (i32.and (local.get $ret) (i32.const 0xf)) (i32.const 1))
@@ -791,7 +792,8 @@ TEST(ComponentHostFunctionTest, Utf16StringReachesHostAsUtf8) {
 TEST(ComponentHostFunctionTest, ImportFuncTypeMismatchFails) {
   // The import declares that `add` returns a string, which the start section
   // passes to a function that takes one; the function of the host returns a
-  // u32. (component
+  // u32.
+  // (component
   //   (import "host" (instance $h
   //     (export "add"
   //       (func (param "a" u32) (param "b" u32) (result string)))))
@@ -2362,8 +2364,7 @@ const std::array<WasmEdge::Byte, 630> ParkWasm{
 //       (import "" "stream.new" (func $new (result i64)))
 //       (import "" "task.return" (func $task.return))
 //       ;; Make a stream and give its readable end to the host; the writable
-//       end
-//       ;; stays in the table.
+//       ;; end stays in the table.
 //       (func (export "give")
 //         (local $pair i64)
 //         (local.set $pair (call $new))
@@ -2672,10 +2673,8 @@ TEST(ComponentHostFunctionTest, PromoteHandsOverOnlyToReadyThread) {
   //         (call $resume-later (global.get $main)))
   //       (elem (i32.const 0) func $set $set-wake)
   //       ;; A promote to a ready thread hands over the stack; one to a thread
-  //       that
-  //       ;; is not ready parks instead, and another ready thread runs. The
-  //       result
-  //       ;; records which thread ran at each step.
+  //       ;; that is not ready parks instead, and another ready thread runs.
+  //       ;; The result records which thread ran at each step.
   //       (func (export "run")
   //         (local $t1 i32) (local $t2 i32) (local $acc i32)
   //         (global.set $main (call $index))
@@ -2692,7 +2691,7 @@ TEST(ComponentHostFunctionTest, PromoteHandsOverOnlyToReadyThread) {
   //         (local.set $acc (i32.add (i32.mul (local.get $acc) (i32.const 10))
   //           (global.get $g)))
   //         (call $task.return (local.get $acc))))
-  //     (core func $new (canon thread.new-indirect $start (table $tab)))
+  //     (core func $new (canon thread.new-indirect $start (core table $tab)))
   //     (canon thread.index (core func $index))
   //     (canon thread.resume-later (core func $resume-later))
   //     (canon thread.suspend-then-resume (core func $suspend-then-resume))

@@ -16,10 +16,10 @@ namespace WasmEdge {
 FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                                    LLVM::FunctionCallee F,
                                    Span<const ValType> Locals,
-                                   bool Interruptible, bool InstructionCounting,
-                                   bool GasMeasuring, bool IsLazyJIT,
-                                   bool StackCheck) noexcept
-    : Context(Context), LLContext(Context.LLContext),
+                                   size_t ReturnArity, bool Interruptible,
+                                   bool InstructionCounting, bool GasMeasuring,
+                                   bool IsLazyJIT, bool StackCheck) noexcept
+    : Context(Context), LLContext(Context.LLContext), ReturnArity(ReturnArity),
       Interruptible(Interruptible), IsLazyJIT(IsLazyJIT), F(F),
       Builder(LLContext) {
   if (F.Fn) {
@@ -27,6 +27,13 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
     ModCtx = Builder.createLoad(Context.ModCtxTy, F.Fn.getFirstParam());
     ExecCtx = Builder.createLoad(Context.ExecCtxTy,
                                  F.Fn.getFirstParam().getNextParam());
+
+    if (ReturnArity > 1) {
+      ReturnBuffer = F.Fn.getFirstParam().getNextParam().getNextParam();
+      for (size_t I = 3; I < F.Ty.getNumParams(); ++I) {
+        ReturnBuffer = ReturnBuffer.getNextParam();
+      }
+    }
 
     // Create every frame slot first so nothing writes the frame before the
     // stack check.
@@ -40,7 +47,8 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
     TmpValues = Builder.createArray(1, LLVM::kValSize);
     TmpValuesSize = 1;
     for (LLVM::Value Arg = F.Fn.getFirstParam().getNextParam().getNextParam();
-         Arg; Arg = Arg.getNextParam()) {
+         Arg && Arg.unwrap() != ReturnBuffer.unwrap();
+         Arg = Arg.getNextParam()) {
       LLVM::Type Ty = Arg.getType();
       Local.emplace_back(Ty, Builder.createAlloca(Ty));
     }
@@ -61,7 +69,8 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
     }
     auto LocalIt = Local.begin();
     for (LLVM::Value Arg = F.Fn.getFirstParam().getNextParam().getNextParam();
-         Arg; Arg = Arg.getNextParam()) {
+         Arg && Arg.unwrap() != ReturnBuffer.unwrap();
+         Arg = Arg.getNextParam()) {
       Builder.createStore(Arg, (LocalIt++)->second);
     }
     for (const auto &Type : Locals) {
@@ -1135,17 +1144,17 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
 void FunctionCompiler::compileReturn() noexcept {
   updateInstrCount();
   updateGas();
-  auto Ty = F.Ty.getReturnType();
-  if (Ty.isVoidTy()) {
+  if (ReturnArity == 0) {
     Builder.createRetVoid();
-  } else if (Ty.isStructTy()) {
-    const auto Count = Ty.getStructNumElements();
-    std::vector<LLVM::Value> Ret(Count);
-    for (unsigned I = 0; I < Count; ++I) {
-      const unsigned J = Count - 1 - I;
+  } else if (ReturnArity > 1) {
+    std::vector<LLVM::Value> Ret(ReturnArity);
+    for (size_t I = 0; I < ReturnArity; ++I) {
+      const size_t J = ReturnArity - 1 - I;
       Ret[J] = stackPop();
     }
-    Builder.createAggregateRet(Ret);
+    Builder.createArrayPtrStore(Ret, ReturnBuffer, Context.Int8Ty,
+                                LLVM::kValSize);
+    Builder.createRetVoid();
   } else {
     Builder.createRet(stackPop());
   }
@@ -1423,6 +1432,13 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
     Args[J + 2] = stackPop();
   }
 
+  const size_t RetSize = FuncType.getReturnTypes().size();
+  LLVM::Value Rets = nullptr;
+  if (RetSize > 1) {
+    Rets = getTmpValues(RetSize);
+    Args.push_back(Rets);
+  }
+
   LLVM::Value Ret;
   if (IsLazyJIT) {
     bool IsImport = std::get<2>(Context.Functions[FuncIndex]) == nullptr;
@@ -1483,19 +1499,23 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   // A wasm call keeps its frame, so LLVM cannot turn recursion into a loop that
   // never exhausts the stack.
   Ret.setNoTailCall();
+  checkPendingException();
 
-  auto Ty = Ret.getType();
-  if (Ty.isVoidTy()) {
+  if (RetSize == 0) {
     // nothing to do
-  } else if (Ty.isStructTy()) {
-    for (auto Val : unpackStruct(Builder, Ret)) {
+  } else if (RetSize > 1) {
+    for (auto Val : Builder.createArrayPtrLoad(
+             toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), Rets,
+             Context.Int8Ty, LLVM::kValSize)) {
       stackPush(Val);
     }
   } else {
     stackPush(Ret);
   }
 
-  checkPendingException();
+  if (Rets) {
+    endTmpValues();
+  }
 }
 
 void FunctionCompiler::compileIndirectCallOp(
@@ -1518,7 +1538,7 @@ void FunctionCompiler::compileIndirectCallOp(
   auto TypeIdx = LLContext.getInt32(FuncTypeIndex);
 
   const size_t ArgSize = FuncType.getParamTypes().size();
-  const size_t RetSize = RTy.isVoidTy() ? 0 : FuncType.getReturnTypes().size();
+  const size_t RetSize = FuncType.getReturnTypes().size();
   std::vector<LLVM::Value> ArgsVec(ArgSize + 2, nullptr);
   ArgsVec[0] = F.Fn.getFirstParam();
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
@@ -1526,13 +1546,23 @@ void FunctionCompiler::compileIndirectCallOp(
     const size_t J = ArgSize - I + 1;
     ArgsVec[J] = stackPop();
   }
+  LLVM::Value CallRets = nullptr;
+  if (RetSize > 1) {
+    CallRets = getTmpValues(ArgSize + RetSize);
+    CallRets = Builder.createConstInBoundsGEP1_64(Context.Int8Ty, CallRets,
+                                                  ArgSize * LLVM::kValSize);
+    ArgsVec.push_back(CallRets);
+  }
+
   auto UnpackRets = [&](LLVM::Value Ret) -> std::vector<LLVM::Value> {
     if (RetSize == 0) {
       return {};
     } else if (RetSize == 1) {
       return {Ret};
     } else {
-      return unpackStruct(Builder, Ret);
+      return Builder.createArrayPtrLoad(
+          toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), CallRets,
+          Context.Int8Ty, LLVM::kValSize);
     }
   };
 
@@ -1588,6 +1618,9 @@ void FunctionCompiler::compileIndirectCallOp(
         ArgsVec);
     FastRet.setNoTailCall();
     FastRetsVec = UnpackRets(FastRet);
+    if (CallRets) {
+      endTmpValues();
+    }
     Builder.createBr(EndBB);
   }
 
@@ -1619,6 +1652,9 @@ void FunctionCompiler::compileIndirectCallOp(
         Builder.createCall(LLVM::FunctionCallee{FTy, FPtr}, SlowArgsVec);
     FPtrRet.setNoTailCall();
     FPtrRetsVec = UnpackRets(FPtrRet);
+    if (CallRets) {
+      endTmpValues();
+    }
   }
 
   Builder.createBr(EndBB);
@@ -1648,8 +1684,9 @@ void FunctionCompiler::compileIndirectCallOp(
     } else if (RetSize == 1) {
       RetsVec.push_back(Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty));
     } else {
-      RetsVec = Builder.createArrayPtrLoad(RetSize, RTy, Rets, Context.Int8Ty,
-                                           LLVM::kValSize);
+      RetsVec = Builder.createArrayPtrLoad(
+          toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), Rets,
+          Context.Int8Ty, LLVM::kValSize);
     }
     endTmpValues();
     Builder.createBr(EndBB);
@@ -1681,6 +1718,10 @@ void FunctionCompiler::compileReturnCallOp(
   for (size_t I = 0; I < ParamTypes.size(); ++I) {
     const size_t J = ParamTypes.size() - 1 - I;
     Args[J + 2] = stackPop();
+  }
+
+  if (FuncType.getReturnTypes().size() > 1) {
+    Args.push_back(ReturnBuffer);
   }
 
   const bool IsImport = std::get<2>(Context.Functions[FuncIndex]) == nullptr;
@@ -1806,13 +1847,17 @@ void FunctionCompiler::compileReturnIndirectCallOp(
   auto RTy = FTy.getReturnType();
 
   const size_t ArgSize = FuncType.getParamTypes().size();
-  const size_t RetSize = RTy.isVoidTy() ? 0 : FuncType.getReturnTypes().size();
+  const size_t RetSize = FuncType.getReturnTypes().size();
   std::vector<LLVM::Value> ArgsVec(ArgSize + 2, nullptr);
   ArgsVec[0] = F.Fn.getFirstParam();
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
     ArgsVec[J] = stackPop();
+  }
+
+  if (RetSize > 1) {
+    ArgsVec.push_back(ReturnBuffer);
   }
 
   {
@@ -1844,7 +1889,7 @@ void FunctionCompiler::compileReturnIndirectCallOp(
     } else {
       FPtrRet.setTailCall();
     }
-    if (RetSize == 0) {
+    if (RetSize != 1) {
       Builder.createRetVoid();
     } else {
       Builder.createRet(FPtrRet);
@@ -1854,9 +1899,12 @@ void FunctionCompiler::compileReturnIndirectCallOp(
   Builder.positionAtEnd(IsNullBB);
 
   {
-    LLVM::Value Args = getTmpValues(ArgSize + RetSize);
+    LLVM::Value Args = getTmpValues(ArgSize + (RetSize == 1 ? 1 : 0));
     LLVM::Value Rets = Builder.createConstInBoundsGEP1_64(
         Context.Int8Ty, Args, ArgSize * LLVM::kValSize);
+    if (RetSize > 1) {
+      Rets = ReturnBuffer;
+    }
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
@@ -1871,18 +1919,13 @@ void FunctionCompiler::compileReturnIndirectCallOp(
         {Context.getModuleInst(Builder, ModCtx), LLContext.getInt32(TableIndex),
          LLContext.getInt32(FuncTypeIndex), Idx64, Args, Rets});
 
-    if (RetSize == 0) {
-      endTmpValues();
-      Builder.createRetVoid();
-    } else if (RetSize == 1) {
+    if (RetSize == 1) {
       auto Ret = Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty);
       endTmpValues();
       Builder.createRet(Ret);
     } else {
-      auto Ret = Builder.createArrayPtrLoad(RetSize, RTy, Rets, Context.Int8Ty,
-                                            LLVM::kValSize);
       endTmpValues();
-      Builder.createAggregateRet(Ret);
+      Builder.createRetVoid();
     }
   }
 }
@@ -1907,13 +1950,21 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   auto RTy = FTy.getReturnType();
 
   const size_t ArgSize = FuncType.getParamTypes().size();
-  const size_t RetSize = RTy.isVoidTy() ? 0 : FuncType.getReturnTypes().size();
+  const size_t RetSize = FuncType.getReturnTypes().size();
   std::vector<LLVM::Value> ArgsVec(ArgSize + 2, nullptr);
   ArgsVec[0] = F.Fn.getFirstParam();
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
     ArgsVec[J] = stackPop();
+  }
+
+  LLVM::Value CallRets = nullptr;
+  if (RetSize > 1) {
+    CallRets = getTmpValues(ArgSize + RetSize);
+    CallRets = Builder.createConstInBoundsGEP1_64(Context.Int8Ty, CallRets,
+                                                  ArgSize * LLVM::kValSize);
+    ArgsVec.push_back(CallRets);
   }
 
   std::vector<LLVM::Value> FPtrRetsVec;
@@ -1944,9 +1995,14 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     } else if (RetSize == 1) {
       FPtrRetsVec.push_back(FPtrRet);
     } else {
-      for (auto Val : unpackStruct(Builder, FPtrRet)) {
+      for (auto Val : Builder.createArrayPtrLoad(
+               toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), CallRets,
+               Context.Int8Ty, LLVM::kValSize)) {
         FPtrRetsVec.push_back(Val);
       }
+    }
+    if (CallRets) {
+      endTmpValues();
     }
   }
 
@@ -1975,8 +2031,9 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     } else if (RetSize == 1) {
       RetsVec.push_back(Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty));
     } else {
-      RetsVec = Builder.createArrayPtrLoad(RetSize, RTy, Rets, Context.Int8Ty,
-                                           LLVM::kValSize);
+      RetsVec = Builder.createArrayPtrLoad(
+          toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), Rets,
+          Context.Int8Ty, LLVM::kValSize);
     }
     endTmpValues();
     Builder.createBr(EndBB);
@@ -2013,13 +2070,17 @@ void FunctionCompiler::compileReturnCallRefOp(
   auto RTy = FTy.getReturnType();
 
   const size_t ArgSize = FuncType.getParamTypes().size();
-  const size_t RetSize = RTy.isVoidTy() ? 0 : FuncType.getReturnTypes().size();
+  const size_t RetSize = FuncType.getReturnTypes().size();
   std::vector<LLVM::Value> ArgsVec(ArgSize + 2, nullptr);
   ArgsVec[0] = F.Fn.getFirstParam();
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
     ArgsVec[J] = stackPop();
+  }
+
+  if (RetSize > 1) {
+    ArgsVec.push_back(ReturnBuffer);
   }
 
   {
@@ -2049,7 +2110,7 @@ void FunctionCompiler::compileReturnCallRefOp(
     } else {
       FPtrRet.setTailCall();
     }
-    if (RetSize == 0) {
+    if (RetSize != 1) {
       Builder.createRetVoid();
     } else {
       Builder.createRet(FPtrRet);
@@ -2059,9 +2120,12 @@ void FunctionCompiler::compileReturnCallRefOp(
   Builder.positionAtEnd(IsNullBB);
 
   {
-    LLVM::Value Args = getTmpValues(ArgSize + RetSize);
+    LLVM::Value Args = getTmpValues(ArgSize + (RetSize == 1 ? 1 : 0));
     LLVM::Value Rets = Builder.createConstInBoundsGEP1_64(
         Context.Int8Ty, Args, ArgSize * LLVM::kValSize);
+    if (RetSize > 1) {
+      Rets = ReturnBuffer;
+    }
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
@@ -2074,18 +2138,13 @@ void FunctionCompiler::compileReturnCallRefOp(
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), Ref, Args, Rets});
 
-    if (RetSize == 0) {
-      endTmpValues();
-      Builder.createRetVoid();
-    } else if (RetSize == 1) {
+    if (RetSize == 1) {
       auto Ret = Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty);
       endTmpValues();
       Builder.createRet(Ret);
     } else {
-      auto Ret = Builder.createArrayPtrLoad(RetSize, RTy, Rets, Context.Int8Ty,
-                                            LLVM::kValSize);
       endTmpValues();
-      Builder.createAggregateRet(Ret);
+      Builder.createRetVoid();
     }
   }
 }
@@ -2136,15 +2195,30 @@ void FunctionCompiler::checkStop() noexcept {
     return;
   }
   auto NotStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "NotStop");
-  auto StopToken = Builder.createAtomicRMW(
-      LLVMAtomicRMWBinOpXchg, Context.getStopToken(Builder, ExecCtx),
-      LLContext.getInt32(0), LLVMAtomicOrderingMonotonic);
+  auto MaybeStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "MaybeStop");
+  auto StopTokenPtr = Context.getStopToken(Builder, ExecCtx);
+
+  // Fast path: read the token. It is almost always zero, and a load does not
+  // take the cache line exclusively the way an exchange does. The load is
+  // atomic (monotonic), so it is not hoisted out of the loop.
+  auto Loaded = Builder.createLoad(Context.Int32Ty, StopTokenPtr);
+  Loaded.setOrdering(LLVMAtomicOrderingMonotonic);
+  Loaded.setAlignment(4);
+  auto NotRequested =
+      Builder.createLikely(Builder.createICmpEQ(Loaded, LLContext.getInt32(0)));
+  Builder.createCondBr(NotRequested, NotStopBB, MaybeStopBB);
+
+  // Slow path: a stop was requested. Consume it with the exchange, so that
+  // exactly one checker takes each request.
+  Builder.positionAtEnd(MaybeStopBB);
+  auto StopToken = Builder.createAtomicRMW(LLVMAtomicRMWBinOpXchg, StopTokenPtr,
+                                           LLContext.getInt32(0),
+                                           LLVMAtomicOrderingMonotonic);
 #if LLVM_VERSION_MAJOR < 13
 #else
   StopToken.setAlignment(32);
 #endif
-  auto NotStop = Builder.createLikely(
-      Builder.createICmpEQ(StopToken, LLContext.getInt32(0)));
+  auto NotStop = Builder.createICmpEQ(StopToken, LLContext.getInt32(0));
   Builder.createCondBr(NotStop, NotStopBB,
                        getTrapBB(ErrCode::Value::Interrupted));
 

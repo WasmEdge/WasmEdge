@@ -19,6 +19,7 @@ wasmedge_add_library(wasmedgePluginWasiNN
   wasinn_chattts.cpp
   wasinn_mlx.cpp
   wasinn_bitnet.cpp
+  wasinn_sigmastar_ipu.cpp
 )
 
 include(WASINNDeps)
@@ -96,6 +97,28 @@ foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
       message(STATUS "Enabling HIP for ggml backend with targets: ${GPU_TARGETS}")
       target_compile_definitions(wasmedgePluginWasiNN PRIVATE GGML_HIP=${GGML_HIP} GPU_TARGETS=${GPU_TARGETS})
       target_link_libraries(wasmedgePluginWasiNN PRIVATE hip::host roc::hipblas)
+    endif()
+  endif()
+
+  # SigmaStar IPU backend (opt-in, external SDK only).
+  #
+  # This backend contains no vendor source or headers. Anyone who enables it
+  # must already have a licensed SigmaStar SDK installation and point
+  # WASINN_SIGMASTAR_SDK at its root. The build system never downloads,
+  # vendors, or redistributes any SigmaStar material, and the upstream CI
+  # does not build or test this backend.
+  #
+  # SDK include/link setup lives in wasmedge_setup_sigmastar_ipu_target() so
+  # that wasiNNTests, which also constructs WASINN::Graph values, gets the
+  # same dependencies as the plugin library.
+  if(BACKEND STREQUAL "sigmastar_ipu")
+    # Model architectures (e.g. Qwen2ForCausalLM) register themselves through
+    # REGISTER_ARCHITECTURE() in SDK example sources. Those files are vendor
+    # code and are NOT shipped here. Builders may pass their own licensed
+    # architecture sources via -DWASINN_SIGMASTAR_ARCH_SOURCES=<file>[;<file>].
+    # This repository carries no copy of them.
+    if(DEFINED WASINN_SIGMASTAR_ARCH_SOURCES AND NOT WASINN_SIGMASTAR_ARCH_SOURCES STREQUAL "")
+      target_sources(wasmedgePluginWasiNN PRIVATE ${WASINN_SIGMASTAR_ARCH_SOURCES})
     endif()
   endif()
 endforeach()

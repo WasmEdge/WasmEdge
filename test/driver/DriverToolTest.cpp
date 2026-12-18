@@ -599,7 +599,8 @@ std::string trapPath() {
 // Run in a dedicated directory and report the number of the generated
 // coredumps, because the coredump is written into the working directory.
 size_t countCoredumpsOf(std::initializer_list<const char *> Args,
-                        const std::string &Name) {
+                        const std::string &Name,
+                        const std::string &Prefix = "coredump.") {
   const auto TempDir = std::filesystem::temp_directory_path() /
                        WasmEdge::u8path("wasmedge-driver-coredump-" + Name);
   std::error_code Error;
@@ -614,7 +615,7 @@ size_t countCoredumpsOf(std::initializer_list<const char *> Args,
 
   size_t Count = 0;
   for (const auto &Entry : std::filesystem::directory_iterator(TempDir)) {
-    if (Entry.path().filename().string().rfind("coredump.", 0) == 0) {
+    if (Entry.path().filename().string().rfind(Prefix, 0) == 0) {
       Count++;
     }
   }
@@ -1943,6 +1944,21 @@ TEST(DriverToolTest, Run) {
         countCoredumpsOf({"--run-mode=interpreter", "--enable-coredump", Path},
                          "interpreter"),
         1U);
+
+    // The coredump goes to the given path instead of the default name.
+    EXPECT_EQ(countCoredumpsOf(
+                  {"--enable-coredump", "--coredump-path", "state.core", Path},
+                  "path"),
+              0U);
+    EXPECT_EQ(countCoredumpsOf(
+                  {"--enable-coredump", "--coredump-path", "state.core", Path},
+                  "path", "state.core"),
+              1U);
+
+    // The path alone does not enable the coredump.
+    EXPECT_EQ(countCoredumpsOf({"--coredump-path", "state.core", Path},
+                               "path-only", "state.core"),
+              0U);
 
     // An explicitly requested run mode takes precedence over the coredump, so
     // no coredump is generated and the run mode is kept.

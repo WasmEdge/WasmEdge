@@ -612,6 +612,10 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   bool IsCoredumpEnabled =
       Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
+  if (!IsCoredumpEnabled && !Opt.ConfCoredumpPath.value().empty()) {
+    spdlog::warn("The coredump path is ignored without --enable-coredump or "
+                 "--coredump-for-wasmgdb."sv);
+  }
   if (IsCoredumpEnabled && RunModeFromFlag != RunMode::Interpreter) {
     spdlog::warn("The coredump generation is supported by the interpreter "
                  "only; the coredump is disabled. Use --run-mode=interpreter "
@@ -623,6 +627,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     if (Opt.ConfCoredumpWasmgdb.value()) {
       Conf.getRuntimeConfigure().setCoredumpWasmgdb(true);
     }
+    Conf.getRuntimeConfigure().setCoredumpPath(Opt.ConfCoredumpPath.value());
   }
   if (Opt.ConfAFUNIX.value()) {
     Conf.getRuntimeConfigure().setAllowAFUNIX(true);

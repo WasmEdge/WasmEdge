@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/endian.h"
+#include "common/filesystem.h"
 #include "executor/coredump.h"
 #include "executor/executor.h"
 #include "system/stacktrace.h"
@@ -2293,7 +2294,8 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       if (Conf.getRuntimeConfigure().isEnableCoredump() &&
           Res.error().getErrCodePhase() == WasmPhase::Execution) {
         Coredump::generateCoredump(
-            StackMgr, Instr, Conf.getRuntimeConfigure().isCoredumpWasmgdb());
+            StackMgr, Instr, Conf.getRuntimeConfigure().isCoredumpWasmgdb(),
+            u8path(Conf.getRuntimeConfigure().getCoredumpPath()));
       }
       return Unexpect(Res.error());
     }

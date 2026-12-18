@@ -25,7 +25,13 @@ set(WASMEDGE_LLVM_SOURCES
   compiler/vectorInstr.cpp
   codegen.cpp
   data.cpp
+  debuginfo/dwarf_die.cpp
+  debuginfo/dwarf_reader.cpp
+  debuginfo/function_debug_info.cpp
+  debuginfo/module_debug_info.cpp
+  debuginfo/type_translator.cpp
   jit.cpp
+  jit_debug.cpp
   lazyjit.cpp
   llvm.cpp
 )
@@ -38,11 +44,20 @@ if(WASMEDGE_LINK_LLVM_STATIC)
   target_link_libraries(wasmedgeLLVM
     PUBLIC
     wasmedgeCommon
+    wasmedgeLoaderFileMgr
     wasmedgeSystem
     std::filesystem
     ${WASMEDGE_LLVM_LINK_STATIC_COMPONENTS}
     ${WASMEDGE_LLVM_LINK_SHARED_COMPONENTS}
   )
+
+  # An LLVM without RTTI has no type information for base classes.
+  if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
+    target_compile_options(wasmedgeLLVM
+      PRIVATE
+      -fno-rtti
+    )
+  endif()
 else()
   if(APPLE)
     list(APPEND LLD_LIBS lldMachO)
@@ -58,6 +73,8 @@ else()
     list(APPEND LLD_LIBS lldDriver)
   endif()
 
+  wasmedge_llvm_components(WASMEDGE_LLVM_COMPONENTS)
+
   # Command line warning D9025 : overriding '/EHs' with '/EHs-'
   # prevent LLVM from adding /EHs-c-.
   if(WIN32)
@@ -68,33 +85,34 @@ else()
     ${WASMEDGE_LLVM_SOURCES}
     LINK_LIBS
     wasmedgeCommon
+    wasmedgeLoaderFileMgr
     wasmedgeSystem
     ${LLD_LIBS}
     std::filesystem
     ${CMAKE_THREAD_LIBS_INIT}
     LINK_COMPONENTS
-    core
-    linker
-    lto
-    native
-    nativecodegen
-    option
-    passes
-    support
-    orcjit
-    transformutils
+    ${WASMEDGE_LLVM_COMPONENTS}
     ${EXTRA_COMPONENTS}
   )
   if(LLVM_VERSION_MAJOR LESS 10)
     target_link_libraries(wasmedgeLLVM
       PRIVATE
       wasmedgeCommon
+      wasmedgeLoaderFileMgr
       wasmedgeSystem
     )
   endif()
 endif()
 
 wasmedge_setup_target(wasmedgeLLVM)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  # LLVM DWARF headers convert a ptrdiff_t to std::optional<uint32_t>.
+  set(WASMEDGE_LLVM_DEBUGINFO_SOURCES ${WASMEDGE_LLVM_SOURCES})
+  list(FILTER WASMEDGE_LLVM_DEBUGINFO_SOURCES INCLUDE REGEX "^debuginfo/")
+  set_source_files_properties(${WASMEDGE_LLVM_DEBUGINFO_SOURCES}
+    PROPERTIES COMPILE_OPTIONS /wd4244)
+endif()
 
 target_include_directories(wasmedgeLLVM
   PRIVATE

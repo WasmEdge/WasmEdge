@@ -1755,6 +1755,12 @@ TEST(DriverToolTest, Run) {
                          "interpreter"),
         1U);
 
+    // The coredump goes to the given path instead of the default name.
+    EXPECT_EQ(countCoredumpsOf(
+                  {"--enable-coredump", "--coredump-path", "state.core", Path},
+                  "path"),
+              0U);
+
     // An explicitly requested run mode takes precedence over the coredump, so
     // no coredump is generated and the run mode is kept.
     EXPECT_EQ(

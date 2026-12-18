@@ -843,6 +843,51 @@ R(LazyJIT)
 #undef R
 #endif // UseRunMode
 
+#ifdef UseConfigureFlag
+#define F Line
+// The loader accepts the WebAssembly text format. Experimental.
+F(WAT, 0x00)
+// AF_UNIX support in the WASI socket.
+F(AllowAFUNIX, 0x01)
+// Write a coredump file when a function fails in the interpreter.
+F(Coredump, 0x02)
+// Write the coredump in the layout of the wasmgdb debugger.
+F(CoredumpWasmgdb, 0x03)
+// AOT compiler: dump the LLVM IR.
+F(CompilerDumpIR, 0x20)
+// AOT compiler: generate the generic binary.
+F(CompilerGenericBinary, 0x21)
+// AOT compiler: generate the interruptible binary.
+F(CompilerInterruptible, 0x22)
+// AOT compiler: link with the native linker instead of lld. A build without
+// lld always uses the native linker.
+F(CompilerNativeLinker, 0x23)
+// Statistics: count the instructions.
+F(StatisticsInstructionCounting, 0x40)
+// Statistics: measure the cost.
+F(StatisticsCostMeasuring, 0x41)
+// Statistics: measure the time.
+F(StatisticsTimeMeasuring, 0x42)
+#undef F
+#endif // UseConfigureFlag
+
+#ifdef UseConfigureLimit
+#define L Line
+// Limits of an instance
+// Pages (64KiB per page) of a memory instance. Default: 65536.
+L(MemoryPage, 0x40)
+// Elements of a table instance. Default: 10000000.
+L(TableSize, 0x41)
+
+// Limits of an execution
+// Stack bytes. 0 selects the default of the engine: 8 MiB for the interpreter
+// and 512 KiB for the compiled code. Default: 0.
+L(StackSize, 0x80)
+// Cost, with the cost measuring flag on. Default: UINT64_MAX.
+L(Cost, 0x81)
+#undef L
+#endif // UseConfigureLimit
+
 // enum_errcode.h
 
 #ifdef UseErrCategory

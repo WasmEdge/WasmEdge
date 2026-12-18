@@ -1019,6 +1019,60 @@ TEST(APIUnitTest, Configure) {
   }
   EXPECT_FALSE(WasmEdge_ConfigureHasHostRegistration(
       Conf, WasmEdge_HostRegistration_Wasi));
+  // Tests for the forbidden plugins.
+  WasmEdge_String PluginName = WasmEdge_StringCreateByCString("wasi_logging");
+  EXPECT_FALSE(WasmEdge_ConfigureHasForbiddenPlugin(Conf, PluginName));
+  WasmEdge_ConfigureAddForbiddenPlugin(ConfNull, PluginName);
+  WasmEdge_ConfigureAddForbiddenPlugin(Conf, PluginName);
+  EXPECT_FALSE(WasmEdge_ConfigureHasForbiddenPlugin(ConfNull, PluginName));
+  EXPECT_TRUE(WasmEdge_ConfigureHasForbiddenPlugin(Conf, PluginName));
+  WasmEdge_ConfigureRemoveForbiddenPlugin(ConfNull, PluginName);
+  WasmEdge_ConfigureRemoveForbiddenPlugin(Conf, PluginName);
+  EXPECT_FALSE(WasmEdge_ConfigureHasForbiddenPlugin(Conf, PluginName));
+  WasmEdge_StringDelete(PluginName);
+  // Tests for the flags: all off by default, and each turns on alone.
+  std::vector<WasmEdge_ConfigureFlag> Flags = {
+      WasmEdge_ConfigureFlag_WAT,
+      WasmEdge_ConfigureFlag_AllowAFUNIX,
+      WasmEdge_ConfigureFlag_Coredump,
+      WasmEdge_ConfigureFlag_CoredumpWasmgdb,
+      WasmEdge_ConfigureFlag_CompilerDumpIR,
+      WasmEdge_ConfigureFlag_CompilerGenericBinary,
+      WasmEdge_ConfigureFlag_CompilerInterruptible,
+      WasmEdge_ConfigureFlag_CompilerNativeLinker,
+      WasmEdge_ConfigureFlag_StatisticsInstructionCounting,
+      WasmEdge_ConfigureFlag_StatisticsCostMeasuring,
+      WasmEdge_ConfigureFlag_StatisticsTimeMeasuring,
+  };
+  for (auto Flag : Flags) {
+    EXPECT_FALSE(WasmEdge_ConfigureGetFlag(Conf, Flag));
+    WasmEdge_ConfigureSetFlag(ConfNull, Flag, true);
+    WasmEdge_ConfigureSetFlag(Conf, Flag, true);
+    EXPECT_FALSE(WasmEdge_ConfigureGetFlag(ConfNull, Flag));
+    for (auto Other : Flags) {
+      EXPECT_EQ(WasmEdge_ConfigureGetFlag(Conf, Other), Other == Flag);
+    }
+    WasmEdge_ConfigureSetFlag(Conf, Flag, false);
+  }
+  // Tests for flags out of the enumeration.
+  for (auto Flag : {static_cast<WasmEdge_ConfigureFlag>(0x7FU),
+                    static_cast<WasmEdge_ConfigureFlag>(0x100U)}) {
+    WasmEdge_ConfigureSetFlag(Conf, Flag, true);
+    EXPECT_FALSE(WasmEdge_ConfigureGetFlag(Conf, Flag));
+  }
+  // Tests for the coredump path.
+  char PathBuf[16];
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(Conf, PathBuf, 16), 0U);
+  WasmEdge_ConfigureSetCoredumpPath(ConfNull, "core.wasm");
+  WasmEdge_ConfigureSetCoredumpPath(Conf, "core.wasm");
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(ConfNull, PathBuf, 16), 0U);
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(Conf, nullptr, 0), 9U);
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(Conf, PathBuf, 16), 9U);
+  EXPECT_EQ(std::string_view(PathBuf), "core.wasm"sv);
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(Conf, PathBuf, 4), 9U);
+  EXPECT_EQ(std::string_view(PathBuf, 4), "core"sv);
+  WasmEdge_ConfigureSetCoredumpPath(Conf, nullptr);
+  EXPECT_EQ(WasmEdge_ConfigureGetCoredumpPath(Conf, PathBuf, 16), 0U);
   // Tests for the WAT loader and the AF_UNIX sockets.
   WasmEdge_ConfigureSetEnableWAT(ConfNull, true);
   WasmEdge_ConfigureSetEnableWAT(Conf, true);
@@ -1028,6 +1082,16 @@ TEST(APIUnitTest, Configure) {
   WasmEdge_ConfigureSetAllowAFUNIX(Conf, true);
   EXPECT_NE(WasmEdge_ConfigureIsAllowAFUNIX(ConfNull), true);
   EXPECT_EQ(WasmEdge_ConfigureIsAllowAFUNIX(Conf), true);
+  // Tests for the limits: the defaults.
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_MemoryPage),
+      65536U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TableSize),
+            10000000U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_StackSize),
+            0U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_Cost),
+            UINT64_MAX);
   // Tests for memory limits.
   WasmEdge_ConfigureSetMaxMemoryPage(ConfNull, 1234U);
   WasmEdge_ConfigureSetMaxMemoryPage(Conf, 1234U);
@@ -1045,6 +1109,46 @@ TEST(APIUnitTest, Configure) {
   WasmEdge_ConfigureSetMaxStackSize(Conf, 65536U);
   EXPECT_NE(WasmEdge_ConfigureGetMaxStackSize(ConfNull), 65536U);
   EXPECT_EQ(WasmEdge_ConfigureGetMaxStackSize(Conf), 65536U);
+  // Tests for the limits: a distinct value for each.
+  std::vector<WasmEdge_ConfigureLimit> Limits = {
+      WasmEdge_ConfigureLimit_MemoryPage,
+      WasmEdge_ConfigureLimit_TableSize,
+      WasmEdge_ConfigureLimit_StackSize,
+      WasmEdge_ConfigureLimit_Cost,
+  };
+  uint64_t LimitValue = 1201U;
+  for (auto Limit : Limits) {
+    WasmEdge_ConfigureSetLimit(ConfNull, Limit, LimitValue);
+    WasmEdge_ConfigureSetLimit(Conf, Limit, LimitValue++);
+  }
+  LimitValue = 1201U;
+  for (auto Limit : Limits) {
+    EXPECT_EQ(WasmEdge_ConfigureGetLimit(ConfNull, Limit), 0U);
+    EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, Limit), LimitValue++);
+  }
+  // Tests for limits out of the enumeration.
+  for (auto Limit : {static_cast<WasmEdge_ConfigureLimit>(0xFFU),
+                     static_cast<WasmEdge_ConfigureLimit>(0x100U)}) {
+    WasmEdge_ConfigureSetLimit(Conf, Limit, 1234U);
+    EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, Limit), 0U);
+  }
+  // Cross-API consistency with the deprecated functions of the limits.
+  WasmEdge_ConfigureSetLimit(Conf, WasmEdge_ConfigureLimit_MemoryPage, 1231U);
+  WasmEdge_ConfigureSetLimit(Conf, WasmEdge_ConfigureLimit_TableSize, 1232U);
+  WasmEdge_ConfigureSetLimit(Conf, WasmEdge_ConfigureLimit_StackSize, 1233U);
+  EXPECT_EQ(WasmEdge_ConfigureGetMaxMemoryPage(Conf), 1231U);
+  EXPECT_EQ(WasmEdge_ConfigureGetMaxTableSize(Conf), 1232U);
+  EXPECT_EQ(WasmEdge_ConfigureGetMaxStackSize(Conf), 1233U);
+  WasmEdge_ConfigureSetMaxMemoryPage(Conf, 4321U);
+  WasmEdge_ConfigureSetMaxTableSize(Conf, 4322U);
+  WasmEdge_ConfigureSetMaxStackSize(Conf, 4323U);
+  EXPECT_EQ(
+      WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_MemoryPage),
+      4321U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_TableSize),
+            4322U);
+  EXPECT_EQ(WasmEdge_ConfigureGetLimit(Conf, WasmEdge_ConfigureLimit_StackSize),
+            4323U);
   // Force interpreter (deprecated API). Start from JIT so that
   // SetForceInterpreter(true) is observable.
   WasmEdge_ConfigureSetRunMode(Conf, WasmEdge_RunMode_JIT);
@@ -1133,6 +1237,44 @@ TEST(APIUnitTest, Configure) {
   WasmEdge_ConfigureStatisticsSetTimeMeasuring(Conf, true);
   EXPECT_NE(WasmEdge_ConfigureStatisticsIsTimeMeasuring(ConfNull), true);
   EXPECT_EQ(WasmEdge_ConfigureStatisticsIsTimeMeasuring(Conf), true);
+  // Cross-API consistency with the deprecated functions of the flags, which
+  // are all on here.
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(Conf, WasmEdge_ConfigureFlag_WAT));
+  WasmEdge_ConfigureSetFlag(Conf, WasmEdge_ConfigureFlag_WAT, false);
+  EXPECT_FALSE(WasmEdge_ConfigureIsEnableWAT(Conf));
+  EXPECT_TRUE(
+      WasmEdge_ConfigureGetFlag(Conf, WasmEdge_ConfigureFlag_AllowAFUNIX));
+  WasmEdge_ConfigureSetFlag(Conf, WasmEdge_ConfigureFlag_AllowAFUNIX, false);
+  EXPECT_FALSE(WasmEdge_ConfigureIsAllowAFUNIX(Conf));
+  EXPECT_TRUE(
+      WasmEdge_ConfigureGetFlag(Conf, WasmEdge_ConfigureFlag_CompilerDumpIR));
+  WasmEdge_ConfigureSetFlag(Conf, WasmEdge_ConfigureFlag_CompilerDumpIR, false);
+  EXPECT_FALSE(WasmEdge_ConfigureCompilerIsDumpIR(Conf));
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(
+      Conf, WasmEdge_ConfigureFlag_CompilerGenericBinary));
+  WasmEdge_ConfigureSetFlag(Conf, WasmEdge_ConfigureFlag_CompilerGenericBinary,
+                            false);
+  EXPECT_FALSE(WasmEdge_ConfigureCompilerIsGenericBinary(Conf));
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(
+      Conf, WasmEdge_ConfigureFlag_CompilerInterruptible));
+  WasmEdge_ConfigureSetFlag(Conf, WasmEdge_ConfigureFlag_CompilerInterruptible,
+                            false);
+  EXPECT_FALSE(WasmEdge_ConfigureCompilerIsInterruptible(Conf));
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsInstructionCounting));
+  WasmEdge_ConfigureSetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsInstructionCounting, false);
+  EXPECT_FALSE(WasmEdge_ConfigureStatisticsIsInstructionCounting(Conf));
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsCostMeasuring));
+  WasmEdge_ConfigureSetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsCostMeasuring, false);
+  EXPECT_FALSE(WasmEdge_ConfigureStatisticsIsCostMeasuring(Conf));
+  EXPECT_TRUE(WasmEdge_ConfigureGetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsTimeMeasuring));
+  WasmEdge_ConfigureSetFlag(
+      Conf, WasmEdge_ConfigureFlag_StatisticsTimeMeasuring, false);
+  EXPECT_FALSE(WasmEdge_ConfigureStatisticsIsTimeMeasuring(Conf));
   // Test to delete nullptr.
   WasmEdge_ConfigureDelete(ConfNull);
   EXPECT_TRUE(true);

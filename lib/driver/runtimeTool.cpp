@@ -548,6 +548,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     if (Opt.ConfCoredumpWasmgdb.value()) {
       Conf.getRuntimeConfigure().setCoredumpWasmgdb(true);
     }
+    Conf.getRuntimeConfigure().setCoredumpPath(Opt.ConfCoredumpPath.value());
   }
   if (Opt.ConfAFUNIX.value()) {
     Conf.getRuntimeConfigure().setAllowAFUNIX(true);

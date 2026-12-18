@@ -899,6 +899,42 @@ TEST(CoredumpTest, InvalidPath) {
   EXPECT_TRUE(std::filesystem::is_empty(State.Dir));
 }
 
+// A trap writes the coredump to the path of the configuration.
+TEST(CoredumpTest, ConfiguredPath) {
+  const auto TempDir = std::filesystem::temp_directory_path() /
+                       u8path("wasmedge-coredump-path"s);
+  std::error_code Error;
+  std::filesystem::remove_all(TempDir, Error);
+  ASSERT_TRUE(std::filesystem::create_directories(TempDir, Error));
+  const auto Path = TempDir / "state.core";
+
+  {
+    ScopedWorkingDirectory Guard(TempDir);
+    WasmEdge::Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    Conf.getRuntimeConfigure().setCoredumpPath(u8string(Path));
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(CoredumpWasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    const auto Result = VM.execute("access_out_of_bounds"sv);
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::MemoryOutOfBounds);
+  }
+
+  // The directory holds only the named file, which is a well-formed module.
+  size_t Count = 0;
+  for (const auto &Entry : std::filesystem::directory_iterator(TempDir)) {
+    EXPECT_EQ(Entry.path().filename(), Path.filename());
+    Count++;
+  }
+  EXPECT_EQ(Count, 1U);
+  WasmEdge::Configure LoadConf;
+  WasmEdge::Loader::Loader LoadEngine(LoadConf);
+  EXPECT_TRUE(LoadEngine.parseModule(u8string(Path)));
+  std::filesystem::remove_all(TempDir, Error);
+}
+
 TEST(CoredumpTest, Tables) {
   // Test the tables and the segments of a coredump.
   //

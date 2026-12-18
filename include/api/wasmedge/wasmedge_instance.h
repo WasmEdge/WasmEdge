@@ -771,8 +771,8 @@ WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
 /// destroy it if the returned object is not added to a
 /// `WasmEdge_ModuleInstanceContext`.
 /// The table instance will not grow beyond the size limit, no matter what the
-/// maximum of the table type is. This is the same limit as the one set by
-/// `WasmEdge_ConfigureSetMaxTableSize` for the tables instantiated from WASM
+/// maximum of the table type is. This is the same limit as the one set with
+/// `WasmEdge_ConfigureLimit_TableSize` for the tables instantiated from WASM
 /// modules. If the minimum of the table type is larger than the size limit, the
 /// table instance is created with the size limit as its size.
 /// The default value of the elements is the same as the one in the
@@ -901,8 +901,8 @@ WasmEdge_MemoryInstanceCreate(const WasmEdge_MemoryTypeContext *MemType)
 /// to destroy it if the returned object is not added to a
 /// `WasmEdge_ModuleInstanceContext`.
 /// The memory instance will not grow beyond the page limit, no matter what the
-/// maximum of the memory type is. This is the same limit as the one set by
-/// `WasmEdge_ConfigureSetMaxMemoryPage` for the memories instantiated from
+/// maximum of the memory type is. This is the same limit as the one set with
+/// `WasmEdge_ConfigureLimit_MemoryPage` for the memories instantiated from
 /// WASM modules. If the minimum of the memory type is larger than the page
 /// limit, the memory instance is created with the page limit as its size.
 ///

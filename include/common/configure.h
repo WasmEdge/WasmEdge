@@ -26,7 +26,9 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <string>
 #include <unordered_set>
+#include <utility>
 
 namespace WasmEdge {
 
@@ -138,10 +140,13 @@ public:
         MaxTableSize(RHS.MaxTableSize.load(std::memory_order_relaxed)),
         MaxStackSize(RHS.MaxStackSize.load(std::memory_order_relaxed)),
         Mode(RHS.Mode.load(std::memory_order_relaxed)),
+        AllowAFUNIX(RHS.AllowAFUNIX.load(std::memory_order_relaxed)),
         EnableCoredump(RHS.EnableCoredump.load(std::memory_order_relaxed)),
         CoredumpWasmgdb(RHS.CoredumpWasmgdb.load(std::memory_order_relaxed)),
-        AllowAFUNIX(RHS.AllowAFUNIX.load(std::memory_order_relaxed)) {}
+        CoredumpPath(RHS.getCoredumpPath()) {}
 
+  /// \name Limits of an instance.
+  /// @{
   void setMaxMemoryPage(const uint64_t Page) noexcept {
     MaxMemPage.store(Page, std::memory_order_relaxed);
   }
@@ -157,7 +162,10 @@ public:
   uint64_t getMaxTableSize() const noexcept {
     return MaxTableSize.load(std::memory_order_relaxed);
   }
+  /// @}
 
+  /// \name Limits of an execution.
+  /// @{
   void setMaxStackSize(const uint64_t Size) noexcept {
     MaxStackSize.store(Size, std::memory_order_relaxed);
   }
@@ -165,13 +173,27 @@ public:
   uint64_t getMaxStackSize() const noexcept {
     return MaxStackSize.load(std::memory_order_relaxed);
   }
+  /// @}
 
+  /// \name Run mode.
+  /// @{
   void setRunMode(RunMode M) noexcept {
     Mode.store(M, std::memory_order_relaxed);
   }
 
   RunMode getRunMode() const noexcept {
     return Mode.load(std::memory_order_relaxed);
+  }
+  /// @}
+
+  /// \name Flags.
+  /// @{
+  void setAllowAFUNIX(bool IsAllowAFUNIX) noexcept {
+    AllowAFUNIX.store(IsAllowAFUNIX, std::memory_order_relaxed);
+  }
+
+  bool isAllowAFUNIX() const noexcept {
+    return AllowAFUNIX.load(std::memory_order_relaxed);
   }
 
   void setEnableCoredump(bool IsEnableCoredump) noexcept {
@@ -189,25 +211,53 @@ public:
   bool isCoredumpWasmgdb() const noexcept {
     return CoredumpWasmgdb.load(std::memory_order_relaxed);
   }
+  /// @}
 
-  void setAllowAFUNIX(bool IsAllowAFUNIX) noexcept {
-    AllowAFUNIX.store(IsAllowAFUNIX, std::memory_order_relaxed);
+  /// \name File of the coredump.
+  /// @{
+  void setCoredumpPath(std::string Path) noexcept {
+    std::unique_lock Lock(Mutex);
+    CoredumpPath = std::move(Path);
   }
 
-  bool isAllowAFUNIX() const noexcept {
-    return AllowAFUNIX.load(std::memory_order_relaxed);
+  std::string getCoredumpPath() const noexcept {
+    std::shared_lock Lock(Mutex);
+    return CoredumpPath;
   }
+  /// @}
 
 private:
+  /// \name Limits of an instance.
+  /// @{
   std::atomic<uint64_t> MaxMemPage = 65536;
   std::atomic<uint64_t> MaxTableSize = 10000000;
+  /// @}
+
+  /// \name Limits of an execution.
+  /// @{
   // Max stack bytes per execution: heap stack (interpreter) or native stack
   // (compiled). 0 selects the engine default.
   std::atomic<uint64_t> MaxStackSize = 0;
+  /// @}
+
+  /// \name Run mode.
+  /// @{
   std::atomic<RunMode> Mode = RunMode::Interpreter;
+  /// @}
+
+  /// \name Flags.
+  /// @{
+  std::atomic<bool> AllowAFUNIX = false;
   std::atomic<bool> EnableCoredump = false;
   std::atomic<bool> CoredumpWasmgdb = false;
-  std::atomic<bool> AllowAFUNIX = false;
+  /// @}
+
+  /// \name File of the coredump.
+  /// @{
+  // Empty selects `coredump.<time>` in the working directory.
+  mutable std::shared_mutex Mutex;
+  std::string CoredumpPath;
+  /// @}
 };
 
 class StatisticsConfigure {
@@ -367,6 +417,11 @@ public:
   void addForbiddenPlugins(std::string PluginName) noexcept {
     std::unique_lock Lock(Mutex);
     ForbiddenPlugins.emplace(std::move(PluginName));
+  }
+
+  void removeForbiddenPlugins(const std::string &PluginName) noexcept {
+    std::unique_lock Lock(Mutex);
+    ForbiddenPlugins.erase(PluginName);
   }
 
   bool isForbiddenPlugins(const std::string &PluginName) const noexcept {

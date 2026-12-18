@@ -78,4 +78,23 @@ enum WasmEdge_RunMode {
 #undef UseRunMode
 };
 
+/// Configuration flag C enumeration: the boolean settings, off by default.
+enum WasmEdge_ConfigureFlag {
+#define UseConfigureFlag
+#define Line(NAME, VALUE) WasmEdge_ConfigureFlag_##NAME = VALUE,
+#include "enum.inc"
+#undef Line
+#undef UseConfigureFlag
+};
+
+/// Configuration limit C enumeration: the numeric limits of an instance and of
+/// an execution.
+enum WasmEdge_ConfigureLimit {
+#define UseConfigureLimit
+#define Line(NAME, VALUE) WasmEdge_ConfigureLimit_##NAME = VALUE,
+#include "enum.inc"
+#undef Line
+#undef UseConfigureLimit
+};
+
 #endif // WASMEDGE_C_API_ENUM_CONFIGURE_H

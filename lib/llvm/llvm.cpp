@@ -34,6 +34,9 @@
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
 #include <llvm/Support/Process.h>
 #include <system/winapi.h>
+
+#include <algorithm>
+#include <limits>
 #endif
 
 namespace llvm {
@@ -300,7 +303,16 @@ private:
 // Register stack unwind info for JIT functions
 class Win64EHManager : public ContiguousSectionMemoryManager {
   using Base = ContiguousSectionMemoryManager;
-  uint64_t CodeAddress = 0;
+  // RuntimeDyldCOFFX86_64 relocates image-relative addresses, which the unwind
+  // entries hold, against the lowest load address of all sections.
+  uint64_t ImageBase = std::numeric_limits<uint64_t>::max();
+
+  uint8_t *recordSection(uint8_t *Allocated) noexcept {
+    if (Allocated != nullptr) {
+      ImageBase = std::min(ImageBase, reinterpret_cast<uint64_t>(Allocated));
+    }
+    return Allocated;
+  }
 
 public:
   ~Win64EHManager() noexcept override {}
@@ -308,13 +320,15 @@ public:
   uint8_t *allocateCodeSection(uintptr_t Size, unsigned Alignment,
                                unsigned SectionID,
                                llvm::StringRef SectionName) override {
-    using namespace std::literals;
-    const auto Allocated =
-        Base::allocateCodeSection(Size, Alignment, SectionID, SectionName);
-    if (SectionName == llvm::StringRef(".text"sv)) {
-      CodeAddress = reinterpret_cast<uint64_t>(Allocated);
-    }
-    return Allocated;
+    return recordSection(
+        Base::allocateCodeSection(Size, Alignment, SectionID, SectionName));
+  }
+
+  uint8_t *allocateDataSection(uintptr_t Size, unsigned Alignment,
+                               unsigned SectionID, llvm::StringRef SectionName,
+                               bool IsReadOnly) override {
+    return recordSection(Base::allocateDataSection(Size, Alignment, SectionID,
+                                                   SectionName, IsReadOnly));
   }
 
   void registerEHFrames(uint8_t *Addr, uint64_t /*LoadAddr*/,
@@ -324,11 +338,8 @@ public:
         reinterpret_cast<winapi::RUNTIME_FUNCTION_ *>(Addr);
     const uint32_t EntryCount =
         static_cast<uint32_t>(Size / sizeof(winapi::RUNTIME_FUNCTION_));
-    if (EntryCount == 0)
+    if (EntryCount == 0 || ImageBase == std::numeric_limits<uint64_t>::max())
       return;
-    // Calculate the object image base address by assuming that the address of
-    // the first function is equal to the address of the code section.
-    const auto ImageBase = CodeAddress - FunctionTable[0].BeginAddress;
     winapi::RtlAddFunctionTable(FunctionTable, EntryCount, ImageBase);
     EHFrames.push_back({Addr, Size});
   }

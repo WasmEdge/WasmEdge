@@ -7,7 +7,9 @@ wasmedge_add_library(wasmedgeSystem
   mmap.cpp
   path.cpp
   poll.cpp
+  refheap.cpp
   stacktrace.cpp
+  typetable.cpp
 )
 
 target_include_directories(wasmedgeSystem
@@ -19,6 +21,13 @@ target_link_libraries(wasmedgeSystem
   PUBLIC
   wasmedgeCommon
 )
+
+if(WASMEDGE_REFHEAP_FORCE_CHUNK_MODE)
+  target_compile_definitions(wasmedgeSystem
+    PRIVATE
+    WASMEDGE_REFHEAP_FORCE_CHUNK_MODE
+  )
+endif()
 
 if(WIN32)
   target_link_libraries(wasmedgeSystem

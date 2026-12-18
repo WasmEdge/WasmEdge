@@ -188,33 +188,24 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
       // For the reference type cases of the return values, the types should be
       // transformed into abstract heap types due to the opaque of type indices.
       const auto &Ref = Val.get<RefVariant>();
-      ValType RefType = Ref.getType();
-      if (!Ref.isNull() && RType.isExternRefType()) {
+      ValType RefType;
+      if (Ref.isNull()) {
+        // A null reference has the bottom type of the declared type.
+        RefType = ValType(TypeCode::RefNull,
+                          toBottomType(FuncInst->getModule(), RType));
+      } else if (RType.isExternRefType()) {
         // The declared type tells that the reference is seen from outside.
         RefType = ValType(TypeCode::Ref, TypeCode::ExternRef);
-      } else if (!Ref.isNull() && RefType.isExternRefType()) {
-        // A reference to a host object is an any reference.
-        RefType = ValType(TypeCode::Ref, TypeCode::AnyRef);
+      } else if (const auto Code = Runtime::Matcher::getHeapTypeCode(Ref)) {
+        RefType = ValType(TypeCode::Ref, *Code);
+      } else {
+        Span<const AST::SubType *const> TypeList;
+        if (const auto *ModInst = FuncInst->getModule()) {
+          TypeList = ModInst->getTypeList();
+        }
+        RefType = ValType(TypeCode::Ref,
+                          AST::TypeMatcher::getTopHeapType(TypeList, RType));
       }
-      if (!RefType.isAbsHeapType()) {
-        // The instance must not be nullptr because the null references are
-        // already dynamic typed into the top abstract heap type.
-        auto *Inst = Ref.getPtr<Runtime::Instance::CompositeBase>();
-        assuming(Inst);
-        // The ModInst may be nullptr only in the independent host function
-        // instance. Therefore the module instance here must not be nullptr
-        // because the independent host function instance cannot be imported and
-        // be referred by instructions.
-        const auto *ModInst = Inst->getModule();
-        const auto *DefType = *ModInst->getType(RefType.getTypeIndex());
-        RefType =
-            ValType(RefType.getCode(), DefType->getCompositeType().expand());
-      }
-      if (!Ref.isNull()) {
-        RefType.toNonNullableRef();
-      }
-      // Should use the value type from the reference here due to the dynamic
-      // typing rule of the null references.
       Returns[RTypes.size() - I - 1] = std::make_pair(Val, RefType);
     } else {
       // For the number type cases of the return values, the unused bits should

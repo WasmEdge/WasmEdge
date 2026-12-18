@@ -219,7 +219,9 @@ TEST(ExecutorRegressionTest, Function) {
         0x11, 0x01, 0x00, 0x0b, 0x09, 0x00, 0x41, 0x00, 0x25, 0x00, 0xfb, 0x14,
         0x00, 0x0b, 0x09, 0x00, 0x41, 0x00, 0x25, 0x00, 0xfb, 0x14, 0x01, 0x0b};
 
-    Runtime::Instance::FunctionInstance HostFunc(std::make_unique<Nop>());
+    auto HostFunc =
+        Runtime::Instance::FunctionInstance::create(std::make_unique<Nop>());
+    ASSERT_TRUE(HostFunc);
     Configure Conf;
     VM::VM VM(Conf);
     ASSERT_TRUE(VM.loadWasm(Wasm));
@@ -227,7 +229,7 @@ TEST(ExecutorRegressionTest, Function) {
     ASSERT_TRUE(VM.instantiate());
     auto *TabInst = VM.getActiveModule()->findTableExports("tab");
     ASSERT_NE(TabInst, nullptr);
-    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&HostFunc)));
+    ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeFunc(HostFunc->get())));
 
     EXPECT_TRUE(VM.execute("call_f"));
     auto CallRes = VM.execute("call_g");
@@ -313,7 +315,7 @@ TEST(ExecutorRegressionTest, Function) {
       int Object = 0;
       auto *TabInst = VM.getActiveModule()->findTableExports("tab");
       ASSERT_NE(TabInst, nullptr);
-      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&Object)));
+      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
 
       // A result goes back as it was returned, and keeps its own type.
       auto Made = VM.execute("new_struct");
@@ -343,8 +345,7 @@ TEST(ExecutorRegressionTest, Function) {
       EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
       // A null reference fails for a non-null parameter type.
-      Res = VM.execute("take_non_null",
-                       {ValVariant(RefVariant(ValType(TypeCode::ExternRef)))},
+      Res = VM.execute("take_non_null", {ValVariant(RefVariant())},
                        {ValType(TypeCode::ExternRef)});
       ASSERT_FALSE(Res);
       EXPECT_EQ(Res.error(), ErrCode::Value::NonNullRequired);
@@ -964,6 +965,107 @@ TEST(ExecutorRegressionTest, ControlInstruction) {
   }
 }
 
+// call_ref and return_call_ref accept a declared subtype of the expected type,
+// also across modules, and trap on a forged reference of another type.
+TEST(ExecutorRegressionTest, CallRefTypeCheck) {
+  // The callee exports a function of a declared subtype.
+  //
+  // (module
+  //   (type $t (sub (func (param i32) (result i32))))
+  //   (type $s (sub $t (func (param i32) (result i32))))
+  //   (func (export "sub") (type $s) (i32.add (local.get 0) (i32.const 0))))
+  std::array<WasmEdge::Byte, 66> CalleeWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x10, 0x02,
+      0x50, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x50, 0x01, 0x00, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01, 0x07, 0x07, 0x01,
+      0x03, 0x73, 0x75, 0x62, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00,
+      0x20, 0x00, 0x41, 0x00, 0x6a, 0x0b, 0x00, 0x0e, 0x04, 0x6e, 0x61,
+      0x6d, 0x65, 0x04, 0x07, 0x02, 0x00, 0x01, 0x74, 0x01, 0x01, 0x73};
+
+  // The caller uses call_ref and return_call_ref through a global.
+  //
+  // (module
+  //   (type $t (sub (func (param i32) (result i32))))
+  //   (type $s (sub $t (func (param i32) (result i32))))
+  //   (type $u (func (param i64 i64 i64 i64) (result i32)))
+  //   (import "A" "sub" (func $sub (type $s)))
+  //   (global $g (export "g") (mut (ref null $t)) (ref.null $t))
+  //   (func $id (type $s) (local.get 0))
+  //   (func $wrong (type $u) (i32.const 7))
+  //   (elem declare func $id $sub $wrong)
+  //   (func (export "call") (param i32) (result i32)
+  //     (call_ref $t (local.get 0) (global.get $g)))
+  //   (func (export "tail") (param i32) (result i32)
+  //     (return_call_ref $t (local.get 0) (global.get $g)))
+  //   (func (export "set_local") (global.set $g (ref.func $id)))
+  //   (func (export "set_import") (global.set $g (ref.func $sub)))
+  //   (func (export "get_wrong") (result funcref) (ref.func $wrong)))
+  std::array<WasmEdge::Byte, 232> CallerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1f, 0x05, 0x50,
+      0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x50, 0x01, 0x00, 0x60, 0x01, 0x7f,
+      0x01, 0x7f, 0x60, 0x04, 0x7e, 0x7e, 0x7e, 0x7e, 0x01, 0x7f, 0x60, 0x00,
+      0x00, 0x60, 0x00, 0x01, 0x70, 0x02, 0x09, 0x01, 0x01, 0x41, 0x03, 0x73,
+      0x75, 0x62, 0x00, 0x01, 0x03, 0x08, 0x07, 0x01, 0x02, 0x00, 0x00, 0x03,
+      0x03, 0x04, 0x06, 0x07, 0x01, 0x63, 0x00, 0x01, 0xd0, 0x00, 0x0b, 0x07,
+      0x38, 0x06, 0x01, 0x67, 0x03, 0x00, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00,
+      0x03, 0x04, 0x74, 0x61, 0x69, 0x6c, 0x00, 0x04, 0x09, 0x73, 0x65, 0x74,
+      0x5f, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x00, 0x05, 0x0a, 0x73, 0x65, 0x74,
+      0x5f, 0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x00, 0x06, 0x09, 0x67, 0x65,
+      0x74, 0x5f, 0x77, 0x72, 0x6f, 0x6e, 0x67, 0x00, 0x07, 0x09, 0x07, 0x01,
+      0x03, 0x00, 0x03, 0x01, 0x00, 0x02, 0x0a, 0x30, 0x07, 0x04, 0x00, 0x20,
+      0x00, 0x0b, 0x04, 0x00, 0x41, 0x07, 0x0b, 0x08, 0x00, 0x20, 0x00, 0x23,
+      0x00, 0x14, 0x00, 0x0b, 0x08, 0x00, 0x20, 0x00, 0x23, 0x00, 0x15, 0x00,
+      0x0b, 0x06, 0x00, 0xd2, 0x01, 0x24, 0x00, 0x0b, 0x06, 0x00, 0xd2, 0x00,
+      0x24, 0x00, 0x0b, 0x04, 0x00, 0xd2, 0x02, 0x0b, 0x00, 0x2a, 0x04, 0x6e,
+      0x61, 0x6d, 0x65, 0x01, 0x11, 0x03, 0x00, 0x03, 0x73, 0x75, 0x62, 0x01,
+      0x02, 0x69, 0x64, 0x02, 0x05, 0x77, 0x72, 0x6f, 0x6e, 0x67, 0x04, 0x0a,
+      0x03, 0x00, 0x01, 0x74, 0x01, 0x01, 0x73, 0x02, 0x01, 0x75, 0x07, 0x04,
+      0x01, 0x00, 0x01, 0x67};
+
+  std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(RunMode::JIT);
+  Modes.push_back(RunMode::LazyJIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.registerModule("A"sv, CalleeWasm));
+    ASSERT_TRUE(VM.loadWasm(CallerWasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    auto Call = [&](std::string_view Name, uint32_t Arg) {
+      return VM.execute(Name, {ValVariant(Arg)}, {ValType(TypeCode::I32)});
+    };
+    for (const auto &[Setter, Arg] : {std::pair{"set_local"sv, UINT32_C(5)},
+                                      std::pair{"set_import"sv, UINT32_C(6)}}) {
+      ASSERT_TRUE(VM.execute(Setter)) << Setter;
+      for (const auto Name : {"call"sv, "tail"sv}) {
+        auto Res = Call(Name, Arg);
+        ASSERT_TRUE(Res) << Setter << " " << Name;
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Arg)
+            << Setter << " " << Name;
+      }
+    }
+
+    auto Wrong = VM.execute("get_wrong"sv);
+    ASSERT_TRUE(Wrong);
+    ASSERT_EQ(Wrong->size(), 1U);
+    auto *Global = VM.getActiveModule()->findGlobalExports("g"sv);
+    ASSERT_NE(Global, nullptr);
+    Global->setValue((*Wrong)[0].first);
+    for (const auto Name : {"call"sv, "tail"sv}) {
+      auto Res = Call(Name, 8);
+      ASSERT_FALSE(Res) << Name;
+      EXPECT_EQ(Res.error(), ErrCode::Value::IndirectCallTypeMismatch) << Name;
+    }
+  }
+}
+
 TEST(ExecutorRegressionTest, ReferenceInstruction) {
   // Test reference instructions.
   //
@@ -1049,8 +1151,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     // extern reference, so it matches both targets.
     {
       int DummyObj = 42;
-      RefVariant AnyRefVal(ValType(TypeCode::RefNull, TypeCode::AnyRef),
-                           reinterpret_cast<void *>(&DummyObj));
+      RefVariant AnyRefVal = RefVariant::makeExtern(&DummyObj);
 
       std::vector<ValVariant> Params = {ValVariant(AnyRefVal)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -1074,10 +1175,10 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       }
     }
 
-    // Null anyref: externalized to (ref null noextern), so it matches only the
-    // nullable target.
+    // Null anyref: externalized, it stays the null reference, so it matches
+    // only the nullable target.
     {
-      RefVariant NullAnyRef(ValType(TypeCode::RefNull, TypeCode::NullRef));
+      RefVariant NullAnyRef;
 
       std::vector<ValVariant> Params = {ValVariant(NullAnyRef)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::AnyRef)};
@@ -1105,7 +1206,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     // is, so it matches both targets.
     {
       int DummyObj = 42;
-      RefVariant ExternRefVal(&DummyObj);
+      auto ExternRefVal = RefVariant::makeExtern(&DummyObj);
 
       std::vector<ValVariant> Params = {ValVariant(ExternRefVal)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::ExternRef)};
@@ -1130,10 +1231,9 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       }
     }
 
-    // Null externref round-trip: (ref null none), then (ref null noextern).
+    // Null externref round-trip: it stays the null reference.
     {
-      RefVariant NullExternRef(
-          ValType(TypeCode::RefNull, TypeCode::NullExternRef));
+      RefVariant NullExternRef;
 
       std::vector<ValVariant> Params = {ValVariant(NullExternRef)};
       std::vector<ValType> ParamTypes = {ValType(TypeCode::ExternRef)};
@@ -1252,8 +1352,7 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
-    // The null in exported table "t" must have an abstract heap type, which
-    // catches issue #4757 without running wasm that would segfault.
+    // The exported table "t" holds a null (issue #4757).
     const auto *ModInst = VM.getActiveModule();
     ASSERT_NE(ModInst, nullptr);
     auto *TabInst = ModInst->findTableExports("t");
@@ -1261,9 +1360,6 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
     auto RefRes = TabInst->getRefAddr(0);
     ASSERT_TRUE(RefRes);
     ASSERT_TRUE(RefRes->isNull());
-    ASSERT_TRUE(RefRes->getType().isAbsHeapType())
-        << "Null reference in concrete-typed table must be normalized to an "
-           "abstract heap type (issue #4757)";
 
     // The null matches eqref but not (ref $s), also when returned by a call.
     ASSERT_TRUE(VM.execute("ref_test"));
@@ -1504,9 +1600,8 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       int Object = 0;
       auto *TabInst = VM.getActiveModule()->findTableExports("tab");
       ASSERT_NE(TabInst, nullptr);
-      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant(&Object)));
-      ASSERT_TRUE(
-          TabInst->setRefAddr(1, RefVariant(ValType(TypeCode::ExternRef))));
+      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
+      ASSERT_TRUE(TabInst->setRefAddr(1, RefVariant()));
 
       const auto Run = [&VM](std::string_view Name,
                              uint32_t Index) -> uint32_t {
@@ -1873,7 +1968,8 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
         0x0b, 0x06, 0x00, 0x20, 0x00, 0xfd, 0x7a, 0x0b, 0x07, 0x00, 0x20, 0x00,
         0xfd, 0x94, 0x01, 0x0b};
     std::vector<RunMode> Modes{RunMode::Interpreter};
-#ifdef WASMEDGE_USE_LLVM
+    // LLVM cannot select the SIMD rounding of 32-bit ARM.
+#if defined(WASMEDGE_USE_LLVM) && !defined(__arm__)
     Modes.push_back(RunMode::JIT);
 #endif
     for (const auto Mode : Modes) {

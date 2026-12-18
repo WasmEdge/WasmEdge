@@ -191,12 +191,16 @@ Expect<void> Executor::instantiate(const CoreModuleFinder &ModuleFinder,
           MockedModNames.push_back(ModName);
         }
         const uint32_t TypeIdx = ImpDesc.getExternalFuncTypeIdx();
-        ModInst.addFunc(TypeIdx, std::unique_ptr<Runtime::HostFunctionBase>(
-                                     std::make_unique<PluginMockFunction>(
-                                         PluginName, ModName, ExtName,
-                                         (*ModInst.getType(TypeIdx))
-                                             ->getCompositeType()
-                                             .getFuncType())));
+        const auto &FuncType =
+            (*ModInst.getType(TypeIdx))->getCompositeType().getFuncType();
+        std::unique_ptr<Runtime::HostFunctionBase> StandIn =
+            std::make_unique<PluginMockFunction>(PluginName, ModName, ExtName,
+                                                 FuncType);
+        EXPECTED_TRY(
+            ModInst.addFunc(TypeIdx, std::move(StandIn)).map_error([](auto E) {
+              spdlog::error(E);
+              return E;
+            }));
         continue;
       }
       auto Res = logUnknownError(ModName, ExtName, ExtType);

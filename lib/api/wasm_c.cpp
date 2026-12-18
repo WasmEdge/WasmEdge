@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
 
@@ -211,7 +213,16 @@ struct wasm_allocmgr_t {
     std::function<void(void *)> destroyer;
     void *info;
     void (*finalizer)(void *);
+    // Releases the references that the object owns, or null.
+    void (*releaser)(void *);
   };
+
+  template <typename T, typename = void>
+  struct has_release_refs : std::false_type {};
+  template <typename T>
+  struct has_release_refs<
+      T, std::void_t<decltype(std::declval<T &>().release_refs())>>
+      : std::true_type {};
 
   template <typename T>
   void link(
@@ -220,14 +231,22 @@ struct wasm_allocmgr_t {
       }) {
     auto it = entries.find(static_cast<void *>(target));
     if (it == entries.end()) {
-      entries.emplace(static_cast<void *>(target),
-                      ref_entry_t{1, dest, target->info, target->finalizer});
+      void (*releaser)(void *) = nullptr;
+      if constexpr (has_release_refs<T>::value) {
+        releaser = [](void *obj) { static_cast<T *>(obj)->release_refs(); };
+      }
+      entries.emplace(
+          static_cast<void *>(target),
+          ref_entry_t{1, dest, target->info, target->finalizer, releaser});
     } else {
       it->second.refcount += 1;
     }
   }
 
   template <typename T> void unlink(T *target) {
+    if (closing) {
+      return;
+    }
     auto it = entries.find(static_cast<void *>(target));
     if (it != entries.end()) {
       it->second.refcount -= 1;
@@ -247,6 +266,9 @@ struct wasm_allocmgr_t {
   ~wasm_allocmgr_t();
 
 private:
+  // Set while the destructor deletes the remaining objects. The destructor
+  // deletes every object, so a release does nothing while it runs.
+  bool closing = false;
   std::unordered_map<void *, ref_entry_t> entries;
   std::unordered_map<const WasmEdge::Runtime::Instance::FunctionInstance *,
                      void *>
@@ -260,10 +282,10 @@ inline wasm_val_t conv_cval_from_wasmedge(wasm::Store *,
 inline wasm::Val conv_cppval_from_wasmedge(wasm::Store *,
                                            const WasmEdge::ValVariant &,
                                            const WasmEdge::ValType &);
-inline WasmEdge::ValVariant
+inline std::optional<WasmEdge::ValVariant>
 conv_cval_to_wasmedge(const wasm_val_t &, const WasmEdge::ValType &,
                       const WasmEdge::Runtime::Instance::ModuleInstance *);
-inline WasmEdge::ValVariant
+inline std::optional<WasmEdge::ValVariant>
 conv_cppval_to_wasmedge(const wasm::Val &, const WasmEdge::ValType &,
                         const WasmEdge::Runtime::Instance::ModuleInstance *);
 inline wasm::Val conv_val_to_cpp(const wasm_val_t &);
@@ -273,7 +295,7 @@ inline wasm_val_t conv_val_to_c(const wasm::Val &);
 class wasm_hostfunc_t : public WasmEdge::Runtime::HostFunctionBase {
 public:
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
-                  wasm_func_callback_t cb) noexcept
+                  wasm_func_callback_t cb)
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::C), env(nullptr), finalizer(nullptr) {
     callback.c = cb;
@@ -281,14 +303,14 @@ public:
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
                   wasm_func_callback_with_env_t cb, void *e,
-                  void (*fin)(void *)) noexcept
+                  void (*fin)(void *))
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::C_ENV), env(e), finalizer(fin) {
     callback.c_env = cb;
     DefType = WasmEdge::AST::SubType(make_functype_from_wasm(ft));
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
-                  wasm::Func::callback cb) noexcept
+                  wasm::Func::callback cb)
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::CPP), env(nullptr), finalizer(nullptr) {
     callback.cpp = cb;
@@ -296,7 +318,7 @@ public:
   }
   wasm_hostfunc_t(wasm::Store *s, const wasm::FuncType &ft,
                   wasm::Func::callback_with_env cb, void *e,
-                  void (*fin)(void *)) noexcept
+                  void (*fin)(void *))
       : WasmEdge::Runtime::HostFunctionBase(0), store(s),
         type(api_type_enum::CPP_ENV), env(e), finalizer(fin) {
     callback.cpp_env = cb;
@@ -304,7 +326,7 @@ public:
   }
   // Alias copy: share callback + env without the finalizer, used when
   // importing a host wasm_func_t into another instance.
-  explicit wasm_hostfunc_t(const wasm_hostfunc_t &other) noexcept
+  explicit wasm_hostfunc_t(const wasm_hostfunc_t &other)
       : WasmEdge::Runtime::HostFunctionBase(0), store(other.store),
         type(other.type), callback(other.callback), env(other.env),
         finalizer(nullptr) {
@@ -345,6 +367,7 @@ public:
 
       // Get the results.
       bool kinds_match = true;
+      bool converted = true;
       if (!trap) {
         for (size_t i = 0; i < Rets.size(); ++i) {
           if (!is_valkind_matched(
@@ -353,7 +376,12 @@ public:
             kinds_match = false;
             break;
           }
-          Rets[i] = conv_cval_to_wasmedge(returns.data[i], rtypes[i], nullptr);
+          auto ret = conv_cval_to_wasmedge(returns.data[i], rtypes[i], nullptr);
+          if (!ret) {
+            converted = false;
+            break;
+          }
+          Rets[i] = std::move(*ret);
         }
       }
       for (auto &param : pdata) {
@@ -365,6 +393,9 @@ public:
       }
       if (!kinds_match) {
         return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
+      }
+      if (!converted) {
+        return Unexpect(WasmEdge::ErrCode::Value::RefHeapFull);
       }
     } else {
       // Prepare the arguments.
@@ -393,7 +424,11 @@ public:
                                 returns[i].kind())) {
           return Unexpect(WasmEdge::ErrCode::Value::HostFuncError);
         }
-        Rets[i] = conv_cppval_to_wasmedge(returns[i], rtypes[i], nullptr);
+        auto ret = conv_cppval_to_wasmedge(returns[i], rtypes[i], nullptr);
+        if (!ret) {
+          return Unexpect(WasmEdge::ErrCode::Value::RefHeapFull);
+        }
+        Rets[i] = std::move(*ret);
       }
     }
     return {};
@@ -474,25 +509,34 @@ template <> struct wasm_category_val<wasm_instance_t> {
   static const auto value = wasm_category_enum::INSTANCE;
 };
 
-// Imports shim that aliases (does not own) the user's runtime instances.
+// Imports shim that aliases the user's runtime instances. It keeps a handle
+// to each import, so the instances live as long as the shim.
 class wasm_import_module_t
     : public WasmEdge::Runtime::Instance::ModuleInstance {
 public:
   explicit wasm_import_module_t(std::string_view name) noexcept
       : WasmEdge::Runtime::Instance::ModuleInstance(name) {}
+  ~wasm_import_module_t() noexcept override { unlink_failed(); }
 
-  void aliasFunc(std::string_view name,
-                 WasmEdge::Runtime::Instance::FunctionInstance *fi) {
+  // Link the shim of a failed instantiation into the list of its store, so
+  // that the store can release the imports before it is deleted.
+  void link_failed(wasm_store_t *s) noexcept;
+  void unlink_failed() noexcept;
+
+  WasmEdge::Expect<void>
+  aliasFunc(std::string_view name,
+            WasmEdge::Runtime::Instance::FunctionInstance *fi) {
     // Native/compiled funcs: linker reads the type from fi->getModule().
     // Host funcs have no owner module, so register a copy under this shim.
     if (fi->getModule()) {
       importFunction(fi);
       exportFunction(name, FuncCount++);
-    } else {
-      const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
-      addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig));
-      FuncCount++;
+      return {};
     }
+    const auto &orig = static_cast<wasm_hostfunc_t &>(fi->getHostFunc());
+    EXPECTED_TRY(addHostFunc(name, std::make_unique<wasm_hostfunc_t>(orig)));
+    FuncCount++;
+    return {};
   }
   void aliasGlobal(std::string_view name,
                    WasmEdge::Runtime::Instance::GlobalInstance *gi) {
@@ -515,13 +559,40 @@ public:
     exportTag(name, TagCount++);
   }
 
+  std::vector<wasm::own<wasm::Extern>> imports;
+
 private:
   uint32_t FuncCount = 0;
   uint32_t GlobCount = 0;
   uint32_t TabCount = 0;
   uint32_t MemCount = 0;
   uint32_t TagCount = 0;
+  wasm_store_t *failedStore = nullptr;
+  wasm_import_module_t *failedPrev = nullptr;
+  wasm_import_module_t *failedNext = nullptr;
 };
+
+// Keep the object of `ref` alive until its store is deleted. The store keeps
+// one reference for each `key`, the object that the engine holds. Returns
+// false if the store cannot allocate the entry.
+bool retain_ref(const wasm::Ref *ref, const void *key) noexcept;
+
+// Make the externref of a wasm::Ref, or nothing if the reference heap cannot
+// box a non-null ref or the store cannot retain it.
+std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
+  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
+  if (!val) {
+    return std::nullopt;
+  }
+  if (ref != nullptr && !retain_ref(ref, ref)) {
+    return std::nullopt;
+  }
+  return *val;
+}
+
+std::optional<WasmEdge::RefVariant>
+make_table_value(const WasmEdge::Runtime::Instance::TableInstance &inst,
+                 const wasm::Ref *ref);
 
 } // namespace
 
@@ -551,11 +622,74 @@ struct wasm_store_t : public wasm::Store {
         valid(static_cast<wasm_config_t *>(engine->mconf.get())->conf),
         store() {}
   wasm_engine_t *engine;
+  using instance_map_t =
+      std::map<const WasmEdge::Runtime::Instance::ModuleInstance *,
+               wasm_instance_t *>;
+  // The instance that owns each module, so that a function view can keep the
+  // owner of its function alive. Instance::make allocates the nodes before
+  // the start function runs, so a new instance adds them without allocation.
+  instance_map_t instances;
+  // Function views made while their instance was not created yet, such as a
+  // reference that a start function gives to the host. Each view holds its
+  // module until the new instance takes the views of its modules. Instance::
+  // make drops the rest from the list when the outermost instantiation ends,
+  // and those views keep holding the module of a failed instantiation. The
+  // list links the views themselves, so adding a view cannot fail.
+  wasm_func_t *pending = nullptr;
+  uint32_t instantiating = 0;
   wasm_allocmgr_t allocmgr;
   WasmEdge::Loader::Loader load;
   WasmEdge::Validator::Validator valid;
   WasmEdge::Runtime::StoreManager store;
+  // References that reached the engine through the API, one for each
+  // function instance of a funcref and for each object of an externref. An
+  // externref box holds the exact object, so two handles of one function are
+  // two entries when they are externrefs. The engine can keep them in tables,
+  // globals, and frames, so the store keeps each one alive until the store is
+  // deleted. A released heap slot could otherwise take a new object while the
+  // engine still holds its offset.
+  std::unordered_map<const void *, wasm::own<wasm::Ref>> retained;
+  // The import shims of failed instantiations that are still alive. The
+  // failed module or a function view of it keeps them, and each shim keeps
+  // its imports. A shim leaves the list when it is deleted.
+  wasm_import_module_t *failedShims = nullptr;
+
+  ~wasm_store_t() noexcept {
+    while (failedShims) {
+      auto *shim = failedShims;
+      shim->unlink_failed();
+      auto imports = std::move(shim->imports);
+      imports.clear();
+    }
+  }
 };
+
+void wasm_import_module_t::link_failed(wasm_store_t *s) noexcept {
+  failedStore = s;
+  failedPrev = nullptr;
+  failedNext = s->failedShims;
+  if (failedNext) {
+    failedNext->failedPrev = this;
+  }
+  s->failedShims = this;
+}
+
+void wasm_import_module_t::unlink_failed() noexcept {
+  if (!failedStore) {
+    return;
+  }
+  if (failedPrev) {
+    failedPrev->failedNext = failedNext;
+  } else {
+    failedStore->failedShims = failedNext;
+  }
+  if (failedNext) {
+    failedNext->failedPrev = failedPrev;
+  }
+  failedStore = nullptr;
+  failedPrev = nullptr;
+  failedNext = nullptr;
+}
 
 // wasm_valtype_t implementation.
 struct wasm_valtype_t : public wasm::ValType {
@@ -735,44 +869,82 @@ struct wasm_extern_t : public wasm::Extern,
 struct wasm_func_t : public wasm::Func, public wasm_ref_base_t<wasm_func_t> {
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm_func_callback_t cb) noexcept
-      : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+      : wasm_ref_base_t<wasm_func_t>(s) {
+    make_inst(s, ft, cb);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm_func_callback_with_env_t cb, void *env,
               void (*fin)(void *)) noexcept
-      : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+      : wasm_ref_base_t<wasm_func_t>(s) {
+    make_inst(s, ft, cb, env, fin);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback cb) noexcept
-      : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb));
+      : wasm_ref_base_t<wasm_func_t>(s) {
+    make_inst(s, ft, cb);
   }
   wasm_func_t(wasm::Store *s, const wasm::FuncType &ft,
               wasm::Func::callback_with_env cb, void *env,
               void (*fin)(void *)) noexcept
-      : wasm_ref_base_t<wasm_func_t>(s), owned(true) {
-    inst = new WasmEdge::Runtime::Instance::FunctionInstance(
-        std::make_unique<wasm_hostfunc_t>(s, ft, cb, env, fin));
+      : wasm_ref_base_t<wasm_func_t>(s) {
+    make_inst(s, ft, cb, env, fin);
   }
-  // Non-owning view (for wasm_instance_exports and the funcref values).
+  // View of a function that an instance or the caller owns. The view keeps
+  // the instance that owns the module of the function alive.
   wasm_func_t(wasm::Store *s,
-              WasmEdge::Runtime::Instance::FunctionInstance *fi) noexcept
-      : wasm_ref_base_t<wasm_func_t>(s), owned(false) {
-    inst = fi;
-  }
-  ~wasm_func_t() {
-    if (owned && inst) {
-      delete inst;
+              WasmEdge::Runtime::Instance::FunctionInstance *fi) noexcept;
+  ~wasm_func_t() noexcept;
+  static wasm_func_t *checked(wasm_func_t *f) noexcept {
+    if (f && !f->inst) {
+      f->decrease_ref();
+      return nullptr;
     }
+    return f;
   }
   const wasm::ExternKind mkind = wasm::ExternKind::FUNC;
-  bool owned;
-  WasmEdge::Runtime::Instance::FunctionInstance *inst;
+  WasmEdge::Runtime::UniqueHeapPtr<
+      WasmEdge::Runtime::Instance::FunctionInstance>
+      holder;
+  WasmEdge::Runtime::Instance::FunctionInstance *inst = nullptr;
+  wasm_instance_t *owner = nullptr;
+  WasmEdge::Runtime::Instance::ModuleInstance *held = nullptr;
+  wasm_func_t *pendingPrev = nullptr;
+  wasm_func_t *pendingNext = nullptr;
+
+  void link_pending() noexcept {
+    pendingNext = store->pending;
+    if (pendingNext) {
+      pendingNext->pendingPrev = this;
+    }
+    store->pending = this;
+  }
+  void unlink_pending() noexcept {
+    if (pendingPrev) {
+      pendingPrev->pendingNext = pendingNext;
+    } else if (store->pending == this) {
+      store->pending = pendingNext;
+    }
+    if (pendingNext) {
+      pendingNext->pendingPrev = pendingPrev;
+    }
+    pendingPrev = nullptr;
+    pendingNext = nullptr;
+  }
+
+private:
+  // Leaves `inst` null if an allocation fails, and checked() then drops the
+  // wrapper.
+  template <typename... ArgsT> void make_inst(ArgsT &&...args) noexcept {
+    try {
+      auto hf = std::make_unique<wasm_hostfunc_t>(std::forward<ArgsT>(args)...);
+      if (auto res = WasmEdge::Runtime::Instance::FunctionInstance::create(
+              std::move(hf))) {
+        holder = std::move(*res);
+        inst = holder.get();
+      }
+    } catch (const std::bad_alloc &) {
+    }
+  }
 };
 
 // wasm_global_t implementation.
@@ -781,13 +953,15 @@ struct wasm_global_t : public wasm::Global,
   // Owning ctor (wasm_global_new).
   wasm_global_t(wasm::Store *s, const wasm::GlobalType &gt,
                 const wasm::Val &v) noexcept
-      : wasm_ref_base_t<wasm_global_t>(s), owned(true), keepval(v.copy()),
-        inst(new WasmEdge::Runtime::Instance::GlobalInstance(
-            WasmEdge::AST::GlobalType(
-                conv_valtype_to_wasmedge(gt.content()->kind()),
-                conv_valmut_to_wasmedge(gt.mutability())),
-            conv_cppval_to_wasmedge(
-                v, conv_valtype_to_wasmedge(gt.content()->kind()), nullptr))) {}
+      : wasm_ref_base_t<wasm_global_t>(s), owned(true), inst(nullptr) {
+    const auto vt = conv_valtype_to_wasmedge(gt.content()->kind());
+    if (auto val = conv_cppval_to_wasmedge(v, vt, nullptr)) {
+      inst = new WasmEdge::Runtime::Instance::GlobalInstance(
+          WasmEdge::AST::GlobalType(vt,
+                                    conv_valmut_to_wasmedge(gt.mutability())),
+          *val);
+    }
+  }
   // Non-owning view (wasm_instance_exports).
   wasm_global_t(wasm::Store *s,
                 WasmEdge::Runtime::Instance::GlobalInstance *gi) noexcept
@@ -800,7 +974,6 @@ struct wasm_global_t : public wasm::Global,
   const wasm::ExternKind mkind = wasm::ExternKind::GLOBAL;
   bool owned;
   // Copy the init val to keep the reference if the valtype is a ref.
-  wasm::Val keepval;
   WasmEdge::Runtime::Instance::GlobalInstance *inst;
 };
 
@@ -817,20 +990,11 @@ struct wasm_table_t : public wasm::Table, public wasm_ref_base_t<wasm_table_t> {
             store->engine->exec.getConfigure()
                 .getRuntimeConfigure()
                 .getMaxTableSize())) {
-    if (inst->getTableType().getRefType().isFuncRefType()) {
-      if (r && static_cast<const wasm_ref_t *>(r)->category ==
-                   wasm_category_enum::FUNC) {
-        inst->fillRefs(
-            WasmEdge::RefVariant(static_cast<const wasm_func_t *>(r)->inst), 0,
-            inst->getSize());
-      } else {
-        inst->fillRefs(WasmEdge::RefVariant(
-                           WasmEdge::ValType(WasmEdge::TypeCode::FuncRef)),
-                       0, inst->getSize());
-      }
+    if (const auto val = make_table_value(*inst, r)) {
+      inst->fillRefs(*val, 0, inst->getSize());
     } else {
-      inst->fillRefs(WasmEdge::RefVariant(const_cast<wasm::Ref *>(r)), 0,
-                     inst->getSize());
+      delete inst;
+      inst = nullptr;
     }
   }
   // Non-owning view (wasm_instance_exports).
@@ -894,17 +1058,88 @@ struct wasm_instance_t : public wasm::Instance,
       wasm::Store *s,
       std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance> &&mi,
       std::vector<std::unique_ptr<wasm_import_module_t>> &&imps,
-      std::vector<wasm::own<wasm::Extern>> &&retained,
-      std::vector<export_entry_t> &&exps) noexcept
+      std::vector<export_entry_t> &&exps,
+      wasm_store_t::instance_map_t &&nodes) noexcept
       : wasm_ref_base_t<wasm_instance_t>(s), exportorder(std::move(exps)),
-        retainedImports(std::move(retained)), importmods(std::move(imps)),
-        modinst(std::move(mi)) {}
+        importmods(std::move(imps)), modinst(std::move(mi)) {
+    // Each node has the key of an import module, or a null key for the
+    // module instance.
+    while (!nodes.empty()) {
+      auto node = nodes.extract(nodes.begin());
+      if (!node.key()) {
+        node.key() = modinst.get();
+      }
+      if (node.key()) {
+        node.mapped() = this;
+        store->instances.insert(std::move(node));
+      }
+    }
+    adopt_pending();
+  }
+  ~wasm_instance_t() noexcept {
+    if (modinst) {
+      store->instances.erase(modinst.get());
+    }
+    for (const auto &imp : importmods) {
+      store->instances.erase(imp.get());
+    }
+  }
   std::vector<export_entry_t> exportorder;
-  // Keep host-provided imports alive for the instance's lifetime.
-  std::vector<wasm::own<wasm::Extern>> retainedImports;
   std::vector<std::unique_ptr<wasm_import_module_t>> importmods;
   std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance> modinst;
+
+  void release_refs() noexcept {
+    for (auto &imp : importmods) {
+      imp->imports.clear();
+    }
+  }
+
+private:
+  void adopt_pending() noexcept;
 };
+
+wasm_func_t::wasm_func_t(
+    wasm::Store *s, WasmEdge::Runtime::Instance::FunctionInstance *fi) noexcept
+    : wasm_ref_base_t<wasm_func_t>(s), inst(fi) {
+  if (const auto *mod = fi ? fi->getModule() : nullptr) {
+    if (auto it = store->instances.find(mod); it != store->instances.end()) {
+      owner = it->second;
+      store->allocmgr.link(owner);
+    } else {
+      held = const_cast<WasmEdge::Runtime::Instance::ModuleInstance *>(mod);
+      held->addHolder();
+      if (store->instantiating > 0) {
+        link_pending();
+      }
+    }
+  }
+}
+
+wasm_func_t::~wasm_func_t() noexcept {
+  if (owner) {
+    store->allocmgr.unlink(owner);
+  } else {
+    unlink_pending();
+  }
+  if (held) {
+    held->releaseHolder();
+  }
+}
+
+void wasm_instance_t::adopt_pending() noexcept {
+  for (auto *f = store->pending; f;) {
+    auto *next = f->pendingNext;
+    if (auto found = store->instances.find(f->inst->getModule());
+        found != store->instances.end() && found->second == this) {
+      f->unlink_pending();
+      f->owner = this;
+      store->allocmgr.link(this);
+      f->held->releaseHolder();
+      f->held = nullptr;
+    }
+    f = next;
+  }
+}
 
 namespace {
 
@@ -1147,21 +1382,9 @@ wasm_valtype_t wasm_valtype_funcref(wasm::ValKind::FUNCREF);
 // Retrieve the function instance from a reference of a funcref type. Returns
 // nullptr for the null references and the non-function objects.
 WasmEdge::Runtime::Instance::FunctionInstance *
-retrieve_funcinst(const WasmEdge::RefVariant &ref,
-                  const WasmEdge::ValType &vt) {
-  if (ref.isNull()) {
-    return nullptr;
-  }
-  if (vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex) {
-    const auto *base = ref.getPtr<WasmEdge::Runtime::Instance::CompositeBase>();
-    if (const auto *mod = base->getModule()) {
-      auto type = mod->getType(base->getTypeIndex());
-      if (!type || !(*type)->getCompositeType().isFunc()) {
-        return nullptr;
-      }
-    }
-  }
-  return ref.getPtr<WasmEdge::Runtime::Instance::FunctionInstance>();
+retrieve_funcinst(const WasmEdge::RefVariant &ref) {
+  return const_cast<WasmEdge::Runtime::Instance::FunctionInstance *>(
+      ref.getFuncInst());
 }
 
 // Wrap a function instance into a non-owning wasm_func_t reference.
@@ -1189,40 +1412,96 @@ retrieve_funcinst(const wasm::Ref *ref) {
   return nullptr;
 }
 
-// Whether a wasm::Ref can be stored as the reference type `vt` of the module
-// `mod`. A function reference type takes a function of a matching type.
-bool is_ref_matched(const wasm::Ref *ref, const WasmEdge::ValType &vt,
-                    const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
-  if (!vt.isFuncRefType()) {
-    return WasmEdge::Runtime::Matcher::matchRef(
-        mod, vt, WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref)));
+bool retain_ref(const wasm::Ref *ref, const void *key) noexcept {
+  auto &retained = static_cast<const wasm_ref_t *>(ref)->store->retained;
+  if (retained.find(key) != retained.end()) {
+    return true;
   }
-  if (auto *inst = retrieve_funcinst(ref)) {
-    return WasmEdge::Runtime::Matcher::matchRef(mod, vt,
-                                                WasmEdge::RefVariant(inst));
+  try {
+    retained.emplace(key, ref->copy());
+  } catch (const std::bad_alloc &) {
+    return false;
   }
-  return !ref && vt.isNullableRefType();
+  return true;
 }
 
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
-// and a function whose type does not match becomes a null funcref.
-WasmEdge::RefVariant
+// and a function whose type does not match becomes a null funcref. A bottom
+// type such as nofunc or noextern holds only null, so every reference becomes
+// null. Gives nothing if the reference heap cannot box a non-null external
+// reference, or if the store cannot retain the reference.
+std::optional<WasmEdge::RefVariant>
 make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
+  if (const auto code = vt.getHeapTypeCode();
+      code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return WasmEdge::RefVariant();
+  }
   if (vt.isFuncRefType()) {
     auto *inst = retrieve_funcinst(ref);
     if (inst && vt.getHeapTypeCode() == WasmEdge::TypeCode::TypeIndex &&
-        !WasmEdge::Runtime::Matcher::matchRef(mod, vt,
-                                              WasmEdge::RefVariant(inst))) {
+        !WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst)) {
       inst = nullptr;
     }
     if (inst) {
-      return WasmEdge::RefVariant(inst);
+      if (!retain_ref(ref, inst)) {
+        return std::nullopt;
+      }
+      return WasmEdge::RefVariant::makeFunc(inst->getHeapOffset());
     }
-    return WasmEdge::RefVariant(WasmEdge::ValType(WasmEdge::TypeCode::FuncRef));
+    return WasmEdge::RefVariant();
   }
-  return WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref));
+  return make_externref(ref);
+}
+
+// Check that a wasm::Ref can be stored as the reference type `vt` of a table
+// or a global in the module `mod`, without boxing or retaining it. The type
+// must be funcref or externref, null needs a nullable type, a bottom type
+// takes only null, and a function must match a typed function reference.
+bool is_storable_ref(const WasmEdge::ValType &vt,
+                     const WasmEdge::Runtime::Instance::ModuleInstance *mod,
+                     const wasm::Ref *ref) {
+  if (!vt.isFuncRefType() && !vt.isExternRefType()) {
+    return false;
+  }
+  if (ref == nullptr) {
+    return vt.isNullableRefType();
+  }
+  const auto code = vt.getHeapTypeCode();
+  if (code == WasmEdge::TypeCode::NullFuncRef ||
+      code == WasmEdge::TypeCode::NullExternRef) {
+    return false;
+  }
+  if (vt.isFuncRefType()) {
+    auto *inst = retrieve_funcinst(ref);
+    return inst != nullptr &&
+           (code != WasmEdge::TypeCode::TypeIndex ||
+            WasmEdge::Runtime::Matcher::matchFunc(mod, vt, *inst));
+  }
+  return true;
+}
+
+// Make a value of the reference type `vt` from a wasm::Ref to store in a table
+// or a global. Gives nothing if `is_storable_ref` rejects `ref`, or if `ref`
+// cannot be boxed or retained.
+std::optional<WasmEdge::RefVariant>
+make_stored_ref(const WasmEdge::ValType &vt,
+                const WasmEdge::Runtime::Instance::ModuleInstance *mod,
+                const wasm::Ref *ref) {
+  if (!is_storable_ref(vt, mod, ref)) {
+    return std::nullopt;
+  }
+  return make_refvariant(ref, vt, mod);
+}
+
+// Make the value of an element of the table `inst` from a wasm::Ref.
+std::optional<WasmEdge::RefVariant>
+make_table_value(const WasmEdge::Runtime::Instance::TableInstance &inst,
+                 const wasm::Ref *ref) {
+  return make_stored_ref(inst.getTableType().getRefType(), inst.getModule(),
+                         ref);
 }
 
 // Make the wasm::Val of a reference. The wasm::Val constructors only build
@@ -1323,59 +1602,69 @@ wasm::Val conv_cppval_from_wasmedge(wasm::Store *store,
   } else if (vt.isFuncRefType()) {
     return make_cppval_ref(
         wasm::ValKind::FUNCREF,
-        make_funcref(store,
-                     retrieve_funcinst(v.get<WasmEdge::RefVariant>(), vt)));
+        make_funcref(store, retrieve_funcinst(v.get<WasmEdge::RefVariant>())));
   } else if (vt.isExternRefType()) {
-    auto *ref = v.get<WasmEdge::RefVariant>().getPtr<wasm_ref_t>();
+    auto *ref = v.get<WasmEdge::RefVariant>().getExternPtr<wasm_ref_t>();
     return wasm::Val::ref(ref ? ref->copy_ref() : wasm::own<wasm_ref_t>());
   }
   // v128 and other types are not supported in wasm C API yet.
   return wasm::Val();
 }
 
-// wasm_val_t to WasmEdge::ValVariant conversion.
-WasmEdge::ValVariant
+// wasm_val_t to WasmEdge::ValVariant conversion. Gives nothing if the
+// reference heap cannot box a non-null external reference, or if the store
+// cannot retain a reference.
+std::optional<WasmEdge::ValVariant>
 conv_cval_to_wasmedge(const wasm_val_t &v, const WasmEdge::ValType &vt,
                       const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
   // Note: the conversion will not transfer the ownership of wasm_ref_t*.
   if (vt.isRefType()) {
-    return make_refvariant(
-        wasm::is_ref(static_cast<wasm::ValKind>(v.kind)) ? v.of.ref : nullptr,
-        vt, mod);
+    if (auto ref = make_refvariant(
+            wasm::is_ref(static_cast<wasm::ValKind>(v.kind)) ? v.of.ref
+                                                             : nullptr,
+            vt, mod)) {
+      return WasmEdge::ValVariant(*ref);
+    }
+    return std::nullopt;
   }
   switch (v.kind) {
   case wasm_valkind_enum::WASM_I32:
-    return v.of.i32;
+    return WasmEdge::ValVariant(v.of.i32);
   case wasm_valkind_enum::WASM_I64:
-    return v.of.i64;
+    return WasmEdge::ValVariant(v.of.i64);
   case wasm_valkind_enum::WASM_F32:
-    return v.of.f32;
+    return WasmEdge::ValVariant(v.of.f32);
   case wasm_valkind_enum::WASM_F64:
-    return v.of.f64;
+    return WasmEdge::ValVariant(v.of.f64);
   default:
-    return WasmEdge::RefVariant();
+    return WasmEdge::ValVariant(WasmEdge::RefVariant());
   }
 }
 
-// wasm::Val to WasmEdge::ValVariant conversion.
-WasmEdge::ValVariant conv_cppval_to_wasmedge(
+// wasm::Val to WasmEdge::ValVariant conversion. Gives nothing if the
+// reference heap cannot box a non-null external reference, or if the store
+// cannot retain a reference.
+std::optional<WasmEdge::ValVariant> conv_cppval_to_wasmedge(
     const wasm::Val &v, const WasmEdge::ValType &vt,
     const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
   // Note: the conversion will not transfer the ownership of wasm::Ref.
   if (vt.isRefType()) {
-    return make_refvariant(v.is_ref() ? v.ref() : nullptr, vt, mod);
+    if (auto ref = make_refvariant(v.is_ref() ? v.ref() : nullptr, vt, mod)) {
+      return WasmEdge::ValVariant(*ref);
+    }
+    return std::nullopt;
   }
   switch (v.kind()) {
   case wasm::ValKind::I32:
-    return v.i32();
+    return WasmEdge::ValVariant(v.i32());
   case wasm::ValKind::I64:
-    return v.i64();
+    return WasmEdge::ValVariant(v.i64());
   case wasm::ValKind::F32:
-    return v.f32();
+    return WasmEdge::ValVariant(v.f32());
   case wasm::ValKind::F64:
-    return v.f64();
+    return WasmEdge::ValVariant(v.f64());
   default:
-    return WasmEdge::RefVariant();
+    return WasmEdge::ValVariant(WasmEdge::RefVariant());
   }
 }
 
@@ -1402,6 +1691,14 @@ bool is_valtype_vec_valid(const wasm_valtype_vec_t *v) {
 // allocmgr destructor backward implementation.
 // Uses cached info/finalizer from ref_entry_t to avoid type-unsafe casts.
 wasm_allocmgr_t::~wasm_allocmgr_t() {
+  closing = true;
+  // Release the owned references while every object is alive, then delete
+  // the objects in any order.
+  for (auto &&[ptr, entry] : entries) {
+    if (entry.releaser) {
+      entry.releaser(ptr);
+    }
+  }
   for (auto &&[ptr, entry] : entries) {
     if (entry.finalizer) {
       entry.finalizer(entry.info);
@@ -1900,7 +2197,8 @@ WASMEDGE_CAPI_EXPORT OWN wasm_func_t *
 wasm_func_new(wasm_store_t *store, const wasm_functype_t *type,
               wasm_func_callback_t callback) {
   if (store && type && callback) {
-    return new (std::nothrow) wasm_func_t(store, *type, callback);
+    return wasm_func_t::checked(new (std::nothrow)
+                                    wasm_func_t(store, *type, callback));
   }
   return nullptr;
 }
@@ -1910,8 +2208,8 @@ wasm_func_new_with_env(wasm_store_t *store, const wasm_functype_t *type,
                        wasm_func_callback_with_env_t callback, void *env,
                        void (*finalizer)(void *)) {
   if (store && type && callback) {
-    return new (std::nothrow)
-        wasm_func_t(store, *type, callback, env, finalizer);
+    return wasm_func_t::checked(
+        new (std::nothrow) wasm_func_t(store, *type, callback, env, finalizer));
   }
   return nullptr;
 }
@@ -1962,8 +2260,15 @@ WASMEDGE_CAPI_EXPORT OWN wasm_trap_t *wasm_func_call(const wasm_func_t *func,
 
   std::vector<WasmEdge::ValVariant> params(ptypes.size());
   for (size_t i = 0; i < ptypes.size(); ++i) {
-    params[i] = conv_cval_to_wasmedge(args->data[i], ptypes[i],
-                                      func->inst->getModule());
+    auto param = conv_cval_to_wasmedge(args->data[i], ptypes[i],
+                                       func->inst->getModule());
+    if (!param) {
+      return static_cast<wasm_trap_t *>(
+          buildTrap(func->store, WasmEdge::ErrCode::Value::RefHeapFull,
+                    lookupFuncIdx(func->inst))
+              .release());
+    }
+    params[i] = std::move(*param);
   }
 
   auto res = func->store->engine->exec.invoke(func->inst, params, ptypes);
@@ -2896,8 +3201,8 @@ wasm::own<wasm::Func> wasm::Func::make(wasm::Store *store,
                                        const wasm::FuncType *type,
                                        wasm::Func::callback callback) {
   if (store && type && callback) {
-    return wasm::make_own(new (std::nothrow)
-                              wasm_func_t(store, *type, callback));
+    return wasm::make_own(wasm_func_t::checked(
+        new (std::nothrow) wasm_func_t(store, *type, callback)));
   }
   return nullptr;
 }
@@ -2907,8 +3212,8 @@ wasm::own<wasm::Func> wasm::Func::make(wasm::Store *store,
                                        wasm::Func::callback_with_env callback,
                                        void *env, void (*finalizer)(void *)) {
   if (store && type && callback) {
-    return wasm::make_own(
-        new (std::nothrow) wasm_func_t(store, *type, callback, env, finalizer));
+    return wasm::make_own(wasm_func_t::checked(new (std::nothrow) wasm_func_t(
+        store, *type, callback, env, finalizer)));
   }
   return nullptr;
 }
@@ -2969,8 +3274,13 @@ wasm::own<wasm::Trap> wasm::Func::call(const wasm::vec<wasm::Val> &args,
 
   std::vector<WasmEdge::ValVariant> params(ptypes.size());
   for (size_t i = 0; i < ptypes.size(); ++i) {
-    params[i] =
+    auto param =
         conv_cppval_to_wasmedge(args[i], ptypes[i], self->inst->getModule());
+    if (!param) {
+      return buildTrap(self->store, WasmEdge::ErrCode::Value::RefHeapFull,
+                       lookupFuncIdx(self->inst));
+    }
+    params[i] = std::move(*param);
   }
 
   auto res = self->store->engine->exec.invoke(self->inst, params, ptypes);
@@ -3000,7 +3310,12 @@ wasm::own<wasm::Global> wasm::Global::make(wasm::Store *store,
                                            const wasm::Val &val) {
   if (store && type &&
       is_valkind_matched(type->content()->kind(), val.kind())) {
-    return wasm::make_own(new (std::nothrow) wasm_global_t(store, *type, val));
+    auto global =
+        wasm::make_own(new (std::nothrow) wasm_global_t(store, *type, val));
+    if (global && static_cast<wasm_global_t *>(global.get())->inst == nullptr) {
+      return nullptr;
+    }
+    return global;
   }
   return nullptr;
 }
@@ -3021,8 +3336,6 @@ wasm::Val wasm::Global::get() const {
 }
 
 void wasm::Global::set(const wasm::Val &val) {
-  // Replace the kept init value here. If the value type is a reference, this
-  // will help to keep the reference count.
   auto *global = static_cast<wasm_global_t *>(this);
   const auto &gt = global->inst->getGlobalType();
   if (gt.getValMut() != WasmEdge::ValMut::Var) {
@@ -3032,16 +3345,20 @@ void wasm::Global::set(const wasm::Val &val) {
   if (!vt || !is_valkind_matched(vt->kind(), val.kind())) {
     return;
   }
-  auto value =
-      conv_cppval_to_wasmedge(val, gt.getValType(), global->inst->getModule());
-  if (gt.getValType().isRefType() &&
-      !WasmEdge::Runtime::Matcher::matchRef(
-          global->inst->getModule(), gt.getValType(),
-          value.get<WasmEdge::RefVariant>())) {
+  if (gt.getValType().isRefType()) {
+    auto ref = make_stored_ref(gt.getValType(), global->inst->getModule(),
+                               val.is_ref() ? val.ref() : nullptr);
+    if (!ref) {
+      return;
+    }
+    global->inst->getValue() = WasmEdge::ValVariant(*ref);
     return;
   }
-  global->keepval = val.copy();
-  global->inst->getValue() = value;
+  auto conv = conv_cppval_to_wasmedge(val, gt.getValType(), nullptr);
+  if (!conv) {
+    return;
+  }
+  global->inst->getValue() = std::move(*conv);
 }
 
 // <<<<<<<< wasm::Global functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -3060,8 +3377,9 @@ wasm::own<wasm::Table> wasm::Table::make(wasm::Store *store,
         wasm::make_own(new (std::nothrow) wasm_table_t(store, *type, init));
     if (table) {
       const auto *inst = static_cast<wasm_table_t *>(table.get())->inst;
-      if (inst->getSize() !=
-          std::min<uint64_t>(type->limits().min, inst->getSizeLimit())) {
+      if (inst == nullptr ||
+          inst->getSize() !=
+              std::min<uint64_t>(type->limits().min, inst->getSizeLimit())) {
         return nullptr;
       }
     }
@@ -3086,11 +3404,9 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
       res && !(*res).isNull()) {
     if (inst->getTableType().getRefType().isFuncRefType()) {
       // Non-owning wrap; the FunctionInstance lives in the table's module.
-      return make_funcref(
-          self->store,
-          retrieve_funcinst(*res, inst->getTableType().getRefType()));
+      return make_funcref(self->store, retrieve_funcinst(*res));
     } else if (inst->getTableType().getRefType().isExternRefType()) {
-      auto *ref = (*res).getPtr<wasm_ref_t>();
+      auto *ref = (*res).getExternPtr<wasm_ref_t>();
       return ref ? ref->copy_ref() : nullptr;
     }
   }
@@ -3099,30 +3415,11 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
 
 bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
-  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
-                      inst->getModule())) {
+  if (index >= inst->getSize()) {
     return false;
   }
-  if (inst->getTableType().getRefType().isExternRefType()) {
-    // For the externref of the element type, set the ref.
-    if (inst->setRefAddr(static_cast<uint32_t>(index),
-                         WasmEdge::RefVariant(const_cast<wasm::Ref *>(ref)))) {
-      return true;
-    }
-  } else if (inst->getTableType().getRefType().isFuncRefType()) {
-    if (ref) {
-      auto *finst = retrieve_funcinst(ref);
-      if (finst && inst->setRefAddr(index, WasmEdge::RefVariant(finst))) {
-        return true;
-      }
-    } else {
-      if (inst->setRefAddr(index, WasmEdge::RefVariant(WasmEdge::ValType(
-                                      WasmEdge::TypeCode::FuncRef)))) {
-        return true;
-      }
-    }
-  }
-  return false;
+  const auto val = make_table_value(*inst, ref);
+  return val && inst->setRefAddr(index, *val);
 }
 
 wasm::Table::size_t wasm::Table::size() const {
@@ -3132,19 +3429,15 @@ wasm::Table::size_t wasm::Table::size() const {
 
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
   auto *inst = static_cast<wasm_table_t *>(this)->inst;
-  if (!is_ref_matched(ref, inst->getTableType().getRefType(),
-                      inst->getModule())) {
+  if (delta == 0) {
+    return is_storable_ref(inst->getTableType().getRefType(), inst->getModule(),
+                           ref);
+  }
+  if (!inst->canGrow(delta)) {
     return false;
   }
-  size_t orig = size();
-  if (inst->growTable(static_cast<uint32_t>(delta))) {
-    for (size_t i = orig; i < orig + delta; ++i) {
-      set(i, ref);
-    }
-    return true;
-  } else {
-    return false;
-  }
+  const auto val = make_table_value(*inst, ref);
+  return val && inst->growTable(delta, *val);
 }
 
 // <<<<<<<< wasm::Table functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -3286,114 +3579,171 @@ wasm::Instance::make(wasm::Store *store, const wasm::Module *module,
 
   // One shim per distinct module-name (executor resolves by name).
   std::unordered_map<std::string, std::unique_ptr<wasm_import_module_t>> modmap;
-  // Retain each host-provided import for the instance's lifetime; the import
-  // shim only borrows the underlying runtime instance pointer.
-  std::vector<wasm::own<wasm::Extern>> retainedImports;
-  retainedImports.reserve(importsec.size());
-  for (size_t i = 0; i < importsec.size(); ++i) {
-    auto *ext = imports[i];
-    if (!ext) {
-      return nullptr;
-    }
-    retainedImports.push_back(ext->copy());
-    auto modname = std::string(importsec[i].getModuleName());
-    auto name = std::string(importsec[i].getExternalName());
-    auto it = modmap.find(modname);
-    if (it == modmap.end()) {
-      it =
-          modmap
-              .emplace(modname, std::make_unique<wasm_import_module_t>(modname))
-              .first;
-    }
-    auto *modinst = it->second.get();
-    switch (ext->kind()) {
-    case wasm::ExternKind::FUNC: {
-      auto *cfunc = static_cast<wasm_func_t *>(ext->func());
-      if (!cfunc || !cfunc->inst) {
+  try {
+    for (size_t i = 0; i < importsec.size(); ++i) {
+      auto *ext = imports[i];
+      if (!ext) {
         return nullptr;
       }
-      modinst->aliasFunc(name, cfunc->inst);
-      break;
-    }
-    case wasm::ExternKind::GLOBAL: {
-      auto *cglob = static_cast<wasm_global_t *>(ext->global());
-      if (!cglob || !cglob->inst) {
+      auto modname = std::string(importsec[i].getModuleName());
+      auto name = std::string(importsec[i].getExternalName());
+      auto it = modmap.find(modname);
+      if (it == modmap.end()) {
+        it = modmap
+                 .emplace(modname,
+                          std::make_unique<wasm_import_module_t>(modname))
+                 .first;
+      }
+      auto *modinst = it->second.get();
+      modinst->imports.push_back(ext->copy());
+      switch (ext->kind()) {
+      case wasm::ExternKind::FUNC: {
+        auto *cfunc = static_cast<wasm_func_t *>(ext->func());
+        if (!cfunc || !cfunc->inst) {
+          return nullptr;
+        }
+        if (auto res = modinst->aliasFunc(name, cfunc->inst); !res) {
+          if (trap_out) {
+            *trap_out = buildTrap(store, res.error());
+          }
+          return nullptr;
+        }
+        break;
+      }
+      case wasm::ExternKind::GLOBAL: {
+        auto *cglob = static_cast<wasm_global_t *>(ext->global());
+        if (!cglob || !cglob->inst) {
+          return nullptr;
+        }
+        modinst->aliasGlobal(name, cglob->inst);
+        break;
+      }
+      case wasm::ExternKind::TABLE: {
+        auto *ctab = static_cast<wasm_table_t *>(ext->table());
+        if (!ctab || !ctab->inst) {
+          return nullptr;
+        }
+        modinst->aliasTable(name, ctab->inst);
+        break;
+      }
+      case wasm::ExternKind::MEMORY: {
+        auto *cmem = static_cast<wasm_memory_t *>(ext->memory());
+        if (!cmem || !cmem->inst) {
+          return nullptr;
+        }
+        modinst->aliasMemory(name, cmem->inst);
+        break;
+      }
+      case wasm::ExternKind::TAG: {
+        auto *ctag = static_cast<const wasm_tag_t *>(ext);
+        if (!ctag->inst) {
+          return nullptr;
+        }
+        modinst->aliasTag(name, ctag->inst);
+        break;
+      }
+      default:
         return nullptr;
       }
-      modinst->aliasGlobal(name, cglob->inst);
-      break;
     }
-    case wasm::ExternKind::TABLE: {
-      auto *ctab = static_cast<wasm_table_t *>(ext->table());
-      if (!ctab || !ctab->inst) {
-        return nullptr;
-      }
-      modinst->aliasTable(name, ctab->inst);
-      break;
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+
+  // The nodes of the store's instance map for the new instance: one for each
+  // import module, and one with a null key for the module instance.
+  wasm_store_t::instance_map_t instanceNodes;
+  try {
+    instanceNodes.emplace(nullptr, nullptr);
+    for (const auto &kv : modmap) {
+      instanceNodes.emplace(kv.second.get(), nullptr);
     }
-    case wasm::ExternKind::MEMORY: {
-      auto *cmem = static_cast<wasm_memory_t *>(ext->memory());
-      if (!cmem || !cmem->inst) {
-        return nullptr;
-      }
-      modinst->aliasMemory(name, cmem->inst);
-      break;
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+  // The failed module keeps the shims that it imports, and each shim keeps
+  // its imports until the last holder of the module releases it.
+  auto terminate_failed_shims = [&](auto &shims) noexcept {
+    for (auto &imp : shims) {
+      imp->link_failed(cstore);
+      imp.release()->terminate();
     }
-    case wasm::ExternKind::TAG: {
-      auto *ctag = static_cast<const wasm_tag_t *>(ext);
-      if (!ctag->inst) {
-        return nullptr;
-      }
-      modinst->aliasTag(name, ctag->inst);
-      break;
+  };
+
+  // Capture export order, since ModuleInstance's export maps are alphabetical.
+  // Make every list before the shims are registered, so registration and its
+  // undo need no allocation.
+  std::vector<wasm_instance_t::export_entry_t> exportorder;
+  std::vector<std::unique_ptr<wasm_import_module_t>> importmods;
+  std::vector<std::string_view> registered;
+  try {
+    for (const auto &exp : cmodule->ast->getExportSection().getContent()) {
+      exportorder.push_back(
+          {std::string(exp.getExternalName()), exp.getExternalType()});
     }
-    default:
-      return nullptr;
-    }
+    importmods.reserve(modmap.size());
+    registered.reserve(modmap.size());
+  } catch (const std::bad_alloc &) {
+    return nullptr;
   }
 
   // Temporarily register each shim so instantiateModule can resolve imports
-  // by name; unregister all after to avoid collisions on later calls.
-  std::vector<std::unique_ptr<wasm_import_module_t>> importmods;
-  std::vector<std::string> registered;
-  for (auto &kv : modmap) {
-    if (auto reg =
-            cstore->engine->exec.registerModule(cstore->store, *(kv.second));
-        !reg) {
-      for (const auto &n : registered) {
-        cstore->store.unregisterModule(n);
+  // by name. The names go away before the shims do, also on a failure.
+  struct unregister_t {
+    wasm_store_t *store;
+    std::vector<std::string_view> &names;
+    void run() noexcept {
+      for (const auto n : names) {
+        store->store.unregisterModule(n);
       }
+      names.clear();
+    }
+    ~unregister_t() noexcept { run(); }
+  } unregister{cstore, registered};
+  for (auto &kv : modmap) {
+    if (!cstore->engine->exec.registerModule(cstore->store, *(kv.second))) {
       return nullptr;
     }
     registered.push_back(kv.first);
     importmods.push_back(std::move(kv.second));
   }
 
-  // Capture export order, since ModuleInstance's export maps are alphabetical.
-  std::vector<wasm_instance_t::export_entry_t> exportorder;
-  for (const auto &exp : cmodule->ast->getExportSection().getContent()) {
-    exportorder.push_back(
-        {std::string(exp.getExternalName()), exp.getExternalType()});
-  }
+  struct instantiating_t {
+    wasm_store_t *store;
+    explicit instantiating_t(wasm_store_t *s) noexcept : store(s) {
+      ++store->instantiating;
+    }
+    ~instantiating_t() noexcept {
+      if (--store->instantiating == 0) {
+        while (store->pending) {
+          store->pending->unlink_pending();
+        }
+      }
+    }
+  } instantiating(cstore);
 
   // Instantiate, then unregister regardless of outcome.
   auto res =
       cstore->engine->exec.instantiateModule(cstore->store, *cmodule->ast);
-  for (const auto &n : registered) {
-    cstore->store.unregisterModule(n);
-  }
+  unregister.run();
   if (!res) {
     if (trap_out) {
       *trap_out =
           buildTrap(store, res.error(),
                     cmodule->ast->getStartSection().getContent().value_or(0));
     }
+    terminate_failed_shims(importmods);
     return nullptr;
   }
 
-  return wasm::make_own(new (std::nothrow) wasm_instance_t(
-      store, std::move(*res), std::move(importmods), std::move(retainedImports),
-      std::move(exportorder)));
+  auto *inst = new (std::nothrow)
+      wasm_instance_t(store, std::move(*res), std::move(importmods),
+                      std::move(exportorder), std::move(instanceNodes));
+  if (!inst) {
+    (*res).release()->terminate();
+    terminate_failed_shims(importmods);
+  }
+  return wasm::make_own(inst);
 }
 
 wasm::own<wasm::Instance> wasm::Instance::copy() const {

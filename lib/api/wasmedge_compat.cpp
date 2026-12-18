@@ -145,11 +145,18 @@ __attribute__((used, visibility("default"))) void
 WasmEdge_ModuleInstanceAddFunction_Compat_017(
     WasmEdge_ModuleInstanceContext *Cxt, const WasmEdge_String Name,
     WasmEdge_FunctionInstanceContext *FuncCxt) {
-  if (Cxt && FuncCxt) {
-    static_cast<void>(fromModCxt(Cxt)->addHostFunc(
-        genStrView(Name), std::unique_ptr<Runtime::Instance::FunctionInstance>(
-                              fromFuncCxt(FuncCxt))));
+  if (Cxt == nullptr) {
+    return;
   }
+  auto Inst =
+      FuncCxt ? Runtime::RefHeap::getGlobal()->adopt(fromFuncCxt(FuncCxt))
+              : Runtime::UniqueHeapPtr<Runtime::Instance::FunctionInstance>();
+  if (!Inst) {
+    fromModCxt(Cxt)->recordHostAddError(ErrCode::Value::WrongInstanceAddress);
+    return;
+  }
+  static_cast<void>(
+      fromModCxt(Cxt)->addHostFunc(genStrView(Name), std::move(Inst)));
 }
 
 __attribute__((used, visibility("default"))) void

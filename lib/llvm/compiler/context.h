@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 #include <tuple>
 #include <utility>
@@ -54,6 +55,7 @@ struct Compiler::CompileContext {
   LLVM::Type Int64x2Ty;
   LLVM::Type Doublex2Ty;
   LLVM::Type Int128x1Ty;
+  LLVM::Type RefTy;
   LLVM::Type Int8PtrTy;
   LLVM::Type Int32PtrTy;
   LLVM::Type Int64PtrTy;
@@ -114,8 +116,13 @@ struct Compiler::CompileContext {
   std::vector<uint32_t> Tags;
   LLVM::Value IntrinsicsTable;
   LLVM::FunctionCallee Trap;
-  CompileContext(LLVM::Context C, LLVM::Module &M,
-                 bool IsGenericBinary) noexcept;
+  /// Address mode of the global heap that the code decodes offsets of. It is
+  /// set only if the code may decode heap offsets.
+  std::optional<Runtime::HeapMode> HeapMode;
+  /// Whether the code decodes heap offsets, which ties it to `HeapMode`.
+  bool DecodesHeapOffsets = false;
+  CompileContext(LLVM::Context C, LLVM::Module &M, bool IsGenericBinary,
+                 std::optional<Runtime::HeapMode> Mode) noexcept;
   LLVM::Value getMemory(LLVM::Builder &Builder, LLVM::Value ModCtx,
                         uint32_t Index) noexcept {
     auto Array = Builder.createExtractValue(ModCtx, 0);
@@ -149,7 +156,7 @@ struct Compiler::CompileContext {
   }
   LLVM::Value getTable(LLVM::Builder &Builder, LLVM::Value ModCtx,
                        uint32_t Index) noexcept {
-    auto RefPtrTy = Int64x2Ty.getPointerTo();
+    auto RefPtrTy = RefTy.getPointerTo();
     auto Array = Builder.createExtractValue(ModCtx, 2);
     auto VPtrPtr = Builder.createLoad(
         RefPtrTy.getPointerTo(),
@@ -225,6 +232,9 @@ struct Compiler::CompileContext {
                             LLVM::Value ExecCtx) noexcept {
     return Builder.createExtractValue(ExecCtx, 6);
   }
+  LLVM::Value getRefHeap(LLVM::Builder &Builder, LLVM::Value ExecCtx) noexcept {
+    return Builder.createExtractValue(ExecCtx, 7);
+  }
   LLVM::FunctionCallee getIntrinsic(LLVM::Builder &Builder,
                                     Executable::Intrinsics Index,
                                     LLVM::Type Ty) noexcept {
@@ -251,10 +261,16 @@ struct Compiler::CompileContext {
     CallTrap.addCallSiteAttribute(NoReturn);
     Builder.createUnreachable();
   }
-  void addVersionGlobal() noexcept {
-    LLModule.get().addGlobal(
-        Int32Ty, true, LLVMExternalLinkage,
-        LLVM::Value::getConstInt(Int32Ty, AOT::kBinaryVersion), "version");
+  /// Add the `version` global and return its AOT binary version. The version
+  /// names the heap mode only if the code decodes heap offsets, so a binary
+  /// that does not runs on a heap of either mode.
+  uint32_t addVersionGlobal() noexcept {
+    const uint32_t Version =
+        AOT::getBinaryVersion(DecodesHeapOffsets ? HeapMode : std::nullopt);
+    LLModule.get().addGlobal(Int32Ty, true, LLVMExternalLinkage,
+                             LLVM::Value::getConstInt(Int32Ty, Version),
+                             "version");
+    return Version;
   }
   void finalizeIntrinsicsTable() noexcept {
     if (auto Table = LLModule.get().getNamedGlobal("intrinsics")) {
@@ -292,10 +308,8 @@ LLVM::Type toLLVMType(LLVM::Context LLContext,
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const WasmEdge::AST::FunctionType &FuncType) noexcept;
-LLVM::Value
-toLLVMConstantZero(LLVM::Context LLContext, const WasmEdge::ValType &ValType,
-                   WasmEdge::Span<const WasmEdge::AST::CompositeType *const>
-                       CompositeTypes) noexcept;
+LLVM::Value toLLVMConstantZero(LLVM::Context LLContext,
+                               const WasmEdge::ValType &ValType) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const WasmEdge::AddressType AddrType) noexcept;
 std::vector<LLVM::Type>

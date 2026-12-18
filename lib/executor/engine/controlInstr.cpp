@@ -45,13 +45,13 @@ Expect<void> Executor::runThrowRefOp(Runtime::StackManager &StackMgr,
                                      const AST::Instruction &Instr,
                                      AST::InstrView::iterator &PC) noexcept {
   const auto Ref = StackMgr.pop().get<RefVariant>();
-  if (Ref.isNull()) {
+  const auto *ExnInst = Ref.isNull() ? nullptr : Ref.getExceptionInst();
+  if (ExnInst == nullptr) {
     spdlog::error(ErrCode::Value::AccessNullException);
     spdlog::error(
         ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
     return Unexpect(ErrCode::Value::AccessNullException);
   }
-  const auto *ExnInst = Ref.getPtr<Runtime::Instance::ExceptionInstance>();
   auto *TagInst = ExnInst->getTag();
   // Re-push the captured payload to mirror an initial `throw`, then unwind.
   StackMgr.pushValVec(ExnInst->getPayload());
@@ -158,6 +158,22 @@ Expect<void> Executor::runCallRefOp(Runtime::StackManager &StackMgr,
     return Unexpect(ErrCode::Value::AccessNullFunc);
   }
 
+  const auto *ModInst = StackMgr.getModule();
+  const uint32_t TypeIdx = Instr.getTargetIndex();
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
+    auto &ExpFuncType =
+        ModInst->unsafeGetType(TypeIdx)->getCompositeType().getFuncType();
+    auto &GotFuncType = FuncInst->getFuncType();
+    spdlog::error(ErrCode::Value::IndirectCallTypeMismatch);
+    spdlog::error(
+        ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
+    spdlog::error(ErrInfo::InfoMismatch(
+        ExpFuncType.getParamTypes(), ExpFuncType.getReturnTypes(),
+        GotFuncType.getParamTypes(), GotFuncType.getReturnTypes()));
+    return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
+  }
+
   // Get Function address.
   EXPECTED_TRY(auto NextPC,
                enterFunction(StackMgr, *FuncInst, PC + 1, IsTailCall));
@@ -202,8 +218,8 @@ Expect<void> Executor::runCallIndirectOp(Runtime::StackManager &StackMgr,
   }
 
   // Check function type.
-  if (!Runtime::Matcher::matchRef(
-          ModInst, ValType(TypeCode::Ref, Instr.getTargetIndex()), Ref)) {
+  if (!Runtime::Matcher::matchFunc(
+          ModInst, ValType(TypeCode::Ref, Instr.getTargetIndex()), *FuncInst)) {
     auto &ExpFuncType = ExpDefType.getCompositeType().getFuncType();
     auto &GotFuncType = FuncInst->getFuncType();
     spdlog::error(ErrCode::Value::IndirectCallTypeMismatch);

@@ -197,7 +197,7 @@ public:
   }
 
   /// Setter for content.
-  void setArrayType(FieldType &&FT) noexcept {
+  void setArrayType(FieldType &&FT) {
     Type = TypeCode::Array;
     FType = std::vector<FieldType>{std::move(FT)};
   }

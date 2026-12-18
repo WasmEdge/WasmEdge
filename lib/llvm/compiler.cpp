@@ -9,6 +9,7 @@
 #include "common/spdlog.h"
 #include "data.h"
 #include "llvm.h"
+#include "runtime/refheap.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -100,6 +101,28 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
     assumingUnreachable();
   }
 }
+/// Address mode of the global heap. Compiled code that decodes offsets of that
+/// heap cannot be compiled without one.
+WasmEdge::Expect<WasmEdge::Runtime::HeapMode> getHeapMode() noexcept {
+  return WasmEdge::Runtime::RefHeap::getGlobalMode().map_error([](auto E) {
+    spdlog::error(E);
+    return E;
+  });
+}
+
+/// Whether a defined function has call_indirect, the only instruction that
+/// decodes heap offsets in compiled code.
+bool hasCallIndirect(const WasmEdge::AST::Module &Module) noexcept {
+  for (const auto &Seg : Module.getCodeSection().getContent()) {
+    for (const auto &Instr : Seg.getExpr().getInstrs()) {
+      if (Instr.getOpCode() == WasmEdge::OpCode::Call_indirect) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 namespace WasmEdge {
@@ -115,9 +138,9 @@ Expect<void> Compiler::checkConfigure() noexcept {
   return {};
 }
 
-Expect<void> Compiler::optimize(LLVM::Module &LLModule,
-                                LLVM::TargetMachine &TM) noexcept {
-  spdlog::info("optimize start"sv);
+Expect<void>
+Compiler::createTargetMachine(LLVM::Module &LLModule,
+                              LLVM::TargetMachine &TM) const noexcept {
   auto Triple = LLModule.getTarget();
   auto [TheTarget, ErrorMessage] = LLVM::Target::getFromTriple(Triple);
   if (ErrorMessage) {
@@ -136,18 +159,32 @@ Expect<void> Compiler::optimize(LLVM::Module &LLModule,
   }
 #endif
 
-  // On RISC-V we use generic-rv64 as the CPU, so also use default
+  // On RISC-V we use generic-rv64 as the CPU, so also use fixed
   // features; host features under QEMU can be inconsistent (e.g.
-  // zvl*b without v) which LLVM >= 20 rejects.
+  // zvl*b without v) which LLVM >= 20 rejects. Without the A extension,
+  // atomic accesses become library calls, which an AOT section cannot link.
   TM = LLVM::TargetMachine::create(
       TheTarget, Triple, CPUName.c_str(),
 #if defined(__riscv) && __riscv_xlen == 64
-      "",
+      "+a",
 #else
       LLVM::getHostCPUFeatures().unwrap(),
 #endif
       toLLVMCodeGenLevel(Conf.getCompilerConfigure().getOptimizationLevel()),
       LLVMRelocPIC, LLVMCodeModelDefault);
+  if (!TM) {
+    spdlog::error("cannot create the target machine for {}"sv, Triple);
+    return Unexpect(ErrCode::Value::IllegalPath);
+  }
+  return {};
+}
+
+Expect<void> Compiler::optimize(LLVM::Module &LLModule,
+                                LLVM::TargetMachine &TM) noexcept {
+  spdlog::info("optimize start"sv);
+  if (!TM) {
+    EXPECTED_TRY(createTargetMachine(LLModule, TM));
+  }
 #if LLVM_VERSION_MAJOR < 16
   TM.setModuleDataLayout(LLModule);
 #endif
@@ -220,15 +257,21 @@ Expect<void> Compiler::optimize(LLVM::Module &LLModule,
   return {};
 }
 
-// Initialize the LLVM module held by the data for compilation: set the
-// target triple and the PIC level, and return the LLVM context.
-static LLVM::Context initLLVMModule(LLVM::Data &D) noexcept {
-  auto LLContext = D.extract().getLLContext();
-  LLVM::Core::init(LLContext.unwrap());
+Expect<void> Compiler::initLLVMModule(LLVM::Data &D) const noexcept {
+  LLVM::Core::init(D.extract().getLLContext().unwrap());
   auto &LLModule = D.extract().LLModule;
   LLModule.setTarget(LLVM::getDefaultTargetTriple().unwrap());
+  if (sizeof(void *) < sizeof(uint64_t)) {
+    // The default data layout has 64-bit pointers. A 32-bit host needs the
+    // target layout before any instruction is built.
+    auto &TM = D.extract().TM;
+    if (!TM) {
+      EXPECTED_TRY(createTargetMachine(LLModule, TM));
+    }
+    TM.setModuleDataLayout(LLModule);
+  }
   LLModule.addFlag(LLVMModuleFlagBehaviorError, "PIC Level"sv, 2);
-  return LLContext;
+  return {};
 }
 
 Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
@@ -237,18 +280,23 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
     spdlog::error(ErrCode::Value::NotValidated);
     return Unexpect(ErrCode::Value::NotValidated);
   }
+  std::optional<Runtime::HeapMode> HeapMode;
+  if (hasCallIndirect(Module)) {
+    EXPECTED_TRY(HeapMode, getHeapMode());
+  }
 
   std::unique_lock Lock(Mutex);
   spdlog::info("compile start"sv);
 
   LLVM::Data D;
-  auto LLContext = initLLVMModule(D);
+  EXPECTED_TRY(initLLVMModule(D));
+  auto LLContext = D.extract().getLLContext();
   auto &LLModule = D.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
 
   // Compile all sections and the function declarations.
   compileSections(Module, false);
@@ -257,6 +305,7 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
   for (uint32_t I = 0; I < DefinedCount; ++I) {
     EXPECTED_TRY(compileFunctionBody(I));
   }
+  D.extract().Version = Context->addVersionGlobal();
   // Compile ExportSection.
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
@@ -693,17 +742,24 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
     return Unexpect(ErrCode::Value::NotValidated);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   spdlog::info("[lazy-jit]: compile infrastructure start"sv);
 
   Data D;
-  auto LLContext = initLLVMModule(D);
+  EXPECTED_TRY(initLLVMModule(D));
+  auto LLContext = D.extract().getLLContext();
   auto &LLModule = D.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
-  Context->addVersionGlobal();
+  // The function bodies come in later batches, so the version keeps the
+  // heap mode.
+  Context->DecodesHeapOffsets = true;
+  D.extract().Version = Context->addVersionGlobal();
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);
@@ -735,6 +791,8 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
+  EXPECTED_TRY(const auto HeapMode, getHeapMode());
+
   std::unique_lock Lock(Mutex);
   std::vector<uint32_t> Sorted(LocalFuncIndices.begin(),
                                LocalFuncIndices.end());
@@ -749,11 +807,13 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   // and after a failed batch the leftover module must be discarded so its
   // declarations are not re-added on top of themselves.
   LLData.extract().resetModule();
-  auto LLContext = initLLVMModule(LLData);
+  EXPECTED_TRY(initLLVMModule(LLData));
+  auto LLContext = LLData.extract().getLLContext();
   auto &LLModule = LLData.extract().LLModule;
 
   CompileContext NewContext(LLContext, LLModule,
-                            Conf.getCompilerConfigure().isGenericBinary());
+                            Conf.getCompilerConfigure().isGenericBinary(),
+                            HeapMode);
   RAIICleanup Cleanup(Context, &NewContext);
 
   // Emit the type wrappers as external declarations resolved against the

@@ -7,6 +7,7 @@
 #include "driver/compiler.h"
 #include "driver/tool.h"
 #include "driver/unitool.h"
+#include "experimental/scope.hpp"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
 #include "system/winapi.h"
@@ -262,6 +263,13 @@ inline WasmEdge_Value genWasmEdge_Value(const T &Val) noexcept {
 }
 inline WasmEdge_Value genWasmEdge_Value(const ValVariant &Val,
                                         const ValType &T) noexcept {
+  if (T.isRefType()) {
+    decltype(Val.unwrap()) Bits{};
+    std::memcpy(static_cast<void *>(&Bits), &Val.get<RefVariant>(),
+                sizeof(RefVariant));
+    return WasmEdge_Value{/* Value */ to_uint128_t(Bits),
+                          /* Type */ genWasmEdge_ValType(T)};
+  }
   return WasmEdge_Value{/* Value */ to_uint128_t(Val.unwrap()),
                         /* Type */ genWasmEdge_ValType(T)};
 }
@@ -486,14 +494,13 @@ CONVFROM(Plugin, Plugin::Plugin, Plugin, const)
 class CAPIHostFunc : public Runtime::HostFunctionBase {
 public:
   CAPIHostFunc(const AST::FunctionType *Type, WasmEdge_HostFunc_t FuncPtr,
-               void *ExtData, const uint64_t FuncCost = 0) noexcept
+               void *ExtData, const uint64_t FuncCost = 0)
       : Runtime::HostFunctionBase(FuncCost), Func(FuncPtr), Wrap(nullptr),
         Binding(nullptr), Data(ExtData) {
     DefType.getCompositeType().getFuncType() = *Type;
   }
   CAPIHostFunc(const AST::FunctionType *Type, WasmEdge_WrapFunc_t WrapPtr,
-               void *BindingPtr, void *ExtData,
-               const uint64_t FuncCost = 0) noexcept
+               void *BindingPtr, void *ExtData, const uint64_t FuncCost = 0)
       : Runtime::HostFunctionBase(FuncCost), Func(nullptr), Wrap(WrapPtr),
         Binding(BindingPtr), Data(ExtData) {
     DefType.getCompositeType().getFuncType() = *Type;
@@ -767,13 +774,14 @@ WasmEdge_ValueGenV128(const ::int128_t Val) noexcept {
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Value
 WasmEdge_ValueGenFuncRef(const WasmEdge_FunctionInstanceContext *Cxt) noexcept {
-  return genWasmEdge_Value(WasmEdge::RefVariant(fromFuncCxt(Cxt)),
+  return genWasmEdge_Value(WasmEdge::RefVariant::makeFunc(fromFuncCxt(Cxt)),
                            TypeCode::FuncRef);
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Value
 WasmEdge_ValueGenExternRef(void *Ref) noexcept {
-  return genWasmEdge_Value(WasmEdge::RefVariant(Ref), TypeCode::ExternRef);
+  return genWasmEdge_Value(WasmEdge::RefVariant::makeExtern(Ref),
+                           TypeCode::ExternRef);
 }
 
 WASMEDGE_CAPI_EXPORT int32_t
@@ -824,6 +832,10 @@ WasmEdge_ValueIsNullRef(const WasmEdge_Value Val) noexcept {
 
 WASMEDGE_CAPI_EXPORT const WasmEdge_FunctionInstanceContext *
 WasmEdge_ValueGetFuncRef(const WasmEdge_Value Val) noexcept {
+  if (const auto Type = genValType(Val.Type);
+      !Type.isRefType() || (Type.isAbsHeapType() && !Type.isFuncRefType())) {
+    return nullptr;
+  }
   return toFuncCxt(WasmEdge::retrieveFuncRef(
       WasmEdge::ValVariant::wrap<WasmEdge::RefVariant>(
           to_WasmEdge_128_t<WasmEdge::uint128_t>(Val.Value))
@@ -839,7 +851,7 @@ WasmEdge_ValueGetExternRef(const WasmEdge_Value Val) noexcept {
   if (!genValType(Val.Type).isExternRefType()) {
     return nullptr;
   }
-  return Ref.getPtr<void>();
+  return WasmEdge::retrieveExternRef<void>(Ref);
 }
 
 // <<<<<<<< WasmEdge value functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -2421,6 +2433,10 @@ WasmEdge_ModuleInstanceCreateWASIWithFds(
     const int32_t StdErrFd) noexcept {
   try {
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
+    if (const auto Err = WasiMod->getHostAddError()) {
+      spdlog::error(*Err);
+      return nullptr;
+    }
     WasmEdge_ModuleInstanceInitWASIWithFds(
         toModCxt(WasiMod.get()), Args, ArgLen, Envs, EnvLen, Preopens,
         PreopenLen, StdInFd, StdOutFd, StdErrFd);
@@ -2440,6 +2456,10 @@ WasmEdge_ModuleInstanceCreateWASI(const char *const *Args,
                                   const uint32_t PreopenLen) noexcept {
   try {
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
+    if (const auto Err = WasiMod->getHostAddError()) {
+      spdlog::error(*Err);
+      return nullptr;
+    }
     WasmEdge_ModuleInstanceInitWASI(toModCxt(WasiMod.get()), Args, ArgLen, Envs,
                                     EnvLen, Preopens, PreopenLen);
     return toModCxt(WasiMod.release());
@@ -2753,16 +2773,21 @@ WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_ModuleInstanceListGlobal(
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_ModuleInstanceAddFunction(
     WasmEdge_ModuleInstanceContext *Cxt, const WasmEdge_String Name,
     WasmEdge_FunctionInstanceContext *FuncCxt) noexcept {
+  if (Cxt && !FuncCxt) {
+    fromModCxt(Cxt)->recordHostAddError(ErrCode::Value::WrongInstanceAddress);
+  }
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        std::unique_ptr<WasmEdge::Runtime::Instance::FunctionInstance> Inst(
+        auto Inst = WasmEdge::Runtime::RefHeap::getGlobal()->adopt(
             fromFuncCxt(FuncCxt));
-        auto Res =
-            fromModCxt(Cxt)->addHostFunc(genStrView(Name), std::move(Inst));
-        if (!Res) {
-          static_cast<void>(Inst.release());
+        if (!Inst) {
+          fromModCxt(Cxt)->recordHostAddError(
+              ErrCode::Value::WrongInstanceAddress);
+          return Unexpect(ErrCode::Value::WrongInstanceAddress);
         }
-        return Res;
+        cxx20::scope_exit KeepCallerOwner(
+            [&Inst]() noexcept { static_cast<void>(Inst.release()); });
+        return fromModCxt(Cxt)->addHostFunc(genStrView(Name), std::move(Inst));
       },
       EmptyThen, Cxt, FuncCxt);
 }
@@ -2836,9 +2861,11 @@ WasmEdge_FunctionInstanceCreate(const WasmEdge_FunctionTypeContext *Type,
                                 const uint64_t Cost) noexcept {
   try {
     if (Type && HostFunc) {
-      return toFuncCxt(new WasmEdge::Runtime::Instance::FunctionInstance(
-          std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), HostFunc, Data,
-                                         Cost)));
+      if (auto Inst = WasmEdge::Runtime::Instance::FunctionInstance::create(
+              std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), HostFunc,
+                                             Data, Cost))) {
+        return toFuncCxt(Inst->release());
+      }
     }
   } catch (...) {
     handleCAPIError();
@@ -2853,9 +2880,11 @@ WasmEdge_FunctionInstanceCreateBinding(const WasmEdge_FunctionTypeContext *Type,
                                        const uint64_t Cost) noexcept {
   try {
     if (Type && WrapFunc) {
-      return toFuncCxt(new WasmEdge::Runtime::Instance::FunctionInstance(
-          std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), WrapFunc,
-                                         Binding, Data, Cost)));
+      if (auto Inst = WasmEdge::Runtime::Instance::FunctionInstance::create(
+              std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), WrapFunc,
+                                             Binding, Data, Cost))) {
+        return toFuncCxt(Inst->release());
+      }
     }
   } catch (...) {
     handleCAPIError();
@@ -2885,7 +2914,9 @@ WASMEDGE_CAPI_EXPORT extern const void *WasmEdge_FunctionInstanceGetData(
 
 WASMEDGE_CAPI_EXPORT void WasmEdge_FunctionInstanceDelete(
     WasmEdge_FunctionInstanceContext *Cxt) noexcept {
-  delete fromFuncCxt(Cxt);
+  if (Cxt) {
+    WasmEdge::Runtime::RefHeap::getGlobal()->adopt(fromFuncCxt(Cxt)).reset();
+  }
 }
 
 // <<<<<<<< WasmEdge function instance functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

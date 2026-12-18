@@ -14,6 +14,7 @@
 
 #include "vmcontext.h"
 
+#include "ast/type.h"
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "loader/loader.h"
@@ -207,8 +208,16 @@ SpecTestVMContext::get(const std::string &ModName, const std::string &Field) {
   if (unlikely(GlobInst == nullptr)) {
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
-  return std::make_pair(GlobInst->getValue(),
-                        GlobInst->getGlobalType().getValType());
+  const auto &Value = GlobInst->getValue();
+  const auto &Type = GlobInst->getGlobalType().getValType();
+  // A null reference has the bottom type of the declared type, as an invoke
+  // reports it.
+  if (Type.isRefType() && Value.get<RefVariant>().isNull()) {
+    return std::make_pair(
+        Value, ValType(TypeCode::RefNull, AST::TypeMatcher::getBottomHeapType(
+                                              ModInst->getTypeList(), Type)));
+  }
+  return std::make_pair(Value, Type);
 }
 
 Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>

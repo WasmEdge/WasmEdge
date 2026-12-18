@@ -171,7 +171,7 @@ inline constexpr __wasi_errno_t fromErrNo(int ErrNo) noexcept {
   case EXDEV:
     return __WASI_ERRNO_XDEV;
   default:
-    assumingUnreachable();
+    return __WASI_ERRNO_IO;
   }
 }
 

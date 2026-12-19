@@ -74,12 +74,6 @@ jobs:
         timeout-minutes: 60
         if: ${{ matrix.dir == 'wasmedge_ffmpeg' }}
         run: brew install ffmpeg@7
-      - name: Install OpenCV
-        timeout-minutes: 60
-        if: ${{ matrix.dir == 'wasmedge_opencvmini' }}
-        run: |
-          brew install opencv@5
-          brew unlink fmt || true
       - name: Build ${{ matrix.plugin }}
         shell: bash
         env:

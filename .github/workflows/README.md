@@ -42,26 +42,50 @@ This has three practical consequences:
   (`reusable-call-linter.yml`); their build and analysis jobs start only after it
   passes.
 
-Two workflows further narrow their work *within* a run:
+### Selecting builds within a run
+
+On pull requests, [ci-builds.mjs](../scripts/ci-builds.mjs) checks the full
+diff against the merge base. It narrows the following cases only. A mixed
+change outside these lists, an unavailable diff, or a push keeps the usual
+workflow filters. Release builds keep their full platform selection.
+
+- **Core** runs the corresponding platforms when only
+  `reusable-build-on-*.yml` files change. Each selected workflow keeps all
+  its configurations. The source tarball job is skipped. Changes to this
+  README or the independent `wasi-testsuite.yml` can accompany these edits.
+- **Extensions** runs the affected OS matrices for edits confined to
+  `reusable-build-extensions-on-linux.yml` and
+  `reusable-build-extensions-on-macos.yml`. Editing
+  `check_plugin_package.sh` selects all Stable Diffusion packages, including
+  CUDA. These changes can be combined with each other and this README.
+  The separate Windows and RPC jobs do not use these files.
+- **Installers** runs only the Black check when the changes are confined
+  to the Black requirements (`black.in` and `black.txt`).
+
+Run `node --test .github/scripts/test_ci_builds.mjs` from the repository root
+to check the selection rules. The Misc linters workflow runs them on every PR.
+Changes to `ci-builds.mjs` itself trigger Core, Extensions and Installers.
+
+The following filters also apply outside these cases.
 
 - **`Extensions`** path-filters both its plugin builds and its WASI-NN jobs.
-  Its `build_plugins` job builds only the plugin(s) whose paths changed, selected
-  by `dorny/paths-filter` against
+  The `filter` job uses `dorny/paths-filter` once and shares the matching
+  filter names with `build_plugins`. The rules live in
   [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml). For
   example, editing only `plugins/wasi_nn/**` builds the `wasi_nn` plugin but not
   `wasmedge_ffmpeg`.
   Per-backend WASI-NN files map to exact-name filters — e.g.
   `cmake/wasi_nn/ggml.cmake`, `plugins/wasi_nn/GGML/**`, and
-  `test/plugins/wasi_nn/wasi_nn_ggml.cpp` match only the `wasi_nn-ggml`
+  `test/plugins/wasi_nn/WasiNNGGMLTest.cpp` match only the `wasi_nn-ggml`
   filter, so a single-backend change rebuilds only that backend's matrix
   entries, while the shared WASI-NN files (`cmake/WASINNDeps.cmake`, the
   `wasinn*` sources that dispatch to every backend, and the shared test
   files) still rebuild every WASI-NN backend; `cmake/TensorflowDeps.cmake`
   maps to `wasi_nn-tensorflowlite`, `wasmedge_tensorflow`, and
   `wasmedge_tensorflowlite`.
-  Changes to shared plugin files (the `all` filter:
-  `.github/**`, the root `CMakeLists.txt`, `plugins/CMakeLists.txt`, or
-  `test/plugins/CMakeLists.txt`) and release builds build **all** plugins. The
+  Outside the CI-only cases above, the `all` filter matches `.github/**`,
+  the root `CMakeLists.txt`, `plugins/CMakeLists.txt` and
+  `test/plugins/CMakeLists.txt`. It selects **all** plugins, as do releases. The
   `test_wasi_nn_ggml_rpc` and `build_windows_wasi_nn` jobs run only when the
   `all`, `wasi_nn`, `wasi_nn-ggml`, or `shared_cmake` (`cmake/Helper.cmake`)
   filters match;
@@ -69,9 +93,17 @@ Two workflows further narrow their work *within* a run:
   the RPC server sources and their CMake wiring, whose authoritative list is
   the `wasi_nn_rpc` entry in
   [`.github/extensions.paths-filter.yml`](../extensions.paths-filter.yml).
-- **`docker`** builds only the image set affected by the change on pull requests,
-  and all images on `push` or `schedule`. The manylinux plugins images build on
-  the published base image unless the base image inputs or the workflow change.
+  Both RPC compilers build only `wasi_nn_rpcserver` and
+  `wasmedgeWasiNNTests` and their dependencies, then run both RPC tests.
+
+### Time limits
+
+Core and Extensions allow 60 minutes per build and 90 minutes on macOS.
+Stable Diffusion has a 120-minute limit on both platforms. Each Homebrew
+install step has a 60-minute limit. Installer tests have 30 minutes.
+The shared clang-format check, Misc linters, Black, build preparation,
+source archive, release creation and SBOM jobs have 10 minutes each.
+These limits also apply to reusable jobs in releases.
 
 ### Extensions path-filter design
 
@@ -90,12 +122,12 @@ the `Extensions` workflow to the plugins a change actually affects:
   backend build consumes: `cmake/WASINNDeps.cmake`, the plugin's
   `CMakeLists.txt`, the `wasinn*` dispatch sources, the sources of backends
   without a matrix entry, `wasinn_tempfile.h` (the backend-agnostic
-  `wasi_nn.cpp` test uses `TempModelFile`), and the shared test files
-  (`CMakeLists.txt`, `helper.*`, and `wasi_nn.cpp`). Each exact-name `wasi_nn-<backend>` key holds that
+  `WasiNNTest.cpp` test uses `TempModelFile`), and the shared test files
+  (`CMakeLists.txt`, `helper.*`, and `WasiNNTest.cpp`). Each exact-name `wasi_nn-<backend>` key holds that
   backend's `cmake/wasi_nn/<backend>.cmake` module, its
   `plugins/wasi_nn/wasinn_<backend>.*` sources (plus `GGML/**`, `MLX/**`,
   `bitnet.patch`, and the log headers they include), and its
-  `test/plugins/wasi_nn/wasi_nn_<backend>.cpp` test file, which the test
+  `test/plugins/wasi_nn/WasiNN<Backend>Test.cpp` test file, which the test
   CMake adds only when that backend is enabled. A new backend file must be
   added to its key, or no job builds it. `wasinnenv.h` includes every
   `wasinn_<backend>.h`, so each backend build also compiles the other
@@ -122,7 +154,7 @@ filters overlap, so one change can appear in more than one area — the
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
 | **Commit Lint** (`commitlint.yml`) | Validates every commit message **and** the PR title against [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). | Reword the offending commits to a valid `<type>: <description>` and force-push; if the **PR title** is the problem, edit the title in the GitHub UI (no push needed). |
-| **Misc linters** (`misc-linters.yml`) | Runs `codespell` (spell check) and `lineguard` (line-format check, `.lineguardrc`). | Fix the reported typos; run `lineguard` locally before pushing. |
+| **Misc linters** (`misc-linters.yml`) | Runs the build selection tests, `codespell` and `lineguard`. | Check the selection rules, spelling or line formatting reported by the failing step. |
 | **Pull Request Labeler** (`labeler.yml`) | Auto-labels the PR based on the changed paths. | No action needed — this is automation. |
 | **DCO** (external GitHub App) | Verifies every commit has a `Signed-off-by` line. | Sign off your commits with `git commit -s`, then force-push. |
 
@@ -136,7 +168,7 @@ group watch slightly different subsets — for example, `IWYU checker` does not 
 [Workflow reference](#workflow-reference) for each one's exact paths.
 
 A few paths in this group also trigger **Extensions**: the root
-`CMakeLists.txt`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`,
+`CMakeLists.txt`, `cmake/Devcontainer.cmake`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`,
 `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `thirdparty/wasi_crypto/`, and
 the WASI-NN RPC sources (the `wasi_nn_rpc` filter paths, including their
 `tools/` CMake wiring) are in
@@ -146,7 +178,7 @@ the WASI-NN RPC sources (the `wasi_nn_rpc` filter paths, including their
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
 | **Core** (`build.yml`) | The main build: clang-format gate, then build and unit tests across macOS, manylinux, Ubuntu (gcc/clang x Debug/Release), Windows (+MSVC), Android, Fedora, Debian, and Alpine (static). Its Ubuntu matrix also includes single-environment coverage and fuzzer-build checks; coverage uploads the **CodeCov** report. | Fix the build or unit-test failure on the reported platform. |
-| **Extensions** (`build-extensions.yml`) | Also triggered by the shared paths above (root `CMakeLists.txt`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `thirdparty/wasi_crypto/`, and the WASI-NN RPC sources); plugin matrix scope still follows the Extensions path filter. | Investigate like any triggered check; for failures clearly unrelated to your shared change, follow [Interpreting failures](#interpreting-failures). |
+| **Extensions** (`build-extensions.yml`) | Also triggered by the shared paths above. Changes to `cmake/Devcontainer.cmake` select Piper and FFmpeg. | Investigate like any triggered check; for failures clearly unrelated to your shared change, follow [Interpreting failures](#interpreting-failures). |
 | **CodeQL** (`codeql-analysis.yml`) | Security analysis of C/C++ sources (excludes `docs/`, `.github/`, `utils/`); also runs weekly. | Address the flagged security finding. |
 | **IWYU checker** (`IWYU_scan.yml`) | Include-what-you-use scan on Fedora and macOS; reports header suggestions as logs/artifacts. | Review the log and tidy includes where applicable. |
 | **Static Code Analysis** (`static-code-analysis.yml`) | Meta **Infer** analysis; uploads a report artifact. | Review the report for genuine defects (e.g. null dereferences). |
@@ -166,6 +198,8 @@ Triggered by changes under `plugins/` or `test/plugins/`.
 | **IWYU checker**, **Static Code Analysis**, **CodeQL** | Also triggered by plugin sources (see the Core engine table above). | As above. |
 
 Plugin-only changes do **not** trigger `Core`, `riscv64`, or `Nix`.
+The macOS extension build installs `ffmpeg@7` only for the FFmpeg plugin, which
+is built only on ARM. It does not explicitly install Rust.
 
 ### WASI host implementation
 
@@ -186,20 +220,26 @@ Triggered by changes to `utils/install.sh`, `utils/install_v2.sh`,
 
 | Workflow | What it does | If it fails |
 | -------- | ------------ | ----------- |
-| **Installers** (`test-installers.yml`) | Runs a `black` format check on `install.py`, plus functional tests of the install and uninstall scripts across several Linux distributions and operating systems. | Fix the script; run `black` on `utils/install.py`. |
+| **Installers** (`test-installers.yml`) | Runs a `black` format check and a version-ordering check on `install.py`, plus functional tests of the install and uninstall scripts across several Linux distributions and operating systems. | Fix the script; run `black` on `utils/install.py`. |
 
 ### Docker assets
 
-Triggered by changes under `utils/docker/`, `utils/ffmpeg/`,
-`utils/wasi-crypto/`, or `utils/wasi-nn/`.
+[WasmEdge/devcontainer](https://github.com/WasmEdge/devcontainer) owns image
+definitions and publication. To update packaging inputs, change the pinned
+checkout in the Alpine static, Debian static and manylinux workflows together
+with the revision and file hashes used by CMake. Static builds use the
+WasmEdge checkout as their build context.
 
-Changes to `utils/docker/*static*` also trigger **Core** because those static
-image files are included in `build.yml`'s path filter.
+Piper source builds and FFmpeg tests fetch individual files from that revision.
+To preseed these files, set `-DWASMEDGE_DEVCONTAINER_CACHE=/path/to/scripts`
+to the pinned checkout's `scripts` directory. CMake verifies the SHA256 of
+`wasi-nn/libpiper.patch` and `ffmpeg/download-ffmpeg-sample-video.sh` before
+use. With `FETCHCONTENT_FULLY_DISCONNECTED=ON`, required files must already
+be cached. Test video data and other dependencies are separate downloads.
 
-| Workflow | What it does | If it fails |
-| -------- | ------------ | ----------- |
-| **docker** (`docker.yml`) | Builds the base / CI container images affected by the change (all images on `push` or `schedule`); the scheduled run fires on days 1, 8, 15, 22, and 29 of each month (roughly weekly). | Fix the Dockerfile or bake configuration. |
-| **Core** (`build.yml`) | Also runs for `utils/docker/*static*` changes because those files affect static build images. | Fix any core build or test failure caused by the static image change. |
+The editor's `.devcontainer/Dockerfile` still uses `wasmedge/wasmedge:latest`
+on Docker Hub. Installer tests use the `manylinux_2_28_x86_64` and
+`manylinux_2_28_aarch64` tags there.
 
 ### Release automation
 
@@ -219,16 +259,18 @@ workflows are called by the entries below and are not listed here; see
 
 | Name | File | Triggers (events, branches, paths) | Notes |
 | ---- | ---- | ---------------------------------- | ----- |
-| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `include/`, `lib/`, `test/` (not `test/plugins/`), `utils/docker/*static*`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
-| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
+| Core | `build.yml` | `push` (`master`, `X.Y.x`), `pull_request` (`master`, `proposal/**`, `X.Y.x`); paths: core build workflows, `ci-builds.mjs`, `include/`, `lib/`, `test/` (not `test/plugins/`), `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | clang-format gate, then cross-platform build/test; Ubuntu matrix includes coverage upload and fuzzer build |
+| Extensions | `build-extensions.yml` | same events/branches as Core; paths: extension build workflows + config, `ci-builds.mjs`, the plug-in packaging check script `.github/scripts/check_plugin_package.sh`, WASI-NN RPC sources (the `wasi_nn_rpc` filter paths), `plugins/`, `test/plugins/`, `thirdparty/wasi_crypto/`, `cmake/Devcontainer.cmake`, `cmake/Helper.cmake`, `cmake/TensorflowDeps.cmake`, `cmake/WASINNDeps.cmake`, `cmake/wasi_nn/`, `CMakeLists.txt` | clang-format gate; path-filters the plugin build matrix and the WASI-NN GGML RPC + Windows WASI-NN jobs |
 | Commit Lint | `commitlint.yml` | `pull_request` (opened/synchronize/reopened/edited); no path filter | validates commit messages + PR title |
-| Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | codespell + lineguard |
+| Misc linters | `misc-linters.yml` | `push`, `pull_request`; no path filter | Build selection tests, codespell and lineguard |
+| Requirements sync | `requirements-sync.yml` | `workflow_dispatch`, `pull_request`; paths: `.github/requirements/` | recompiles each `*.in` file with `uv pip compile` and fails when its `*.txt` file differs |
 | CodeQL | `codeql-analysis.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`), weekly `schedule`; paths: C/C++ source globs, excluding `docs/`, `.github/`, `utils/` | clang-format gate, then CodeQL analysis |
+| Scorecards supply-chain security | `scorecard.yml` | `push` (`master`), weekly `schedule`, `branch_protection_rule` | OpenSSF Scorecard analysis; uploads the SARIF to code scanning and publishes the score that the README badge shows |
 | IWYU checker | `IWYU_scan.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `CMakeLists.txt` | IWYU build scan on Fedora + macOS |
 | Static Code Analysis | `static-code-analysis.yml` | `workflow_dispatch`, `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: `include/`, `lib/`, `plugins/`, `test/`, `thirdparty/`, `tools/`, `cmake/`, `CMakeLists.txt` | Meta Infer; uploads report artifact |
-| Test Wasi Testsuite | `wasi-testsuite.yml` | `push` (`master`), `pull_request` (`master`); paths: adapter script + workflow, `lib/host/wasi/`, `include/host/wasi/`, `thirdparty/wasi/` | runs the WebAssembly wasi-testsuite |
-| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black check + installer/uninstaller tests |
-| docker | `docker.yml` | `push` (`master`), `pull_request`, periodic `schedule` (days 1/8/15/22/29 of each month); paths: workflow, `utils/docker/`, `utils/ffmpeg/`, `utils/wasi-crypto/`, `utils/wasi-nn/` | builds the affected base/CI images |
+| Test Wasi Testsuite | `wasi-testsuite.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `.github/requirements/wasi-testsuite.txt`, `lib/host/wasi/`, `include/host/wasi/`, `thirdparty/wasi/` | runs the WebAssembly wasi-testsuite |
+| Installers | `test-installers.yml` | `push` (`master`), `pull_request` (`master`); paths: workflow, `ci-builds.mjs`, `.github/requirements/black.txt`, `utils/install.sh`, `utils/install_v2.sh`, `utils/install.py`, `utils/uninstall.sh` | black and version-ordering checks + installer/uninstaller tests |
+| Docker pin check | `docker-pin-check.yml` | weekly `schedule`, `workflow_dispatch` | resolves base-image pins in `.devcontainer/Dockerfile`; fails on dead or unmapped pins and tracks moved or stale pins in one `docker-pin-check` issue |
 | Build and Test WasmEdge on riscv64 arch | `build_for_riscv.yml` | `push` (`master`), `pull_request` (`master`, `proposal/**`); paths: core engine paths (not `test/plugins/`) | emulated build/test |
 | Build and Test WasmEdge on s390x arch | `build_for_s390x.yml` | `workflow_dispatch` only | emulated build/test; run manually from the Actions tab |
 | Test WasmEdge on OpenWrt | `build_for_openwrt.yml` | `workflow_dispatch` only | build/test on OpenWrt; run manually from the Actions tab |
@@ -236,7 +278,8 @@ workflows are called by the entries below and are not listed here; see
 | Pull Request Labeler | `labeler.yml` | `pull_request_target` (opened/synchronize/reopened/closed); no path filter | auto-labels by path; runs in base-repo context |
 | Cleanup PR caches | `cleanup-pr-caches.yml` | `pull_request_target` (closed); no path filter | deletes the closed PR's Actions caches to free the repository cache quota; runs in base-repo context |
 | Assign issue contributors | `assign-issue.yml` | `issue_comment` (created comments starting with `/assign` on issues) | lets maintainers, committers, and reviewers listed in `docs/OWNER.md` use `/assign @username`; allows one assignee per issue and one assigned open issue per contributor, except that the users listed in `docs/OWNER.md` may hold several open issues; comments from users outside the allowlist are ignored without a reply |
-| Assign issue checks | `assign-issue-checks.yml` | `push` (`master`), `pull_request` (both with paths: the assign-issue workflows and test script), `workflow_dispatch` | runs the `assign-issue.yml` script tests with `node --test` |
+| Flag unlabeled issues | `flag-unlabeled-issues.yml` | `issues` (opened) | comments with the issue template requirements and closes new issues that have no label, regardless of the author |
+| Issue workflow checks | `issue-workflow-checks.yml` | `push` (`master`), `pull_request` (both with paths: the `assign-issue.yml` and `flag-unlabeled-issues.yml` workflows, their scripts and tests, and this workflow), `workflow_dispatch` | runs the issue automation tests with `node --test` and lints those workflows with `actionlint` |
 | release | `release.yml` | `workflow_dispatch`, `push` tags `X.Y.Z*` | creates release, tarball, release builds |
 | Submit WasmEdge MSI package to the Windows Package Manager Community Repository | `winget-submit.yml` | `workflow_dispatch`, `release` (released) | submits the MSI to the Windows Package Manager |
 
@@ -253,13 +296,12 @@ workflows are called by the entries below and are not listed here; see
 3. **Recognize failures that are not caused by your change:**
    - **Unrelated plugin matrix entries.** When your change is confined to one
      plugin's own files, `Extensions`'s plugin build matrix includes only that
-     plugin. A failure in a plugin you did not touch should only appear when a
-     shared `all` filter path (for example `plugins/CMakeLists.txt`; see
-     [How CI is triggered](#how-ci-is-triggered)) or a release build caused
-     **every** plugin to build. The WASI-NN GGML RPC and Windows WASI-NN jobs
-     are gated the same way and appear only when the `all`, `shared_cmake`,
-     `wasi_nn`, `wasi_nn-ggml`, or (for the RPC job) `wasi_nn_rpc` filters match
-     your change.
+     plugin. [Changes to build workflows](#selecting-builds-within-a-run)
+     can select every plugin for one OS. Shared files such as
+     `plugins/CMakeLists.txt` and release builds select every plugin.
+     WASI-NN GGML RPC and Windows WASI-NN run when the `all`, `shared_cmake`,
+     `wasi_nn` or `wasi_nn-ggml` filters match your change. The `wasi_nn_rpc`
+     filter also selects the RPC job.
    - **Upstream breakage.** A job already failing on `master` because of an upstream
      issue (for example, a broken Fedora Rawhide package) cannot be fixed from a
      contributor PR until upstream is fixed.
@@ -279,37 +321,45 @@ Some required checks are not `.yml` workflows in this directory:
 
 ## Build and Release
 
+Linux jobs run in images from GHCR, published by
+[WasmEdge/devcontainer](https://github.com/WasmEdge/devcontainer). The workflows pin each image by
+digest: the matrix `docker_tag` holds `<image>:<tag>@sha256:<digest>`, prefixed with
+`ghcr.io/wasmedge/devcontainer/`. The images below omit the digest. Ubuntu images default to Clang,
+so GCC jobs set `CC=gcc` and `CXX=g++`.
+
 ### WasmEdge (core)
 
-| OS | Arch | toolchain | `docker_tag` | test | release |
-| -- | ---- | --------- | ------------ | ---- | ------- |
-| MacOS 15 (darwin 24) | x86_64 | clang || o | o |
+| OS | Arch | toolchain | image | test | release |
+| -- | ---- | --------- | ----- | ---- | ------- |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
-| manylinux_2_28 | x86_64 | gcc | `manylinux_2_28_x86_64` | o | o |
-| manylinux_2_28 | aarch64 | gcc | `manylinux_2_28_aarch64` | o | o |
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang` | o ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc` | o ||
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang` | fuzzer build ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc` | coverage ||
-| Ubuntu 20.04 | x86_64 | clang | `ubuntu-20.04-build-clang` | o | o |
-| Ubuntu 20.04 | aarch64 | clang | `ubuntu-20.04-build-clang-aarch64` | o | o |
+| manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest` | o | o |
+| manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-arm` | o | o |
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | o ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | o ||
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | fuzzer build ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest` | coverage ||
+| Ubuntu 20.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest` | o | o |
+| Ubuntu 20.04 | aarch64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-arm` | o | o |
 
 ### WasmEdge plugins
 
-| OS | Arch | toolchain | `docker_tag` | test | release |
-| -- | ---- | --------- | ------------ | ---- | ------- |
-| MacOS 15 (darwin 24) | x86_64 | clang || o | o |
+| OS | Arch | toolchain | image | test | release |
+| -- | ---- | --------- | ----- | ---- | ------- |
 | MacOS 15 (darwin 24) | arm64 | clang || o | o |
-| manylinux_2_28 | x86_64 | gcc | `manylinux_2_28_x86_64-plugins-deps` | o | o |
-| manylinux_2_28 | aarch64 | gcc | `manylinux_2_28_aarch64-plugins-deps` | o | o |
-| Ubuntu 24.04 | x86_64 | clang | `ubuntu-24.04-build-clang-plugins-deps` | o ||
-| Ubuntu 24.04 | x86_64 | gcc | `ubuntu-24.04-build-gcc-plugins-deps` | o ||
-| Ubuntu 20.04 | x86_64 | clang | `ubuntu-20.04-build-clang-plugins-deps` | o | o |
-| Ubuntu 20.04 | x86_64 | gcc | `ubuntu-20.04-build-gcc-cuda11` | - | - |
-| Ubuntu 20.04 | x86_64 | gcc | `ubuntu-20.04-build-gcc-cuda12` | - | - |
+| manylinux_2_28 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins` | o | o |
+| manylinux_2_28 | aarch64 | gcc | `ghcr.io/wasmedge/devcontainer/manylinux_2_28:latest-plugins-arm` | o | o |
+| Ubuntu 24.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins` | o ||
+| Ubuntu 24.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins` | o ||
+| Ubuntu 20.04 | x86_64 | clang | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-plugins` | o | o |
+| Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda11` | - | - |
+| Ubuntu 20.04 | x86_64 | gcc | `ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-cuda12` | - | - |
 
-Plugins that is built with CUDA enabled:
-- `wasmedge_stablediffusion`
+Linux plugin builds enable tests and model caching only when the matrix
+entry specifies a `testBin` and the run is a non-release build.
+Stable Diffusion CUDA 11 and 12 build and package the plugin with
+`WASMEDGE_BUILD_TESTS=OFF`. They skip model downloads and use
+`check_plugin_package.sh --no-load` to inspect the package. CPU and macOS
+Stable Diffusion builds keep their tests.
 
 ## Workflow for `build.yml`
 
@@ -320,8 +370,7 @@ flowchart LR
     lint-->|pass|build(build)
     lint-->|fail|reject(unable to merge)
     build-.->source(create source tarball)
-    build-.->oss("build on all OS")
-    build-.->ext("build plugins on all OS")
+    build-.->oss("build on selected platforms")
 ```
 
 ## Calling Structure for Reusable Workflows

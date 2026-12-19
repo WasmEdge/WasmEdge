@@ -160,21 +160,58 @@ std::pair<mx::array, mx::array> Model::_prepareInputsForMultimodal(
   mx::array FinalAttentionMask4d =
       AttentionMaskExpanded1 * AttentionMaskExpanded2;
   FinalAttentionMask4d = expand_dims(FinalAttentionMask4d, 1);
-  return {FinalEmbedding, FinalAttentionMask4d};
+  return {mx::astype(FinalEmbedding, InputsEmbeds.dtype()),
+          FinalAttentionMask4d};
 }
 
+namespace {
+// Drop leading and trailing padding of a single sequence so that it never
+// reaches the KV cache.
+std::pair<mx::array, mx::array> dropEdgePadding(const mx::array &InputIds,
+                                                const mx::array &Mask) {
+  if (InputIds.ndim() != 2 || InputIds.shape(0) != 1 ||
+      Mask.shape() != InputIds.shape()) {
+    return {InputIds, Mask};
+  }
+  // A broadcast mask can have stride 0.
+  mx::array Keep =
+      mx::contiguous(mx::flatten(mx::not_equal(Mask, mx::array(0))));
+  mx::eval(Keep);
+  const bool *KeepData = Keep.data<bool>();
+  const int N = static_cast<int>(Keep.size());
+  int First = 0;
+  while (First < N && !KeepData[First]) {
+    ++First;
+  }
+  if (First == N) {
+    spdlog::error(
+        "[WASI-NN] MLX backend: The attention mask has no unmasked tokens."sv);
+    return {InputIds, Mask};
+  }
+  int End = N;
+  while (!KeepData[End - 1]) {
+    --End;
+  }
+  if (First == 0 && End == N) {
+    return {InputIds, Mask};
+  }
+  return {mx::slice(InputIds, {0, First}, {1, End}),
+          mx::slice(Mask, {0, First}, {1, End})};
+}
+} // namespace
+
 std::tuple<mx::array, std::optional<mx::array>> Model::forward(
-    const mx::array &InputIds, const mx::array &PixelValues,
-    const mx::array &Mask,
+    const mx::array &RawInputIds, const mx::array &PixelValues,
+    const mx::array &RawMask,
     const std::optional<std::vector<std::shared_ptr<vlm::BaseCache>>> &Cache) {
+  auto [InputIds, Mask] = dropEdgePadding(RawInputIds, RawMask);
   auto Pair = getInputEmbeddings(InputIds, PixelValues, Mask);
   mx::array InputEmbeds = Pair.first;
 
-  // TODO: Waiting for upstream fix Mask
-  auto Logits = std::dynamic_pointer_cast<gemma3::LanguageModel>(
-                    Submodules["language_model"])
-                    ->forward(InputIds, InputEmbeds, std::nullopt, Cache);
-  return Logits;
+  // Pair.second is not causal; the language model builds its own masks.
+  return std::dynamic_pointer_cast<gemma3::LanguageModel>(
+             Submodules["language_model"])
+      ->forward(InputIds, InputEmbeds, std::nullopt, Cache, Mask);
 }
 
 std::shared_ptr<Model> Model::fromPretrained(const std::string &ModelPath) {

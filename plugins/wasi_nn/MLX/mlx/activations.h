@@ -10,9 +10,9 @@
 namespace WasmEdge::Host::WASINN::MLX {
 namespace mlx::core {
 
-mx::array gelu(mx::array X);
+mx::array gelu(const mx::array &X);
 
-mx::array silu(mx::array X);
-mx::array geluApprox(mx::array X);
+mx::array silu(const mx::array &X);
+mx::array geluApprox(const mx::array &X);
 } // namespace mlx::core
 } // namespace WasmEdge::Host::WASINN::MLX

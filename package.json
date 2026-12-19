@@ -1,0 +1,9 @@
+{
+  "name": "wasmedge",
+  "private": true,
+  "description": "Node.js development dependencies for WasmEdge CI (commitlint)",
+  "devDependencies": {
+    "@commitlint/config-conventional": "21.3.0",
+    "commitlint": "21.3.0"
+  }
+}

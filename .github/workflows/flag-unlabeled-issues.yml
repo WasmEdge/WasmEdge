@@ -1,0 +1,50 @@
+name: Flag unlabeled issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  flag-unlabeled-issue:
+    name: Close an unlabeled issue
+    if: github.event.issue.pull_request == null
+    concurrency:
+      group: wasmedge-flag-unlabeled-issues-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner (Block unauthorized outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+
+      - name: Flag unlabeled issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 3
+          script: |
+            const params = {
+              ...context.repo,
+              issue_number: context.payload.issue.number,
+            };
+            const { data: issue } = await github.rest.issues.get(params);
+            if (issue.state !== 'open' || issue.labels.length > 0) {
+              return;
+            }
+            const repoUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}`;
+            await github.rest.issues.createComment({
+              ...params,
+              body: `This issue was opened without a label. Please follow the [Issue Template](${repoUrl}/issues/new/choose) requirements when creating an issue. This issue is being closed.`,
+            });
+            await github.rest.issues.update({
+              ...params,
+              state: 'closed',
+              state_reason: 'not_planned',
+            });

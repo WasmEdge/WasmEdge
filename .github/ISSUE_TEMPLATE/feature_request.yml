@@ -2,7 +2,8 @@ name: "Feature Request"
 description: Found some fantastic features or cool ideas, but WasmEdge is not yet provided?
 title: "feat: <title>"
 labels: [
-  "enhancement"
+  "enhancement",
+  "s-triage"
 ]
 body:
   - type: textarea

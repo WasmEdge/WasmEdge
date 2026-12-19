@@ -78,17 +78,115 @@ if(WASMEDGE_BUILD_WAT)
     PUBLIC
     wasmedgeWat
   )
+endif()
 
-  add_executable(wast2wat EXCLUDE_FROM_ALL
-    wast2wat.cpp
-    wast_parser.cpp
+wasmedge_add_library(wasmedgeTestSpecVM
+  vmcontext.cpp
+)
+
+target_link_libraries(wasmedgeTestSpecVM
+  PUBLIC
+  wasmedgeTestSpec
+  wasmedgeVM
+)
+
+set(WASMEDGE_SPEC_INTERPRETER_SOURCES
+  SpecInterpreterTest.cpp
+)
+if(WASMEDGE_BUILD_WAT)
+  list(APPEND WASMEDGE_SPEC_INTERPRETER_SOURCES SpecWastTest.cpp)
+endif()
+
+wasmedge_add_executable(wasmedgeSpecInterpreterTests
+  ${WASMEDGE_SPEC_INTERPRETER_SOURCES}
+)
+
+add_test(wasmedgeSpecInterpreterTests wasmedgeSpecInterpreterTests)
+
+target_link_libraries(wasmedgeSpecInterpreterTests
+  PRIVATE
+  wasmedgeTestSpecVM
+  wasmedgeVM
+)
+
+if(WASMEDGE_USE_LLVM)
+  wasmedge_add_executable(wasmedgeSpecAOTTests
+    SpecAOTTest.cpp
   )
-  wasmedge_setup_target(wast2wat)
 
-  target_link_libraries(wast2wat
+  add_test(wasmedgeSpecAOTTests wasmedgeSpecAOTTests)
+
+  target_link_libraries(wasmedgeSpecAOTTests
     PRIVATE
-    wasmedgeWat
-    wasmedgeCommon
-    std::filesystem
+    wasmedgeTestSpecVM
+    wasmedgeVM
   )
+
+  wasmedge_add_executable(wasmedgeSpecJITTests
+    SpecJITTest.cpp
+  )
+
+  add_test(wasmedgeSpecJITTests wasmedgeSpecJITTests)
+
+  target_link_libraries(wasmedgeSpecJITTests
+    PRIVATE
+    wasmedgeTestSpecVM
+    wasmedgeVM
+  )
+endif()
+
+if(WASMEDGE_BUILD_SHARED_LIB)
+  wasmedge_add_library(wasmedgeTestSpecAPI
+    apicontext.cpp
+    hostfunc_c.c
+  )
+
+  target_link_libraries(wasmedgeTestSpecAPI
+    PUBLIC
+    wasmedge_shared
+    wasmedgeTestSpec
+  )
+
+  wasmedge_add_executable(wasmedgeSpecAPIVMTests
+    SpecAPIVMTest.cpp
+  )
+
+  add_test(wasmedgeSpecAPIVMTests wasmedgeSpecAPIVMTests)
+
+  target_link_libraries(wasmedgeSpecAPIVMTests
+    PRIVATE
+    wasmedgeTestSpecAPI
+    wasmedge_shared
+  )
+
+  wasmedge_add_executable(wasmedgeSpecAPIStepsTests
+    SpecAPIStepsTest.cpp
+  )
+
+  add_test(wasmedgeSpecAPIStepsTests wasmedgeSpecAPIStepsTests)
+
+  target_link_libraries(wasmedgeSpecAPIStepsTests
+    PRIVATE
+    wasmedgeTestSpecAPI
+    wasmedge_shared
+  )
+
+  if(WASMEDGE_USE_LLVM)
+    wasmedge_add_executable(wasmedgeSpecAPIAOTTests
+      SpecAPIAOTTest.cpp
+    )
+
+    add_test(wasmedgeSpecAPIAOTTests wasmedgeSpecAPIAOTTests)
+
+    target_link_libraries(wasmedgeSpecAPIAOTTests
+      PRIVATE
+      wasmedgeTestSpecAPI
+      wasmedge_shared
+    )
+
+    set_tests_properties(wasmedgeSpecAOTTests wasmedgeSpecAPIAOTTests
+      PROPERTIES
+      RESOURCE_LOCK wasmedgeSpecTestSuites
+    )
+  endif()
 endif()

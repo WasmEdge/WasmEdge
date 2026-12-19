@@ -182,7 +182,7 @@ revision:
 3. Make sure that `wasmedgeStableDiffusionTests` passes in full. If a name
    table of `sd_abi.h` no longer maps, `checkNames` fails every `open`. If a
    scheduler returns no image at a step count
-   (`EverySamplerAndSchedulerReturnsAtOneAndTwoSteps`), give it a minimum in
+   (`SamplersAndSchedulersReturnAtFewSteps`), give it a minimum in
    `kSchedulerMinSteps`. Read again how the library chooses the scheduler
    when a request names none.
 4. Read the prompt handling of the library again: the markers that name
@@ -205,8 +205,8 @@ revision:
    `eta` for `tcd`).
 8. Read the log lines of the library from `INFO` up, its last-error texts,
    and its exception texts again for prompt text, because they go to the host
-   log (`NoPromptReachesTheHostLog`). Make sure that the library still writes
-   nothing to stdout (`OnlyThePluginsOwnLogLinesReachStdout`).
+   log (`NoPromptReachesHostLog`). Make sure that the library still writes
+   nothing to stdout (`OnlyPluginLogLinesReachStdout`).
 9. Check the upstream-ggml switch in `CMakeLists.txt` again: does the CUDA
    extension of the library compile with the CI toolkits, and do its Metal
    kernels still need Objective-C++ for the whole project?

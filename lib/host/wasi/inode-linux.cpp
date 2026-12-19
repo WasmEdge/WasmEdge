@@ -129,7 +129,7 @@ createNullTerminatedString(std::string_view View) noexcept {
 } // namespace
 
 void FdHolder::reset() noexcept {
-  if (likely(ok())) {
+  if (unlikely(ok())) {
     if (likely(!isSpecialFd(Fd))) {
       ::close(Fd);
     }
@@ -145,7 +145,7 @@ void TimerHolder::reset() noexcept {
 }
 
 void DirHolder::reset() noexcept {
-  if (likely(Dir != nullptr)) {
+  if (unlikely(Dir != nullptr)) {
     closedir(Dir);
     Dir = nullptr;
     Cookie = 0;

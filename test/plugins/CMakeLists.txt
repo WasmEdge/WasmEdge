@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+set_property(DIRECTORY PROPERTY LABELS plugin)
+
 # WASI plug-in: WASI-Crypto proposal.
 if(WASMEDGE_PLUGIN_WASI_CRYPTO)
   add_subdirectory(wasi_crypto)
@@ -36,16 +38,6 @@ if(WASMEDGE_PLUGIN_IMAGE)
     add_subdirectory(wasmedge_image)
   else()
     message(WARNING "Only Linux and Darwin platforms support WasmEdge_Image plug-in now.")
-  endif()
-endif()
-
-# WasmEdge plug-in: OpenCV-mini.
-if(WASMEDGE_PLUGIN_OPENCVMINI)
-  # wasmedge_opencvmini is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
-    add_subdirectory(wasmedge_opencvmini)
-  else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_OpenCVMini plug-in now.")
   endif()
 endif()
 

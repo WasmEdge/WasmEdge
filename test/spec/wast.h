@@ -23,51 +23,6 @@ inline RefVariant makeHostRef(TypeCode Code, uint64_t Val) {
                               static_cast<uintptr_t>(Val + 0x100000000ULL)));
 }
 
-enum class CommandType {
-  Module,
-  ModuleDefinition,
-  ModuleInstance,
-  Register,
-  Action,
-  AssertReturn,
-  AssertTrap,
-  AssertExhaustion,
-  AssertInvalid,
-  AssertMalformed,
-  AssertUnlinkable,
-  AssertUninstantiable,
-  AssertException,
-  Thread,
-  Wait,
-};
-
-enum class ActionType { Invoke, Get };
-
-// This is a component value of a script. It keeps the names of its fields,
-// cases, and flags, because the type of the function places them.
-struct ComponentConst {
-  // This is the kind of the value, such as "u32", "record", or "option".
-  std::string Type;
-  // This is the text of a scalar ("true" or "false" for a bool), the case of
-  // a variant or of an enum, or "Ok" or "Err" for a result.
-  std::string Text;
-  // These are the names of the fields of a record, in the order of Items, or
-  // the names of the flags that are set.
-  std::vector<std::string> Names;
-  // These are the elements, the fields, or the payload of the value.
-  std::vector<ComponentConst> Items;
-};
-
-struct Action {
-  ActionType Type;
-  std::optional<std::string_view> ModuleName;
-  std::string FieldName;
-  std::vector<ValVariant> Args;
-  std::vector<ValType> ArgTypes;
-  // These are the arguments of an action in a component-model script.
-  std::vector<ComponentConst> CompArgs;
-};
-
 struct Result {
   ValVariant Value;
   ValType Type;
@@ -101,6 +56,33 @@ struct ResultOrEither {
   std::vector<Result> Alternatives;
 };
 
+// This is a component value of a script. It keeps the names of its fields,
+// cases, and flags, because the type of the function places them.
+struct ComponentConst {
+  // This is the kind of the value, such as "u32", "record", or "option".
+  std::string Type;
+  // This is the text of a scalar ("true" or "false" for a bool), the case of
+  // a variant or of an enum, or "Ok" or "Err" for a result.
+  std::string Text;
+  // These are the names of the fields of a record, in the order of Items, or
+  // the names of the flags that are set.
+  std::vector<std::string> Names;
+  // These are the elements, the fields, or the payload of the value.
+  std::vector<ComponentConst> Items;
+};
+
+enum class ActionType { Invoke, Get };
+
+struct Action {
+  ActionType Type;
+  std::optional<std::string_view> ModuleName;
+  std::string FieldName;
+  std::vector<ValVariant> Args;
+  std::vector<ValType> ArgTypes;
+  // These are the arguments of an action in a component-model script.
+  std::vector<ComponentConst> CompArgs;
+};
+
 enum class ModuleType {
   TextFile,   // ModuleSource is a file path from the JSON.
   BinaryFile, // ModuleSource is a file path to a .wasm file from the JSON.
@@ -110,17 +92,35 @@ enum class ModuleType {
               // changes it into Text.
 };
 
+enum class CommandType {
+  Module,
+  ModuleDefinition,
+  ModuleInstance,
+  Register,
+  Action,
+  AssertReturn,
+  AssertTrap,
+  AssertExhaustion,
+  AssertInvalid,
+  AssertMalformed,
+  AssertUnlinkable,
+  AssertUninstantiable,
+  AssertException,
+  Thread,
+  Wait,
+};
+
 struct ScriptCommand {
   CommandType Type;
   uint32_t Line = 0; // The first line is line 1.
 
+  ModuleType ModType = ModuleType::Text;
+  std::string_view ModuleSource;
   std::optional<std::string_view> ModuleName;
   // This is the definition name of a ModuleInstance, such as $M.
   std::optional<std::string_view> DefinitionName;
-  // An assert_unlinkable, an assert_uninstantiable, or the module form of an
-  // assert_trap can take a (module instance ...) in place of a module. The
-  // assertion then instantiates the definition DefinitionName, or the latest
-  // definition if it has no name.
+  // The assertion takes a (module instance ...) in place of a module, and
+  // instantiates the definition DefinitionName, or the latest one if unnamed.
   bool InstanceOperand = false;
 
   std::string_view RegisterName;
@@ -133,9 +133,6 @@ struct ScriptCommand {
 
   std::string_view ExpectedMessage;
 
-  ModuleType ModType = ModuleType::Text;
-  std::string_view ModuleSource;
-
   // A Thread command runs these sub-commands in the thread.
   std::vector<ScriptCommand> SubCommands;
   // A Thread command shares the modules with these names.
@@ -146,11 +143,8 @@ struct ScriptCommand {
 };
 
 struct WastScript {
-  // This member owns the WAST source. The ScriptCommands and the converter
-  // hold string_views into it, so a unique_ptr holds it. The address of the
-  // buffer then stays stable when the code moves the WastScript. A plain
-  // std::string member does not give this property. A move of a short SSO
-  // string moves its bytes, and every view then dangles.
+  // The WAST source, which the commands hold views into. A unique_ptr keeps
+  // its address in a move, and a short std::string would move its bytes.
   std::unique_ptr<std::string> Source;
   std::vector<ScriptCommand> Commands;
   std::deque<std::string> OwnedStrings;

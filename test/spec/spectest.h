@@ -58,9 +58,15 @@ public:
 
   enum class ParserMode { Json, Wast };
 
-  // The parser mode selects the test files that enumerate() lists, so it is
-  // a part of the construction. A static SpecTest enumerates at the static
-  // initialization, before any test body runs.
+  using WasmUnit = std::variant<std::unique_ptr<AST::Component::Component>,
+                                std::unique_ptr<AST::Module>>;
+
+  // This is an opaque handle to an execution context, such as a VM or an
+  // Executor. Each test harness defines the type behind the pointer.
+  using ContextHandle = void *;
+
+  // The parser mode selects the test files that enumerate() lists. A static
+  // SpecTest enumerates at the static initialization, before any test body.
   explicit SpecTest(std::filesystem::path Root,
                     ParserMode ParseMode = ParserMode::Json)
       : Mode(ParseMode), TestsuiteRoot(std::move(Root)) {}
@@ -69,37 +75,16 @@ public:
                                      bool IncludeComponent = true) const;
   std::tuple<std::string_view, WasmEdge::Configure, std::string>
   resolve(std::string_view Params) const;
-  bool compareResult(const Wast::Result &Expected,
-                     const std::pair<ValVariant, ValType> &Got) const;
-  bool
-  compareResults(const std::vector<Wast::ResultOrEither> &Expected,
-                 const std::vector<std::pair<ValVariant, ValType>> &Got) const;
-  bool compareResult(const ComponentValVariant &Expected,
-                     const ComponentValVariant &Got) const;
-  bool compareResults(const std::vector<ComponentValVariant> &Expected,
-                      const std::vector<ComponentValVariant> &Got) const;
-  bool compareResults(
-      const std::vector<ComponentValVariant> &Expected,
-      const std::vector<std::pair<ComponentValVariant, ComponentValType>> &Got)
-      const;
-  bool stringContains(std::string_view Expected, std::string_view Got) const;
-
   void run(std::string_view Proposal, std::string_view UnitName);
   // Run the script at Path with the configuration Conf. The parser mode
   // selects the WAST parser or the JSON parser.
   void runFile(const std::filesystem::path &Path, const Configure &Conf,
                bool IsComp = false);
 
-  // This is an opaque handle to an execution context, such as a VM or an
-  // Executor. Each test harness defines the type behind the pointer.
-  using ContextHandle = void *;
+  // The callbacks for the life of an execution context.
 
-  // Make a new execution context.
-  //   Parent: The parent context. For the root context it is nullptr.
-  //   SharedModules: The pairs of (export_name, alias_name) for the modules
-  //     that this context can use. The harness must find each module by the
-  //     first name in the parent store. Then it must register the module
-  //     under the second name in the child store.
+  // Make an execution context. Parent is nullptr for the root context. Each
+  // pair is a module name in the parent store and its name in the new store.
   using InitCallback = ContextHandle(
       ContextHandle Parent,
       const std::vector<std::pair<std::string, std::string>> &SharedModules);
@@ -109,8 +94,7 @@ public:
   using FiniCallback = void(ContextHandle Ctx);
   std::function<FiniCallback> onFini;
 
-  using WasmUnit = std::variant<std::unique_ptr<AST::Component::Component>,
-                                std::unique_ptr<AST::Module>>;
+  // The callbacks for the steps that a module and a component share.
 
   // Parse the source into a WasmUnit. The source is WAT text, binary bytes, or
   // a file path.
@@ -130,19 +114,28 @@ public:
                                            WasmUnit &Unit);
   std::function<InstantiateCallback> onInstantiate;
 
-  // Give the module instance ModName one more name, Alias, in the store. The
-  // instance keeps its owner. An import that comes later can then use the
-  // name Alias.
+  // The callbacks for the steps on a module instance.
+
+  // Give the module instance ModName one more name, Alias, for the imports
+  // that come later. The instance keeps its owner.
   using RegisterCallback = Expect<void>(ContextHandle Ctx,
                                         const std::string &ModName,
                                         const std::string &Alias);
   std::function<RegisterCallback> onRegister;
 
+  // Invoke a function. The empty module name is the active module.
   using InvokeCallback = Expect<std::vector<std::pair<ValVariant, ValType>>>(
       ContextHandle Ctx, const std::string &ModName, const std::string &Field,
       const std::vector<ValVariant> &Params,
       const std::vector<ValType> &ParamTypes);
   std::function<InvokeCallback> onInvoke;
+
+  // Get the value of an exported global.
+  using GetCallback = Expect<std::pair<ValVariant, ValType>>(
+      ContextHandle Ctx, const std::string &ModName, const std::string &Field);
+  std::function<GetCallback> onGet;
+
+  // The callbacks for the steps on a component instance.
 
   // Invoke a component function with component values. The parameter types
   // come from the type of the function.
@@ -161,9 +154,21 @@ public:
           const std::string &Field);
   std::function<CompFunctionCallback> onCompFunction;
 
-  using GetCallback = Expect<std::pair<ValVariant, ValType>>(
-      ContextHandle Ctx, const std::string &ModName, const std::string &Field);
-  std::function<GetCallback> onGet;
+  // The comparison of the results and of the error messages.
+  bool compareResult(const Wast::Result &Expected,
+                     const std::pair<ValVariant, ValType> &Got) const;
+  bool
+  compareResults(const std::vector<Wast::ResultOrEither> &Expected,
+                 const std::vector<std::pair<ValVariant, ValType>> &Got) const;
+  bool compareResult(const ComponentValVariant &Expected,
+                     const ComponentValVariant &Got) const;
+  bool compareResults(const std::vector<ComponentValVariant> &Expected,
+                      const std::vector<ComponentValVariant> &Got) const;
+  bool compareResults(
+      const std::vector<ComponentValVariant> &Expected,
+      const std::vector<std::pair<ComponentValVariant, ComponentValType>> &Got)
+      const;
+  bool stringContains(std::string_view Expected, std::string_view Got) const;
 
   const ParserMode Mode;
 

@@ -1,6 +1,7 @@
 name: "Mentorship Project Idea"
 description: Submit a project idea for GSoC or LFX Mentorship.
 title: "Mentorship (<program>, <year/term>): <project title>"
+labels: ["mentorship", "s-triage"]
 projects: ["WasmEdge/8"]
 body:
   - type: markdown

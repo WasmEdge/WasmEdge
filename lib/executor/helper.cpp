@@ -9,6 +9,8 @@
 #include "system/stacktrace.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <shared_mutex>
 #include <unordered_set>
@@ -42,6 +44,16 @@ Executor::SavedThreadLocal::SavedThreadLocal(
     ExecutionContext.CostTable = Ex.Stat->getCostTable().data();
     ExecutionContext.Gas = &Ex.Stat->getTotalCostRef();
     ExecutionContext.GasLimit = Ex.Stat->getCostLimit();
+  } else {
+    // Code compiled with instruction counting or gas measuring uses these
+    // fields even when the statistics are off.
+    static thread_local std::atomic_uint64_t UnusedInstrCount{0};
+    static thread_local std::atomic_uint64_t UnusedGas{0};
+    static std::array<uint64_t, UINT16_MAX + 1> ZeroCostTable{};
+    ExecutionContext.InstrCount = &UnusedInstrCount;
+    ExecutionContext.CostTable = ZeroCostTable.data();
+    ExecutionContext.Gas = &UnusedGas;
+    ExecutionContext.GasLimit = UINT64_MAX;
   }
   // Native stack limit: this entry's budget, raised to the thread's stack
   // bottom plus a margin and to an outer limit on the same stack.

@@ -3,7 +3,6 @@
 
 wasmedge_add_library(wasmedgeVM
   component_vm.cpp
-  plugin_modules.cpp
   vm.cpp
 )
 

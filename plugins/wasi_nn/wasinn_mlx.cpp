@@ -55,7 +55,7 @@ mx::array fromBytes(const Span<uint8_t> &Bytes) {
     return mx::array({0.0f});
   }
 
-  std::vector<int> Shape;
+  mx::Shape Shape;
   uint64_t ElemCnt = 1;
   for (size_t I = 0; I < DimBufLen; I += 4) {
     uint32_t Dim;
@@ -675,6 +675,12 @@ Expect<WASINN::ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
     TokenListSize = Result.TokenList.size();
   } else if (GraphRef.ModelArch == "vlm") {
     auto &Input = std::get<VLMInput>(CxtRef.Inputs);
+    if (Input.Mask.size() > 0 &&
+        !mx::any(mx::not_equal(Input.Mask, mx::array(0))).item<bool>()) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: The attention mask has no unmasked tokens."sv);
+      return ErrNo::InvalidArgument;
+    }
     std::map<std::string, std::variant<mx::array, int, float, std::string>>
         Kwargs;
     Kwargs.insert({"input_ids", Input.Prompt});

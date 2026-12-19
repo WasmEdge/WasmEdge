@@ -1,14 +1,14 @@
 wasmedge_add_executable(wasmedgeStableDiffusionTests
-  wasmedge_stablediffusion.cpp
-  sd_abi_test.cpp
-  sd_adapter_check_test.cpp
-  sd_backend_sdcpp_test.cpp
-  sd_contract_test.cpp
-  sd_func_test.cpp
-  sd_guest_file_test.cpp
-  sd_image_test.cpp
-  sd_request_test.cpp
-  sd_session_test.cpp
+  WasmEdgeStableDiffusionTest.cpp
+  SDAbiTest.cpp
+  SDAdapterCheckTest.cpp
+  SDContractTest.cpp
+  SDFuncTest.cpp
+  SDGuestFileTest.cpp
+  SDImageTest.cpp
+  SDRequestTest.cpp
+  SDSessionTest.cpp
+  SdcppAdapterTest.cpp
 )
 
 add_dependencies(wasmedgeStableDiffusionTests

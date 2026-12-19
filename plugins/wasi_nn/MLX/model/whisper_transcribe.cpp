@@ -29,9 +29,9 @@ mx::array padOrTrim(const mx::array &Array, int Length, int Axis) {
   int ActualAxis = Axis < 0 ? Shape.size() + Axis : Axis;
 
   if (Shape[ActualAxis] > Length) {
-    std::vector<int> Start(Shape.size(), 0);
-    std::vector<int> End = Shape;
-    std::vector<int> Strides(Shape.size(), 1);
+    mx::Shape Start(Shape.size(), 0);
+    mx::Shape End = Shape;
+    mx::Shape Strides(Shape.size(), 1);
     End[ActualAxis] = Length;
     return mx::slice(Array, Start, End, Strides);
   }
@@ -48,9 +48,9 @@ mx::array padOrTrim(const mx::array &Array, int Length, int Axis) {
 mx::array hanningWindow(int Size) {
   mx::array N = mx::arange(Size + 1);
   mx::array Window = 0.5f * (1.0f - mx::cos(2.0f * M_PI * N / Size));
-  std::vector<int> Start = {0};
-  std::vector<int> End = {-1};
-  std::vector<int> Strides = {1};
+  mx::Shape Start = {0};
+  mx::Shape End = {-1};
+  mx::Shape Strides = {1};
   return mx::slice(Window, Start, End, Strides);
 }
 
@@ -67,9 +67,9 @@ mx::array stft(const mx::array &X, const mx::array &Window, int NPerseg = 256,
     }
     if (PadMode == "reflect") {
       // x[1:padding+1][::-1]
-      std::vector<int> Start(X.shape().size(), 0);
-      std::vector<int> End = X.shape();
-      std::vector<int> Strides(X.shape().size(), 1);
+      mx::Shape Start(X.shape().size(), 0);
+      mx::Shape End = X.shape();
+      mx::Shape Strides(X.shape().size(), 1);
 
       Start[0] = 1;
       End[0] = Padding + 1;
@@ -86,9 +86,9 @@ mx::array stft(const mx::array &X, const mx::array &Window, int NPerseg = 256,
   // Pad the signal
   int Padding = NPerseg / 2;
   auto Padded = Pad(X, Padding, PadMode);
-  std::vector<int64_t> Strides = {static_cast<int64_t>(NOverlap), 1};
+  mx::Strides Strides = {static_cast<int64_t>(NOverlap), 1};
   int T = (Padded.shape(0) - NPerseg + NOverlap) / NOverlap;
-  auto Shape = std::vector<int>{T, NfFt};
+  mx::Shape Shape = {T, NfFt};
   auto StridedX = mx::as_strided(Padded, Shape, Strides, 0);
 
   return mx::fft::rfft(StridedX * Window);
@@ -115,10 +115,10 @@ mx::array logMelSpectrogram(const mx::array &Audio, int NMels, int Padding) {
   auto Freqs = stft(PaddedAudio, Window, DefaultNFft, DefaultHopLength,
                     DefaultNFft, "reflect");
   // freqs[:-1, :].abs().square()
-  std::vector<int> Start = {0, 0};
-  std::vector<int> End = {static_cast<int>(Freqs.shape(0) - 1),
-                          static_cast<int>(Freqs.shape(1))};
-  std::vector<int> Strides = {1, 1};
+  mx::Shape Start = {0, 0};
+  mx::Shape End = {static_cast<int>(Freqs.shape(0) - 1),
+                   static_cast<int>(Freqs.shape(1))};
+  mx::Shape Strides = {1, 1};
   auto FreqsSliced = mx::slice(Freqs, Start, End, Strides);
   auto Magnitudes = mx::square(mx::abs(FreqsSliced));
   // Apply mel filters
@@ -172,7 +172,7 @@ std::optional<float> getEnd(const std::vector<TranscribeSegment> &Segments) {
 
 // Decoding functions
 DecodingResult
-decodeWithFallback(std::shared_ptr<whisper::Whisper> Model,
+decodeWithFallback(const std::shared_ptr<whisper::Whisper> &Model,
                    const mx::array &MelSegment,
                    const DecodingOptions &DecodeOptions,
                    const std::vector<float> &Temperatures,
@@ -228,7 +228,7 @@ decodeWithFallback(std::shared_ptr<whisper::Whisper> Model,
 
 // Word-level timestamp functions.
 void addWordTimestamps(std::vector<TranscribeSegment> &Segments,
-                       std::shared_ptr<whisper::Whisper> Model,
+                       const std::shared_ptr<whisper::Whisper> &Model,
                        std::unique_ptr<whisper::Tokenizer> &Tokenizer,
                        const mx::array &Mel, int NumFrames,
                        const std::string &PrependPunctuations,
@@ -321,7 +321,8 @@ nextWordsSegment(const std::vector<TranscribeSegment> &Segments) {
 
 // Main transcribe function
 TranscribeResult
-transcribe(const mx::array &Audio, std::shared_ptr<whisper::Whisper> Model,
+transcribe(const mx::array &Audio,
+           const std::shared_ptr<whisper::Whisper> &Model,
            std::optional<bool> Verbose,
            std::variant<float, std::vector<float>> Temperature,
            std::optional<float> CompressionRatioThreshold,
@@ -459,8 +460,8 @@ transcribe(const mx::array &Audio, std::shared_ptr<whisper::Whisper> Model,
           std::min({DefaultNFrames, ContentFrames - Seek, SeekClipEnd - Seek});
 
       // Extract mel segment
-      std::vector<int> Start(Mel.shape().size(), 0);
-      std::vector<int> End = Mel.shape();
+      mx::Shape Start(Mel.shape().size(), 0);
+      mx::Shape End = Mel.shape();
       Start[0] = Seek;
       End[0] = Seek + SegmentSize;
       auto MelSegment = mx::slice(Mel, Start, End);

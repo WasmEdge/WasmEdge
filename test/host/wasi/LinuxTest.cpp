@@ -317,4 +317,17 @@ TEST(LinuxTest, INodeStatFailureIsNotCached) {
   ASSERT_TRUE(Type);
   EXPECT_EQ(*Type, __WASI_FILETYPE_DIRECTORY);
 }
+
+TEST(LinuxTest, FdAdviseReturnsPosixFadviseError) {
+  using WasmEdge::Host::WASI::INode;
+
+  int Fds[2];
+  ASSERT_EQ(::pipe(Fds), 0);
+  ::close(Fds[1]);
+  INode Node(Fds[0]);
+  errno = 0;
+  auto Res = Node.fdAdvise(0, 0, __WASI_ADVICE_NORMAL);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), __WASI_ERRNO_SPIPE);
+}
 #endif

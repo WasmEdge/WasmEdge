@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <unistd.h>
 #include <vector>
 
 // sgs_transformers C++ API
@@ -35,8 +36,14 @@ namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 struct Graph {
   std::filesystem::path ModelDir;         // unpacked temp model directory
   std::filesystem::path ModelPath;        // model dir (borrowed or owned)
+  // SDK reads use this descriptor-bound path (/proc/self/fd/N) instead of the
+  // original pathname, so a guest with a writable preopen cannot redirect
+  // model/tokenizer reads by replacing the staging directory.
+  std::string ModelFdPath;
+  int StagingFd = -1;                     // pinned directory descriptor
   std::unique_ptr<sgsmz::Model> Model;    // from_pretrained() result
-  int MaxNewTokens = 32;                  // Phase 1: from metadata JSON
+  int MaxNewTokens = 32;                  // graph-level default
+  bool UseChatTemplate = true;            // graph-level load-time default
 
   // Phase 4 text-input path: lazy-created tokenizer (only when a text tensor
   // or textual output is used), so token-id-only callers pay no cost.
@@ -47,6 +54,10 @@ struct Graph {
   // without an out-of-line symbol from the plugin library. The SDK setup
   // helper supplies the headers and libraries needed by ~sgsmz::Model.
   ~Graph() noexcept {
+    if (StagingFd >= 0) {
+      ::close(StagingFd);
+      StagingFd = -1;
+    }
     if (!ModelDir.empty()) {
       std::error_code EC;
       std::filesystem::remove_all(ModelDir, EC);
@@ -113,7 +124,12 @@ struct Context {
   bool HasInput = false;
   bool HasOutput = false;
   bool InputIsText = false;               // setInput used U8 text tensor
-  bool UseChatTemplate = true;            // wrap text with Qwen chat template
+  bool UseChatTemplate = true;            // effective setting for this context
+  int MaxNewTokens = 32;                  // per-context generation limit
+  // Raw UTF-8 prompt is retained until generation so that metadata arriving
+  // before or after set_input(0) yields the same tokenization.
+  std::string PendingTextPrompt;
+  bool HasPendingTextPrompt = false;
 
   // Phase 2 single-token streaming state.
   bool ComputeSingleStarted = false;      // compute_single has begun

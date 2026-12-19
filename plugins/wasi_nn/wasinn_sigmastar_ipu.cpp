@@ -51,6 +51,11 @@ public:
   }
   int get() const noexcept { return Fd_; }
   bool valid() const noexcept { return Fd_ >= 0; }
+  int release() noexcept {
+    int F = Fd_;
+    Fd_ = -1;
+    return F;
+  }
   void reset(int Fd = -1) noexcept {
     if (Fd_ >= 0)
       ::close(Fd_);
@@ -159,26 +164,16 @@ std::filesystem::path createPrivateTempDir(
   return std::filesystem::path(Buf.data());
 }
 
-// Verify that Path still refers to the very directory created for this graph
-// (device+inode match) and is reached without following any symlink. A guest
-// holding a writable preopen over the staging parent could otherwise rename
-// the staging directory and plant an absolute symlink pointing outside the
-// preopen; path-based model checks and SDK load would then follow it
-// (review: keep staged assets bound to their original descriptor).
-// Dev/Ino == 0 means a borrowed --nn-preload path with no owned staging dir.
-bool isUnchangedPrivateDir(const std::filesystem::path &Path, uint64_t Dev,
-                           uint64_t Ino) noexcept {
-  if (Dev == 0 && Ino == 0)
-    return true;
-  ScopedFd Fd(::open(Path.c_str(),
-                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  if (!Fd.valid())
-    return false;
-  struct stat St {};
-  if (::fstat(Fd.get(), &St) != 0)
-    return false;
-  return static_cast<uint64_t>(St.st_dev) == Dev &&
-         static_cast<uint64_t>(St.st_ino) == Ino;
+// On Linux the SDK can be given a descriptor-bound pathname: /proc/self/fd/N
+// resolves through the pinned descriptor even if the original pathname was
+// renamed and replaced by a symlink. The backend targets the Linux MI_IPU
+// board; keep a plain path fallback for non-Linux compilation.
+std::string fdPath(int Fd) noexcept {
+#ifdef __linux__
+  return "/proc/self/fd/" + std::to_string(Fd);
+#else
+  return {};
+#endif
 }
 
 bool extractTar(WasmEdge::Span<const uint8_t> Tar,
@@ -242,6 +237,12 @@ bool extractTar(WasmEdge::Span<const uint8_t> Tar,
 
 namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 
+// Prefer the descriptor-bound path for all SDK reads. The original pathname
+// is retained only for logging and cleanup.
+std::string modelAccessPath(const Graph &SG) noexcept {
+  return SG.ModelFdPath.empty() ? SG.ModelPath.string() : SG.ModelFdPath;
+}
+
 Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
                    WasmEdge::Span<const WasmEdge::Span<uint8_t>> Builders,
                    WASINN::Device) noexcept {
@@ -252,6 +253,11 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
 
   std::error_code EC;
   auto &SG = G.get<Graph>();
+  if (SG.StagingFd >= 0) {
+    ::close(SG.StagingFd);
+    SG.StagingFd = -1;
+  }
+  SG.ModelFdPath.clear();
   std::filesystem::path ModelPath;
   // Identity of the owned staging directory, captured at creation and checked
   // again before any path-based access (symlink-swap defence).
@@ -299,8 +305,11 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       spdlog::error("{}path-mode model invalid: {}", TAG, ModelPath.string());
       return ErrNo::ModelNotFound;
     }
-    SG.MaxNewTokens =
-        Builders.size() > 1 ? parseGenerationSettings(Builders[1]).MaxNewTokens : 32;
+    const auto Settings = Builders.size() > 1
+                              ? parseGenerationSettings(Builders[1])
+                              : GenerationSettings{};
+    SG.MaxNewTokens = Settings.MaxNewTokens;
+    SG.UseChatTemplate = Settings.UseChatTemplate;
     SG.ModelDir.clear();
   } else if (B0.rfind(PreloadPrefix, 0) == 0) {
     // --nn-preload default:SIGMASTAR_IPU:CPU:<model path> passes the path as
@@ -313,8 +322,11 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     }
     // max_new_tokens is not present in the model config files; a caller that
     // uses load_by_name_with_config supplies it in the metadata builder.
-    SG.MaxNewTokens =
-        Builders.size() > 1 ? parseGenerationSettings(Builders[1]).MaxNewTokens : 32;
+    const auto Settings = Builders.size() > 1
+                              ? parseGenerationSettings(Builders[1])
+                              : GenerationSettings{};
+    SG.MaxNewTokens = Settings.MaxNewTokens;
+    SG.UseChatTemplate = Settings.UseChatTemplate;
     SG.ModelDir.clear(); // borrowed path: do not delete on destruction
   } else {
     // ---- Mode B: metadata + tar package -------------------------------------
@@ -323,7 +335,9 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
                     TAG, Builders.size());
       return ErrNo::InvalidArgument;
     }
-    SG.MaxNewTokens = parseGenerationSettings(Builders[0]).MaxNewTokens;
+    const auto Settings = parseGenerationSettings(Builders[0]);
+    SG.MaxNewTokens = Settings.MaxNewTokens;
+    SG.UseChatTemplate = Settings.UseChatTemplate;
     auto Base = std::filesystem::temp_directory_path(EC);
     if (EC) {
       spdlog::error("{}temp_directory_path failed: {}", TAG, EC.message());
@@ -360,11 +374,35 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     }
   }
 
-  // Re-check the staging path identity before any path-based model access.
-  // If a guest renamed the directory and planted a symlink during extraction,
-  // this no-follow check fails and the load is refused instead of following
-  // the replacement outside the preopen.
-  if (!isUnchangedPrivateDir(ModelPath, StagingDev, StagingIno)) {
+  // Pin the resolved directory with a descriptor and perform every SDK read
+  // through /proc/self/fd/N. A guest that can write the staging parent may
+  // rename the pathname, but descriptor-bound reads cannot be redirected to a
+  // different directory or a planted symlink.
+  ScopedFd Pinned(::open(ModelPath.c_str(),
+                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!Pinned.valid() || fdPath(Pinned.get()).empty()) {
+    spdlog::error("{}cannot pin model directory '{}'", TAG, ModelPath.string());
+    G.setInvalid();
+    if (!SG.ModelDir.empty()) {
+      std::filesystem::remove_all(SG.ModelDir, EC);
+      SG.ModelDir.clear();
+    }
+    return ErrNo::RuntimeError;
+  }
+  struct stat St {};
+  if (::fstat(Pinned.get(), &St) != 0) {
+    spdlog::error("{}cannot stat pinned model directory '{}'", TAG,
+                  ModelPath.string());
+    G.setInvalid();
+    if (!SG.ModelDir.empty()) {
+      std::filesystem::remove_all(SG.ModelDir, EC);
+      SG.ModelDir.clear();
+    }
+    return ErrNo::RuntimeError;
+  }
+  if (StagingDev != 0 &&
+      (static_cast<uint64_t>(St.st_dev) != StagingDev ||
+       static_cast<uint64_t>(St.st_ino) != StagingIno)) {
     spdlog::error("{}staging dir changed during load; refusing path '{}'", TAG,
                   ModelPath.string());
     G.setInvalid();
@@ -374,8 +412,9 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     }
     return ErrNo::RuntimeError;
   }
+  const std::string AccessPath = fdPath(Pinned.get());
 
-  if (!hasRequiredModelFiles(ModelPath)) {
+  if (!hasRequiredModelFiles(std::filesystem::path(AccessPath))) {
     spdlog::error("{}model package incomplete: {}", TAG, ModelPath.string());
     if (!SG.ModelDir.empty()) {
       std::filesystem::remove_all(SG.ModelDir, EC);
@@ -394,7 +433,7 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
   // exception would call std::terminate and abort the whole WasmEdge process.
   // Translate it to a WASI-NN error and leave the graph unready.
   try {
-    SG.Model = sgsmz::Model::from_pretrained(ModelPath.string());
+    SG.Model = sgsmz::Model::from_pretrained(AccessPath);
   } catch (const std::exception &E) {
     spdlog::error("{}from_pretrained threw for {}: {}", TAG,
                   ModelPath.string(), E.what());
@@ -419,7 +458,9 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
                     std::chrono::steady_clock::now() - LoadStart)
                     .count();
   SG.Model->set_max_new_tokens(SG.MaxNewTokens);
-  SG.ModelPath = ModelPath;   // remember for lazy tokenizer init (text path)
+  SG.StagingFd = Pinned.release(); // keep descriptor-bound reads alive
+  SG.ModelFdPath = AccessPath;
+  SG.ModelPath = ModelPath;   // retained for logging and cleanup only
   SG.Tokenizer.reset();       // drop tokenizer from a previous load
   G.setReady();
   spdlog::info("{}model loaded: {} (max_new_tokens={}, load={:.1f}ms)", TAG,
@@ -434,12 +475,16 @@ Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
   auto &SC = C.get<Context>();
+  auto &SG = G.get<Graph>();
   SC.InputIds.clear();
   SC.OutputIds.clear();
   SC.HasInput = false;
   SC.HasOutput = false;
   SC.InputIsText = false;
-  SC.UseChatTemplate = true;
+  SC.UseChatTemplate = SG.UseChatTemplate;
+  SC.MaxNewTokens = SG.MaxNewTokens;
+  SC.PendingTextPrompt.clear();
+  SC.HasPendingTextPrompt = false;
   // Phase 3: reset single-token streaming state on context re-init, otherwise
   // a reused context can emit stale tokens from a prior stream.
   SC.ComputeSingleStarted = false;
@@ -465,19 +510,13 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     }
     const auto Settings = parseGenerationSettings(
         WasmEdge::Span<const uint8_t>(Tensor.Tensor.begin(), Tensor.Tensor.end()));
-    auto &SG = G.get<Graph>();
-    SG.MaxNewTokens = Settings.MaxNewTokens;
+    // Generation settings are per context. Writing them to the shared model
+    // would leak one context's values into another context's compute and
+    // metadata (review: store limits per context).
+    SC.MaxNewTokens = Settings.MaxNewTokens;
     SC.UseChatTemplate = Settings.UseChatTemplate;
-    if (SG.Model) {
-      try {
-        SG.Model->set_max_new_tokens(SG.MaxNewTokens);
-      } catch (const std::exception &E) {
-        spdlog::error("{}set_input: set_max_new_tokens threw: {}", TAG, E.what());
-        return ErrNo::RuntimeError;
-      }
-    }
     spdlog::info("{}set_input: metadata max_new_tokens={} use_chat_template={}",
-                 TAG, SG.MaxNewTokens, SC.UseChatTemplate);
+                 TAG, SC.MaxNewTokens, SC.UseChatTemplate);
     return ErrNo::Success;
   }
 
@@ -498,51 +537,24 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       spdlog::error("{}set_input: model not loaded", TAG);
       return ErrNo::RuntimeError;
     }
-    // A new U8 input invalidates any previous response and streaming state,
-    // including when tokenization below throws. Otherwise a later failed
-    // text input leaves the old output readable as raw I32 ids
-    // (review: invalidate output and streaming state with the failed input).
+    // A new U8 input invalidates any previous response and streaming state.
+    // Keep the raw prompt and defer tokenization until generation, so the
+    // effective chat-template setting is the same whether metadata arrived
+    // before or after this call (review: retain raw prompt).
     SC.OutputIds.clear();
     SC.HasOutput = false;
     SC.ComputeSingleStarted = false;
     SC.NextTokenIndex = 0;
     SC.StreamTextBytesEmitted = 0;
     SC.StreamTextFragmentValid = false;
-    try {
-      // Lazy-create tokenizer: token-id callers never pay the 11MB parse cost.
-      if (!SG.Tokenizer) {
-        SG.Tokenizer =
-            std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
-      }
-      const std::string Prompt(
-          reinterpret_cast<const char *>(Tensor.Tensor.data()),
-          Tensor.Tensor.size());
-      std::vector<std::pair<std::string, std::string>> Messages;
-      Messages.emplace_back("user", Prompt);
-      std::string Formatted = Prompt;
-      if (SC.UseChatTemplate) {
-        Formatted = SG.Tokenizer->apply_chat_template(Messages, true);
-      }
-      auto Encoded = SG.Tokenizer->encode(Formatted);
-      auto It = Encoded.find("input_ids");
-      if (It == Encoded.end() || It->second.empty()) {
-        spdlog::error("{}set_input: tokenizer returned no input_ids", TAG);
-        SC.InputIds.clear();
-        SC.HasInput = false;
-        return ErrNo::RuntimeError;
-      }
-      SC.InputIds = It->second;
-      SC.InputIsText = true;
-      spdlog::info("{}set_input: tokenized {} bytes -> {} tokens", TAG,
-                   Tensor.Tensor.size(), SC.InputIds.size());
-    } catch (const std::exception &E) {
-      spdlog::error("{}set_input: tokenize threw: {}", TAG, E.what());
-      SC.InputIds.clear();
-      SC.HasInput = false;
-      SC.InputIsText = false;
-      return ErrNo::RuntimeError;
-    }
+    SC.InputIds.clear();
+    SC.PendingTextPrompt.assign(
+        reinterpret_cast<const char *>(Tensor.Tensor.data()), Tensor.Tensor.size());
+    SC.HasPendingTextPrompt = true;
+    SC.InputIsText = true;
     SC.HasInput = true;
+    spdlog::info("{}set_input: retained {} bytes text; tokenization deferred",
+                 TAG, Tensor.Tensor.size());
     return ErrNo::Success;
   }
 
@@ -571,6 +583,11 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     return ErrNo::InvalidArgument;
   }
   SC.InputIds.clear();
+  // A new I32 prompt must not leave the previous response's token count in
+  // output metadata (review: clear stale OutputIds on token-id input).
+  SC.OutputIds.clear();
+  SC.PendingTextPrompt.clear();
+  SC.HasPendingTextPrompt = false;
   // The dispatcher supplies a span at a guest-controlled address, which need
   // not be aligned for int32_t. Copy element by element through memcpy to
   // avoid undefined behaviour on unaligned tensors.
@@ -597,6 +614,55 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   return ErrNo::Success;
 }
 
+// Tokenize a retained U8 prompt immediately before generation, so metadata
+// supplied before or after set_input(0) uses the same effective settings.
+ErrNo ensureTextTokenized(Graph &SG, Context &SC) noexcept {
+  if (!SC.HasPendingTextPrompt)
+    return ErrNo::Success;
+  if (!SG.Model || SG.ModelPath.empty()) {
+    spdlog::error("{}tokenize: model not loaded", TAG);
+    SC.InputIds.clear();
+    SC.HasInput = false;
+    SC.HasPendingTextPrompt = false;
+    SC.PendingTextPrompt.clear();
+    return ErrNo::RuntimeError;
+  }
+  try {
+    if (!SG.Tokenizer) {
+      SG.Tokenizer =
+          std::make_unique<sgsmz::AutoTokenizer>(modelAccessPath(SG));
+    }
+    std::vector<std::pair<std::string, std::string>> Messages;
+    Messages.emplace_back("user", SC.PendingTextPrompt);
+    std::string Formatted = SC.PendingTextPrompt;
+    if (SC.UseChatTemplate) {
+      Formatted = SG.Tokenizer->apply_chat_template(Messages, true);
+    }
+    auto Encoded = SG.Tokenizer->encode(Formatted);
+    auto It = Encoded.find("input_ids");
+    if (It == Encoded.end() || It->second.empty()) {
+      spdlog::error("{}tokenize: tokenizer returned no input_ids", TAG);
+      SC.InputIds.clear();
+      SC.HasInput = false;
+      SC.HasPendingTextPrompt = false;
+      SC.PendingTextPrompt.clear();
+      return ErrNo::RuntimeError;
+    }
+    SC.InputIds = It->second;
+    SC.HasPendingTextPrompt = false;
+    SC.PendingTextPrompt.clear();
+    SC.HasInput = true;
+    return ErrNo::Success;
+  } catch (const std::exception &E) {
+    spdlog::error("{}tokenize threw: {}", TAG, E.what());
+    SC.InputIds.clear();
+    SC.HasInput = false;
+    SC.HasPendingTextPrompt = false;
+    SC.PendingTextPrompt.clear();
+    return ErrNo::RuntimeError;
+  }
+}
+
 Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
                           WASINN::Context &C) noexcept {
   auto &SC = C.get<Context>();
@@ -609,7 +675,12 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     spdlog::error("{}model not loaded", TAG);
     return ErrNo::RuntimeError;
   }
+  if (ErrNo TErr = ensureTextTokenized(SG, SC); TErr != ErrNo::Success)
+    return TErr;
   try {
+    // Apply this context's limit immediately before generation; the shared
+    // model's value is only a load-time default (review: per-context limits).
+    SG.Model->set_max_new_tokens(SC.MaxNewTokens);
     // Phase 3 perf: use the streamer to capture TTFT and total decode time.
     TokenCollector Collector;
     Collector.start();
@@ -671,10 +742,8 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
 
   // Index 1 is reserved for generation/output metadata, matching GGML/BitNet.
   if (Index == 1) {
-    auto &SG = G.get<Graph>();
     const std::string Meta = buildOutputMetadata(
-        SC.InputIds.size(), SC.OutputIds.size(), SG.MaxNewTokens,
-        SC.UseChatTemplate);
+        SC.InputIds.size(), Visible, SC.MaxNewTokens, SC.UseChatTemplate);
     if (!outputBufferFits(OutBuffer.size(), Meta.size(), BytesWritten))
       return ErrNo::TooLarge;
     std::memcpy(OutBuffer.data(), Meta.data(), Meta.size());
@@ -694,7 +763,7 @@ Expect<ErrNo> getOutput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     try {
       if (!SG.Tokenizer) {
         SG.Tokenizer =
-            std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
+            std::make_unique<sgsmz::AutoTokenizer>(modelAccessPath(SG));
       }
       const std::vector<int> Prefix(SC.OutputIds.begin(),
                                     SC.OutputIds.begin() + Visible);
@@ -740,14 +809,17 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     spdlog::error("{}compute_single: no input set", TAG);
     return ErrNo::InvalidArgument;
   }
+  auto &SG = G.get<Graph>();
+  if (ErrNo TErr = ensureTextTokenized(SG, SC); TErr != ErrNo::Success)
+    return TErr;
+  if (!SG.Model) {
+    spdlog::error("{}compute_single: model not loaded", TAG);
+    return ErrNo::RuntimeError;
+  }
   if (!SC.ComputeSingleStarted) {
-    auto &SG = G.get<Graph>();
-    if (!SG.Model) {
-      spdlog::error("{}compute_single: model not loaded", TAG);
-      return ErrNo::RuntimeError;
-    }
     TokenCollector Collector;
     try {
+      SG.Model->set_max_new_tokens(SC.MaxNewTokens);
       // Non-streaming compute path already verified; here we pass the
       // collector so tokens are staged for get_output_single.
       SG.Model->generate(SC.InputIds, &Collector);
@@ -794,10 +866,10 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   }
   auto &SC = C.get<Context>();
   if (Index == 1) {
-    auto &SG = G.get<Graph>();
+    const size_t Visible = visibleTokenCount(
+        SC.ComputeSingleStarted, SC.NextTokenIndex, SC.OutputIds.size());
     const std::string Meta = buildOutputMetadata(
-        SC.InputIds.size(), SC.OutputIds.size(), SG.MaxNewTokens,
-        SC.UseChatTemplate);
+        SC.InputIds.size(), Visible, SC.MaxNewTokens, SC.UseChatTemplate);
     if (!outputBufferFits(OutBuffer.size(), Meta.size(), BytesWritten))
       return ErrNo::TooLarge;
     std::memcpy(OutBuffer.data(), Meta.data(), Meta.size());
@@ -846,7 +918,7 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   try {
     if (!SG.Tokenizer) {
       SG.Tokenizer =
-          std::make_unique<sgsmz::AutoTokenizer>(SG.ModelPath.string());
+          std::make_unique<sgsmz::AutoTokenizer>(modelAccessPath(SG));
     }
     std::vector<int> Prefix(SC.OutputIds.begin(),
                             SC.OutputIds.begin() + Cur + 1);

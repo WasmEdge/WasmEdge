@@ -309,6 +309,17 @@ inline bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
   return I > Start;
 }
 
+// A scalar JSON value is only complete when followed by a delimiter. Used to
+// reject prefixes such as `64abc` or `falsehood` without discarding later
+// fields in the same object.
+inline bool isJsonValueDelimiter(const std::string &S, size_t I) noexcept {
+  if (I >= S.size())
+    return true;
+  const char C = S[I];
+  return C == ',' || C == '}' || C == ' ' || C == '\t' || C == '\n' ||
+         C == '\r';
+}
+
 // Generation settings supplied through the GGML/BitNet-compatible metadata
 // tensor (set_input index 1). Defaults preserve the original behaviour.
 struct GenerationSettings {
@@ -339,31 +350,38 @@ parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta) noexcept {
       return Out;
     ++I;
     I = skipJsonWhitespace(S, I);
+
+    // Each option is independent: a mistyped value keeps that option's
+    // default but must not hide a later, valid option in the same object.
+    bool Handled = false;
     if (Key == "max_new_tokens") {
       int Value = 0;
       auto [Ptr, Ec] =
           std::from_chars(S.data() + I, S.data() + S.size(), Value);
       if (Ec == std::errc{} && Value > 0) {
-        // from_chars accepts a numeric prefix: require a JSON delimiter next.
         const size_t End = static_cast<size_t>(Ptr - S.data());
-        const size_t After = skipJsonWhitespace(S, End);
-        if (After == S.size() || S[After] == ',' || S[After] == '}')
+        if (isJsonValueDelimiter(S, End)) {
           Out.MaxNewTokens = Value;
-        else
-          return Out;
-      } else {
-        return Out;
+          I = End;
+          Handled = true;
+        }
       }
     } else if (Key == "use_chat_template") {
-      const size_t Start = skipJsonWhitespace(S, I);
-      if (S.compare(Start, 5, "false") == 0)
+      const size_t Start = I;
+      if (Start + 5 <= S.size() && S.compare(Start, 5, "false") == 0 &&
+          isJsonValueDelimiter(S, Start + 5)) {
         Out.UseChatTemplate = false;
-      else if (S.compare(Start, 4, "true") == 0)
+        I = Start + 5;
+        Handled = true;
+      } else if (Start + 4 <= S.size() &&
+                 S.compare(Start, 4, "true") == 0 &&
+                 isJsonValueDelimiter(S, Start + 4)) {
         Out.UseChatTemplate = true;
-      else
-        return Out;
+        I = Start + 4;
+        Handled = true;
+      }
     }
-    if (!skipJsonValue(S, I, 0))
+    if (!Handled && !skipJsonValue(S, I, 0))
       return Out;
     I = skipJsonWhitespace(S, I);
     if (I < S.size() && S[I] == ',') {

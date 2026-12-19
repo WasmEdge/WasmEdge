@@ -248,11 +248,25 @@ TEST(WasiNNSigmaStarIPUTest, GenerationSettingsMetadataParsing) {
   EXPECT_EQ(Custom.MaxNewTokens, 7);
   EXPECT_TRUE(Custom.UseChatTemplate);
 
-  // Invalid literals and malformed integers keep the documented defaults.
+  // Invalid literals and malformed integers keep only their own default and
+  // must not hide a later valid option in the same object.
   Custom = settings(R"({"use_chat_template":"false"})");
   EXPECT_TRUE(Custom.UseChatTemplate);
   Custom = settings(R"({"max_new_tokens":1e3})");
   EXPECT_EQ(Custom.MaxNewTokens, 32);
+
+  Custom = settings(R"({"max_new_tokens":"64","use_chat_template":false})");
+  EXPECT_EQ(Custom.MaxNewTokens, 32);
+  EXPECT_FALSE(Custom.UseChatTemplate);
+  Custom = settings(R"({"use_chat_template":"false","max_new_tokens":64})");
+  EXPECT_TRUE(Custom.UseChatTemplate);
+  EXPECT_EQ(Custom.MaxNewTokens, 64);
+  Custom = settings(R"({"max_new_tokens":64abc,"use_chat_template":false})");
+  EXPECT_EQ(Custom.MaxNewTokens, 32);
+  EXPECT_FALSE(Custom.UseChatTemplate);
+  Custom = settings(R"({"use_chat_template":falsehood,"max_new_tokens":64})");
+  EXPECT_TRUE(Custom.UseChatTemplate);
+  EXPECT_EQ(Custom.MaxNewTokens, 64);
 }
 
 TEST(WasiNNSigmaStarIPUTest, OutputMetadataMatchesGGMLIndexContract) {
@@ -263,6 +277,16 @@ TEST(WasiNNSigmaStarIPUTest, OutputMetadataMatchesGGMLIndexContract) {
   EXPECT_NE(Meta.find("\"use_chat_template\": false"), std::string::npos);
   EXPECT_TRUE(buildOutputMetadata(0, 0, 32, true).find(
                   "\"use_chat_template\": true") != std::string::npos);
+}
+
+TEST(WasiNNSigmaStarIPUTest, StreamingMetadataUsesVisibleTokenPrefix) {
+  // During staged streaming the whole response is already in OutputIds, but
+  // only the prefix reached by compute_single may be reported as output.
+  const size_t Visible = visibleTokenCount(true, 0, 7);
+  const std::string Meta = buildOutputMetadata(3, Visible, 32, true);
+  EXPECT_NE(Meta.find("\"input_tokens\": 3"), std::string::npos);
+  EXPECT_NE(Meta.find("\"output_tokens\": 1"), std::string::npos);
+  EXPECT_EQ(Meta.find("\"output_tokens\": 7"), std::string::npos);
 }
 
 // ---- buffer size probes and repeated reads --------------------------------

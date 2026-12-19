@@ -82,7 +82,7 @@ TEST(LLVMInterruptTest, AsyncRunWasmFile) {
                                  : "AOTcoreTest.aot.wasm");
     auto Module = *Loader.parseModule(AsyncWasm);
     ASSERT_TRUE(ValidatorEngine.validate(*Module));
-    auto Data = Compiler.compile(*Module);
+    auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
     {
@@ -129,7 +129,7 @@ TEST(LLVMInterruptTest, AsyncExecute) {
                                  : "AOTcoreTest.aot.wasm");
     auto Module = *Loader.parseModule(AsyncWasm);
     ASSERT_TRUE(ValidatorEngine.validate(*Module));
-    auto Data = Compiler.compile(*Module);
+    auto Data = Compiler.compile(*Module, LLVM::Compiler::Consumer::CodeGen);
     ASSERT_TRUE(Data);
     ASSERT_TRUE(CodeGen.codegen(AsyncWasm, std::move(*Data), Path));
     ASSERT_TRUE(VM.loadWasm(Path));

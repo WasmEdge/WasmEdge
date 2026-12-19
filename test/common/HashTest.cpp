@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/hash.h"
+#include "common/endian.h"
 
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -118,6 +119,27 @@ TEST(HashTest, Bytes) {
     }
     EXPECT_EQ(Seen.size(), Affected.size() + Controls.size());
   }
+}
+
+TEST(HashTest, Seeded) {
+  // Test hashing with a caller-chosen seed.
+  //
+  //   1.  Fixed value for a fixed seed.
+  //   2.  Different seeds different hashes.
+
+  const auto Text = "WasmEdge native linker"sv;
+  const WasmEdge::Span<const std::byte> Data(
+      reinterpret_cast<const std::byte *>(Text.data()), Text.size());
+
+  // The value does not depend on the per-process random seed.
+  if constexpr (WasmEdge::Endian::native == WasmEdge::Endian::little) {
+    EXPECT_EQ(WasmEdge::Hash::Hash::rapidHash(Data, 0), 0x58d1d1328ba2a50cULL);
+    EXPECT_EQ(WasmEdge::Hash::Hash::rapidHash(Data, 1), 0xed43df0971bcffc3ULL);
+  }
+
+  // Each seed gives its own hash.
+  EXPECT_NE(WasmEdge::Hash::Hash::rapidHash(Data, 0),
+            WasmEdge::Hash::Hash::rapidHash(Data, 1));
 }
 
 TEST(HashTest, Functor) {

@@ -253,7 +253,14 @@ VM::unsafeRunWasmFile(const std::filesystem::path &Path, std::string_view Func,
                       Span<const ValVariant> Params,
                       Span<const ValType> ParamTypes) {
   // Load wasm unit.
-  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Path));
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.startRecordModuleLoad();
+  }
+  auto ModuleRes = LoaderEngine.parseModule(Path);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.stopRecordModuleLoad();
+  }
+  EXPECTED_TRY(auto Module, std::move(ModuleRes));
   unsafeStoreModule(std::move(Module));
   return unsafeRunWasmFile(Mod, Func, Params, ParamTypes);
 }
@@ -263,7 +270,14 @@ VM::unsafeRunWasmFile(Span<const Byte> Code, std::string_view Func,
                       Span<const ValVariant> Params,
                       Span<const ValType> ParamTypes) {
   // Load wasm unit.
-  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Code));
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.startRecordModuleLoad();
+  }
+  auto ModuleRes = LoaderEngine.parseModule(Code);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.stopRecordModuleLoad();
+  }
+  EXPECTED_TRY(auto Module, std::move(ModuleRes));
   unsafeStoreModule(std::move(Module));
   return unsafeRunWasmFile(Mod, Func, Params, ParamTypes);
 }
@@ -383,14 +397,28 @@ VM::asyncRunWasmFile(const AST::Module &Module, std::string_view Func,
 
 Expect<void> VM::unsafeLoadWasm(const std::filesystem::path &Path) {
   // If loading does not succeed, the previous status will be preserved.
-  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Path));
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.startRecordModuleLoad();
+  }
+  auto ModuleRes = LoaderEngine.parseModule(Path);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.stopRecordModuleLoad();
+  }
+  EXPECTED_TRY(auto Module, std::move(ModuleRes));
   unsafeStoreModule(std::move(Module));
   return {};
 }
 
 Expect<void> VM::unsafeLoadWasm(Span<const Byte> Code) {
   // If loading does not succeed, the previous status will be preserved.
-  EXPECTED_TRY(auto Module, LoaderEngine.parseModule(Code));
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.startRecordModuleLoad();
+  }
+  auto ModuleRes = LoaderEngine.parseModule(Code);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat.stopRecordModuleLoad();
+  }
+  EXPECTED_TRY(auto Module, std::move(ModuleRes));
   unsafeStoreModule(std::move(Module));
   return {};
 }

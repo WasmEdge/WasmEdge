@@ -100,4 +100,22 @@ TEST(StatisticsTest, ClearResetsCountersNotLimit) {
   EXPECT_EQ(S.getCostLimit(), UINT64_C(1000));
 }
 
+TEST(StatisticsTest, LifecycleTiming) {
+  Statistics S;
+  EXPECT_EQ(S.getModuleLoadTime().count(), 0);
+  EXPECT_EQ(S.getInstantiationTime().count(), 0);
+
+  S.startRecordModuleLoad();
+  S.stopRecordModuleLoad();
+  EXPECT_GT(S.getModuleLoadTime().count(), 0);
+
+  S.startRecordInstantiation();
+  S.stopRecordInstantiation();
+  EXPECT_GT(S.getInstantiationTime().count(), 0);
+
+  S.clear();
+  EXPECT_EQ(S.getModuleLoadTime().count(), 0);
+  EXPECT_EQ(S.getInstantiationTime().count(), 0);
+}
+
 } // namespace

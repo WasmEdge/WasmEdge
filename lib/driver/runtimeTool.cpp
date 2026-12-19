@@ -561,7 +561,13 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   // Create VM and parse the WASM module or component.
   VM::VM VM(Conf);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    VM.getStatistics().startRecordModuleLoad();
+  }
   auto Unit = VM.getLoader().parseWasmUnit(*InputPath);
+  if (Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    VM.getStatistics().stopRecordModuleLoad();
+  }
   if (!Unit) {
     return EXIT_FAILURE;
   }

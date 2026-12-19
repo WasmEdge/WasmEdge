@@ -55,7 +55,14 @@ void dumpStackTrace(Span<const StackTraceEntry> Stack) noexcept {
 Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
 Executor::instantiateModule(Runtime::StoreManager &StoreMgr,
                             const AST::Module &Mod) {
-  return instantiate(StoreMgr, Mod).map_error([this](auto E) {
+  if (Stat && Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat->startRecordInstantiation();
+  }
+  auto Res = instantiate(StoreMgr, Mod);
+  if (Stat && Conf.getStatisticsConfigure().isTimeMeasuring()) {
+    Stat->stopRecordInstantiation();
+  }
+  return std::move(Res).map_error([this](auto E) {
     // If statistics are enabled, dump them here.
     // When an error occurs, subsequent execution will not run.
     if (Stat) {

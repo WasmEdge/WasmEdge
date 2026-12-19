@@ -101,12 +101,14 @@ parse_env() {
 remove_parsed() {
     if [ -f "$IPATH/env" ]; then
         IFS=$'\n'
-        ask_remove $(parse_env)
+        if ! ask_remove $(parse_env); then
+            exit 0
+        fi
         if [[ "$IPATH" =~ ".wasmedge" ]]; then
-            ask_remove $(find "$IPATH" -depth -type d -empty -print)
-            ask_remove $(find "$IPATH" -depth -type d -empty -print)
+            ask_remove $(find "$IPATH" -depth -type d -empty -print) || true
+            ask_remove $(find "$IPATH" -depth -type d -empty -print) || true
             if [ -z "$(ls -A "$IPATH")" ]; then
-                ask_remove "$IPATH"
+                ask_remove "$IPATH" || true
             fi
         fi
     else
@@ -166,7 +168,7 @@ ask_remove() {
                 ;;
             [Nn]*)
                 echo "Aborted Uninstalling"
-                break
+                return 1
                 ;;
             *) echo "Please answer [Y/N | y/n]" ;;
             esac
@@ -182,6 +184,7 @@ ask_remove() {
         done
         _ldconfig
     fi
+    return 0
 }
 
 main() {

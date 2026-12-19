@@ -68,6 +68,10 @@ inline std::unique_ptr<T> dynamicPointerCast(std::unique_ptr<U> &&R) noexcept {
 class WasiCryptoTest : public ::testing::Test {
 public:
   WasiCryptoTest() : Mod(""), CallFrame(nullptr, &Mod) {
+    // Memory index 0 is another memory, so the plug-in must use the export.
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
     Mod.addHostMemory(
         "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
                       WasmEdge::AST::MemoryType(1)));

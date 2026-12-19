@@ -27,7 +27,11 @@ TEST(WasiNNTensorFlowLiteTest, Backend) {
   ASSERT_TRUE(NNMod);
 
   // Create the calling frame with memory instance.
+  // Memory index 0 is another memory, so the plug-in must use the export.
   WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                   WasmEdge::AST::MemoryType(1)));
   Mod.addHostMemory(
       "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
                     WasmEdge::AST::MemoryType(400)));
@@ -321,10 +325,15 @@ TEST(WasiNNTensorFlowLiteTest, Backend) {
   NNGraphTmp.swap(NNMod->getEnv().NNGraph);
   NNContextTmp.swap(NNMod->getEnv().NNContext);
 
-  // Test: compute -- compute successfully.
+  // Test: compute from another module without a "memory" export.
   {
+    WasmEdge::Runtime::Instance::ModuleInstance Caller("");
+    ASSERT_TRUE(Caller.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1))));
+    WasmEdge::Runtime::CallingFrame ComputeFrame(nullptr, &Caller);
     EXPECT_TRUE(HostFuncCompute.run(
-        CallFrame, std::initializer_list<WasmEdge::ValVariant>{UINT32_C(1)},
+        ComputeFrame, std::initializer_list<WasmEdge::ValVariant>{UINT32_C(1)},
         Errno));
     EXPECT_EQ(Errno[0].get<int32_t>(), static_cast<uint32_t>(ErrNo::Success));
   }

@@ -1334,13 +1334,17 @@ WasiCryptoTest::signatureStateSign(__wasi_signature_state_t StateHandle) {
 
 WasiCryptoExpect<void>
 WasiCryptoTest::signatureStateClose(__wasi_signature_state_t StateHandle) {
-  writeDummyMemoryContent();
+  WasmEdge::Runtime::Instance::ModuleInstance Caller("");
+  EXPECT_TRUE(Caller.addHostMemory(
+      "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                   WasmEdge::AST::MemoryType(1))));
+  WasmEdge::Runtime::CallingFrame CloseFrame(nullptr, &Caller);
 
   auto *Func = getHostFunc<Signatures::StateClose>(WasiCryptoSignMod,
                                                    "signature_state_close");
   EXPECT_NE(Func, nullptr);
   EXPECT_TRUE(Func->run(
-      CallFrame, std::initializer_list<WasmEdge::ValVariant>{StateHandle},
+      CloseFrame, std::initializer_list<WasmEdge::ValVariant>{StateHandle},
       Errno));
   ensureOrReturnOnTest(Errno[0].get<int32_t>());
 

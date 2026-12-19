@@ -396,7 +396,9 @@ TEST(WasiNNPyTorchTest, RepeatedInferenceOnSameContext) {
 
   torch::jit::Module AddOne("AddOne");
   AddOne.define(R"JIT(
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor) -> Optional[Tensor]:
+      if x.item() < 0:
+        return None
       return x + 1
   )JIT");
   std::ostringstream ModelStream;
@@ -430,6 +432,7 @@ TEST(WasiNNPyTorchTest, RepeatedInferenceOnSameContext) {
   };
 
   constexpr auto Success = static_cast<int32_t>(ErrNo::Success);
+  constexpr auto InvalidArgument = static_cast<int32_t>(ErrNo::InvalidArgument);
   ASSERT_EQ(Call("load", {16U, 1U, static_cast<uint32_t>(Backend::PyTorch),
                           static_cast<uint32_t>(Device::CPU), 0U}),
             Success);
@@ -437,23 +440,33 @@ TEST(WasiNNPyTorchTest, RepeatedInferenceOnSameContext) {
   ASSERT_EQ(Call("init_execution_context", {Graph, 4U}), Success);
   const uint32_t Reused = *Mem->getPointer<uint32_t *>(4);
 
-  auto Infer = [&](uint32_t Context, float Input, float Expected) {
-    SCOPED_TRACE(::testing::Message()
-                 << "context=" << Context << ", input=" << Input);
-    *Mem->getPointer<float *>(68) = Input;
-    ASSERT_EQ(Call("set_input", {Context, 0U, 32U}), Success);
-    ASSERT_EQ(Call("compute", {Context}), Success);
+  auto ExpectOutput = [&](uint32_t Context, float Expected) {
+    *Mem->getPointer<float *>(72) = 0.0F;
+    *Mem->getPointer<uint32_t *>(76) = 0U;
     ASSERT_EQ(Call("get_output", {Context, 0U, 72U, 4U, 76U}), Success);
     ASSERT_EQ(*Mem->getPointer<uint32_t *>(76), sizeof(float));
     const float Actual = *Mem->getPointer<float *>(72);
     EXPECT_FLOAT_EQ(Actual, Expected);
   };
 
+  auto Infer = [&](uint32_t Context, float Input, float Expected) {
+    SCOPED_TRACE(::testing::Message()
+                 << "context=" << Context << ", input=" << Input);
+    *Mem->getPointer<float *>(68) = Input;
+    ASSERT_EQ(Call("set_input", {Context, 0U, 32U}), Success);
+    ASSERT_EQ(Call("compute", {Context}), Success);
+    ExpectOutput(Context, Expected);
+  };
+
   Infer(Reused, 1.0F, 2.0F);
   Infer(Reused, 10.0F, 11.0F);
   Infer(Reused, 20.0F, 21.0F);
-  EXPECT_EQ(Call("get_output", {Reused, 1U, 72U, 4U, 76U}),
-            static_cast<int32_t>(ErrNo::InvalidArgument));
+  EXPECT_EQ(Call("get_output", {Reused, 1U, 72U, 4U, 76U}), InvalidArgument);
+
+  *Mem->getPointer<float *>(68) = -1.0F;
+  ASSERT_EQ(Call("set_input", {Reused, 0U, 32U}), Success);
+  ASSERT_EQ(Call("compute", {Reused}), InvalidArgument);
+  ExpectOutput(Reused, 21.0F);
 
   ASSERT_EQ(Call("init_execution_context", {Graph, 8U}), Success);
   const uint32_t Fresh = *Mem->getPointer<uint32_t *>(8);

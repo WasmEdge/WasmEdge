@@ -5,14 +5,18 @@
 
 #include "common/component_variant.h"
 #include "common/defines.h"
+#include "host/wasi/component/network.h"
 #include "host/wasi/p3/sockets.h"
 #include "hostcall.h"
 #include "runtime/component/wit.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -80,6 +84,7 @@ protected:
         (*Res)[0]);
   }
 
+  Host::WasiComponent::NetworkPolicy Policy;
   std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>> Insts;
   SocketsTypesInstance *Types = nullptr;
 };
@@ -503,6 +508,236 @@ TEST_F(WasiP3SocketsTest, ResolvesLocalhost) {
     ASSERT_TRUE(Same) << Name;
     ASSERT_EQ(Same->size(), 1u) << Name;
     EXPECT_EQ((*Same)[0].V6, std::make_tuple(0, 0, 0, 0, 0, 0, 0, 1)) << Name;
+  }
+}
+
+TEST_F(WasiP3SocketsTest, NetworkPolicy) {
+  // Test the network policy of the sockets.
+  // 1. An empty list refuses the creation of TCP and UDP sockets.
+  // 2. A lookup of a name that is not listed is refused.
+  // 3. A lookup of a listed name succeeds in any case.
+  // 4. A refused connect leaves the socket unbound and able to connect to a
+  //    listed address.
+  // 5. An IPv4-mapped remote is an invalid argument, as in open mode.
+  // 6. A bind is allowed, and a listen is refused.
+  // 7. A listen on an unbound socket is refused and binds nothing.
+  // 8. A UDP connect and a send to a refused address are refused.
+  // 9. A received datagram from an address that is not listed is dropped.
+  // 10. A learned address of a numeric name is allowed.
+  using AddrWit = Runtime::Component::Wit<IpSocketAddress>;
+  using LookupResult = Expected<std::vector<IpAddress>, LookupError>;
+  using Datagram = std::tuple<std::vector<uint8_t>, IpSocketAddress>;
+  auto at = [](std::tuple<uint8_t, uint8_t, uint8_t, uint8_t> Address,
+               uint16_t Port) {
+    IpSocketAddress A = getLoopback(Port);
+    A.V4.Address = Address;
+    return A;
+  };
+  auto lookup = [this](std::string Name) {
+    auto Res = call(*Insts[1], "resolve-addresses",
+                    {Runtime::Component::Wit<std::string>::into(Name)});
+    EXPECT_TRUE(Res);
+    if (!Res) {
+      return LookupResult(Unexpected<LookupError>(LookupError()));
+    }
+    return Runtime::Component::Wit<LookupResult>::from((*Res)[0]);
+  };
+  auto send = [this](uint64_t Rep, uint8_t Byte,
+                     std::optional<IpSocketAddress> Remote) {
+    return status(
+        "[method]udp-socket.send",
+        {udp(Rep), Runtime::Component::Wit<std::vector<uint8_t>>::into({Byte}),
+         Runtime::Component::Wit<std::optional<IpSocketAddress>>::into(
+             std::move(Remote))});
+  };
+  Insts = newSocketsInstances(&Policy);
+  Types = static_cast<SocketsTypesInstance *>(Insts[0].get());
+
+  // 1. Neither kind of socket is created with an empty list.
+  ASSERT_TRUE(Policy.allowOnly({}));
+  {
+    auto TcpRes = call(*Types, "[static]tcp-socket.create",
+                       {Runtime::Component::Wit<IpAddressFamily>::into(
+                           IpAddressFamily::Ipv4)});
+    ASSERT_TRUE(TcpRes);
+    auto TcpSock = Runtime::Component::Wit<
+        SockResult<Runtime::Component::Own<TcpSocket>>>::from((*TcpRes)[0]);
+    ASSERT_FALSE(TcpSock);
+    EXPECT_EQ(TcpSock.error().Case, SocketError::AccessDenied);
+    auto UdpRes = call(*Types, "[static]udp-socket.create",
+                       {Runtime::Component::Wit<IpAddressFamily>::into(
+                           IpAddressFamily::Ipv4)});
+    ASSERT_TRUE(UdpRes);
+    auto UdpSock = Runtime::Component::Wit<
+        SockResult<Runtime::Component::Own<UdpSocket>>>::from((*UdpRes)[0]);
+    ASSERT_FALSE(UdpSock);
+    EXPECT_EQ(UdpSock.error().Case, SocketError::AccessDenied);
+  }
+
+  // 2. A name that is not listed is refused before any query.
+  ASSERT_TRUE(Policy.allowOnly({"localhost"}));
+  {
+    auto Denied = lookup("denied.invalid");
+    ASSERT_FALSE(Denied);
+    EXPECT_EQ(Denied.error().Case, LookupError::AccessDenied);
+  }
+
+  // 3. A listed name resolves in any case, and its loopback is not learned.
+  {
+    auto Addrs = lookup("LocalHost");
+    ASSERT_TRUE(Addrs);
+    ASSERT_FALSE(Addrs->empty());
+    for (const IpAddress &Addr : *Addrs) {
+      IpSocketAddress Found;
+      Found.Family = Addr.Family;
+      Found.V4.Address = Addr.V4;
+      Found.V6.Address = Addr.V6;
+      EXPECT_FALSE(Policy.allowsAddress(Found.raw().bytes()));
+    }
+  }
+
+  // 4. A refused connect sets nothing, so the next one goes through.
+  ASSERT_TRUE(Policy.allowOnly({"127.0.0.1"}));
+  {
+    const uint64_t Listener = createTcp();
+    ASSERT_NE(Listener, 0u);
+    ASSERT_TRUE(status("[method]tcp-socket.bind",
+                       {tcp(Listener), AddrWit::into(getLoopback(0))}));
+    auto Local =
+        localAddress("[method]tcp-socket.get-local-address", tcp(Listener));
+    ASSERT_TRUE(Local);
+    ASSERT_TRUE(Types->tcpSockets().get(Listener)->Node->sockListen(4));
+    const uint64_t Client = createTcp();
+    ASSERT_NE(Client, 0u);
+    auto Denied = status(
+        "[method]tcp-socket.connect",
+        {tcp(Client), AddrWit::into(at({127, 0, 0, 2}, Local->V4.Port))});
+    ASSERT_FALSE(Denied);
+    EXPECT_EQ(Denied.error().Case, SocketError::AccessDenied);
+    EXPECT_EQ(Types->tcpSockets().get(Client)->Status, TcpSocketState::Unbound);
+    ASSERT_TRUE(
+        status("[method]tcp-socket.connect",
+               {tcp(Client), AddrWit::into(getLoopback(Local->V4.Port))}));
+    EXPECT_EQ(Types->tcpSockets().get(Client)->Status,
+              TcpSocketState::Connected);
+  }
+
+  // 5. The argument check of an IPv6 socket comes before the policy.
+  {
+    auto Made = call(*Types, "[static]tcp-socket.create",
+                     {Runtime::Component::Wit<IpAddressFamily>::into(
+                         IpAddressFamily::Ipv6)});
+    ASSERT_TRUE(Made);
+    auto V6 = Runtime::Component::Wit<
+        SockResult<Runtime::Component::Own<TcpSocket>>>::from((*Made)[0]);
+    // A host without IPv6 has no such socket to try.
+    if (V6) {
+      IpSocketAddress Mapped;
+      Mapped.Family = IpAddressFamily::Ipv6;
+      Mapped.V6.Port = 80;
+      Mapped.V6.Address = Ipv6Address{0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1};
+      auto Invalid = status("[method]tcp-socket.connect",
+                            {tcp(V6->Rep), AddrWit::into(std::move(Mapped))});
+      ASSERT_FALSE(Invalid);
+      EXPECT_EQ(Invalid.error().Case, SocketError::InvalidArgument);
+    }
+  }
+
+  // 6. A bind on a listed address works, and the listen leaves no state.
+  {
+    const uint64_t Server = createTcp();
+    ASSERT_NE(Server, 0u);
+    ASSERT_TRUE(status("[method]tcp-socket.bind",
+                       {tcp(Server), AddrWit::into(getLoopback(0))}));
+    auto Res = call(*Types, "[method]tcp-socket.listen", {tcp(Server)});
+    ASSERT_TRUE(Res);
+    auto Denied = Runtime::Component::Wit<SockResult<Runtime::Component::Stream<
+        Runtime::Component::Own<TcpSocket>>>>::from((*Res)[0]);
+    ASSERT_FALSE(Denied);
+    EXPECT_EQ(Denied.error().Case, SocketError::AccessDenied);
+    auto Listening =
+        call(*Types, "[method]tcp-socket.get-is-listening", {tcp(Server)});
+    ASSERT_TRUE(Listening);
+    EXPECT_FALSE(std::get<bool>((*Listening)[0]));
+    EXPECT_EQ(Types->tcpSockets().get(Server)->Status, TcpSocketState::Bound);
+  }
+
+  // 7. A refused listen leaves an unbound socket unbound.
+  {
+    const uint64_t Server = createTcp();
+    ASSERT_NE(Server, 0u);
+    auto Res = call(*Types, "[method]tcp-socket.listen", {tcp(Server)});
+    ASSERT_TRUE(Res);
+    auto Denied = Runtime::Component::Wit<SockResult<Runtime::Component::Stream<
+        Runtime::Component::Own<TcpSocket>>>>::from((*Res)[0]);
+    ASSERT_FALSE(Denied);
+    EXPECT_EQ(Denied.error().Case, SocketError::AccessDenied);
+    EXPECT_EQ(Types->tcpSockets().get(Server)->Status, TcpSocketState::Unbound);
+  }
+
+  // 8. A refused UDP connect or send binds nothing and names no peer.
+  {
+    const uint64_t Sock = createUdp();
+    ASSERT_NE(Sock, 0u);
+    auto Connect = status("[method]udp-socket.connect",
+                          {udp(Sock), AddrWit::into(at({127, 0, 0, 2}, 9))});
+    ASSERT_FALSE(Connect);
+    EXPECT_EQ(Connect.error().Case, SocketError::AccessDenied);
+    auto Peer =
+        localAddress("[method]udp-socket.get-remote-address", udp(Sock));
+    ASSERT_FALSE(Peer);
+    EXPECT_EQ(Peer.error().Case, SocketError::InvalidState);
+    auto Send = send(Sock, 'x', at({127, 0, 0, 2}, 9));
+    ASSERT_FALSE(Send);
+    EXPECT_EQ(Send.error().Case, SocketError::AccessDenied);
+    EXPECT_FALSE(Types->udpSockets().get(Sock)->Bound);
+  }
+
+  // Only macOS has no 127.0.0.2 by default.
+#if !WASMEDGE_OS_MACOS
+  // 9. The datagram of a refused source is dropped, then a listed one comes.
+  {
+    const uint64_t Receiver = createUdp();
+    const uint64_t Refused = createUdp();
+    const uint64_t Listed = createUdp();
+    ASSERT_TRUE(status("[method]udp-socket.bind",
+                       {udp(Receiver), AddrWit::into(getLoopback(0))}));
+    auto RecvAddr =
+        localAddress("[method]udp-socket.get-local-address", udp(Receiver));
+    ASSERT_TRUE(RecvAddr);
+    ASSERT_TRUE(status("[method]udp-socket.bind",
+                       {udp(Refused), AddrWit::into(getLoopback(0))}));
+    ASSERT_TRUE(status("[method]udp-socket.bind",
+                       {udp(Listed), AddrWit::into(at({127, 0, 0, 2}, 0))}));
+    // Both go out while 127.0.0.1 is listed, the refused source first.
+    ASSERT_TRUE(send(Refused, 'r', *RecvAddr));
+    ASSERT_TRUE(send(Listed, 'k', *RecvAddr));
+    ASSERT_TRUE(Policy.allowOnly({"127.0.0.2"}));
+    auto Res = call(*Types, "[method]udp-socket.receive", {udp(Receiver)});
+    ASSERT_TRUE(Res);
+    auto Got = Runtime::Component::Wit<SockResult<Datagram>>::from((*Res)[0]);
+    ASSERT_TRUE(Got);
+    EXPECT_EQ(std::get<0>(*Got), (std::vector<uint8_t>{'k'}));
+    EXPECT_EQ(std::get<1>(*Got).V4.Address, std::make_tuple(127, 0, 0, 2));
+  }
+#endif
+
+  // 10. The resolver turns the listed name 16909060 into 1.2.3.4.
+  ASSERT_TRUE(Policy.allowOnly({"16909060"}));
+  {
+    auto Addrs = lookup("16909060");
+    if (!Addrs) {
+      GTEST_SKIP() << "the resolver does not take the numeric name";
+    }
+    const bool Found =
+        std::any_of(Addrs->begin(), Addrs->end(), [](const IpAddress &Addr) {
+          return Addr.Family == IpAddressFamily::Ipv4 &&
+                 Addr.V4 == std::make_tuple(1, 2, 3, 4);
+        });
+    if (!Found) {
+      GTEST_SKIP() << "the resolver does not give 1.2.3.4";
+    }
+    EXPECT_TRUE(Policy.allowsAddress(std::array<uint8_t, 4>{1, 2, 3, 4}));
   }
 }
 

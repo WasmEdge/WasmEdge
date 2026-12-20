@@ -2852,6 +2852,9 @@ TEST(DriverToolTest, UniTool) {
   //   1.  Fallback to run.
   //   2.  Global flags before subcommand.
   //   3.  Invalid log level.
+  //   4.  The agent subcommand after other options is refused.
+  //   5.  A build without the agent module refuses the agent subcommand.
+  //   6.  A build with the agent module prints the agent help.
 
   // Fallback to run.
   EXPECT_EQ(
@@ -2910,6 +2913,32 @@ TEST(DriverToolTest, UniTool) {
               EXIT_SUCCESS);
     EXPECT_EQ(spdlog::get_level(), spdlog::level::info);
   }
+
+  // The agent subcommand after other options is refused.
+  {
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(callUniToolAll({"--log-level", "info", "agent", "a.wasm"}), 2);
+    EXPECT_EQ(testing::internal::GetCapturedStderr(),
+              "wasmedge: put agent before other options, as in wasmedge "
+              "agent [options] AGENT [MESSAGE]\n");
+    spdlog::set_level(spdlog::level::info);
+  }
+
+#ifndef WASMEDGE_BUILD_AGENT
+  // A build without the agent module refuses the agent subcommand.
+  {
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(callUniToolAll({"agent", "--model", "default=openai:gpt-4o",
+                              "agent.wasm", "hello"}),
+              2);
+    EXPECT_EQ(testing::internal::GetCapturedStderr(),
+              "this build has no agent support, configure with "
+              "-DWASMEDGE_BUILD_AGENT=ON\n");
+  }
+#else
+  // A build with the agent module prints the agent help.
+  EXPECT_EQ(callUniToolAll({"agent", "--help"}), EXIT_SUCCESS);
+#endif
 }
 
 } // namespace

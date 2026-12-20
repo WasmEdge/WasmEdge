@@ -221,6 +221,7 @@ int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;
 int ServeTool(struct DriverToolOptions &Opt) noexcept;
+int AgentTool(int Argc, const char *Argv[]) noexcept;
 
 } // namespace Driver
 } // namespace WasmEdge

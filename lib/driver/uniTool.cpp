@@ -20,6 +20,10 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
 
   std::ios::sync_with_stdio(false);
 
+  if (ToolSelect == ToolType::All && Argc >= 2 && Argv[1] == "agent"sv) {
+    return AgentTool(Argc - 1, Argv + 1);
+  }
+
   auto Parser = PO::ArgumentParser();
 
   PO::SubCommand ToolSubCommand(
@@ -34,6 +38,10 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       PO::Description("Wasmedge validate tool subcommand"sv));
   PO::SubCommand ServeSubCommand(
       PO::Description("Wasmedge HTTP server subcommand"sv));
+  PO::SubCommand AgentSubCommand(PO::Description(
+      "Run an AI agent component, see wasmedge agent --help"sv));
+  PO::List<std::string> AgentArgs(PO::Description("Agent arguments"sv),
+                                  PO::MetaVar("ARGS"sv));
   struct DriverToolOptions ToolOptions;
   struct DriverCompilerOptions CompilerOptions;
   struct DriverToolOptions ParseOptions;
@@ -82,12 +90,21 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
                   ToolType::Instantiate);
     AddSubCommand(ValidateSubCommand, "validate"sv, ToolType::Validate);
     AddSubCommand(ServeSubCommand, "serve"sv, ToolType::Serve);
+    Parser.begin_subcommand(AgentSubCommand, "agent"sv);
+    Parser.add_option(AgentArgs);
+    Parser.end_subcommand();
   } else if (!AddOptions(ToolSelect)) {
     return EXIT_FAILURE;
   }
 
   // Parse
-  if (!Parser.parse(stdout, Argc, Argv)) {
+  const bool Parsed = Parser.parse(stdout, Argc, Argv);
+  if (AgentSubCommand.is_selected()) {
+    fmt::print(stderr, "wasmedge: put agent before other options, as in "
+                       "wasmedge agent [options] AGENT [MESSAGE]\n"sv);
+    return 2;
+  }
+  if (!Parsed) {
     return EXIT_FAILURE;
   }
   if (Parser.isVersion()) {

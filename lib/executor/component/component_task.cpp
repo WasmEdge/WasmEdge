@@ -476,13 +476,18 @@ Expect<ComponentExecutor::PumpStop> ComponentExecutor::runScheduler(
 Expect<Component::EmbedderStatus>
 ComponentExecutor::pumpEmbedder(Runtime::Instance::ComponentInstance &Root,
                                 const std::function<bool()> &Done,
-                                const Component::EmbedderWait &) {
+                                const Component::EmbedderWait &Wait) {
+  std::vector<PollEntry> Wakes;
+  Wakes.reserve(Wait.WakeHandles.size());
+  for (const uint64_t Handle : Wait.WakeHandles) {
+    Wakes.push_back(PollEntry{Handle, false, false});
+  }
   // No call is pinned to the embedder thread, so every thread may run.
   EXPECTED_TRY(const PumpStop Stop,
                runScheduler(
                    Root, Done,
-                   [](const Runtime::Component::Thread &) { return true; }, {},
-                   std::nullopt));
+                   [](const Runtime::Component::Thread &) { return true; },
+                   Wakes, Wait.Deadline));
   switch (Stop) {
   case PumpStop::Done:
     return Component::EmbedderStatus::Done;

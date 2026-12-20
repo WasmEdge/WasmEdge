@@ -11,20 +11,24 @@
 #include "common/component_valtype.h"
 #include "common/component_variant.h"
 #include "common/configure.h"
+#include "common/defines.h"
 #include "executor/component/executor.h"
 #include "runtime/component/callingframe.h"
 #include "runtime/component/hostfunc.h"
 #include "runtime/instance/component/component.h"
 #include "runtime/instance/component/stream.h"
+#include "system/wake.h"
 #include "vm/component_vm.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -32,6 +36,7 @@ namespace {
 using namespace WasmEdge;
 using CopyResult = Runtime::Instance::Component::StreamInstance::CopyResult;
 using EmbedderStatus = Executor::Component::EmbedderStatus;
+using EmbedderWait = Executor::Component::EmbedderWait;
 
 // done(delivered: u32)
 class Done : public Runtime::Component::HostFunction<Done> {
@@ -487,5 +492,116 @@ TEST(ComponentEmbedderTest, ReadTypedStreamAndFuture) {
     EXPECT_EQ(Read.error(), ErrCode::Value::WrongInstanceAddress);
   }
 }
+
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+TEST(ComponentEmbedderTest, ReadDeadlineAndWake) {
+  // Test the ends of an embedder wait.
+  // 1. A read with nothing to come times out at its deadline.
+  // 2. A read wakes early when another OS thread signals.
+  // 3. A ready copy finishes even with a past deadline or a pending wake.
+  // 4. A past deadline with nothing ready returns at once.
+  using Clock = std::chrono::steady_clock;
+  using namespace std::chrono_literals;
+  std::atomic<uint32_t> Delivered{0};
+  std::atomic<bool> Called{false};
+  Runtime::Instance::ComponentInstance Host("host");
+  Host.addHostFunc("done", std::make_unique<Done>(Delivered, Called));
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, EmbedderWasm);
+
+  auto Run = VM.execute("run");
+  ASSERT_TRUE(Run);
+  ASSERT_EQ(Run->size(), 1U);
+  const auto &Ends = getComponentVal<TupleVal>((*Run)[0].first).Values;
+  ASSERT_EQ(Ends.size(), 2U);
+  const uint32_t StreamIdx =
+      getComponentVal<StreamFutureVal>(Ends[0]).HandleIdx;
+  const uint32_t FutureIdx =
+      getComponentVal<StreamFutureVal>(Ends[1]).HandleIdx;
+  auto Wake = WakeSource::create();
+  ASSERT_TRUE(Wake);
+  std::vector<ComponentValVariant> Out;
+
+  // A read with nothing to come times out at its deadline.
+  {
+    const auto Start = Clock::now();
+    EmbedderWait Wait;
+    Wait.Deadline = Start + 50ms;
+    auto Read = VM.readStream(FutureIdx, Out, 1, Wait);
+    const auto Elapsed = Clock::now() - Start;
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Status, EmbedderStatus::TimedOut);
+    EXPECT_EQ(Read->Result, CopyResult::Cancelled);
+    EXPECT_EQ(Read->Moved, 0U);
+    EXPECT_GE(Elapsed, 50ms);
+    EXPECT_LT(Elapsed, 1s);
+  }
+
+  // A read wakes early when another OS thread signals.
+  {
+    const auto Start = Clock::now();
+    EmbedderWait Wait;
+    Wait.WakeHandles = {Wake->getHandle()};
+    std::thread Signaller([&Wake]() {
+      std::this_thread::sleep_for(20ms);
+      Wake->signal();
+    });
+    auto Read = VM.readStream(FutureIdx, Out, 1, Wait);
+    const auto Elapsed = Clock::now() - Start;
+    Signaller.join();
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Status, EmbedderStatus::Woken);
+    EXPECT_EQ(Read->Result, CopyResult::Cancelled);
+    EXPECT_EQ(Read->Moved, 0U);
+    EXPECT_GE(Elapsed, 20ms);
+    EXPECT_TRUE(Wake->drain());
+  }
+
+  // A ready copy finishes even with a past deadline or a pending wake.
+  {
+    Wake->signal();
+    EmbedderWait Wait;
+    Wait.Deadline = Clock::now() - 1s;
+    Wait.WakeHandles = {Wake->getHandle()};
+    auto Read = VM.readStream(StreamIdx, Out, 1, Wait);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Status, EmbedderStatus::Done);
+    EXPECT_EQ(Read->Moved, 1U);
+    EXPECT_TRUE(Wake->drain());
+  }
+
+  // A past deadline with nothing ready returns at once.
+  {
+    const auto Start = Clock::now();
+    EmbedderWait Wait;
+    Wait.Deadline = Start - 1s;
+    auto Read = VM.readStream(FutureIdx, Out, 1, Wait);
+    const auto Elapsed = Clock::now() - Start;
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Status, EmbedderStatus::TimedOut);
+    EXPECT_LT(Elapsed, 100ms);
+  }
+
+  // The rest of the stream and the future are still readable.
+  for (uint32_t Seq = 1; Seq < 3; ++Seq) {
+    auto Read = VM.readStream(StreamIdx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Status, EmbedderStatus::Done);
+    EXPECT_EQ(Read->Moved, 1U);
+    ASSERT_EQ(Out.size(), 1U);
+    EXPECT_EQ(toEvent(Out[0]).Seq, Seq);
+  }
+  {
+    auto Read = VM.readStream(FutureIdx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Result, CopyResult::Completed);
+    ASSERT_EQ(Out.size(), 1U);
+    const auto &Outcome = getComponentVal<ResultVal>(Out[0]);
+    EXPECT_TRUE(Outcome.IsOk);
+    ASSERT_TRUE(Outcome.Payload.has_value());
+    EXPECT_EQ(std::get<uint32_t>(*Outcome.Payload), 3U);
+  }
+}
+#endif
 
 } // namespace

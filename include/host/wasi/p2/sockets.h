@@ -17,6 +17,7 @@
 #include "common/component_variant.h"
 #include "common/errcode.h"
 #include "common/expected.h"
+#include "host/wasi/component/network.h"
 #include "host/wasi/p2/io.h"
 #include "host/wasi/p3/sockets.h"
 #include "host/wasi/vinode.h"
@@ -163,6 +164,8 @@ struct SocketsHost {
       nullptr;
   const Runtime::Instance::Component::ResourceTypeInstance *TcpType = nullptr;
   const Runtime::Instance::Component::ResourceTypeInstance *UdpType = nullptr;
+  /// The network policy of the sockets, open mode when null.
+  WasiComponent::NetworkPolicy *Policy = nullptr;
 
   /// The socket behind a borrow, null when the handle is not live.
   TcpSocket *getSocket(TcpBorrow Self) noexcept {

@@ -109,6 +109,8 @@ using BodyEnds = std::tuple<Runtime::Component::Stream<uint8_t>,
 
 /// The tables and the element types of the http resources.
 struct HttpHost {
+  /// The hosts an outgoing request may name; none when every host is allowed.
+  const WasiComponent::NetworkPolicy *Policy = nullptr;
   Runtime::Component::ResourceTable<Fields> FieldsTable;
   Runtime::Component::ResourceTable<Request> Requests;
   Runtime::Component::ResourceTable<RequestOptions> Options;

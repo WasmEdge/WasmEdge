@@ -18,6 +18,7 @@
 #include "common/errcode.h"
 #include "common/expected.h"
 #include "host/wasi/component/connection.h"
+#include "host/wasi/component/network.h"
 #include "host/wasi/p2/io.h"
 #include "host/wasi/p3/sockets.h"
 #include "runtime/component/callingframe.h"
@@ -372,6 +373,8 @@ private:
 struct HttpHost {
   HttpHost(IoHost &H) noexcept : Io(H) {}
   IoHost &Io;
+  /// The hosts an outgoing request may name; none when every host is allowed.
+  const WasiComponent::NetworkPolicy *Policy = nullptr;
   Runtime::Component::ResourceTable<Fields> FieldsTable;
   Runtime::Component::ResourceTable<IncomingRequest> IncomingRequests;
   Runtime::Component::ResourceTable<OutgoingRequest> OutgoingRequests;
@@ -454,11 +457,13 @@ std::string encodeHttp11Response(const OutgoingResponse &Response,
                                  bool IsChunked);
 
 /// Connect to the server of Request and send the head of the request, parking
-/// Frame while the socket is not ready; Length as for `encodeHttp11`.
+/// Frame while the socket is not ready; Length as for `encodeHttp11`. A Policy
+/// that does not allow the host of the request refuses it.
 Expect<HttpResult<std::shared_ptr<WasiComponent::Connection>>>
 sendHttp11(Runtime::Component::CallingFrame &Frame,
            const OutgoingRequest &Request, std::optional<uint64_t> Length,
-           const RequestOptions &Options);
+           const RequestOptions &Options,
+           const WasiComponent::NetworkPolicy *Policy);
 
 /// Receive the head of the response over Conn, parking Frame; the body of the
 /// response keeps the connection.

@@ -146,8 +146,9 @@ protected:
             (*Res)[0]));
   }
 
-  // A POST request to the loopback server at Port with the headers Headers.
-  uint64_t newRequest(uint16_t Port, uint64_t Headers) {
+  // A POST request to the host Name at Port with the headers Headers.
+  uint64_t newRequest(uint16_t Port, uint64_t Headers,
+                      const std::string &Name = "127.0.0.1") {
     auto Req =
         call(*Types, "[constructor]outgoing-request",
              {Runtime::Component::Wit<Runtime::Component::Own<Fields>>::into(
@@ -167,7 +168,7 @@ protected:
     EXPECT_TRUE(
         call(*Types, "[method]outgoing-request.set-authority",
              {Self, Runtime::Component::Wit<std::optional<std::string>>::into(
-                        "127.0.0.1:" + std::to_string(Port))}));
+                        Name + ":" + std::to_string(Port))}));
     return Rep;
   }
   // The body of the request Req and the stream that writes it.
@@ -278,6 +279,7 @@ protected:
   }
 
   Host::WasiComponent::Env Env;
+  Host::WasiComponent::NetworkPolicy Policy;
   Runtime::Instance::ComponentInstance Family{"wasi"};
   std::unique_ptr<IoHost> Io;
   std::unique_ptr<HttpHost> Http;
@@ -1063,6 +1065,65 @@ TEST_F(WasiP2HttpTest, SilentServerTimesOut) {
     EXPECT_EQ(Mapped->Case, HttpError::ConnectionReadTimeout);
     Server.Release = true;
   }
+}
+
+TEST_F(WasiP2HttpTest, NetworkPolicy) {
+  // Test the network policy on outgoing requests.
+  //
+  //   1.  A host that is not on the list is denied before any connection.
+  //   2.  A host on the list gets the response of the server.
+  //   3.  An IPv6 literal on the list passes the check and fails to connect.
+  //   4.  A name on the list gets the response of the server.
+  ASSERT_TRUE(Policy.allowOnly({"127.0.0.1"}));
+  Http->Policy = &Policy;
+
+  // A name that is not on the list, refused before any DNS query.
+  {
+    OneShotServer Server;
+    ASSERT_TRUE(Server.start());
+    auto Response =
+        exchange(newRequest(Server.Port, newFields(), "denied.invalid"));
+    ASSERT_FALSE(Response);
+    EXPECT_EQ(Response.error().Case, HttpError::HttpRequestDenied);
+    Server.join();
+    EXPECT_TRUE(Server.Received.empty());
+  }
+
+  // A host on the list.
+  {
+    OneShotServer Server;
+    ASSERT_TRUE(Server.start());
+    auto Response = exchange(newRequest(Server.Port, newFields()));
+    ASSERT_TRUE(Response);
+    EXPECT_EQ(readAll(bodyStream(Response->Rep)), "hello world");
+    Server.join();
+    EXPECT_EQ(Server.Received.substr(0, 16), "POST / HTTP/1.1\r");
+  }
+
+  // An IPv6 literal on the list, to a server that listens on IPv4 only.
+  {
+    ASSERT_TRUE(Policy.allowOnly({"::1"}));
+    OneShotServer Server;
+    ASSERT_TRUE(Server.start());
+    auto Response = exchange(newRequest(Server.Port, newFields(), "[::1]"));
+    ASSERT_FALSE(Response);
+    EXPECT_NE(Response.error().Case, HttpError::HttpRequestDenied);
+    Server.join();
+    EXPECT_TRUE(Server.Received.empty());
+  }
+
+  // A name on the list, to a server that listens on IPv4.
+  {
+    ASSERT_TRUE(Policy.allowOnly({"localhost"}));
+    OneShotServer Server;
+    ASSERT_TRUE(Server.start());
+    auto Response = exchange(newRequest(Server.Port, newFields(), "localhost"));
+    ASSERT_TRUE(Response);
+    EXPECT_EQ(readAll(bodyStream(Response->Rep)), "hello world");
+    Server.join();
+    EXPECT_EQ(Server.Received.substr(0, 16), "POST / HTTP/1.1\r");
+  }
+  Http->Policy = nullptr;
 }
 
 TEST_F(WasiP2HttpTest, RequestBodyLength) {

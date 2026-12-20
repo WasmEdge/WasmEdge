@@ -43,6 +43,23 @@ env:
   DEPRECATED_TEST_VERSION: "0.9.0"
 
 jobs:
+  test-uninstall:
+    name: Uninstaller regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Test uninstaller
+        run: bash .github/scripts/test-uninstall.sh
+
   # Get latest release version
   get-latest-version:
     needs: lint-python

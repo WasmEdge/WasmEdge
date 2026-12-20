@@ -3,6 +3,7 @@
 
 wasmedge_add_executable(wasmedgeAgentTests
   AgentCommandTest.cpp
+  AgentJsonTest.cpp
   AgentOptionsTest.cpp
 )
 

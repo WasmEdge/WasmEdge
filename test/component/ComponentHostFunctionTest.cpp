@@ -18,6 +18,7 @@
 #include "runtime/component/hostfunc.h"
 #include "runtime/component/storemgr.h"
 #include "runtime/instance/component/component.h"
+#include "system/wake.h"
 #include "vm/component_vm.h"
 
 #include <gtest/gtest.h>
@@ -1991,6 +1992,34 @@ TEST(ComponentHostFunctionTest, WaitReadableParksUntilHandleReady) {
   EXPECT_EQ(Got, 'x');
   ::close(ReadFd);
   ::close(WriteFd);
+}
+
+TEST(ComponentHostFunctionTest, WakeSourceWakesParkedHostTask) {
+  // Test the wake source.
+  // 1. Signals merge, and a drain clears them.
+  // 2. A host task parked on it, with nothing else to run, wakes when
+  //    another OS thread signals.
+  auto Wake = WakeSource::create();
+  ASSERT_TRUE(Wake);
+  EXPECT_FALSE(Wake->drain());
+  Wake->signal();
+  Wake->signal();
+  EXPECT_TRUE(Wake->drain());
+  EXPECT_FALSE(Wake->drain());
+
+  const auto T0 = std::chrono::steady_clock::now();
+  std::thread Signaller([&Wake]() {
+    std::this_thread::sleep_for(20ms);
+    Wake->signal();
+  });
+  EXPECT_TRUE(runOnCarrier(
+      [&Wake](Runtime::Component::CallingFrame &Frame) -> Expect<void> {
+        EXPECTED_TRY(Frame.waitReadable(Wake->getHandle()));
+        EXPECT_TRUE(Wake->drain());
+        return {};
+      }));
+  Signaller.join();
+  EXPECT_GE(std::chrono::steady_clock::now() - T0, 20ms);
 }
 #endif
 

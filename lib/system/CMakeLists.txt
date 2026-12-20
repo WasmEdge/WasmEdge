@@ -10,6 +10,7 @@ wasmedge_add_library(wasmedgeSystem
   refheap.cpp
   stacktrace.cpp
   typetable.cpp
+  wake.cpp
 )
 
 target_include_directories(wasmedgeSystem

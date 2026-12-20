@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -62,11 +63,21 @@ void ComponentVM::unsafeInitVM() {
 }
 
 void ComponentVM::unsafeLoadBuiltInHosts() {
-  // The WASI hosts of one VM share one environment.
+  // The WASI hosts of one VM share one environment, and the network policy
+  // of the old hosts carries over to the new ones.
+  std::optional<Host::WasiComponent::NetworkPolicy> Network;
+  if (auto Iter = BuiltInHostInsts.find(HostRegistration::Wasi);
+      Iter != BuiltInHostInsts.cend()) {
+    Network = static_cast<Host::WasiComponent::WasiHosts &>(*Iter->second)
+                  .getNetwork();
+  }
   cleanupCompInstContainer(BuiltInCompInsts);
   cleanupCompInstContainer(BuiltInHostInsts);
   if (Conf.hasHostRegistration(HostRegistration::Wasi)) {
     auto Hosts = std::make_unique<Host::WasiComponent::WasiHosts>();
+    if (Network) {
+      Hosts->getNetwork() = std::move(*Network);
+    }
     BuiltInCompInsts = Hosts->newInstances();
     BuiltInHostInsts.insert_or_assign(HostRegistration::Wasi, std::move(Hosts));
   }

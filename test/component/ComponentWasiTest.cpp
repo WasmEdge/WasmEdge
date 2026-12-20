@@ -44,11 +44,17 @@ namespace {
 
 using namespace WasmEdge;
 
+/// The built-in WASI host components of a VM; null when the configuration
+/// does not register WASI.
+Host::WasiComponent::WasiHosts *getWasiHosts(VM::ComponentVM &VM) noexcept {
+  return dynamic_cast<Host::WasiComponent::WasiHosts *>(
+      VM.getImportComponent(HostRegistration::Wasi));
+}
+
 /// The WASI environment behind the built-in host components of a VM; null
 /// when the configuration does not register WASI.
 Host::WasiComponent::Env *getWasiEnv(VM::ComponentVM &VM) noexcept {
-  auto *Hosts = dynamic_cast<Host::WasiComponent::WasiHosts *>(
-      VM.getImportComponent(HostRegistration::Wasi));
+  auto *Hosts = getWasiHosts(VM);
   return Hosts != nullptr ? &Hosts->getEnv() : nullptr;
 }
 
@@ -2148,6 +2154,8 @@ TEST(ComponentWasiTest, DroppedTcpStreamsReleaseSocket) {
   //   1.  A receive stream dropped while the host waits for data, with its
   //       socket: the connection ends.
   //   2.  A stream of connections dropped with its socket: the port is free.
+  //   3.  An empty allowlist: the socket create fails.
+  //   4.  An empty allowlist survives a cleanup of the VM.
 
   // `run` connects to the given port, drops the receive stream while the host
   // waits for data and then the socket, and drops a listener of its own with
@@ -2665,6 +2673,30 @@ TEST(ComponentWasiTest, DroppedTcpStreamsReleaseSocket) {
         0);
     ::close(Fd);
   }
+
+  // The network policy allows no host: the socket create fails.
+  {
+    VM::ComponentVM Closed(wasiConf());
+    auto *Hosts = getWasiHosts(Closed);
+    ASSERT_NE(Hosts, nullptr);
+    EXPECT_TRUE(Hosts->getNetwork().allowOnly({}));
+    loadWasi(Closed, Wasm);
+    auto Denied = Closed.execute("run", Params, Types);
+    ASSERT_TRUE(Denied);
+    ASSERT_EQ(Denied->size(), 1u);
+    EXPECT_EQ(std::get<uint32_t>((*Denied)[0].first), 100000u);
+
+    // A cleanup builds new hosts, and they keep the closed policy.
+    Closed.cleanup();
+    auto *Renewed = getWasiHosts(Closed);
+    ASSERT_NE(Renewed, nullptr);
+    EXPECT_FALSE(Renewed->getNetwork().isOpen());
+    loadWasi(Closed, Wasm);
+    auto Again = Closed.execute("run", Params, Types);
+    ASSERT_TRUE(Again);
+    ASSERT_EQ(Again->size(), 1u);
+    EXPECT_EQ(std::get<uint32_t>((*Again)[0].first), 100000u);
+  }
 }
 #endif
 
@@ -3039,6 +3071,9 @@ TEST(ComponentWasiTest, HttpClientSend) {
   //
   //   1.  GET, the body of the response read from its stream.
   //   2.  POST, the body of the request written to its stream.
+  //   3.  GET to 127.0.0.1 with only localhost allowed: the send fails and the
+  //       server receives nothing.
+  //   4.  GET to 127.0.0.1 with only 127.0.0.1 allowed: the response arrives.
 
   // The guest of the first case: `run` sends a GET to the port of 127.0.0.1 and
   // reads the body of the response as a stream: the status * 100000 + the
@@ -4480,6 +4515,47 @@ TEST(ComponentWasiTest, HttpClientSend) {
     ASSERT_GE(Server.Received.size(), Body.size());
     EXPECT_EQ(Server.Received.substr(Server.Received.size() - Body.size()),
               Body);
+  }
+
+  // Only localhost is allowed: the send to 127.0.0.1 fails.
+  {
+    LoopbackHttpServer Server;
+    ASSERT_TRUE(Server.start());
+    VM::ComponentVM VM(wasiConf());
+    auto *Hosts = getWasiHosts(VM);
+    ASSERT_NE(Hosts, nullptr);
+    EXPECT_TRUE(Hosts->getNetwork().allowOnly({"localhost"}));
+    loadWasi(VM, GetWasm);
+    std::vector<ComponentValVariant> Params{
+        ComponentValVariant{uint32_t(Server.Port)}};
+    std::vector<ComponentValType> Types{
+        ComponentValType(ComponentTypeCode::U32)};
+    auto Res = VM.execute("run", Params, Types);
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1u);
+    EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), 300000u);
+    Server.join();
+    EXPECT_TRUE(Server.Received.empty());
+  }
+
+  // Only 127.0.0.1 is allowed: the response arrives.
+  {
+    LoopbackHttpServer Server;
+    ASSERT_TRUE(Server.start());
+    VM::ComponentVM VM(wasiConf());
+    auto *Hosts = getWasiHosts(VM);
+    ASSERT_NE(Hosts, nullptr);
+    EXPECT_TRUE(Hosts->getNetwork().allowOnly({"127.0.0.1"}));
+    loadWasi(VM, GetWasm);
+    std::vector<ComponentValVariant> Params{
+        ComponentValVariant{uint32_t(Server.Port)}};
+    std::vector<ComponentValType> Types{
+        ComponentValType(ComponentTypeCode::U32)};
+    auto Res = VM.execute("run", Params, Types);
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1u);
+    EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), 20012116u);
+    Server.join();
   }
 }
 #endif

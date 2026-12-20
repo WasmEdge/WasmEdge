@@ -46,7 +46,7 @@ WasiHosts::newInstances() {
   Append(WasiP3::newRandomInstances());
   Append(WasiP3::newCliInstances(Environment));
   Append(WasiP3::newFilesystemInstances(Environment));
-  Append(WasiP3::newSocketsInstances());
+  Append(WasiP3::newSocketsInstances(&Network));
   Append(WasiP3::newHttpInstances(HttpP3));
   // The instances name the state held here, so they keep it alive, and
   // they form one tree: one store runs the tasks of every interface.

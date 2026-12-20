@@ -1041,13 +1041,18 @@ std::string encodeHttp11Response(const OutgoingResponse &Response,
 Expect<HttpResult<std::shared_ptr<WasiComponent::Connection>>>
 sendHttp11(Runtime::Component::CallingFrame &Frame,
            const OutgoingRequest &Request, std::optional<uint64_t> Length,
-           const RequestOptions &Options) {
+           const RequestOptions &Options,
+           const WasiComponent::NetworkPolicy *Policy) {
   using Result = HttpResult<std::shared_ptr<WasiComponent::Connection>>;
   std::string Host;
   uint16_t Port = 80;
   auto Head = encodeHttp11(Request, Length, Host, Port);
   if (!Head) {
     return Result(Unexpected<HttpError>(std::move(Head.error())));
+  }
+  if (Policy != nullptr && !Policy->allowsName(Host)) {
+    return Result(
+        Unexpected<HttpError>(HttpError::of(HttpError::HttpRequestDenied)));
   }
   // The time to connect covers the handshake of a TLS session too.
   const auto Until = getDeadline(Options.ConnectTimeout);
@@ -1174,7 +1179,7 @@ Expect<void> HttpHost::runExchange(Runtime::Component::CallingFrame &Frame,
   } else if (!Length && Body->Finished && !Body->Trailers) {
     Length = Body->Written;
   }
-  EXPECTED_TRY(auto Conn, sendHttp11(Frame, Request, Length, Timeouts));
+  EXPECTED_TRY(auto Conn, sendHttp11(Frame, Request, Length, Timeouts, Policy));
   if (Frame.isCancelled()) {
     return {};
   }

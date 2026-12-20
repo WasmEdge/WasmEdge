@@ -661,7 +661,8 @@ ClientSend::body(Runtime::Component::CallingFrame &Frame,
     }
   }
 
-  EXPECTED_TRY(auto Conn, WasiP2::sendHttp11(Frame, Outgoing, Length, Options));
+  EXPECTED_TRY(auto Conn, WasiP2::sendHttp11(Frame, Outgoing, Length, Options,
+                                             Http.Policy));
   if (Frame.isCancelled()) {
     return Fail(HttpError::internal("cancelled"));
   }

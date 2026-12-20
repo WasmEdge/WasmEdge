@@ -3,6 +3,7 @@
 
 wasmedge_add_library(wasmedgeAgent
   command.cpp
+  core/json.cpp
   options/options.cpp
 )
 

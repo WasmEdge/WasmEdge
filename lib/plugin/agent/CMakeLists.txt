@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+wasmedge_add_library(wasmedgeAgent
+  command.cpp
+)
+
+target_include_directories(wasmedgeAgent
+  PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(wasmedgeAgent
+  PUBLIC
+  wasmedgeCommon
+  wasmedgePO
+  wasmedgeHostModuleWasi
+)

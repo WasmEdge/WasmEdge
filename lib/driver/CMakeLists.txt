@@ -12,6 +12,7 @@ set(SOURCES
   parseTool.cpp
   instantiateTool.cpp
   serveTool.cpp
+  agentTool.cpp
   toolConfig.cpp
 )
 
@@ -39,5 +40,16 @@ if(WASMEDGE_USE_LLVM)
   target_compile_definitions(wasmedgeDriver
     PRIVATE
     -DWASMEDGE_USE_LLVM
+  )
+endif()
+
+if(WASMEDGE_BUILD_AGENT)
+  target_link_libraries(wasmedgeDriver
+    PRIVATE
+    wasmedgeAgent
+  )
+  target_compile_definitions(wasmedgeDriver
+    PUBLIC
+    WASMEDGE_BUILD_AGENT
   )
 endif()

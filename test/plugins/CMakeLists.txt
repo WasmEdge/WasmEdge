@@ -71,5 +71,10 @@ if(WASMEDGE_PLUGIN_ZLIB)
   add_subdirectory(wasmedge_zlib)
 endif()
 
+# The optional agent module.
+if(WASMEDGE_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()
+
 # Plug-in unit tests.
 add_subdirectory(unittest)

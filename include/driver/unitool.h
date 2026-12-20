@@ -23,7 +23,8 @@ enum class ToolType : char {
   Parse,
   Validate,
   Instantiate,
-  Serve
+  Serve,
+  Agent
 };
 
 int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept;

@@ -3,6 +3,10 @@
 
 add_subdirectory(wasi_logging)
 
+if(WASMEDGE_BUILD_AGENT)
+  add_subdirectory(agent)
+endif()
+
 wasmedge_add_library(wasmedgePlugin
   plugin.cpp
 )

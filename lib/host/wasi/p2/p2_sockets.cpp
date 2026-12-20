@@ -108,6 +108,12 @@ NetResult<T> optionResult(WASI::WasiExpect<uint64_t> Res) noexcept {
   return static_cast<T>(*Res);
 }
 
+// Whether the network policy lets the guest reach an address.
+bool allowsAddress(const SocketsHost &Sockets,
+                   const IpSocketAddress &Addr) noexcept {
+  return !Sockets.Policy || Sockets.Policy->allowsAddress(Addr.raw().bytes());
+}
+
 // A pollable over the TCP socket Rep names: a connecting socket waits for the
 // connection, a listening one for a client, and any other is ready.
 class TcpReadySource : public PollSource {
@@ -158,11 +164,25 @@ ResolveAddresses::body(Runtime::Component::CallingFrame &, NetworkBorrow,
         fail<Runtime::Component::Own<ResolveAddressStream>>(
             NetworkError::InvalidArgument));
   }
+  if (Sockets.Policy && !Sockets.Policy->allowsName(Name)) {
+    return NetResult<Runtime::Component::Own<ResolveAddressStream>>(
+        fail<Runtime::Component::Own<ResolveAddressStream>>(
+            NetworkError::AccessDenied));
+  }
   auto Res = WasiP3::resolveHostname(Name);
   if (!Res) {
     return NetResult<Runtime::Component::Own<ResolveAddressStream>>(
         fail<Runtime::Component::Own<ResolveAddressStream>>(
             getError(Res.error())));
+  }
+  if (Sockets.Policy) {
+    for (const IpAddress &Addr : *Res) {
+      IpSocketAddress Found;
+      Found.Family = Addr.Family;
+      Found.V4.Address = Addr.V4;
+      Found.V6.Address = Addr.V6;
+      Sockets.Policy->learn(Found.raw().bytes());
+    }
   }
   auto Stream = std::make_unique<ResolveAddressStream>();
   Stream->Addresses = std::move(*Res);
@@ -195,6 +215,10 @@ ResolveSubscribe::body(Runtime::Component::CallingFrame &, ResolveBorrow) {
 Expect<NetResult<Runtime::Component::Own<TcpSocket>>>
 CreateTcpSocket::body(Runtime::Component::CallingFrame &,
                       IpAddressFamily Family) {
+  if (Sockets.Policy && !Sockets.Policy->allowsSockets()) {
+    return NetResult<Runtime::Component::Own<TcpSocket>>(
+        fail<Runtime::Component::Own<TcpSocket>>(NetworkError::AccessDenied));
+  }
   auto Node = WasiP3::newSocket(Family, __WASI_SOCK_TYPE_SOCK_STREAM);
   if (!Node) {
     return NetResult<Runtime::Component::Own<TcpSocket>>(
@@ -256,6 +280,9 @@ Expect<NetStatus> TcpStartConnect::body(Runtime::Component::CallingFrame &,
   if (Sock->St != TcpSocket::State::Unbound &&
       Sock->St != TcpSocket::State::Bound) {
     return NetStatus(Unexpected<NetworkError>(NetworkError::InvalidState));
+  }
+  if (!allowsAddress(Sockets, Remote)) {
+    return NetStatus(Unexpected<NetworkError>(NetworkError::AccessDenied));
   }
   // The connection is made while the guest goes on: `finish-connect` tells.
   auto Res = Sock->Node->sockConnect(Raw.Family, Raw.bytes(), Raw.Port);
@@ -344,6 +371,9 @@ Expect<NetStatus> TcpStartListen::body(Runtime::Component::CallingFrame &,
   }
   if (Sock->St != TcpSocket::State::Bound) {
     return NetStatus(Unexpected<NetworkError>(NetworkError::InvalidState));
+  }
+  if (Sockets.Policy && !Sockets.Policy->allowsListen()) {
+    return NetStatus(Unexpected<NetworkError>(NetworkError::AccessDenied));
   }
   auto Res = Sock->Node->sockListen(static_cast<int32_t>(Sock->Backlog));
   Sock->PendingListen = true;
@@ -572,6 +602,10 @@ Expect<NetStatus> TcpShutdown::body(Runtime::Component::CallingFrame &,
 Expect<NetResult<Runtime::Component::Own<UdpSocket>>>
 CreateUdpSocket::body(Runtime::Component::CallingFrame &,
                       IpAddressFamily Family) {
+  if (Sockets.Policy && !Sockets.Policy->allowsSockets()) {
+    return NetResult<Runtime::Component::Own<UdpSocket>>(
+        fail<Runtime::Component::Own<UdpSocket>>(NetworkError::AccessDenied));
+  }
   auto Node = WasiP3::newSocket(Family, __WASI_SOCK_TYPE_SOCK_DGRAM);
   if (!Node) {
     return NetResult<Runtime::Component::Own<UdpSocket>>(
@@ -649,6 +683,9 @@ UdpStream::body(Runtime::Component::CallingFrame &, UdpBorrow Self,
   if (Remote && (Remote->Family != Sock->Family || Remote->isIpv4Embedded() ||
                  Remote->isUnspecified() || Remote->raw().Port == 0)) {
     return NetResult<Streams>(fail<Streams>(NetworkError::InvalidArgument));
+  }
+  if (Remote && !allowsAddress(Sockets, *Remote)) {
+    return NetResult<Streams>(fail<Streams>(NetworkError::AccessDenied));
   }
   // The streams keep to the peer themselves, with no connection of the
   // system to dissolve; the pair handed out before is out of use.
@@ -782,7 +819,8 @@ IncomingReceive::body(Runtime::Component::CallingFrame &, IncomingBorrow Self,
       break;
     }
     auto From = WasiP3::getSocketAddress(Family, Bytes, WasiP3::getPort(Port));
-    if (Sock->Remote && From.raw() != Sock->Remote->raw()) {
+    if ((Sock->Remote && From.raw() != Sock->Remote->raw()) ||
+        !allowsAddress(Sockets, From)) {
       continue;
     }
     Datagrams.push_back(IncomingDatagram{
@@ -824,18 +862,37 @@ OutgoingSend::body(Runtime::Component::CallingFrame &, OutgoingBorrow Self,
   if (!Stream->Permit || Datagrams.size() > *Stream->Permit) {
     return Unexpect(ErrCode::Value::HostFuncError);
   }
-  Stream->Permit.reset();
-  uint64_t Sent = 0;
-  for (auto &D : Datagrams) {
+  // A datagram goes to its own remote or to the peer of the socket, and is
+  // malformed when it has no valid destination.
+  auto Destination = [Sock](const OutgoingDatagram &D) noexcept {
     const IpSocketAddress *To = nullptr;
     if (D.Remote && !(Sock->Remote && D.Remote->raw() != Sock->Remote->raw())) {
       To = &*D.Remote;
     } else if (!D.Remote && Sock->Remote) {
       To = &*Sock->Remote;
     }
-    // An error counts only while no datagram of the call went out.
     if (!To || To->Family != Sock->Family || To->raw().Port == 0 ||
         To->isUnspecified()) {
+      return static_cast<const IpSocketAddress *>(nullptr);
+    }
+    return To;
+  };
+  // A refused address before any malformed datagram stops the whole call.
+  for (const auto &D : Datagrams) {
+    const IpSocketAddress *To = Destination(D);
+    if (!To) {
+      break;
+    }
+    if (!allowsAddress(Sockets, *To)) {
+      return NetResult<uint64_t>(fail<uint64_t>(NetworkError::AccessDenied));
+    }
+  }
+  Stream->Permit.reset();
+  uint64_t Sent = 0;
+  for (auto &D : Datagrams) {
+    const IpSocketAddress *To = Destination(D);
+    // An error counts only while no datagram of the call went out.
+    if (!To) {
       if (Sent == 0) {
         return NetResult<uint64_t>(
             fail<uint64_t>(NetworkError::InvalidArgument));

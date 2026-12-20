@@ -3,6 +3,7 @@
 
 wasmedge_add_executable(wasmedgeHostWasiTests
   LinuxTest.cpp
+  WasiNetworkPolicyTest.cpp
   WasiP2CliTest.cpp
   WasiP2FilesystemTest.cpp
   WasiP2HttpTest.cpp

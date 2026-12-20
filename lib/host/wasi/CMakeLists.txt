@@ -15,6 +15,7 @@ wasmedge_add_library(wasmedgeHostModuleWasi
   wasifunc.cpp
   wasimodule.cpp
   component/connection.cpp
+  component/network.cpp
   component/env.cpp
   component/hosts.cpp
   p3/p3_clocks.cpp

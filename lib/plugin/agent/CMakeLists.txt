@@ -3,6 +3,7 @@
 
 wasmedge_add_library(wasmedgeAgent
   command.cpp
+  options/options.cpp
 )
 
 target_include_directories(wasmedgeAgent

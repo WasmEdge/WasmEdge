@@ -1156,6 +1156,134 @@ TEST(WatConverterTest, Annotation) {
 }
 
 //===----------------------------------------------------------------------===//
+// The (@custom ...) annotations.
+//===----------------------------------------------------------------------===//
+
+// The Custom Annotation Syntax proposal gives the form
+// '(@custom' string place? datastring ')'. A sibling annotation gives a custom
+// section. The place orders it against the sections.
+TEST(WatConverterTest, CustomAnnotation) {
+  // Test (@custom ...) annotations.
+  //
+  //   1.  A sibling annotation gives a custom section with the name and the
+  //       bytes of the data strings.
+  //   2.  The annotation works in the bare module form.
+  //   3.  An annotation inside a module field is ignored.
+  //   4.  An annotation outside the module is ignored.
+  //   5.  Other annotation ids are ignored.
+  //   6.  The place orders the custom section against the sections.
+  //   7.  A place that names an absent section is an error.
+  //   8.  A malformed @custom annotation is an error.
+
+  // A sibling annotation gives a custom section. The data strings give the
+  // content bytes, and the escapes give the raw bytes.
+  {
+    auto Mod =
+        parse("(module (@custom \"sec\" \"ab\" \"\\63\\00\\ff\") (func))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    const auto &Sec = Mod.getCustomSections()[0];
+    EXPECT_EQ(Sec.getName(), "sec");
+    const std::vector<WasmEdge::Byte> Want{'a', 'b', 'c', 0x00, 0xff};
+    EXPECT_EQ(std::vector<WasmEdge::Byte>(Sec.getContent().begin(),
+                                          Sec.getContent().end()),
+              Want);
+  }
+
+  // The bare module form gives the same result.
+  {
+    auto Mod = parse("(@custom \"sec\" \"x\") (func)");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    EXPECT_EQ(Mod.getCustomSections()[0].getName(), "sec");
+  }
+
+  // A quoted annotation id denotes the same name.
+  {
+    auto Mod = parse("(module (@\"custom\" \"sec\" \"x\") (func))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+  }
+
+  // An annotation inside a module field is not a sibling of the fields.
+  EXPECT_TRUE(parse("(module (func (@custom \"x\" \"y\")))")
+                  .getCustomSections()
+                  .empty());
+  // An annotation outside the (module ...) sexpr is not inside the module.
+  EXPECT_TRUE(parse("(@custom \"x\" \"y\") (module (func))")
+                  .getCustomSections()
+                  .empty());
+  // Other annotation ids stay ignored.
+  EXPECT_TRUE(
+      parse("(module (@other \"x\" \"y\") (@customx \"z\" \"w\") (func))")
+          .getCustomSections()
+          .empty());
+
+  // The custom sections keep the source order, and the sections keep even
+  // offsets with the customs at odd offsets between them.
+  {
+    auto Mod =
+        parse("(module (@custom \"a\" \"1\") (func) (@custom \"b\" \"2\"))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 2);
+    EXPECT_EQ(Mod.getCustomSections()[0].getName(), "a");
+    EXPECT_EQ(Mod.getCustomSections()[1].getName(), "b");
+    const auto FuncOff = Mod.getFunctionSection().getStartOffset();
+    // With no place, the custom sections come after the last section.
+    EXPECT_GT(Mod.getCustomSections()[0].getStartOffset(), FuncOff);
+    EXPECT_GT(Mod.getCustomSections()[1].getStartOffset(), FuncOff);
+  }
+
+  // A place orders the custom section against the named section.
+  {
+    auto Mod = parse("(module (func) (@custom \"s\" (before func) \"x\"))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    EXPECT_LT(Mod.getCustomSections()[0].getStartOffset(),
+              Mod.getFunctionSection().getStartOffset());
+  }
+  {
+    auto Mod = parse("(module (func) (@custom \"s\" (after func) \"x\"))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    EXPECT_GT(Mod.getCustomSections()[0].getStartOffset(),
+              Mod.getFunctionSection().getStartOffset());
+    EXPECT_LT(Mod.getCustomSections()[0].getStartOffset(),
+              Mod.getCodeSection().getStartOffset());
+  }
+  {
+    auto Mod = parse("(module (@custom \"s\" (before first) \"x\") (func))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    EXPECT_LT(Mod.getCustomSections()[0].getStartOffset(),
+              Mod.getTypeSection().getStartOffset());
+  }
+  {
+    auto Mod = parse("(module (func) (@custom \"s\" (after last) \"x\"))");
+    ASSERT_EQ(Mod.getCustomSections().size(), 1);
+    EXPECT_GT(Mod.getCustomSections()[0].getStartOffset(),
+              Mod.getCodeSection().getStartOffset());
+  }
+
+  // A place that names a section with no content is an error, as the section
+  // does not exist in the encoding of the module.
+  EXPECT_EQ(err("(module (@custom \"s\" (before data) \"x\") (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom \"s\" (after memory) \"x\") (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+
+  // A malformed @custom annotation is an error.
+  EXPECT_EQ(err("(module (@custom) (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom \"n\" 1) (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom 1 \"d\") (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom \"n\" \"d\" (after func)) (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom \"n\" (before last) \"d\") (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(err("(module (@custom \"n\" (before bogus) \"d\") (func))"),
+            ErrCode::Value::WatUnexpectedToken);
+  EXPECT_EQ(
+      err("(module (@custom \"n\" (after func) (after func) \"d\") (func))"),
+      ErrCode::Value::WatUnexpectedToken);
+}
+
+//===----------------------------------------------------------------------===//
 // The root of the text.
 //===----------------------------------------------------------------------===//
 

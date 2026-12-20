@@ -365,8 +365,10 @@ TEST(ComponentEmbedderTest, ReadTypedStreamAndFuture) {
   // 1. run returns a stream handle and a future handle.
   // 2. Three reads give the events in order, with records, variants and
   //    lists intact; the guest runs between reads.
-  // 3. A read after the writer dropped gives Dropped and 0, twice.
-  // 4. The future read gives ok(3).
+  // 3. A read after the writer dropped gives Dropped and 0, twice; the
+  //    drop then succeeds, and a second drop fails.
+  // 4. The future read gives ok(3), and settle then runs the guest to its
+  //    end.
   // 5. A read on a writable or unknown handle fails and the next read works.
   // 6. A VM without an active instance refuses the read.
   // 7. A read of 0 or of too many values fails, and the next read works on
@@ -472,6 +474,14 @@ TEST(ComponentEmbedderTest, ReadTypedStreamAndFuture) {
     EXPECT_TRUE(Out.empty());
   }
 
+  // The drop of the stream handle succeeds, and a second drop fails.
+  {
+    ASSERT_TRUE(VM.dropStream(StreamIdx));
+    auto Again = VM.dropStream(StreamIdx);
+    ASSERT_FALSE(Again);
+    EXPECT_EQ(Again.error(), ErrCode::Value::ComponentUnknownHandle);
+  }
+
   // The future read gives ok(3).
   {
     auto Read = VM.readStream(FutureIdx, Out, 1);
@@ -483,6 +493,15 @@ TEST(ComponentEmbedderTest, ReadTypedStreamAndFuture) {
     ASSERT_TRUE(Outcome.Payload.has_value());
     EXPECT_EQ(std::get<uint32_t>(*Outcome.Payload), 3U);
   }
+  {
+    EmbedderWait Wait;
+    Wait.Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto Settled = VM.settle(Wait);
+    ASSERT_TRUE(Settled);
+    EXPECT_EQ(*Settled, EmbedderStatus::Done);
+    EXPECT_TRUE(Called.load());
+    EXPECT_EQ(Delivered.load(), 3U);
+  }
 
   // A VM without an active instance refuses the read.
   {
@@ -490,6 +509,253 @@ TEST(ComponentEmbedderTest, ReadTypedStreamAndFuture) {
     auto Read = Empty.readStream(1, Out, 1);
     ASSERT_FALSE(Read);
     EXPECT_EQ(Read.error(), ErrCode::Value::WrongInstanceAddress);
+  }
+}
+
+TEST(ComponentEmbedderTest, DropAndSettle) {
+  // Test the embedder leaving a run early.
+  // 1. A drop of the readable end reaches the guest as a drop.
+  // 2. After both ends are dropped, settle runs the guest to its end.
+  // 3. A settle with nothing left returns at once.
+  // 4. A settle that nothing can end returns a deadlock, and after both
+  //    drops a settle runs the guest to its end.
+  using Clock = std::chrono::steady_clock;
+  std::atomic<uint32_t> Delivered{0};
+  std::atomic<bool> Called{false};
+  Runtime::Instance::ComponentInstance Host("host");
+  Host.addHostFunc("done", std::make_unique<Done>(Delivered, Called));
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, EmbedderWasm);
+  std::vector<ComponentValVariant> Out;
+
+  // A drop of the readable end reaches the guest as a drop.
+  {
+    auto Run = VM.execute("run");
+    ASSERT_TRUE(Run);
+    const auto &Ends = getComponentVal<TupleVal>((*Run)[0].first).Values;
+    ASSERT_EQ(Ends.size(), 2U);
+    const uint32_t StreamIdx =
+        getComponentVal<StreamFutureVal>(Ends[0]).HandleIdx;
+    const uint32_t FutureIdx =
+        getComponentVal<StreamFutureVal>(Ends[1]).HandleIdx;
+    auto Read = VM.readStream(StreamIdx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Moved, 1U);
+    ASSERT_TRUE(VM.dropStream(StreamIdx));
+    auto Fut = VM.readStream(FutureIdx, Out, 1);
+    ASSERT_TRUE(Fut);
+    EXPECT_EQ(Fut->Result, CopyResult::Completed);
+    ASSERT_EQ(Out.size(), 1U);
+    const auto &Outcome = getComponentVal<ResultVal>(Out[0]);
+    EXPECT_FALSE(Outcome.IsOk);
+    ASSERT_TRUE(Outcome.Payload.has_value());
+    EXPECT_EQ(std::get<std::string>(*Outcome.Payload), "dropped");
+  }
+
+  // After both ends are dropped, settle runs the guest to its end.
+  {
+    Delivered.store(99);
+    Called.store(false);
+    auto Run = VM.execute("run");
+    ASSERT_TRUE(Run);
+    const auto &Ends = getComponentVal<TupleVal>((*Run)[0].first).Values;
+    ASSERT_EQ(Ends.size(), 2U);
+    const uint32_t StreamIdx =
+        getComponentVal<StreamFutureVal>(Ends[0]).HandleIdx;
+    const uint32_t FutureIdx =
+        getComponentVal<StreamFutureVal>(Ends[1]).HandleIdx;
+    ASSERT_TRUE(VM.readStream(StreamIdx, Out, 1));
+    // One turn for the guest to collect its write before the drop.
+    {
+      EmbedderWait Turn;
+      Turn.Deadline = Clock::now() - std::chrono::seconds(1);
+      auto Ran = VM.settle(Turn);
+      ASSERT_TRUE(Ran);
+      EXPECT_EQ(*Ran, EmbedderStatus::TimedOut);
+    }
+    ASSERT_TRUE(VM.dropStream(StreamIdx));
+    ASSERT_TRUE(VM.dropStream(FutureIdx));
+    EmbedderWait Wait;
+    Wait.Deadline = Clock::now() + std::chrono::seconds(5);
+    auto Settled = VM.settle(Wait);
+    ASSERT_TRUE(Settled);
+    EXPECT_EQ(*Settled, EmbedderStatus::Done);
+    EXPECT_TRUE(Called.load());
+    EXPECT_EQ(Delivered.load(), 1U);
+  }
+
+  // A settle with nothing left returns at once.
+  {
+    const auto Start = Clock::now();
+    EmbedderWait Wait;
+    Wait.Deadline = Start + std::chrono::seconds(1);
+    auto Settled = VM.settle(Wait);
+    ASSERT_TRUE(Settled);
+    EXPECT_EQ(*Settled, EmbedderStatus::Done);
+    EXPECT_LT(Clock::now() - Start, std::chrono::milliseconds(500));
+  }
+
+  // A settle that nothing can end returns a deadlock.
+  {
+    Delivered.store(99);
+    Called.store(false);
+    auto Run = VM.execute("run");
+    ASSERT_TRUE(Run);
+    const auto &Ends = getComponentVal<TupleVal>((*Run)[0].first).Values;
+    ASSERT_EQ(Ends.size(), 2U);
+    const uint32_t StreamIdx =
+        getComponentVal<StreamFutureVal>(Ends[0]).HandleIdx;
+    const uint32_t FutureIdx =
+        getComponentVal<StreamFutureVal>(Ends[1]).HandleIdx;
+    auto Read = VM.readStream(StreamIdx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Moved, 1U);
+    auto Stuck = VM.settle();
+    ASSERT_FALSE(Stuck);
+    EXPECT_EQ(Stuck.error(), ErrCode::Value::ComponentAsyncDeadlock);
+    ASSERT_TRUE(VM.dropStream(StreamIdx));
+    ASSERT_TRUE(VM.dropStream(FutureIdx));
+    EmbedderWait Wait;
+    Wait.Deadline = Clock::now() + std::chrono::seconds(5);
+    auto Settled = VM.settle(Wait);
+    ASSERT_TRUE(Settled);
+    EXPECT_EQ(*Settled, EmbedderStatus::Done);
+    EXPECT_TRUE(Called.load());
+    EXPECT_EQ(Delivered.load(), 1U);
+  }
+}
+
+TEST(ComponentEmbedderTest, WriteStreamPassedIn) {
+  // Test an embedder writer.
+  // 1. The guest reads what the embedder writes, and the drop ends it.
+  // 2. The readable end that went to the guest is no embedder handle.
+  // 3. A read on the writable end fails.
+  // 4. A write whose second value is invalid fails and moves nothing.
+  std::atomic<uint32_t> Delivered{0};
+  std::atomic<bool> Called{false};
+  Runtime::Instance::ComponentInstance Host("host");
+  Host.addHostFunc("done", std::make_unique<Done>(Delivered, Called));
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, EmbedderWasm);
+  std::vector<ComponentValVariant> Out;
+  auto Ends = VM.newStream(false, ComponentValType(ComponentTypeCode::U32));
+  ASSERT_TRUE(Ends);
+  const auto [W, R] = *Ends;
+
+  // The guest reads what the embedder writes, and the drop ends it.
+  {
+    StreamFutureVal End;
+    End.HandleIdx = R;
+    End.IsStream = true;
+    std::vector<ComponentValVariant> Params{makeComponentVal(End)};
+    std::vector<ComponentValType> PTypes{ComponentValType(/*TypeIndex=*/9u)};
+    auto Consume = VM.execute("consume", Params, PTypes);
+    ASSERT_TRUE(Consume);
+    ASSERT_EQ(Consume->size(), 1U);
+    const uint32_t FutureIdx =
+        getComponentVal<StreamFutureVal>((*Consume)[0].first).HandleIdx;
+    // A write with an invalid second value fails and moves nothing.
+    {
+      auto Bad = VM.writeStream(W, {1U, std::string("x")});
+      ASSERT_FALSE(Bad);
+      EXPECT_EQ(Bad.error(), ErrCode::Value::FuncSigMismatch);
+    }
+    auto Written = VM.writeStream(W, {1U, 2U, 3U});
+    ASSERT_TRUE(Written);
+    EXPECT_EQ(Written->Status, EmbedderStatus::Done);
+    EXPECT_EQ(Written->Result, CopyResult::Completed);
+    EXPECT_EQ(Written->Moved, 3U);
+    ASSERT_TRUE(VM.dropStream(W));
+    auto Sum = VM.readStream(FutureIdx, Out, 1);
+    ASSERT_TRUE(Sum);
+    EXPECT_EQ(Sum->Result, CopyResult::Completed);
+    ASSERT_EQ(Out.size(), 1U);
+    EXPECT_EQ(std::get<uint32_t>(Out[0]), 6U);
+  }
+
+  // The readable end that went to the guest is no embedder handle.
+  {
+    auto Written = VM.writeStream(R, {4U});
+    ASSERT_FALSE(Written);
+    EXPECT_EQ(Written.error(), ErrCode::Value::ComponentUnknownHandle);
+  }
+
+  // A read on the writable end fails.
+  {
+    auto Read = VM.readStream(W, Out, 1);
+    ASSERT_FALSE(Read);
+    EXPECT_EQ(Read.error(), ErrCode::Value::ComponentUnknownHandle);
+  }
+}
+
+TEST(ComponentEmbedderTest, TrapDuringRead) {
+  // Test a trap while the embedder reads.
+  // 1. A read returns the trap at once.
+  // 2. Every later operation on the instance is refused.
+  // 3. A new instantiate ends the old handles.
+  using Clock = std::chrono::steady_clock;
+  std::atomic<uint32_t> Delivered{0};
+  std::atomic<bool> Called{false};
+  Runtime::Instance::ComponentInstance Host("host");
+  Host.addHostFunc("done", std::make_unique<Done>(Delivered, Called));
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, EmbedderWasm);
+  auto Run = VM.execute("run-and-trap");
+  ASSERT_TRUE(Run);
+  ASSERT_EQ(Run->size(), 1U);
+  const auto &Ends = getComponentVal<TupleVal>((*Run)[0].first).Values;
+  ASSERT_EQ(Ends.size(), 2U);
+  const uint32_t StreamIdx =
+      getComponentVal<StreamFutureVal>(Ends[0]).HandleIdx;
+  const uint32_t FutureIdx =
+      getComponentVal<StreamFutureVal>(Ends[1]).HandleIdx;
+  std::vector<ComponentValVariant> Out;
+  EmbedderWait Wait;
+  Wait.Deadline = Clock::now() + std::chrono::seconds(5);
+
+  // The first read gives event 0.
+  {
+    auto Read = VM.readStream(StreamIdx, Out, 1, Wait);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Moved, 1U);
+    ASSERT_EQ(Out.size(), 1U);
+    EXPECT_EQ(toEvent(Out[0]).Seq, 0U);
+  }
+
+  // The second read returns the trap at once.
+  {
+    const auto Start = Clock::now();
+    auto Read = VM.readStream(StreamIdx, Out, 1, Wait);
+    const auto Elapsed = Clock::now() - Start;
+    ASSERT_FALSE(Read);
+    EXPECT_EQ(Read.error(), ErrCode::Value::Unreachable);
+    EXPECT_LT(Elapsed, std::chrono::seconds(1));
+  }
+
+  // Every later operation is refused.
+  {
+    auto Read = VM.readStream(FutureIdx, Out, 1);
+    ASSERT_FALSE(Read);
+    EXPECT_EQ(Read.error(), ErrCode::Value::ComponentCannotEnter);
+  }
+  {
+    auto Drop = VM.dropStream(StreamIdx);
+    ASSERT_FALSE(Drop);
+    EXPECT_EQ(Drop.error(), ErrCode::Value::ComponentCannotEnter);
+  }
+  {
+    Wait.Deadline = Clock::now() + std::chrono::seconds(5);
+    auto Settled = VM.settle(Wait);
+    ASSERT_FALSE(Settled);
+    EXPECT_EQ(Settled.error(), ErrCode::Value::ComponentCannotEnter);
+  }
+
+  // A new instantiate ends the old handles.
+  {
+    ASSERT_TRUE(VM.instantiate());
+    auto Read = VM.readStream(StreamIdx, Out, 1);
+    ASSERT_FALSE(Read);
+    EXPECT_EQ(Read.error(), ErrCode::Value::ComponentUnknownHandle);
   }
 }
 

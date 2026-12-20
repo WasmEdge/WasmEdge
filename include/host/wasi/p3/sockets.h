@@ -17,6 +17,7 @@
 #include "common/component_variant.h"
 #include "common/errcode.h"
 #include "common/expected.h"
+#include "host/wasi/component/network.h"
 #include "host/wasi/vinode.h"
 #include "runtime/component/callingframe.h"
 #include "runtime/component/hostfunc.h"
@@ -387,15 +388,19 @@ WASI::WasiExpect<void> setOption(WASI::VINode &Node, IpAddressFamily Family,
 WASI::WasiExpect<std::vector<IpAddress>>
 resolveHostname(const std::string &Name) noexcept;
 
-/// The base of the `tcp-socket` methods: the table their `self` resolves in.
+/// The base of the `tcp-socket` methods: the table their `self` resolves in,
+/// and the network policy, open mode when null.
 template <typename T>
 class TcpMethod : public Runtime::Component::HostFunction<T> {
 public:
-  TcpMethod(TcpTable &Tab, bool Async = false) noexcept
-      : Runtime::Component::HostFunction<T>(Async), Table(Tab) {}
+  TcpMethod(TcpTable &Tab, WasiComponent::NetworkPolicy *Policy = nullptr,
+            bool Async = false) noexcept
+      : Runtime::Component::HostFunction<T>(Async), Table(Tab), Policy(Policy) {
+  }
 
 protected:
   TcpTable &Table;
+  WasiComponent::NetworkPolicy *Policy;
 };
 
 /// `[static]tcp-socket.create`
@@ -420,7 +425,8 @@ public:
 class TcpConnect : public TcpMethod<TcpConnect> {
 public:
   static constexpr const char *ParamNames[] = {"self", "remote-address"};
-  TcpConnect(TcpTable &Tab) noexcept : TcpMethod(Tab, true) {}
+  TcpConnect(TcpTable &Tab, WasiComponent::NetworkPolicy *NetPolicy) noexcept
+      : TcpMethod(Tab, NetPolicy, true) {}
   Expect<SockStatus> body(Runtime::Component::CallingFrame &Frame,
                           TcpBorrow Self, IpSocketAddress Remote);
 };
@@ -603,15 +609,19 @@ private:
   SocketOption Option;
 };
 
-/// The base of the `udp-socket` methods: the table their `self` resolves in.
+/// The base of the `udp-socket` methods: the table their `self` resolves in,
+/// and the network policy, open mode when null.
 template <typename T>
 class UdpMethod : public Runtime::Component::HostFunction<T> {
 public:
-  UdpMethod(UdpTable &Tab, bool Async = false) noexcept
-      : Runtime::Component::HostFunction<T>(Async), Table(Tab) {}
+  UdpMethod(UdpTable &Tab, WasiComponent::NetworkPolicy *Policy = nullptr,
+            bool Async = false) noexcept
+      : Runtime::Component::HostFunction<T>(Async), Table(Tab), Policy(Policy) {
+  }
 
 protected:
   UdpTable &Table;
+  WasiComponent::NetworkPolicy *Policy;
 };
 
 /// `[static]udp-socket.create`
@@ -654,7 +664,8 @@ class UdpSend : public UdpMethod<UdpSend> {
 public:
   static constexpr const char *ParamNames[] = {"self", "data",
                                                "remote-address"};
-  UdpSend(UdpTable &Tab) noexcept : UdpMethod(Tab, true) {}
+  UdpSend(UdpTable &Tab, WasiComponent::NetworkPolicy *NetPolicy) noexcept
+      : UdpMethod(Tab, NetPolicy, true) {}
   Expect<SockStatus> body(Runtime::Component::CallingFrame &, UdpBorrow Self,
                           std::vector<uint8_t> Data,
                           std::optional<IpSocketAddress> Remote);
@@ -664,7 +675,8 @@ public:
 class UdpReceive : public UdpMethod<UdpReceive> {
 public:
   static constexpr const char *ParamNames[] = {"self"};
-  UdpReceive(UdpTable &Tab) noexcept : UdpMethod(Tab, true) {}
+  UdpReceive(UdpTable &Tab, WasiComponent::NetworkPolicy *NetPolicy) noexcept
+      : UdpMethod(Tab, NetPolicy, true) {}
   Expect<SockResult<std::tuple<std::vector<uint8_t>, IpSocketAddress>>>
   body(Runtime::Component::CallingFrame &Frame, UdpBorrow Self);
 };
@@ -745,15 +757,19 @@ class ResolveAddresses
     : public Runtime::Component::HostFunction<ResolveAddresses> {
 public:
   static constexpr const char *ParamNames[] = {"name"};
-  ResolveAddresses() noexcept : HostFunction(/*Async=*/true) {}
+  explicit ResolveAddresses(WasiComponent::NetworkPolicy *Policy) noexcept
+      : HostFunction(/*Async=*/true), Policy(Policy) {}
   Expect<Expected<std::vector<IpAddress>, LookupError>>
   body(Runtime::Component::CallingFrame &Frame, std::string Name);
+
+private:
+  WasiComponent::NetworkPolicy *Policy;
 };
 
 /// `wasi:sockets/types@0.3.3`
 class SocketsTypesInstance : public Runtime::Instance::ComponentInstance {
 public:
-  SocketsTypesInstance();
+  explicit SocketsTypesInstance(WasiComponent::NetworkPolicy *Policy = nullptr);
   TcpTable &tcpSockets() noexcept { return TcpSockets; }
   UdpTable &udpSockets() noexcept { return UdpSockets; }
 
@@ -765,12 +781,13 @@ private:
 /// `wasi:sockets/ip-name-lookup@0.3.3`
 class IpNameLookupInstance : public Runtime::Instance::ComponentInstance {
 public:
-  IpNameLookupInstance();
+  explicit IpNameLookupInstance(WasiComponent::NetworkPolicy *Policy = nullptr);
 };
 
-/// The two instances of `wasi:sockets@0.3.3`, `types` first.
+/// The two instances of `wasi:sockets@0.3.3`, `types` first, under the
+/// network policy, open mode when null.
 std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-newSocketsInstances();
+newSocketsInstances(WasiComponent::NetworkPolicy *Policy = nullptr);
 
 } // namespace WasiP3
 } // namespace Host

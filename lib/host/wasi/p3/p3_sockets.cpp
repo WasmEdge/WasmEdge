@@ -398,10 +398,20 @@ SockStatus getStatus(WASI::WasiExpect<void> Res) noexcept {
   return Runtime::Component::WitUnit{};
 }
 
+// Whether the network policy lets the guest reach an address.
+bool allowsAddress(const WasiComponent::NetworkPolicy *Policy,
+                   const IpSocketAddress &Addr) noexcept {
+  return !Policy || Policy->allowsAddress(Addr.raw().bytes());
+}
+
 } // namespace
 
 Expect<SockResult<Runtime::Component::Own<TcpSocket>>>
 TcpCreate::body(Runtime::Component::CallingFrame &, IpAddressFamily Family) {
+  if (Policy && !Policy->allowsSockets()) {
+    return SockResult<Runtime::Component::Own<TcpSocket>>(
+        Unexpected<SocketError>(SocketError::AccessDenied));
+  }
   auto Node = newSocket(Family, __WASI_SOCK_TYPE_SOCK_STREAM);
   if (!Node) {
     return SockResult<Runtime::Component::Own<TcpSocket>>(
@@ -449,6 +459,9 @@ Expect<SockStatus> TcpConnect::body(Runtime::Component::CallingFrame &Frame,
       Sock->Status != TcpSocketState::Bound) {
     return SockStatus(Unexpected<SocketError>(SocketError::InvalidState));
   }
+  if (!allowsAddress(Policy, Remote)) {
+    return SockStatus(Unexpected<SocketError>(SocketError::AccessDenied));
+  }
   // A socket connects once: a failed attempt closes it.
   Sock->Status = TcpSocketState::Connecting;
   const std::shared_ptr<WASI::VINode> Node = Sock->Node;
@@ -484,6 +497,11 @@ TcpListen::body(Runtime::Component::CallingFrame &Frame, TcpBorrow Self) {
     return SockResult<
         Runtime::Component::Stream<Runtime::Component::Own<TcpSocket>>>(
         Unexpected<SocketError>(SocketError::InvalidState));
+  }
+  if (Policy && !Policy->allowsListen()) {
+    return SockResult<
+        Runtime::Component::Stream<Runtime::Component::Own<TcpSocket>>>(
+        Unexpected<SocketError>(SocketError::AccessDenied));
   }
   // A socket nobody bound gets a port of every local address first.
   WASI::WasiExpect<void> Listened;
@@ -820,6 +838,10 @@ Expect<SockStatus> TcpSetU8Option::body(Runtime::Component::CallingFrame &,
 
 Expect<SockResult<Runtime::Component::Own<UdpSocket>>>
 UdpCreate::body(Runtime::Component::CallingFrame &, IpAddressFamily Family) {
+  if (Policy && !Policy->allowsSockets()) {
+    return SockResult<Runtime::Component::Own<UdpSocket>>(
+        Unexpected<SocketError>(SocketError::AccessDenied));
+  }
   auto Node = newSocket(Family, __WASI_SOCK_TYPE_SOCK_DGRAM);
   if (!Node) {
     return SockResult<Runtime::Component::Own<UdpSocket>>(
@@ -859,6 +881,9 @@ Expect<SockStatus> UdpConnect::body(Runtime::Component::CallingFrame &,
   if (Remote.Family != Sock->Family || Remote.isIpv4Embedded() ||
       Remote.isUnspecified() || Remote.raw().Port == 0) {
     return SockStatus(Unexpected<SocketError>(SocketError::InvalidArgument));
+  }
+  if (!allowsAddress(Policy, Remote)) {
+    return SockStatus(Unexpected<SocketError>(SocketError::AccessDenied));
   }
   // A socket nobody bound gets a free port now.
   if (!Sock->Bound) {
@@ -905,6 +930,9 @@ Expect<SockStatus> UdpSend::body(Runtime::Component::CallingFrame &Frame,
       Remote->isIpv4Embedded() || Remote->isUnspecified() ||
       Remote->raw().Port == 0) {
     return SockStatus(Unexpected<SocketError>(SocketError::InvalidArgument));
+  }
+  if (!allowsAddress(Policy, *Remote)) {
+    return SockStatus(Unexpected<SocketError>(SocketError::AccessDenied));
   }
   const auto Raw = Remote->raw();
   while (true) {
@@ -957,10 +985,9 @@ UdpReceive::body(Runtime::Component::CallingFrame &Frame, UdpBorrow Self) {
           Unexpected<SocketError>(getError(Res.error())));
     }
     IpSocketAddress From = getSocketAddress(Family, Bytes, getPort(Port));
-    if (Wanted.has_value()) {
-      if (Wanted->raw() != From.raw()) {
-        continue;
-      }
+    if ((Wanted.has_value() && Wanted->raw() != From.raw()) ||
+        !allowsAddress(Policy, From)) {
+      continue;
     }
     Buffer.resize(Count);
     return SockResult<std::tuple<std::vector<uint8_t>, IpSocketAddress>>(
@@ -1139,15 +1166,28 @@ resolveHostname(const std::string &Name) noexcept {
 
 Expect<Expected<std::vector<IpAddress>, LookupError>>
 ResolveAddresses::body(Runtime::Component::CallingFrame &, std::string Name) {
+  if (Policy && !Policy->allowsName(Name)) {
+    return Expected<std::vector<IpAddress>, LookupError>(
+        Unexpected<LookupError>(LookupError::AccessDenied));
+  }
   auto Result = resolveHostname(Name);
   if (!Result) {
     return Expected<std::vector<IpAddress>, LookupError>(
         Unexpected<LookupError>(getLookupError(Result.error())));
   }
+  if (Policy) {
+    for (const IpAddress &Addr : *Result) {
+      IpSocketAddress Found;
+      Found.Family = Addr.Family;
+      Found.V4.Address = Addr.V4;
+      Found.V6.Address = Addr.V6;
+      Policy->learn(Found.raw().bytes());
+    }
+  }
   return Expected<std::vector<IpAddress>, LookupError>(std::move(*Result));
 }
 
-SocketsTypesInstance::SocketsTypesInstance()
+SocketsTypesInstance::SocketsTypesInstance(WasiComponent::NetworkPolicy *Policy)
     : ComponentInstance("wasi:sockets/types@0.3.3") {
   exportType("tcp-socket", addHostResourceType<TcpSocket>([this](uint64_t Rep) {
                TcpSockets.remove(Rep);
@@ -1179,10 +1219,13 @@ SocketsTypesInstance::SocketsTypesInstance()
       Runtime::Component::Wit<IpSocketAddress>::type(Mint).getTypeIndex());
 
   auto &Tcp = TcpSockets;
-  addHostFunc("[static]tcp-socket.create", std::make_unique<TcpCreate>(Tcp));
+  addHostFunc("[static]tcp-socket.create",
+              std::make_unique<TcpCreate>(Tcp, Policy));
   addHostFunc("[method]tcp-socket.bind", std::make_unique<TcpBind>(Tcp));
-  addHostFunc("[method]tcp-socket.connect", std::make_unique<TcpConnect>(Tcp));
-  addHostFunc("[method]tcp-socket.listen", std::make_unique<TcpListen>(Tcp));
+  addHostFunc("[method]tcp-socket.connect",
+              std::make_unique<TcpConnect>(Tcp, Policy));
+  addHostFunc("[method]tcp-socket.listen",
+              std::make_unique<TcpListen>(Tcp, Policy));
   addHostFunc("[method]tcp-socket.send", std::make_unique<TcpSend>(Tcp));
   addHostFunc("[method]tcp-socket.receive", std::make_unique<TcpReceive>(Tcp));
   addHostFunc("[method]tcp-socket.get-local-address",
@@ -1237,13 +1280,17 @@ SocketsTypesInstance::SocketsTypesInstance()
       std::make_unique<TcpSetU64Option>(Tcp, SocketOption::SendBufferSize));
 
   auto &Udp = UdpSockets;
-  addHostFunc("[static]udp-socket.create", std::make_unique<UdpCreate>(Udp));
+  addHostFunc("[static]udp-socket.create",
+              std::make_unique<UdpCreate>(Udp, Policy));
   addHostFunc("[method]udp-socket.bind", std::make_unique<UdpBind>(Udp));
-  addHostFunc("[method]udp-socket.connect", std::make_unique<UdpConnect>(Udp));
+  addHostFunc("[method]udp-socket.connect",
+              std::make_unique<UdpConnect>(Udp, Policy));
   addHostFunc("[method]udp-socket.disconnect",
               std::make_unique<UdpDisconnect>(Udp));
-  addHostFunc("[method]udp-socket.send", std::make_unique<UdpSend>(Udp));
-  addHostFunc("[method]udp-socket.receive", std::make_unique<UdpReceive>(Udp));
+  addHostFunc("[method]udp-socket.send",
+              std::make_unique<UdpSend>(Udp, Policy));
+  addHostFunc("[method]udp-socket.receive",
+              std::make_unique<UdpReceive>(Udp, Policy));
   addHostFunc("[method]udp-socket.get-local-address",
               std::make_unique<UdpGetAddress>(Udp, false));
   addHostFunc("[method]udp-socket.get-remote-address",
@@ -1268,21 +1315,21 @@ SocketsTypesInstance::SocketsTypesInstance()
       std::make_unique<UdpSetU64Option>(Udp, SocketOption::SendBufferSize));
 }
 
-IpNameLookupInstance::IpNameLookupInstance()
+IpNameLookupInstance::IpNameLookupInstance(WasiComponent::NetworkPolicy *Policy)
     : ComponentInstance("wasi:sockets/ip-name-lookup@0.3.3") {
   const auto Mint = getTypeMinter();
   exportType("ip-address",
              Runtime::Component::Wit<IpAddress>::type(Mint).getTypeIndex());
   exportType("error-code",
              Runtime::Component::Wit<LookupError>::type(Mint).getTypeIndex());
-  addHostFunc("resolve-addresses", std::make_unique<ResolveAddresses>());
+  addHostFunc("resolve-addresses", std::make_unique<ResolveAddresses>(Policy));
 }
 
 std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
-newSocketsInstances() {
+newSocketsInstances(WasiComponent::NetworkPolicy *Policy) {
   std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>> Out;
-  Out.push_back(std::make_unique<SocketsTypesInstance>());
-  Out.push_back(std::make_unique<IpNameLookupInstance>());
+  Out.push_back(std::make_unique<SocketsTypesInstance>(Policy));
+  Out.push_back(std::make_unique<IpNameLookupInstance>(Policy));
   return Out;
 }
 

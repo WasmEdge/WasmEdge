@@ -8,6 +8,7 @@ wasmedge_add_executable(wasmedgeComponentTests
   ComponentLoaderTest.cpp
   ComponentValidatorTest.cpp
   ComponentCanonInvokeTest.cpp
+  ComponentEmbedderTest.cpp
   ComponentHostFunctionTest.cpp
   ComponentWasiTest.cpp
 )

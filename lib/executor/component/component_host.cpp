@@ -293,6 +293,68 @@ Expect<bool> ComponentExecutor::drainStream(
   }
 }
 
+// Read as the embedder. See "include/executor/component/executor.h".
+Expect<Component::EmbedderCopy> ComponentExecutor::embedderRead(
+    Runtime::Instance::ComponentInstance &Root, uint32_t HandleIdx,
+    std::vector<ComponentValVariant> &Out, uint32_t Max,
+    const Component::EmbedderWait &Wait) {
+  constexpr auto Reader =
+      Runtime::Instance::Component::StreamInstance::Role::Reader;
+  Out.clear();
+  if (Max == 0) {
+    spdlog::error(ErrCode::Value::FuncSigMismatch);
+    spdlog::error("    an embedder read needs room for one value"sv);
+    return Unexpect(ErrCode::Value::FuncSigMismatch);
+  }
+  if (Max > MaxCopyLength) {
+    spdlog::error(ErrCode::Value::ComponentStreamCountTooLarge);
+    spdlog::error("    embedder read of {} values"sv, Max);
+    return Unexpect(ErrCode::Value::ComponentStreamCountTooLarge);
+  }
+  Component::EmbedderCopy Copy;
+  EXPECTED_TRY(runEntry(Root, /*IsInstantiate=*/false, [&]() -> Expect<void> {
+    if (Root.isPoisoned()) {
+      spdlog::error(ErrCode::Value::ComponentCannotEnter);
+      return Unexpect(ErrCode::Value::ComponentCannotEnter);
+    }
+    const auto *Slot = Root.findHostStreamHandle(HandleIdx);
+    if (Slot == nullptr || Slot->Role != Reader) {
+      spdlog::error(ErrCode::Value::ComponentUnknownHandle);
+      spdlog::error("    unknown host stream handle {}"sv, HandleIdx);
+      return Unexpect(ErrCode::Value::ComponentUnknownHandle);
+    }
+    Runtime::Instance::Component::StreamInstance &S = *Slot->Stream;
+    // The end already had its last event: nothing more arrives.
+    if (S.isDone(Reader)) {
+      Copy.Result =
+          Runtime::Instance::Component::StreamInstance::CopyResult::Dropped;
+      return {};
+    }
+    const uint32_t Length = S.isFuture() ? 1U : Max;
+    auto &Buffer = S.getBuffer(Reader);
+    Buffer.HostVals.assign(Length, ComponentValVariant{});
+    Buffer.HostBytes.clear();
+    loadHostBuffer(S, Reader, Length);
+    EXPECTED_TRY(startStreamCopy(S, Reader));
+    auto Pumped =
+        pumpEmbedder(Root, [&S]() { return S.hasEvent(Reader); }, Wait);
+    if (!S.hasEvent(Reader)) {
+      // Cut short or trapped before the writer arrived: the copy withdraws.
+      S.onCancel(Reader);
+    }
+    const auto [Result, Moved] = S.onCollect(Reader);
+    EXPECTED_TRY(Copy.Status, Pumped);
+    Copy.Result = Result;
+    Copy.Moved = Moved;
+    Out.assign(Buffer.HostVals.begin(), Buffer.HostVals.begin() + Moved);
+    for (auto &Val : Out) {
+      EXPECTED_TRY(lowerHostValue(Root, Val));
+    }
+    return {};
+  }));
+  return Copy;
+}
+
 // Load host storage for a copy. See "include/executor/component/executor.h".
 void ComponentExecutor::loadHostBuffer(
     Runtime::Instance::Component::StreamInstance &S,

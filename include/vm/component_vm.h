@@ -144,6 +144,15 @@ public:
                Span<const ComponentValVariant> Params = {},
                Span<const ComponentValType> ParamTypes = {});
 
+  /// Read up to Max values from the readable end HandleIdx that the active
+  /// component gave the embedder.
+  Expect<Executor::Component::EmbedderCopy>
+  readStream(uint32_t HandleIdx, std::vector<ComponentValVariant> &Out,
+             uint32_t Max, const Executor::Component::EmbedderWait &Wait = {}) {
+    std::shared_lock Lock(Mutex);
+    return unsafeReadStream(HandleIdx, Out, Max, Wait);
+  }
+
   /// Stop execution.
   void stop() noexcept { CoreExecutorEngine.stop(); }
 
@@ -242,6 +251,10 @@ private:
   unsafeExecute(std::string_view CompName, std::string_view Func,
                 Span<const ComponentValVariant> Params = {},
                 Span<const ComponentValType> ParamTypes = {});
+
+  Expect<Executor::Component::EmbedderCopy>
+  unsafeReadStream(uint32_t HandleIdx, std::vector<ComponentValVariant> &Out,
+                   uint32_t Max, const Executor::Component::EmbedderWait &Wait);
 
   void unsafeCleanup();
 

@@ -30,7 +30,9 @@
 #include "runtime/instance/component/resource.h"
 #include "runtime/instance/component/stream.h"
 #include "runtime/instance/module.h"
+#include "system/poll.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -61,6 +63,24 @@ struct WaitableEvent {
   EventCode Code = EventCode::None;
   uint32_t Idx = 0;
   uint32_t Payload = 0;
+};
+
+/// What ends an embedder wait early: a deadline, and OS handles that turn
+/// readable. The executor never drains the handles.
+struct EmbedderWait {
+  std::optional<std::chrono::steady_clock::time_point> Deadline;
+  std::vector<uint64_t> WakeHandles;
+};
+/// Done: the operation finished. TimedOut and Woken: it was cut short.
+enum class EmbedderStatus : uint8_t { Done, TimedOut, Woken };
+/// The end of one embedder copy. A copy cut short by a deadline or a wake
+/// is withdrawn: its Result is Cancelled and Moved counts the values moved
+/// before. A trap returns the error, and the moved values are lost.
+struct EmbedderCopy {
+  EmbedderStatus Status = EmbedderStatus::Done;
+  Runtime::Instance::Component::StreamInstance::CopyResult Result =
+      Runtime::Instance::Component::StreamInstance::CopyResult::Completed;
+  uint32_t Moved = 0;
 };
 
 } // namespace Component
@@ -134,6 +154,22 @@ public:
   Expect<bool>
   drainStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
               const std::function<bool(Span<const uint8_t>)> &Consume);
+  /// @}
+
+  /// \name Embedder operations on streams and futures.
+  /// @{
+  /// Read up to Max values from the readable end HandleIdx in the host
+  /// table of Root into Out, which is cleared first. Max 0 returns
+  /// FuncSigMismatch, and Max over 2^28 - 1 returns
+  /// ComponentStreamCountTooLarge. A future reads one value for any other
+  /// Max. The stream and future ends in the values enter the host table of
+  /// Root. With no deadline and no wake handle, a wait that nothing can end
+  /// returns ComponentAsyncDeadlock and leaves the instance usable. With a
+  /// wake handle and no deadline, the same wait blocks until the wake.
+  Expect<Component::EmbedderCopy>
+  embedderRead(Runtime::Instance::ComponentInstance &Root, uint32_t HandleIdx,
+               std::vector<ComponentValVariant> &Out, uint32_t Max,
+               const Component::EmbedderWait &Wait = {});
   /// @}
 
 private:
@@ -806,13 +842,33 @@ private:
                     const std::function<bool()> &Done,
                     Runtime::Component::Thread *Pin,
                     Runtime::Component::Thread *First);
+  /// Why the scheduler loop stopped: Done(), nothing left to run or wait on,
+  /// the deadline Until, or a handle in Extra.
+  enum class PumpStop : uint8_t { Done, Stuck, TimedOut, Woken };
+  /// Resume the ready threads of the stores of Root that Eligible accepts
+  /// until Done(); with none ready, wait on their OS handles, on Extra, and
+  /// until Until.
+  Expect<PumpStop> runScheduler(
+      Runtime::Instance::ComponentInstance &Root,
+      const std::function<bool()> &Done,
+      const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
+      Span<PollEntry> Extra,
+      std::optional<std::chrono::steady_clock::time_point> Until);
+  /// Pump the stores of Root until Done(), a deadline, or a wake handle.
+  Expect<Component::EmbedderStatus>
+  pumpEmbedder(Runtime::Instance::ComponentInstance &Root,
+               const std::function<bool()> &Done,
+               const Component::EmbedderWait &Wait);
   /// Mark the waiting threads of Roots that Eligible accepts whose OS handle
   /// turned ready. Blocking waits for one or for the earliest sleep; false
-  /// when none waits on either.
+  /// when none waits on either. The handles in Extra and the deadline Until
+  /// of the embedder are polled with those of the parked threads.
   bool pollWaiting(
       Span<Runtime::Instance::ComponentInstance *const> Roots,
       const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
-      bool Block);
+      bool Block, Span<PollEntry> Extra = {},
+      std::optional<std::chrono::steady_clock::time_point> Until =
+          std::nullopt);
   /// Start the detached host tasks Spawner asked for.
   void startSpawnedTasks(Runtime::Component::Task &Spawner);
   /// Whether the stack of Parked, found waiting in Store, belongs to the

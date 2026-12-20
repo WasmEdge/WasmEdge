@@ -232,6 +232,17 @@ ComponentVM::unsafeExecute(const Runtime::Instance::ComponentInstance *CompInst,
       });
 }
 
+Expect<Executor::Component::EmbedderCopy> ComponentVM::unsafeReadStream(
+    uint32_t HandleIdx, std::vector<ComponentValVariant> &Out, uint32_t Max,
+    const Executor::Component::EmbedderWait &Wait) {
+  if (unlikely(!ActiveCompInst)) {
+    spdlog::error(ErrCode::Value::WrongInstanceAddress);
+    return Unexpect(ErrCode::Value::WrongInstanceAddress);
+  }
+  return ExecutorEngine.embedderRead(*ActiveCompInst->getRoot(), HandleIdx, Out,
+                                     Max, Wait);
+}
+
 Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
 ComponentVM::asyncExecute(std::string_view Func,
                           Span<const ComponentValVariant> Params,

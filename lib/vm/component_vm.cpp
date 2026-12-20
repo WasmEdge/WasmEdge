@@ -243,6 +243,46 @@ Expect<Executor::Component::EmbedderCopy> ComponentVM::unsafeReadStream(
                                      Max, Wait);
 }
 
+Expect<std::pair<uint32_t, uint32_t>>
+ComponentVM::unsafeNewStream(bool IsFuture,
+                             std::optional<ComponentValType> Elem) {
+  if (unlikely(!ActiveCompInst)) {
+    spdlog::error(ErrCode::Value::WrongInstanceAddress);
+    return Unexpect(ErrCode::Value::WrongInstanceAddress);
+  }
+  return ExecutorEngine.embedderNewStream(*ActiveCompInst->getRoot(), IsFuture,
+                                          std::move(Elem));
+}
+
+Expect<Executor::Component::EmbedderCopy>
+ComponentVM::unsafeWriteStream(uint32_t HandleIdx,
+                               std::vector<ComponentValVariant> Vals,
+                               const Executor::Component::EmbedderWait &Wait) {
+  if (unlikely(!ActiveCompInst)) {
+    spdlog::error(ErrCode::Value::WrongInstanceAddress);
+    return Unexpect(ErrCode::Value::WrongInstanceAddress);
+  }
+  return ExecutorEngine.embedderWrite(*ActiveCompInst->getRoot(), HandleIdx,
+                                      std::move(Vals), Wait);
+}
+
+Expect<void> ComponentVM::unsafeDropStream(uint32_t HandleIdx) {
+  if (unlikely(!ActiveCompInst)) {
+    spdlog::error(ErrCode::Value::WrongInstanceAddress);
+    return Unexpect(ErrCode::Value::WrongInstanceAddress);
+  }
+  return ExecutorEngine.embedderDrop(*ActiveCompInst->getRoot(), HandleIdx);
+}
+
+Expect<Executor::Component::EmbedderStatus>
+ComponentVM::unsafeSettle(const Executor::Component::EmbedderWait &Wait) {
+  if (unlikely(!ActiveCompInst)) {
+    spdlog::error(ErrCode::Value::WrongInstanceAddress);
+    return Unexpect(ErrCode::Value::WrongInstanceAddress);
+  }
+  return ExecutorEngine.embedderSettle(*ActiveCompInst->getRoot(), Wait);
+}
+
 Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
 ComponentVM::asyncExecute(std::string_view Func,
                           Span<const ComponentValVariant> Params,

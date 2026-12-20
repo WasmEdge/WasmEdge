@@ -146,11 +146,41 @@ public:
 
   /// Read up to Max values from the readable end HandleIdx that the active
   /// component gave the embedder.
+  /// Drain a wake handle that fired, or each later call returns Woken.
   Expect<Executor::Component::EmbedderCopy>
   readStream(uint32_t HandleIdx, std::vector<ComponentValVariant> &Out,
              uint32_t Max, const Executor::Component::EmbedderWait &Wait = {}) {
     std::shared_lock Lock(Mutex);
     return unsafeReadStream(HandleIdx, Out, Max, Wait);
+  }
+
+  /// A new stream or future held by the embedder; returns the handles of its
+  /// writable and readable ends.
+  Expect<std::pair<uint32_t, uint32_t>>
+  newStream(bool IsFuture, std::optional<ComponentValType> Elem) {
+    std::shared_lock Lock(Mutex);
+    return unsafeNewStream(IsFuture, std::move(Elem));
+  }
+
+  /// Write Vals to the writable end HandleIdx held by the embedder.
+  Expect<Executor::Component::EmbedderCopy>
+  writeStream(uint32_t HandleIdx, std::vector<ComponentValVariant> Vals,
+              const Executor::Component::EmbedderWait &Wait = {}) {
+    std::shared_lock Lock(Mutex);
+    return unsafeWriteStream(HandleIdx, std::move(Vals), Wait);
+  }
+
+  /// Drop the end behind HandleIdx held by the embedder.
+  Expect<void> dropStream(uint32_t HandleIdx) {
+    std::shared_lock Lock(Mutex);
+    return unsafeDropStream(HandleIdx);
+  }
+
+  /// Run the active component until no thread is left, or the wait ends.
+  Expect<Executor::Component::EmbedderStatus>
+  settle(const Executor::Component::EmbedderWait &Wait = {}) {
+    std::shared_lock Lock(Mutex);
+    return unsafeSettle(Wait);
   }
 
   /// Stop execution.
@@ -255,6 +285,18 @@ private:
   Expect<Executor::Component::EmbedderCopy>
   unsafeReadStream(uint32_t HandleIdx, std::vector<ComponentValVariant> &Out,
                    uint32_t Max, const Executor::Component::EmbedderWait &Wait);
+
+  Expect<std::pair<uint32_t, uint32_t>>
+  unsafeNewStream(bool IsFuture, std::optional<ComponentValType> Elem);
+
+  Expect<Executor::Component::EmbedderCopy>
+  unsafeWriteStream(uint32_t HandleIdx, std::vector<ComponentValVariant> Vals,
+                    const Executor::Component::EmbedderWait &Wait);
+
+  Expect<void> unsafeDropStream(uint32_t HandleIdx);
+
+  Expect<Executor::Component::EmbedderStatus>
+  unsafeSettle(const Executor::Component::EmbedderWait &Wait);
 
   void unsafeCleanup();
 

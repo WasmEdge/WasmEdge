@@ -158,6 +158,22 @@ public:
 
   /// \name Embedder operations on streams and futures.
   /// @{
+  /// A handle lives in the host table of its root until the embedder drops
+  /// it, or the root ends. A read after the last event returns Dropped with
+  /// 0, and the embedder must still drop the handle.
+  /// The next new end reuses a dropped handle index, so a second drop of a
+  /// stale index can drop another live end.
+  /// After a trap in the stores of a root, every operation on it returns
+  /// ComponentCannotEnter.
+  /// After ComponentVM::instantiate, VM operations act on the new instance,
+  /// so a handle of the old one is unknown there. After
+  /// ComponentVM::cleanup, there is no active instance, and VM operations
+  /// return WrongInstanceAddress.
+  /// The executor never drains wake handles. The embedder drains a wake
+  /// handle that fired, or leaves it out of the next call; otherwise each
+  /// later call returns Woken at once.
+  /// Never call an embedder operation from a host worker thread: it blocks
+  /// on the entry lock while the pump waits for that worker.
   /// Read up to Max values from the readable end HandleIdx in the host
   /// table of Root into Out, which is cleared first. Max 0 returns
   /// FuncSigMismatch, and Max over 2^28 - 1 returns
@@ -170,6 +186,33 @@ public:
   embedderRead(Runtime::Instance::ComponentInstance &Root, uint32_t HandleIdx,
                std::vector<ComponentValVariant> &Out, uint32_t Max,
                const Component::EmbedderWait &Wait = {});
+  /// A new stream or future held by the embedder in the host table of Root.
+  /// Returns the handles of its writable and readable ends. Elem is read in
+  /// Root.
+  Expect<std::pair<uint32_t, uint32_t>>
+  embedderNewStream(Runtime::Instance::ComponentInstance &Root, bool IsFuture,
+                    std::optional<ComponentValType> Elem);
+  /// Write Vals to the writable end HandleIdx until all moved, the reader
+  /// dropped, a guest read of zero values ended it with Completed and fewer
+  /// moved, or the wait ended. The write consumes Vals: the values that did
+  /// not move are dropped too, and the stream and future ends in them leave
+  /// the host table of Root. A future takes exactly one value. A write with
+  /// another count, or with an invalid value, returns FuncSigMismatch and
+  /// consumes nothing.
+  Expect<Component::EmbedderCopy>
+  embedderWrite(Runtime::Instance::ComponentInstance &Root, uint32_t HandleIdx,
+                std::vector<ComponentValVariant> Vals,
+                const Component::EmbedderWait &Wait = {});
+  /// Drop the end behind HandleIdx; the guest sees the drop at its next turn.
+  Expect<void> embedderDrop(Runtime::Instance::ComponentInstance &Root,
+                            uint32_t HandleIdx);
+  /// Pump until no thread of the stores of Root is left, or the wait ends.
+  /// With no deadline and no wake handle, a wait that nothing can end
+  /// returns ComponentAsyncDeadlock and leaves the instance usable. With a
+  /// wake handle and no deadline, the same wait blocks until the wake.
+  Expect<Component::EmbedderStatus>
+  embedderSettle(Runtime::Instance::ComponentInstance &Root,
+                 const Component::EmbedderWait &Wait = {});
   /// @}
 
 private:
@@ -829,6 +872,23 @@ private:
   writeHostBuffer(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
                   Runtime::Instance::Component::StreamInstance &S,
                   uint32_t Total);
+  /// Load and copy the host buffer of the writer of S in turns, as CopyOnce
+  /// runs one, until Total elements moved, a copy did not complete, or none
+  /// moved; returns the last result and the count moved.
+  Expect<std::pair<Runtime::Instance::Component::StreamInstance::CopyResult,
+                   uint32_t>>
+  writeHostLoop(
+      Runtime::Instance::Component::StreamInstance &S, uint32_t Total,
+      const std::function<Expect<
+          std::pair<Runtime::Instance::Component::StreamInstance::CopyResult,
+                    uint32_t>>()> &CopyOnce);
+  /// One copy on the end Role of S for the embedder: start it, pump until it
+  /// has its event, withdraw it when cut short, and collect.
+  Expect<Component::EmbedderCopy>
+  copyEmbedderBuffer(Runtime::Instance::ComponentInstance &Root,
+                     Runtime::Instance::Component::StreamInstance &S,
+                     Runtime::Instance::Component::StreamInstance::Role Role,
+                     const Component::EmbedderWait &Wait);
   /// @}
 
   /// \name The scheduler.

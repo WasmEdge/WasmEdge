@@ -406,9 +406,6 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
     const Runtime::Component::Thread *Guest = getGuestThread(Ready);
     return Call->mayResume(Guest != nullptr ? *Guest : Ready);
   };
-  // The progress of this store needs the host tasks of the stores it imports
-  // from.
-  const auto Roots = Root.getStoreRoots();
   if (Pin != nullptr) {
     Pin->setPinned(true);
   }
@@ -417,21 +414,9 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
     resumeThread(*First);
   }
   Expect<void> Res;
-  while (!Done()) {
-    if (const auto Trap = getTrap(Roots); Trap.has_value()) {
-      Res = Unexpect(*Trap);
-      break;
-    }
-    pollWaiting(Roots, Eligible, false);
-    if (Runtime::Component::Thread *Next = findReadyThread(Roots, Eligible);
-        Next != nullptr) {
-      resumeThread(*Next);
-      continue;
-    }
-    // Nothing is ready: wait on the OS for a handle or the earliest sleep.
-    if (pollWaiting(Roots, Eligible, true)) {
-      continue;
-    }
+  if (auto Stop = runScheduler(Root, Done, Eligible, {}, std::nullopt); !Stop) {
+    Res = Unexpect(Stop);
+  } else if (*Stop == PumpStop::Stuck) {
     // Nothing may run: a synchronous call cannot block before it returns,
     // and a store with nothing to run is deadlocked.
     const ErrCode::Value Code = SyncCall() != nullptr
@@ -440,12 +425,6 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
     spdlog::error(Code);
     setTrap(ErrCode(Code), Root);
     Res = Unexpect(Code);
-    break;
-  }
-  if (Res) {
-    if (const auto Trap = getTrap(Roots); Trap.has_value()) {
-      Res = Unexpect(*Trap);
-    }
   }
   if (Pin != nullptr) {
     Pin->setPinned(false);
@@ -453,14 +432,81 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
   return Res;
 }
 
+// Run the scheduler loop. See "include/executor/component/executor.h".
+Expect<ComponentExecutor::PumpStop> ComponentExecutor::runScheduler(
+    Runtime::Instance::ComponentInstance &Root,
+    const std::function<bool()> &Done,
+    const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
+    Span<PollEntry> Extra,
+    std::optional<std::chrono::steady_clock::time_point> Until) {
+  // The progress of this store needs the host tasks of the stores it imports
+  // from.
+  const auto Roots = Root.getStoreRoots();
+  while (!Done()) {
+    if (const auto Trap = getTrap(Roots); Trap.has_value()) {
+      return Unexpect(*Trap);
+    }
+    pollWaiting(Roots, Eligible, false, Extra);
+    if (Runtime::Component::Thread *Next = findReadyThread(Roots, Eligible);
+        Next != nullptr) {
+      resumeThread(*Next);
+      continue;
+    }
+    if (std::any_of(Extra.begin(), Extra.end(),
+                    [](const PollEntry &Entry) { return Entry.Ready; })) {
+      return PumpStop::Woken;
+    }
+    if (Until.has_value() && std::chrono::steady_clock::now() >= *Until) {
+      return PumpStop::TimedOut;
+    }
+    // Nothing is ready: wait on the OS for a handle or the earliest sleep.
+    if (pollWaiting(Roots, Eligible, true, Extra, Until)) {
+      continue;
+    }
+    return PumpStop::Stuck;
+  }
+  if (const auto Trap = getTrap(Roots); Trap.has_value()) {
+    return Unexpect(*Trap);
+  }
+  return PumpStop::Done;
+}
+
+// Run the scheduler loop for the embedder. See
+// "include/executor/component/executor.h".
+Expect<Component::EmbedderStatus>
+ComponentExecutor::pumpEmbedder(Runtime::Instance::ComponentInstance &Root,
+                                const std::function<bool()> &Done,
+                                const Component::EmbedderWait &) {
+  // No call is pinned to the embedder thread, so every thread may run.
+  EXPECTED_TRY(const PumpStop Stop,
+               runScheduler(
+                   Root, Done,
+                   [](const Runtime::Component::Thread &) { return true; }, {},
+                   std::nullopt));
+  switch (Stop) {
+  case PumpStop::Done:
+    return Component::EmbedderStatus::Done;
+  case PumpStop::TimedOut:
+    return Component::EmbedderStatus::TimedOut;
+  case PumpStop::Woken:
+    return Component::EmbedderStatus::Woken;
+  case PumpStop::Stuck:
+    break;
+  }
+  // Nothing can end the wait of the embedder; the instance stays usable.
+  spdlog::error(ErrCode::Value::ComponentAsyncDeadlock);
+  return Unexpect(ErrCode::Value::ComponentAsyncDeadlock);
+}
+
 // Poll the waiting threads. See "include/executor/component/executor.h".
 bool ComponentExecutor::pollWaiting(
     Span<Runtime::Instance::ComponentInstance *const> Roots,
     const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
-    bool Block) {
-  std::vector<PollEntry> Entries;
+    bool Block, Span<PollEntry> Extra,
+    std::optional<std::chrono::steady_clock::time_point> Until) {
+  std::vector<PollEntry> Entries(Extra.begin(), Extra.end());
   std::vector<std::pair<Runtime::Component::Thread *, size_t>> Owners;
-  std::optional<std::chrono::steady_clock::time_point> Earliest;
+  std::optional<std::chrono::steady_clock::time_point> Earliest = Until;
   for (const auto *Store : Roots) {
     for (Runtime::Component::Thread *Parked : Store->Waiting) {
       // A thread that may not take the stack is not waited for either.
@@ -488,8 +534,11 @@ bool ComponentExecutor::pollWaiting(
   } else {
     Poll::wait(Entries, Earliest);
   }
-  for (size_t I = 0; I < Entries.size(); ++I) {
-    if (Entries[I].Ready) {
+  for (size_t I = 0; I < Extra.size(); ++I) {
+    Extra[I].Ready = Entries[I].Ready;
+  }
+  for (size_t I = 0; I < Owners.size(); ++I) {
+    if (Entries[Extra.size() + I].Ready) {
       Owners[I].first->onIoReady(Owners[I].second);
     }
   }

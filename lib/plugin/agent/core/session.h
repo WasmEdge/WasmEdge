@@ -143,18 +143,21 @@ private:
     std::map<uint64_t, std::function<void(SessionChange)>> Callbacks;
   };
 
-  SessionStore(int Fd, std::filesystem::path LogPath, std::string Author,
-               Clock Now) noexcept;
+  SessionStore(int LockFd, int Fd, std::filesystem::path LogPath,
+               std::string Author, Clock Now) noexcept;
 
-  cxx20::expected<void, std::string> replay(cxx20::span<const uint8_t> Log);
+  cxx20::expected<void, std::string> recover(std::vector<uint8_t> Log);
   cxx20::expected<void, std::string>
   replayRecord(cxx20::span<const uint8_t> Payload);
   SessionResult<void> append(const std::vector<uint8_t> &Record);
+  void forget() noexcept;
   void retain(const std::string &Id, const Committed &Result);
   JournalEnd end() const noexcept;
   void notify(SessionChange Change);
 
+  int LockFd;
   int Fd;
+  bool Broken = false;
   std::filesystem::path LogPath;
   std::string Author;
   Clock Now;

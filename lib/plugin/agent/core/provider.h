@@ -89,6 +89,8 @@ checkRequest(const ChatRequest &Request, const ModelHandle &Model,
 // The refuse policy and the body size limit, after the mapping.
 cxx20::expected<void, RequestError>
 checkPrepared(const ChatRequest &Request, const PreparedRequest &Prepared);
+// image/png, image/jpeg, image/gif or image/webp.
+bool isImage(std::string_view MediaType) noexcept;
 // An http or https URL that the request allows.
 bool urlAllowed(const ChatRequest &Request, std::string_view Url);
 // The shortest text of a float, for JsonWriter::raw.

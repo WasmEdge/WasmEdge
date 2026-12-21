@@ -21,11 +21,6 @@ namespace {
 using RequestUnex = cxx20::unexpected<RequestError>;
 using GenerationUnex = cxx20::unexpected<GenerationError>;
 
-bool isImage(std::string_view MediaType) noexcept {
-  return MediaType == "image/png" || MediaType == "image/jpeg" ||
-         MediaType == "image/gif" || MediaType == "image/webp";
-}
-
 class RequestBuilder {
 public:
   RequestBuilder(const ModelHandle &Model, const ChatRequest &Request,

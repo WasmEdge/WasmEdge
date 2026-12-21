@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/provider.h"
+#include "core/anthropic.h"
 #include "core/json.h"
 #include "core/jsonread.h"
 #include "core/openai.h"
@@ -128,7 +129,7 @@ makeCodec(std::shared_ptr<const ModelHandle> Model) {
   if (Model->Binding.Kind == Provider::OpenAI) {
     return makeOpenAICodec(std::move(Model));
   }
-  return nullptr;
+  return makeAnthropicCodec(std::move(Model));
 }
 
 std::string base64(Span<const uint8_t> Bytes) {
@@ -382,6 +383,11 @@ checkPrepared(const ChatRequest &Request, const PreparedRequest &Prepared) {
     return RequestUnex(std::move(Err));
   }
   return {};
+}
+
+bool isImage(std::string_view MediaType) noexcept {
+  return MediaType == "image/png" || MediaType == "image/jpeg" ||
+         MediaType == "image/gif" || MediaType == "image/webp";
 }
 
 bool urlAllowed(const ChatRequest &Request, std::string_view Url) {

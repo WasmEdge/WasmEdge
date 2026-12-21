@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+#pragma once
+
+#include <string_view>
+
+namespace WasmEdge {
+namespace Agent {
+namespace AgentTest {
+
+constexpr std::string_view AgentWat = R"wat(
+;; The fixture agent of the cosmonic:agent tests: one core module for both
+;; lines. @VERSION@ and the @EFFORT_...@ layout values are those of the line,
+;; see fixtures.cpp.
+;;
+;; The memory map, with the Canonical ABI layouts of the values:
+;;   16..192  string constants
+;;   1024     run-event (80 bytes): case u8 at 0, payload at 8
+;;   1152     new-entry (16 bytes) of a commit
+;;   1280     return area of a host call (128 bytes)
+;;   1536     result<run-outcome, run-error> (108 bytes): case u8 at 0,
+;;            payload at 8; the finish case is at 76, a run-error payload
+;;            at 16
+;;   2048     parameters of chat: model, messages, messages-done, then the
+;;            zero chat-options at 2064, with room for both lines
+;;   3072     return area of chat: case u8 at 0, payload at 8; a
+;;            request-error is 32 bytes
+;;   3136     message: user(user-message) at 4
+;;   3168     result<_, string> of messages-done: ok
+;;   3200     chunk (176 bytes): the chunk-delta text case at 0, string at 4
+;;   3584     result<completion, generation-error>: case u8 at 0, payload
+;;            at 4; a generation-error is 28 bytes
+;;   4096     entry (40 bytes): kind at 24
+;;   8192     the heap of cabi_realloc
+;;
+;; The parameters of run: user-message at 0, run-options at 24, with run-id
+;; at 24 and option<effort> at @EFFORT_OPT@.
+(module
+  ;; Imported only so that the link checks the shapes of the host.
+  (import "cosmonic:agent/inference-types@@VERSION@" "[method]model.describe"
+    (func (param i32 i32)))
+  (import "cosmonic:agent/tools@@VERSION@" "list" (func (param i32)))
+  (import "cosmonic:agent/tools@@VERSION@" "call"
+    (func (param i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "cosmonic:agent/session@@VERSION@" "current" (func (param i32)))
+  (import "cosmonic:agent/session@@VERSION@" "read"
+    (func (param i64 i32 i32)))
+  (import "cosmonic:agent/inference-types@@VERSION@" "[resource-drop]model"
+    (func $model-drop (param i32)))
+  (import "cosmonic:agent/models@@VERSION@" "open"
+    (func $open (param i32 i32 i32)))
+  (import "cosmonic:agent/models@@VERSION@" "describe"
+    (func $describe (param i32 i32 i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "chat"
+    (func $chat (param i32 i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[stream-new-0]chat"
+    (func $msgs-new (result i64)))
+  (import "cosmonic:agent/chat@@VERSION@"
+    "[async-lower][stream-write-0]chat"
+    (func $msgs-write (param i32 i32 i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[stream-cancel-write-0]chat"
+    (func $msgs-cancel (param i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[stream-drop-writable-0]chat"
+    (func $msgs-drop (param i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[future-new-1]chat"
+    (func $done-new (result i64)))
+  (import "cosmonic:agent/chat@@VERSION@"
+    "[async-lower][future-write-1]chat"
+    (func $done-write (param i32 i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[future-cancel-write-1]chat"
+    (func $done-cancel (param i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[future-drop-writable-1]chat"
+    (func $done-drop (param i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[stream-read-2]chat"
+    (func $chunks-read (param i32 i32 i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[stream-drop-readable-2]chat"
+    (func $chunks-drop (param i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[future-read-3]chat"
+    (func $completion-read (param i32 i32) (result i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[future-drop-readable-3]chat"
+    (func $completion-drop (param i32)))
+  (import "cosmonic:agent/session@@VERSION@" "commit"
+    (func $commit (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32
+      i32 i32 i32)))
+  (import "cosmonic:agent/session@@VERSION@" "follow"
+    (func $follow (param i64 i32)))
+  (import "cosmonic:agent/session@@VERSION@" "[stream-read-0]follow"
+    (func $entries-read (param i32 i32 i32) (result i32)))
+  (import "cosmonic:agent/session@@VERSION@" "[stream-drop-readable-0]follow"
+    (func $entries-drop (param i32)))
+  (import "cosmonic:agent/session@@VERSION@" "clear"
+    (func $clear (param i32)))
+  (import "$root" "[thread-yield]" (func $yield (result i32)))
+  (import "[export]cosmonic:agent/run@@VERSION@" "[task-return]run"
+    (func $run-return (param i32 i32 i32 i32)))
+  (import "[export]cosmonic:agent/run@@VERSION@" "[stream-new-0]run"
+    (func $run-events-new (result i64)))
+  (import "[export]cosmonic:agent/run@@VERSION@" "[stream-write-0]run"
+    (func $run-events-write (param i32 i32 i32) (result i32)))
+  (import "[export]cosmonic:agent/run@@VERSION@"
+    "[stream-drop-writable-0]run"
+    (func $run-events-drop (param i32)))
+  (import "[export]cosmonic:agent/run@@VERSION@" "[future-new-1]run"
+    (func $run-outcome-new (result i64)))
+  (import "[export]cosmonic:agent/run@@VERSION@" "[future-write-1]run"
+    (func $run-outcome-write (param i32 i32) (result i32)))
+  (import "[export]cosmonic:agent/run@@VERSION@"
+    "[future-drop-writable-1]run"
+    (func $run-outcome-drop (param i32)))
+  (import "[export]cosmonic:agent/compact@@VERSION@" "[task-return]compact"
+    (func $compact-return (param i32 i32 i32 i32)))
+  (import "[export]cosmonic:agent/compact@@VERSION@" "[stream-new-0]compact"
+    (func $compact-events-new (result i64)))
+  (import "[export]cosmonic:agent/compact@@VERSION@"
+    "[stream-drop-writable-0]compact"
+    (func $compact-events-drop (param i32)))
+  (import "[export]cosmonic:agent/compact@@VERSION@" "[future-new-1]compact"
+    (func $compact-outcome-new (result i64)))
+  (import "[export]cosmonic:agent/compact@@VERSION@"
+    "[future-write-1]compact"
+    (func $compact-outcome-write (param i32 i32) (result i32)))
+  (import "[export]cosmonic:agent/compact@@VERSION@"
+    "[future-drop-writable-1]compact"
+    (func $compact-outcome-drop (param i32)))
+
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 8192))
+  ;; The writable ends of the events and the outcome of the current run.
+  (global $events (mut i32) (i32.const 0))
+  (global $outcome (mut i32) (i32.const 0))
+
+  (data (i32.const 16) "fixture.run")
+  (data (i32.const 32) "fixture.compact")
+  (data (i32.const 48) "cleared")
+  (data (i32.const 56) "ended")
+  (data (i32.const 64) "unsupported")
+  (data (i32.const 80) "known")
+  (data (i32.const 88) "none")
+  (data (i32.const 96) "default")
+  (data (i32.const 104) "missing")
+  (data (i32.const 112) "follow")
+  (data (i32.const 120) "clear")
+  (data (i32.const 128) "followclear")
+  (data (i32.const 144) "effort")
+  (data (i32.const 152) "describe")
+  (data (i32.const 160) "nomodel")
+  (data (i32.const 168) "trap")
+  (data (i32.const 176) "too-large")
+  (data (i32.const 188) "leak")
+
+  ;; A bump allocator that never frees.
+  (func (export "cabi_realloc")
+    (param $old i32) (param $old-size i32) (param $align i32)
+    (param $size i32) (result i32)
+    (local $ptr i32) (local $end i32)
+    (local.set $ptr (i32.and
+      (i32.add (global.get $heap) (i32.sub (local.get $align) (i32.const 1)))
+      (i32.sub (i32.const 0) (local.get $align))))
+    (local.set $end (i32.add (local.get $ptr) (local.get $size)))
+    (if (i32.gt_u (local.get $end)
+          (i32.shl (memory.size) (i32.const 16)))
+      (then
+        (if (i32.lt_s (memory.grow (i32.add (i32.shr_u
+              (i32.sub (local.get $end) (i32.shl (memory.size) (i32.const 16)))
+              (i32.const 16)) (i32.const 1))) (i32.const 0))
+          (then unreachable))))
+    (global.set $heap (local.get $end))
+    (if (local.get $old)
+      (then (memory.copy (local.get $ptr) (local.get $old)
+        (select (local.get $old-size) (local.get $size)
+          (i32.lt_u (local.get $old-size) (local.get $size))))))
+    (local.get $ptr))
+
+  (func $streq (param $a i32) (param $al i32) (param $b i32) (param $bl i32)
+    (result i32)
+    (local $i i32)
+    (if (i32.ne (local.get $al) (local.get $bl)) (then (return (i32.const 0))))
+    (block $out
+      (loop $next
+        (br_if $out (i32.eq (local.get $i) (local.get $al)))
+        (if (i32.ne (i32.load8_u (i32.add (local.get $a) (local.get $i)))
+              (i32.load8_u (i32.add (local.get $b) (local.get $i))))
+          (then (return (i32.const 0))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (i32.const 1))
+
+  ;; The length of the first word of a text.
+  (func $word (param $p i32) (param $l i32) (result i32)
+    (local $i i32)
+    (block $out
+      (loop $next
+        (br_if $out (i32.eq (local.get $i) (local.get $l)))
+        (br_if $out (i32.eq (i32.load8_u (i32.add (local.get $p)
+          (local.get $i))) (i32.const 32)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (local.get $i))
+
+  ;; Write text-delta(text); true when the reader dropped the events.
+  (func $emit (param $p i32) (param $l i32) (result i32)
+    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 80))
+    (i32.store (i32.const 1032) (local.get $p))
+    (i32.store (i32.const 1036) (local.get $l))
+    (i32.eq (i32.and (call $run-events-write (global.get $events)
+      (i32.const 1024) (i32.const 1)) (i32.const 0xf)) (i32.const 1)))
+
+  ;; The outcome ok(run-outcome) with the finish case Finish.
+  (func $ok (param $finish i32)
+    (memory.fill (i32.const 1536) (i32.const 0) (i32.const 108))
+    (i32.store8 (i32.const 1612) (local.get $finish)))
+
+  ;; The outcome err(run-error) of case Case, with no payload yet.
+  (func $err (param $case i32)
+    (memory.fill (i32.const 1536) (i32.const 0) (i32.const 108))
+    (i32.store8 (i32.const 1536) (i32.const 1))
+    (i32.store8 (i32.const 1544) (local.get $case)))
+
+  ;; The outcome err(run-error) of case Case with a string payload.
+  (func $err-text (param $case i32) (param $p i32) (param $l i32)
+    (call $err (local.get $case))
+    (i32.store (i32.const 1552) (local.get $p))
+    (i32.store (i32.const 1556) (local.get $l)))
+
+  ;; err(no-model(text)) from the open-error at Ptr.
+  (func $no-model (param $ptr i32)
+    (if (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 3))
+      (then (call $err-text (i32.const 1) (i32.const 176) (i32.const 9)))
+      (else (call $err-text (i32.const 1)
+        (i32.load (i32.add (local.get $ptr) (i32.const 8)))
+        (i32.load (i32.add (local.get $ptr) (i32.const 12)))))))
+
+  ;; Commit one entry, with commit-id Id when IdLen is not -1.
+  (func $commit-one (param $kp i32) (param $kl i32) (param $dp i32)
+    (param $dl i32) (param $idp i32) (param $idl i32)
+    (i32.store (i32.const 1152) (local.get $kp))
+    (i32.store (i32.const 1156) (local.get $kl))
+    (i32.store (i32.const 1160) (local.get $dp))
+    (i32.store (i32.const 1164) (local.get $dl))
+    (call $commit (i32.const 1152) (i32.const 1)
+      (i32.const 0) (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i64.const 0)
+      (i32.ne (local.get $idl) (i32.const -1)) (local.get $idp)
+      (select (i32.const 0) (local.get $idl)
+        (i32.eq (local.get $idl) (i32.const -1)))
+      (i32.const 1280)))
+
+  ;; Open Alias; the handle, or -1 with the open-error at 1288.
+  (func $open-model (param $p i32) (param $l i32) (result i32)
+    (call $open (local.get $p) (local.get $l) (i32.const 1280))
+    (if (i32.load8_u (i32.const 1280)) (then (return (i32.const -1))))
+    (i32.load (i32.const 1288)))
+
+  ;; session.follow(Start); the readable end, or 0 on an error.
+  (func $follow-from (param $start i64) (result i32)
+    (call $follow (local.get $start) (i32.const 1280))
+    (if (i32.load8_u (i32.const 1280)) (then (return (i32.const 0))))
+    (i32.load (i32.const 1288)))
+
+  ;; Call chat with the message of the run at Msg, and stream its text.
+  ;; Leaves the outcome; Finish is the finish case on success.
+  (func $converse (param $msg i32) (param $finish i32)
+    (local $model i32) (local $ends i64) (local $msgs i32) (local $done i32)
+    (local $wm i32) (local $wd i32) (local $chunks i32) (local $completion i32)
+    (local $r i32)
+    (local.set $model (call $open-model (i32.const 96) (i32.const 7)))
+    (if (i32.eq (local.get $model) (i32.const -1))
+      (then (call $no-model (i32.const 1288)) (return)))
+    (local.set $ends (call $msgs-new))
+    (local.set $msgs (i32.wrap_i64 (i64.shr_u (local.get $ends) (i64.const 32))))
+    (i32.store (i32.const 2052) (i32.wrap_i64 (local.get $ends)))
+    (local.set $ends (call $done-new))
+    (local.set $done (i32.wrap_i64 (i64.shr_u (local.get $ends) (i64.const 32))))
+    (i32.store (i32.const 2056) (i32.wrap_i64 (local.get $ends)))
+    (i32.store (i32.const 2048) (local.get $model))
+    (memory.fill (i32.const 3136) (i32.const 0) (i32.const 24))
+    (i32.store8 (i32.const 3136) (i32.const 1))
+    (memory.copy (i32.const 3140) (local.get $msg) (i32.const 20))
+    (memory.fill (i32.const 3168) (i32.const 0) (i32.const 12))
+    (local.set $wm (call $msgs-write (local.get $msgs) (i32.const 3136)
+      (i32.const 1)))
+    (local.set $wd (call $done-write (local.get $done) (i32.const 3168)))
+    (call $chat (i32.const 2048) (i32.const 3072))
+    (if (i32.eq (local.get $wm) (i32.const -1))
+      (then (drop (call $msgs-cancel (local.get $msgs)))))
+    (call $msgs-drop (local.get $msgs))
+    (if (i32.eq (local.get $wd) (i32.const -1))
+      (then (drop (call $done-cancel (local.get $done)))))
+    (call $done-drop (local.get $done))
+    (block $finished
+      ;; A request-error: cancelled, or model-refused.
+      (if (i32.load8_u (i32.const 3072))
+        (then
+          (if (i32.eqz (i32.load8_u (i32.const 3080)))
+            (then (call $err (i32.const 0)))
+            (else
+              (call $err (i32.const 2))
+              (memory.copy (i32.const 1552) (i32.const 3080) (i32.const 32))))
+          (br $finished)))
+      (local.set $chunks (i32.load (i32.const 3080)))
+      (local.set $completion (i32.load (i32.const 3084)))
+      (block $drained
+        (loop $next
+          (local.set $r (call $chunks-read (local.get $chunks) (i32.const 3200)
+            (i32.const 1)))
+          (if (i32.and (i32.ge_u (local.get $r) (i32.const 0x10))
+                (i32.eqz (i32.load8_u (i32.const 3200))))
+            (then
+              (if (call $emit (i32.load (i32.const 3204))
+                    (i32.load (i32.const 3208)))
+                (then
+                  (call $chunks-drop (local.get $chunks))
+                  (call $completion-drop (local.get $completion))
+                  (call $err (i32.const 0))
+                  (br $finished)))))
+          (br_if $drained (i32.eq (i32.and (local.get $r) (i32.const 0xf))
+            (i32.const 1)))
+          (br $next)))
+      (call $chunks-drop (local.get $chunks))
+      (local.set $r (call $completion-read (local.get $completion)
+        (i32.const 3584)))
+      (call $completion-drop (local.get $completion))
+      (call $ok (local.get $finish))
+      ;; A generation-error: cancelled, or model-failed.
+      (if (i32.and (i32.eqz (i32.and (local.get $r) (i32.const 0xf)))
+            (i32.eq (i32.load8_u (i32.const 3584)) (i32.const 1)))
+        (then
+          (if (i32.eqz (i32.load8_u (i32.const 3588)))
+            (then (call $err (i32.const 0)))
+            (else
+              (call $err (i32.const 3))
+              (memory.copy (i32.const 1552) (i32.const 3588)
+                (i32.const 28)))))))
+    (call $model-drop (local.get $model)))
+
+  (func (export "[async-lift-stackful]cosmonic:agent/run@@VERSION@#run")
+    (param $p i32)
+    (local $ends i64) (local $events i64) (local $text i32) (local $len i32)
+    (local $parts i32) (local $n i32) (local $i i32) (local $word i32)
+    (local $finish i32) (local $s i32) (local $model i32)
+    (local.set $events (call $run-events-new))
+    (local.set $ends (call $run-outcome-new))
+    (global.set $events (i32.wrap_i64 (i64.shr_u (local.get $events)
+      (i64.const 32))))
+    (global.set $outcome (i32.wrap_i64 (i64.shr_u (local.get $ends)
+      (i64.const 32))))
+    (call $run-return (i32.const 0) (i32.wrap_i64 (local.get $events))
+      (i32.wrap_i64 (local.get $ends)) (i32.const 0))
+    (call $commit-one (i32.const 16) (i32.const 11)
+      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p))
+      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p)))
+    ;; The first text part of the message.
+    (local.set $parts (i32.load (local.get $p)))
+    (local.set $n (i32.load offset=4 (local.get $p)))
+    (block $found
+      (loop $next
+        (br_if $found (i32.eq (local.get $i) (local.get $n)))
+        (if (i32.eqz (i32.load8_u (i32.add (local.get $parts)
+              (i32.mul (local.get $i) (i32.const 36)))))
+          (then
+            (local.set $text (i32.load offset=4 (i32.add (local.get $parts)
+              (i32.mul (local.get $i) (i32.const 36)))))
+            (local.set $len (i32.load offset=8 (i32.add (local.get $parts)
+              (i32.mul (local.get $i) (i32.const 36)))))
+            (br $found)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (local.set $word (call $word (local.get $text) (local.get $len)))
+    (if (local.get $len)
+      (then (local.set $finish (i32.eq (i32.load8_u (i32.sub (i32.add
+        (local.get $text) (local.get $len)) (i32.const 1))) (i32.const 63)))))
+    (call $ok (local.get $finish))
+    (block $acted
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 112)
+            (i32.const 6))
+        (then
+          (local.set $s (call $follow-from (i64.const 0)))
+          (if (local.get $s)
+            (then
+              (if (i32.ge_u (call $entries-read (local.get $s) (i32.const 4096)
+                    (i32.const 1)) (i32.const 0x10))
+                (then (drop (call $emit (i32.load (i32.const 4120))
+                  (i32.load (i32.const 4124))))))
+              (call $entries-drop (local.get $s))))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 120)
+            (i32.const 5))
+        (then
+          (call $clear (i32.const 1280))
+          (drop (call $emit (i32.const 48) (i32.const 7)))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 128)
+            (i32.const 11))
+        (then
+          (local.set $s (call $follow-from (i64.const 0x4000000000000000)))
+          (call $clear (i32.const 1280))
+          (if (local.get $s)
+            (then
+              (block $ended
+                (loop $read
+                  (br_if $ended (i32.eq (i32.and (call $entries-read
+                    (local.get $s) (i32.const 4096) (i32.const 1))
+                    (i32.const 0xf)) (i32.const 1)))
+                  (br $read)))
+              (call $entries-drop (local.get $s))
+              (drop (call $emit (i32.const 56) (i32.const 5)))))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 144)
+            (i32.const 6))
+        (then
+          (if (i32.eqz (i32.const @EFFORT_VARIANT@))
+            (then (drop (call $emit (i32.const 64) (i32.const 11))))
+            (else
+              (if (i32.eqz (i32.load8_u offset=@EFFORT_OPT@ (local.get $p)))
+                (then (drop (call $emit (i32.const 88) (i32.const 4))))
+                (else
+                  (if (i32.eq (i32.load8_u offset=@EFFORT_CASE@ (local.get $p))
+                        (i32.const 6))
+                    (then (drop (call $emit
+                      (i32.load offset=@EFFORT_TEXT@ (local.get $p))
+                      (i32.load offset=@EFFORT_TEXT_LEN@ (local.get $p)))))
+                    (else (drop (call $emit (i32.const 80)
+                      (i32.const 5)))))))))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 152)
+            (i32.const 8))
+        (then
+          (call $describe (i32.const 96) (i32.const 7) (i32.const 1280))
+          (if (i32.load8_u (i32.const 1280))
+            (then (call $no-model (i32.const 1288)))
+            (else
+              (if (i32.load8_u (i32.const 1288))
+                (then (drop (call $emit (i32.load (i32.const 1292))
+                  (i32.load (i32.const 1296)))))
+                (else (drop (call $emit (i32.const 88) (i32.const 4)))))))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 160)
+            (i32.const 7))
+        (then
+          (local.set $model (call $open-model (i32.const 104) (i32.const 7)))
+          (if (i32.eq (local.get $model) (i32.const -1))
+            (then (call $no-model (i32.const 1288)))
+            (else (call $model-drop (local.get $model))))
+          (br $acted)))
+      ;; leak keeps an unread session.follow stream open past the outcome.
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 188)
+            (i32.const 4))
+        (then (drop (call $follow-from (i64.const 0))) (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 168)
+            (i32.const 4))
+        (then (drop (call $yield)) unreachable))
+      (call $converse (local.get $p) (local.get $finish)))
+    (call $run-events-drop (global.get $events))
+    (drop (call $run-outcome-write (global.get $outcome) (i32.const 1536)))
+    (call $run-outcome-drop (global.get $outcome)))
+
+  (func (export "[async-lift-stackful]cosmonic:agent/compact@@VERSION@#compact")
+    (param $p i32)
+    (local $events i64) (local $ends i64)
+    (local.set $events (call $compact-events-new))
+    (local.set $ends (call $compact-outcome-new))
+    (call $commit-one (i32.const 32) (i32.const 15) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i32.const -1))
+    (call $compact-return (i32.const 0) (i32.wrap_i64 (local.get $events))
+      (i32.wrap_i64 (local.get $ends)) (i32.const 0))
+    (call $compact-events-drop (i32.wrap_i64 (i64.shr_u (local.get $events)
+      (i64.const 32))))
+    (call $ok (i32.const 0))
+    (drop (call $compact-outcome-write (i32.wrap_i64 (i64.shr_u
+      (local.get $ends) (i64.const 32))) (i32.const 1536)))
+    (call $compact-outcome-drop (i32.wrap_i64 (i64.shr_u (local.get $ends)
+      (i64.const 32))))))
+)wat";
+
+} // namespace AgentTest
+} // namespace Agent
+} // namespace WasmEdge

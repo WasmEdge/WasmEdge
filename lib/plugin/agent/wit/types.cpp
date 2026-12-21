@@ -122,14 +122,11 @@ constexpr TextCase ListErrorCases[] = {
 
 std::vector<AST::Component::LabelValType>
 toolDefFields(const TypeMinter &Mint) noexcept {
-  return {
-      {"name", ty<std::string>(Mint)},
-      {"title", ty<std::optional<std::string>>(Mint)},
-      {"description", ty<std::string>(Mint)},
-      {"input", WitVariant::type(Mint, {{"json-schema", ty<std::string>(Mint)},
-                                        {"grammar", ty<Grammar>(Mint)},
-                                        {"text", std::nullopt}})},
-      {"output-schema", ty<std::optional<std::string>>(Mint)}};
+  return {{"name", ty<std::string>(Mint)},
+          {"title", ty<std::optional<std::string>>(Mint)},
+          {"description", ty<std::string>(Mint)},
+          {"input", AgentNamedTypes::toolInput(Mint)},
+          {"output-schema", ty<std::optional<std::string>>(Mint)}};
 }
 
 ToolDef toolDefFrom(Span<const ComponentValVariant> F) {
@@ -167,15 +164,66 @@ std::vector<ComponentValVariant> toolDefInto(ToolDef &Val) noexcept {
 
 } // namespace
 
+ComponentValType
+AgentNamedTypes::attachmentSource(const TypeMinter &Mint) noexcept {
+  return WitVariant::type(Mint, {{"bytes", ty<std::vector<uint8_t>>(Mint)},
+                                 {"url", ty<std::string>(Mint)},
+                                 {"stored", ty<std::string>(Mint)}});
+}
+ComponentValType AgentNamedTypes::toolInput(const TypeMinter &Mint) noexcept {
+  return WitVariant::type(Mint, {{"json-schema", ty<std::string>(Mint)},
+                                 {"grammar", ty<Grammar>(Mint)},
+                                 {"text", std::nullopt}});
+}
+ComponentValType
+AgentNamedTypes::adaptationKind(const TypeMinter &Mint) noexcept {
+  return WitVariant::type(Mint, {{"part-substituted", ty<PartKind>(Mint)},
+                                 {"part-dropped", ty<PartKind>(Mint)},
+                                 {"option-ignored", ty<RequestOption>(Mint)},
+                                 {"option-clamped", ty<RequestOption>(Mint)}});
+}
+ComponentValType AgentNamedTypes::chunkDelta(const TypeMinter &Mint) noexcept {
+  return WitVariant::type(Mint, {{"text", ty<std::string>(Mint)},
+                                 {"reasoning-text", ty<std::string>(Mint)},
+                                 {"tool-call", ty<ToolCallDelta>(Mint)},
+                                 {"part", ty<AssistantPart>(Mint)}});
+}
+ComponentValType AgentNamedTypes::stepContent(const TypeMinter &Mint) noexcept {
+  return WitVariant::type(Mint, {{"assistant", ty<AssistantMessage>(Mint)},
+                                 {"tool", ty<std::vector<ToolResult>>(Mint)},
+                                 {"user", ty<UserMessage>(Mint)},
+                                 {"error", ty<std::string>(Mint)},
+                                 {"other", ty<std::string>(Mint)}});
+}
+ComponentValType
+AgentNamedTypes::supportedOperations(const TypeMinter &Mint) noexcept {
+  return flagsType(Mint, {"chat", "embeddings"});
+}
+ComponentValType
+AgentNamedTypes::responseFormats(const TypeMinter &Mint) noexcept {
+  return flagsType(Mint, {"text", "json-object", "json-schema"});
+}
+ComponentValType
+AgentNamedTypes::unrepresentablePolicy(const TypeMinter &Mint) noexcept {
+  return enumType(Mint, {"adapt", "refuse"});
+}
+ComponentValType AgentNamedTypes::logitBias(const TypeMinter &Mint) noexcept {
+  return WitRecord::type(
+      Mint, {{"token", ty<uint32_t>(Mint)}, {"bias", ty<float>(Mint)}});
+}
+ComponentValType
+AgentNamedTypes::sessionTooLarge(const TypeMinter &Mint) noexcept {
+  return WitRecord::type(Mint, {{"scope", ty<LimitScope>(Mint)},
+                                {"limit", ty<uint64_t>(Mint)},
+                                {"entry", ty<std::optional<uint32_t>>(Mint)}});
+}
+
 // inference-types
 
 ComponentValType Wit<Attachment>::type(const TypeMinter &Mint) noexcept {
   return WitRecord::type(
       Mint, {{"media-type", ty<std::string>(Mint)},
-             {"source",
-              WitVariant::type(Mint, {{"bytes", ty<std::vector<uint8_t>>(Mint)},
-                                      {"url", ty<std::string>(Mint)},
-                                      {"stored", ty<std::string>(Mint)}})},
+             {"source", AgentNamedTypes::attachmentSource(Mint)},
              {"display-name", ty<std::optional<std::string>>(Mint)}});
 }
 Attachment Wit<Attachment>::from(const ComponentValVariant &Val) {
@@ -423,22 +471,23 @@ ComponentValVariant Wit<Message>::into(Message &&Val) noexcept {
 
 ComponentValType Wit<ModelDescription>::type(const TypeMinter &Mint) noexcept {
   return WitRecord::type(
-      Mint, {{"model", ty<std::optional<std::string>>(Mint)},
-             {"supported-operations", flagsType(Mint, {"chat", "embeddings"})},
-             {"context-length", ty<std::optional<uint32_t>>(Mint)},
-             {"max-output-tokens", ty<std::optional<uint32_t>>(Mint)},
-             {"tools", ty<std::optional<bool>>(Mint)},
-             {"reasoning", ty<std::optional<bool>>(Mint)},
-             {"accepts", ty<std::optional<std::vector<std::string>>>(Mint)},
-             {"response-formats",
-              [&Mint]() {
-                AST::Component::DefValType DefValTy;
-                DefValTy.setOption(AST::Component::OptionTy{
-                    flagsType(Mint, {"text", "json-object", "json-schema"})});
-                return Mint.defValType(std::move(DefValTy));
-              }()},
-             {"supported-options",
-              ty<std::optional<std::vector<RequestOption>>>(Mint)}});
+      Mint,
+      {{"model", ty<std::optional<std::string>>(Mint)},
+       {"supported-operations", AgentNamedTypes::supportedOperations(Mint)},
+       {"context-length", ty<std::optional<uint32_t>>(Mint)},
+       {"max-output-tokens", ty<std::optional<uint32_t>>(Mint)},
+       {"tools", ty<std::optional<bool>>(Mint)},
+       {"reasoning", ty<std::optional<bool>>(Mint)},
+       {"accepts", ty<std::optional<std::vector<std::string>>>(Mint)},
+       {"response-formats",
+        [&Mint]() {
+          AST::Component::DefValType DefValTy;
+          DefValTy.setOption(
+              AST::Component::OptionTy{AgentNamedTypes::responseFormats(Mint)});
+          return Mint.defValType(std::move(DefValTy));
+        }()},
+       {"supported-options",
+        ty<std::optional<std::vector<RequestOption>>>(Mint)}});
 }
 ModelDescription Wit<ModelDescription>::from(const ComponentValVariant &Val) {
   auto F = WitRecord::fields(Val);
@@ -616,11 +665,7 @@ ComponentValVariant Wit<ToolCallDelta>::into(ToolCallDelta &&Val) noexcept {
 
 ComponentValType Wit<Chunk>::type(const TypeMinter &Mint) noexcept {
   return WitRecord::type(
-      Mint, {{"delta",
-              WitVariant::type(Mint, {{"text", ty<std::string>(Mint)},
-                                      {"reasoning-text", ty<std::string>(Mint)},
-                                      {"tool-call", ty<ToolCallDelta>(Mint)},
-                                      {"part", ty<AssistantPart>(Mint)}})},
+      Mint, {{"delta", AgentNamedTypes::chunkDelta(Mint)},
              {"adaptations", ty<std::vector<Adaptation>>(Mint)},
              {"finish-reason", ty<std::optional<FinishReason>>(Mint)},
              {"usage", ty<std::optional<Usage>>(Mint)}});
@@ -683,14 +728,9 @@ ComponentValVariant Wit<PartRef>::into(PartRef &&Val) noexcept {
 }
 
 ComponentValType Wit<Adaptation>::type(const TypeMinter &Mint) noexcept {
-  return WitRecord::type(
-      Mint, {{"location", ty<std::optional<PartRef>>(Mint)},
-             {"kind", WitVariant::type(
-                          Mint, {{"part-substituted", ty<PartKind>(Mint)},
-                                 {"part-dropped", ty<PartKind>(Mint)},
-                                 {"option-ignored", ty<RequestOption>(Mint)},
-                                 {"option-clamped", ty<RequestOption>(Mint)}})},
-             {"detail", ty<std::string>(Mint)}});
+  return WitRecord::type(Mint, {{"location", ty<std::optional<PartRef>>(Mint)},
+                                {"kind", AgentNamedTypes::adaptationKind(Mint)},
+                                {"detail", ty<std::string>(Mint)}});
 }
 Adaptation Wit<Adaptation>::from(const ComponentValVariant &Val) {
   auto F = WitRecord::fields(Val);
@@ -936,34 +976,33 @@ ComponentValVariant Wit<ToolChoice>::into(ToolChoice &&Val) noexcept {
 ComponentValType AgentOptionsWit::chatType(const TypeMinter &Mint,
                                            ComponentValType Effort) noexcept {
   return WitRecord::type(
-      Mint, {{"max-tokens", ty<std::optional<uint32_t>>(Mint)},
-             {"temperature", ty<std::optional<float>>(Mint)},
-             {"top-k", ty<std::optional<uint32_t>>(Mint)},
-             {"top-p", ty<std::optional<float>>(Mint)},
-             {"min-p", ty<std::optional<float>>(Mint)},
-             {"frequency-penalty", ty<std::optional<float>>(Mint)},
-             {"presence-penalty", ty<std::optional<float>>(Mint)},
-             {"repeat-penalty", ty<std::optional<float>>(Mint)},
-             {"penalty-last-n", ty<std::optional<uint32_t>>(Mint)},
-             {"logit-bias",
-              [&Mint]() {
-                AST::Component::DefValType DefValTy;
-                DefValTy.setList(AST::Component::ListTy{
-                    WitRecord::type(Mint, {{"token", ty<uint32_t>(Mint)},
-                                           {"bias", ty<float>(Mint)}}),
-                    std::nullopt});
-                return Mint.defValType(std::move(DefValTy));
-              }()},
-             {"seed", ty<std::optional<uint64_t>>(Mint)},
-             {"stop", ty<std::vector<std::string>>(Mint)},
-             {"response-format", ty<ResponseFormat2>(Mint)},
-             {"tools", ty<std::vector<ToolDef>>(Mint)},
-             {"tool-choice", ty<std::optional<ToolChoice>>(Mint)},
-             {"parallel-tool-calls", ty<std::optional<bool>>(Mint)},
-             {"thinking", ty<std::optional<ThinkingMode>>(Mint)},
-             {"effort", Effort},
-             {"meta", ty<RequestMeta>(Mint)},
-             {"on-unrepresentable", enumType(Mint, {"adapt", "refuse"})}});
+      Mint,
+      {{"max-tokens", ty<std::optional<uint32_t>>(Mint)},
+       {"temperature", ty<std::optional<float>>(Mint)},
+       {"top-k", ty<std::optional<uint32_t>>(Mint)},
+       {"top-p", ty<std::optional<float>>(Mint)},
+       {"min-p", ty<std::optional<float>>(Mint)},
+       {"frequency-penalty", ty<std::optional<float>>(Mint)},
+       {"presence-penalty", ty<std::optional<float>>(Mint)},
+       {"repeat-penalty", ty<std::optional<float>>(Mint)},
+       {"penalty-last-n", ty<std::optional<uint32_t>>(Mint)},
+       {"logit-bias",
+        [&Mint]() {
+          AST::Component::DefValType DefValTy;
+          DefValTy.setList(AST::Component::ListTy{
+              AgentNamedTypes::logitBias(Mint), std::nullopt});
+          return Mint.defValType(std::move(DefValTy));
+        }()},
+       {"seed", ty<std::optional<uint64_t>>(Mint)},
+       {"stop", ty<std::vector<std::string>>(Mint)},
+       {"response-format", ty<ResponseFormat2>(Mint)},
+       {"tools", ty<std::vector<ToolDef>>(Mint)},
+       {"tool-choice", ty<std::optional<ToolChoice>>(Mint)},
+       {"parallel-tool-calls", ty<std::optional<bool>>(Mint)},
+       {"thinking", ty<std::optional<ThinkingMode>>(Mint)},
+       {"effort", Effort},
+       {"meta", ty<RequestMeta>(Mint)},
+       {"on-unrepresentable", AgentNamedTypes::unrepresentablePolicy(Mint)}});
 }
 ChatOptions AgentOptionsWit::chatFrom(const ComponentValVariant &Val) {
   auto F = WitRecord::fields(Val);
@@ -1193,14 +1232,10 @@ ComponentValVariant Wit<CommitResult>::into(CommitResult &&Val) noexcept {
 
 ComponentValType Wit<SessionError>::type(const TypeMinter &Mint) noexcept {
   return WitVariant::type(
-      Mint,
-      {{"too-large",
-        WitRecord::type(Mint, {{"scope", ty<LimitScope>(Mint)},
-                               {"limit", ty<uint64_t>(Mint)},
-                               {"entry", ty<std::optional<uint32_t>>(Mint)}})},
-       {"invalid-argument", ty<std::string>(Mint)},
-       {"unavailable", ty<std::string>(Mint)},
-       {"other", ty<std::string>(Mint)}});
+      Mint, {{"too-large", AgentNamedTypes::sessionTooLarge(Mint)},
+             {"invalid-argument", ty<std::string>(Mint)},
+             {"unavailable", ty<std::string>(Mint)},
+             {"other", ty<std::string>(Mint)}});
 }
 SessionError Wit<SessionError>::from(const ComponentValVariant &Val) {
   const auto &V = WitVariant::value(Val);
@@ -1273,14 +1308,8 @@ AgentOptionsWit::runInto(RunOptions &&Val,
 }
 
 ComponentValType Wit<Step>::type(const TypeMinter &Mint) noexcept {
-  return WitRecord::type(
-      Mint, {{"content", WitVariant::type(
-                             Mint, {{"assistant", ty<AssistantMessage>(Mint)},
-                                    {"tool", ty<std::vector<ToolResult>>(Mint)},
-                                    {"user", ty<UserMessage>(Mint)},
-                                    {"error", ty<std::string>(Mint)},
-                                    {"other", ty<std::string>(Mint)}})},
-             {"seq", ty<std::optional<uint64_t>>(Mint)}});
+  return WitRecord::type(Mint, {{"content", AgentNamedTypes::stepContent(Mint)},
+                                {"seq", ty<std::optional<uint64_t>>(Mint)}});
 }
 Step Wit<Step>::from(const ComponentValVariant &Val) {
   auto F = WitRecord::fields(Val);

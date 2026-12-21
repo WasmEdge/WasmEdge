@@ -225,6 +225,22 @@ template <typename L> struct Wit<Agent::EffortOf<L>> {
   }
 };
 
+/// The named WIT types that only their parent types map.
+struct AgentNamedTypes {
+  static ComponentValType attachmentSource(const TypeMinter &Mint) noexcept;
+  static ComponentValType toolInput(const TypeMinter &Mint) noexcept;
+  static ComponentValType adaptationKind(const TypeMinter &Mint) noexcept;
+  static ComponentValType chunkDelta(const TypeMinter &Mint) noexcept;
+  static ComponentValType stepContent(const TypeMinter &Mint) noexcept;
+  static ComponentValType supportedOperations(const TypeMinter &Mint) noexcept;
+  static ComponentValType responseFormats(const TypeMinter &Mint) noexcept;
+  static ComponentValType
+  unrepresentablePolicy(const TypeMinter &Mint) noexcept;
+  static ComponentValType logitBias(const TypeMinter &Mint) noexcept;
+  /// The `too-large` record of `session`.
+  static ComponentValType sessionTooLarge(const TypeMinter &Mint) noexcept;
+};
+
 /// The fields of `chat-options` and `run-options` but `effort`, which the
 /// line gives.
 struct AgentOptionsWit {

@@ -459,6 +459,9 @@ WasiExpect<void> INode::fdRead(Span<Span<uint8_t>> IOVs,
 WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
                                   __wasi_dircookie_t Cookie,
                                   __wasi_size_t &Size) noexcept {
+  if (unlikely(Buffer.size() > std::numeric_limits<__wasi_size_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   if (unlikely(!Dir.ok())) {
     if (FdHolder NewFd(::dup(Fd)); unlikely(!NewFd.ok())) {
       return WasiUnexpect(fromErrNo(errno));
@@ -479,12 +482,11 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
   Size = 0;
   do {
     if (!Dir.Buffer.empty()) {
-      const auto NewDataSize =
-          std::min<uint32_t>(Buffer.size(), Dir.Buffer.size());
+      const auto NewDataSize = std::min(Buffer.size(), Dir.Buffer.size());
       std::copy(Dir.Buffer.begin(), Dir.Buffer.begin() + NewDataSize,
                 Buffer.begin());
       Buffer = Buffer.subspan(NewDataSize);
-      Size += NewDataSize;
+      Size += static_cast<__wasi_size_t>(NewDataSize);
       Dir.Buffer.clear();
       if (unlikely(Buffer.empty())) {
         break;
@@ -509,7 +511,7 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
     Dirent->d_next = Dir.Cookie;
     Dirent->d_ino = SysDirent->d_ino;
     Dirent->d_type = fromFileType(SysDirent->d_type);
-    Dirent->d_namlen = Name.size();
+    Dirent->d_namlen = static_cast<__wasi_dirnamlen_t>(Name.size());
     std::copy(Name.cbegin(), Name.cend(),
               Dir.Buffer.begin() + sizeof(__wasi_dirent_t));
   } while (!Buffer.empty());
@@ -709,11 +711,14 @@ WasiExpect<INode> INode::pathOpen(std::string Path, __wasi_oflags_t OpenFlags,
 
 WasiExpect<void> INode::pathReadlink(std::string Path, Span<char> Buffer,
                                      __wasi_size_t &NRead) const noexcept {
+  if (unlikely(Buffer.size() > std::numeric_limits<__wasi_size_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   if (auto Res = ::readlinkat(Fd, Path.c_str(), Buffer.data(), Buffer.size());
       unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NRead = Res;
+    NRead = static_cast<__wasi_size_t>(Res);
   }
 
   return {};

@@ -842,6 +842,55 @@ TEST(ComponentHostFunctionTest, ImportFuncTypeMismatchFails) {
   EXPECT_EQ(Res.error(), ErrCode::Value::ComponentIncompatibleImportType);
 }
 
+// echo(count or times: u32, text: string) -> R, sync or async.
+template <bool Renamed, bool Async, typename R>
+class Echo : public Runtime::Component::HostFunction<Echo<Renamed, Async, R>> {
+public:
+  static constexpr const char *ParamNames[] = {Renamed ? "times" : "count",
+                                               "text"};
+  Echo() noexcept
+      : Runtime::Component::HostFunction<Echo<Renamed, Async, R>>(Async) {}
+  Expect<R> body(Runtime::Component::CallingFrame &, uint32_t, std::string) {
+    return R{};
+  }
+};
+
+TEST(ComponentHostFunctionTest, MatchFunctionTypes) {
+  // Test ComponentExecutor::matchFunctionTypes, each function in an instance
+  // of its own.
+  // 1. The same type matches.
+  // 2. Another label of a parameter does not match.
+  // 3. Another result type does not match.
+  // 4. An async function does not match a sync one.
+  using Bytes = std::vector<uint8_t>;
+  Runtime::Instance::ComponentInstance Want("want");
+  Want.addHostFunc("f", std::make_unique<Echo<false, false, Bytes>>());
+  Runtime::Instance::ComponentInstance Got("got");
+  Got.addHostFunc("same", std::make_unique<Echo<false, false, Bytes>>());
+  Got.addHostFunc("label", std::make_unique<Echo<true, false, Bytes>>());
+  Got.addHostFunc("result",
+                  std::make_unique<Echo<false, false, std::string>>());
+  Got.addHostFunc("async", std::make_unique<Echo<false, true, Bytes>>());
+  Configure Conf;
+  Executor::Executor Core(Conf);
+  Executor::ComponentExecutor Exec(Core);
+  auto Match = [&](std::string_view Name) {
+    auto Res = Exec.matchFunctionTypes(*Want.findFunction("f"),
+                                       *Got.findFunction(Name));
+    EXPECT_TRUE(Res) << Name;
+    return Res && *Res;
+  };
+
+  // 1. The same type.
+  EXPECT_TRUE(Match("same"));
+  // 2. The first parameter is times, not count.
+  EXPECT_FALSE(Match("label"));
+  // 3. The result is a string, not a list<u8>.
+  EXPECT_FALSE(Match("result"));
+  // 4. Async against sync.
+  EXPECT_FALSE(Match("async"));
+}
+
 TEST(ComponentHostFunctionTest, InvokeChecksArgumentCount) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();

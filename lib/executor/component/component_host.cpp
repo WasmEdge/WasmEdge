@@ -211,7 +211,8 @@ ComponentExecutor::writeStream(Runtime::Component::CallingFrame &Frame,
 Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
 ComponentExecutor::writeStream(Runtime::Component::CallingFrame &Frame,
                                uint32_t HandleIdx,
-                               std::vector<ComponentValVariant> Vals) {
+                               std::vector<ComponentValVariant> Vals,
+                               const std::function<bool()> &Stop) {
   EXPECTED_TRY(auto *Stream,
                getHostStream(
                    Frame, HandleIdx,
@@ -238,7 +239,8 @@ ComponentExecutor::writeStream(Runtime::Component::CallingFrame &Frame,
   Buffer.HostBytes.clear();
   EXPECTED_TRY(const auto Outcome,
                writeHostBuffer(Frame, HandleIdx, S,
-                               static_cast<uint32_t>(Buffer.HostVals.size())));
+                               static_cast<uint32_t>(Buffer.HostVals.size()),
+                               Stop));
   dropUnmovedEnds(Buffer);
   return Outcome;
 }
@@ -309,6 +311,16 @@ void ComponentExecutor::dropStreamHandle(
     const auto Role = Slot->Role;
     Root->removeHostStreamHandle(HandleIdx)->onDrop(Role);
   }
+}
+
+// Whether the peer of a host handle is gone. See
+// "include/executor/component/executor.h".
+bool ComponentExecutor::isStreamPeerDropped(
+    const Runtime::Component::CallingFrame &Frame,
+    uint32_t HandleIdx) const noexcept {
+  const auto *Slot =
+      Frame.getInstance()->getRoot()->findHostStreamHandle(HandleIdx);
+  return Slot == nullptr || Slot->Stream->getPeer(Slot->Role) == nullptr;
 }
 
 // Write one value from a detached task. See
@@ -575,12 +587,15 @@ Expect<std::pair<Runtime::Instance::Component::StreamInstance::CopyResult,
 ComponentExecutor::copyHostBuffer(
     Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
     Runtime::Instance::Component::StreamInstance &S,
-    Runtime::Instance::Component::StreamInstance::Role Role) {
+    Runtime::Instance::Component::StreamInstance::Role Role,
+    const std::function<bool()> &Stop) {
   EXPECTED_TRY(startStreamCopy(S, Role));
   if (!S.hasEvent(Role)) {
-    auto Res = Frame.waitUntil([&S, Role]() { return S.hasEvent(Role); });
+    auto Res = Frame.waitUntil(
+        [&S, Role, &Stop]() { return S.hasEvent(Role) || (Stop && Stop()); });
     if (!S.hasEvent(Role)) {
-      // Cancelled or aborted before the peer arrived: the copy withdraws.
+      // Stopped, cancelled or aborted before the peer arrived: the copy
+      // withdraws.
       S.onCancel(Role);
     }
     if (!Res) {
@@ -598,13 +613,14 @@ ComponentExecutor::copyHostBuffer(
 Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
 ComponentExecutor::writeHostBuffer(
     Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-    Runtime::Instance::Component::StreamInstance &S, uint32_t Total) {
-  EXPECTED_TRY(
-      auto Outcome, writeHostLoop(S, Total, [&]() {
-        return copyHostBuffer(
-            Frame, HandleIdx, S,
-            Runtime::Instance::Component::StreamInstance::Role::Writer);
-      }));
+    Runtime::Instance::Component::StreamInstance &S, uint32_t Total,
+    const std::function<bool()> &Stop) {
+  EXPECTED_TRY(auto Outcome, writeHostLoop(S, Total, [&]() {
+                 return copyHostBuffer(
+                     Frame, HandleIdx, S,
+                     Runtime::Instance::Component::StreamInstance::Role::Writer,
+                     Stop);
+               }));
   return Outcome.first;
 }
 

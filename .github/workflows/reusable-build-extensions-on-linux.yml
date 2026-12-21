@@ -126,6 +126,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           [ "${{ matrix.plugin }}" == "wasi_nn-openvino-genai" ] && source /root/openvino_genai/setupvars.sh
+          [ "${{ matrix.plugin }}" == "wasi_nn-openvino" ] && [ -f /root/openvino/setupvars.sh ] && source /root/openvino/setupvars.sh
           PIPER_INSTALL_PATH="/usr/local"
           cmake -Bbuild -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -164,6 +165,7 @@ jobs:
         name: Test ${{ matrix.plugin }}
         run: |
           [ "${{ matrix.plugin }}" == "wasi_nn-openvino-genai" ] && source /root/openvino_genai/setupvars.sh
+          [ "${{ matrix.plugin }}" == "wasi_nn-openvino" ] && [ -f /root/openvino/setupvars.sh ] && source /root/openvino/setupvars.sh
           cd "${test_dir}"
           ./"${target}"
         shell: bash

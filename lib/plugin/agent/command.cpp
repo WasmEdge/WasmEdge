@@ -3,15 +3,23 @@
 
 #include "plugin/agent/command.h"
 #include "common/spdlog.h"
+#include "core/models.h"
 #include "core/session.h"
+#include "driver/runner.h"
 #include "options/options.h"
 #include "po/argument_parser.h"
+
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace std::literals;
 
@@ -38,6 +46,26 @@ template <typename T> std::optional<T> lastOf(const PO::List<T> &List) {
   }
   return List.value().back();
 }
+
+/// Sends the lines of the default logger to stderr while it lives, with the
+/// level of the logger and the pattern that spdlog::set_pattern set.
+class StderrLogScope {
+public:
+  StderrLogScope() : Logger(spdlog::default_logger()), Saved(Logger->sinks()) {
+    const auto Name = "wasmedge-agent-stderr"s;
+    auto Sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+    spdlog::initialize_logger(std::make_shared<spdlog::logger>(Name, Sink));
+    spdlog::drop(Name);
+    Logger->sinks() = {std::move(Sink)};
+  }
+  StderrLogScope(const StderrLogScope &) = delete;
+  StderrLogScope &operator=(const StderrLogScope &) = delete;
+  ~StderrLogScope() noexcept { Logger->sinks() = std::move(Saved); }
+
+private:
+  std::shared_ptr<spdlog::logger> Logger;
+  std::vector<spdlog::sink_ptr> Saved;
+};
 
 } // namespace
 
@@ -120,6 +148,7 @@ int command(int Argc, const char *Argv[]) noexcept {
     return EXIT_SUCCESS;
   }
 
+  const StderrLogScope LogScope;
   AgentOptions Options;
   const auto &Args = Positional.value();
   if (Args.empty() || Args.size() > 2) {
@@ -216,9 +245,11 @@ int command(int Argc, const char *Argv[]) noexcept {
     return EXIT_FAILURE;
   }
 
-  fmt::print(stderr, "wasmedge agent: running agents is not available in "
-                     "this build yet\n"sv);
-  return EXIT_FAILURE;
+  ModelRegistry Registry(Options.Models, Options.Infos,
+                         Credentials::fromEnvironment());
+  RunnerIo Io;
+  Io.Terminal = ::isatty(1) != 0;
+  return runAgent(Options, std::move(Registry), **Store, Io);
 }
 
 } // namespace Agent

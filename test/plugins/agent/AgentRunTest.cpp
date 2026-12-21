@@ -6,18 +6,33 @@
 #include "common/types.h"
 #include "core/inference.h"
 #include "core/run.h"
+#include "core/session.h"
+#include "driver/runner.h"
 #include "fixtures.h"
+#include "options/options.h"
 #include "testserver.h"
 #include "wit/lines.h"
 
 #include <gtest/gtest.h>
+#include <simdjson.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
+#include <unistd.h>
 
 #include <array>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -33,6 +48,8 @@ using AgentTest::runAgent;
 using AgentTest::ServerScript;
 using AgentTest::ServerStep;
 using AgentTest::TestServer;
+using AgentTest::tooNewAgent;
+using AgentTest::wrongCompact;
 
 constexpr std::string_view SseHead =
     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
@@ -61,20 +78,143 @@ ServerScript respond(std::vector<ServerStep> Steps) {
 // from parts so that codespell does not read it as a typo.
 const std::vector<std::string> HelloPieces{std::string("H") + "el", "lo"};
 
-// The hello pieces, a stop frame and [DONE].
-ServerScript helloScript() {
-  return respond({ServerStep::send(std::string(SseHead)),
-                  ServerStep::send(
-                      textFrame(HelloPieces[0]) + textFrame(HelloPieces[1]) +
-                      R"(data: {"model":"m","choices":[{"index":0,"delta":{},)"
-                      R"("finish_reason":"stop"}]})"
-                      "\n\ndata: [DONE]\n\n")});
+// The text frames of Pieces, a stop frame and [DONE].
+ServerScript replyScript(const std::vector<std::string> &Pieces) {
+  std::string Frames;
+  for (const auto &Piece : Pieces) {
+    Frames += textFrame(Piece);
+  }
+  return respond(
+      {ServerStep::send(std::string(SseHead)),
+       ServerStep::send(
+           Frames + R"(data: {"model":"m","choices":[{"index":0,"delta":{},)"
+                    R"("finish_reason":"stop"}]})"
+                    "\n\ndata: [DONE]\n\n")});
 }
+
+ServerScript helloScript() { return replyScript(HelloPieces); }
 
 AgentRig serverRig(const TestServer &Server,
                    std::optional<OpenAIApi> Api = OpenAIApi::Chat) {
   return AgentRig(makeModels(
       "m", "http://127.0.0.1:" + std::to_string(Server.port()) + "/v1", Api));
+}
+
+// A port with no listener.
+uint16_t closedPort() {
+  TestServer Closed;
+  return Closed.port();
+}
+
+struct CloseFile {
+  void operator()(std::FILE *Stream) const { std::fclose(Stream); }
+};
+using FilePtr = std::unique_ptr<std::FILE, CloseFile>;
+
+std::string contents(std::FILE *Stream) {
+  std::string Result;
+  std::rewind(Stream);
+  for (int C = std::fgetc(Stream); C != EOF; C = std::fgetc(Stream)) {
+    Result += static_cast<char>(C);
+  }
+  return Result;
+}
+
+struct Driven {
+  int Status = -1;
+  std::string Out, Err;
+  std::vector<SessionEntry> Entries;
+};
+
+// Write Wasm to a file and run it through runAgent, with default bound to
+// the server at Port and In as the input.
+Driven drive(Span<const Byte> Wasm, AgentOptions Options, uint16_t Port,
+             std::string_view In = {},
+             std::chrono::milliseconds Grace = std::chrono::seconds(10),
+             std::FILE *InFile = nullptr,
+             std::chrono::milliseconds DefaultLimit = std::chrono::minutes(30),
+             std::optional<OpenAIApi> Api = OpenAIApi::Chat) {
+  Driven Res;
+  AgentTest::TempDir Dir;
+  std::filesystem::create_directories(Dir.Path);
+  Options.AgentPath = (Dir.Path / "fixture.wasm").string();
+  {
+    std::ofstream File(Options.AgentPath, std::ios::binary);
+    File.write(reinterpret_cast<const char *>(Wasm.data()),
+               static_cast<std::streamsize>(Wasm.size()));
+  }
+  auto Store =
+      SessionStore::open(Dir.Path / "sessions", "main"sv, "fixture", false);
+  if (!Store) {
+    ADD_FAILURE() << Store.error();
+    return Res;
+  }
+  FilePtr Out(std::tmpfile()), Err(std::tmpfile()), Input(std::tmpfile());
+  std::fwrite(In.data(), 1, In.size(), Input.get());
+  std::rewind(Input.get());
+  RunnerIo Io;
+  Io.Out = Out.get();
+  Io.Err = Err.get();
+  Io.In = InFile != nullptr ? InFile : Input.get();
+  Io.Grace = Grace;
+  Io.DefaultLimit = DefaultLimit;
+  Res.Status = runAgent(
+      Options,
+      makeModels("m", "http://127.0.0.1:" + std::to_string(Port) + "/v1", Api),
+      **Store, Io);
+  Res.Out = contents(Out.get());
+  Res.Err = contents(Err.get());
+  Res.Entries = (*Store)->read(0, SessionStore::MaxReadPage);
+  return Res;
+}
+
+// Ignores SIGINT, and raises it from a thread After the runner installed
+// its handler, then runs Then.
+class InterruptAfter {
+public:
+  InterruptAfter(std::chrono::milliseconds After,
+                 std::function<void()> Then = {},
+                 std::function<bool()> Ready = {}) {
+    struct sigaction Ignore = {};
+    Ignore.sa_handler = SIG_IGN;
+    sigemptyset(&Ignore.sa_mask);
+    Ignored = sigaction(SIGINT, &Ignore, &Saved) == 0;
+    Raiser = std::thread(
+        [After, Then = std::move(Then), Ready = std::move(Ready)]() {
+          const auto Until = std::chrono::steady_clock::now() + 5s;
+          while (std::chrono::steady_clock::now() < Until) {
+            struct sigaction Current = {};
+            sigaction(SIGINT, nullptr, &Current);
+            if (Current.sa_handler != SIG_IGN && (!Ready || Ready())) {
+              break;
+            }
+            std::this_thread::sleep_for(10ms);
+          }
+          std::this_thread::sleep_for(After);
+          std::raise(SIGINT);
+          if (Then) {
+            Then();
+          }
+        });
+  }
+  // Joins the thread; true when the runner restored SIG_IGN.
+  bool finish() {
+    Raiser.join();
+    struct sigaction Restored = {};
+    sigaction(SIGINT, &Saved, &Restored);
+    return Ignored && Restored.sa_handler == SIG_IGN;
+  }
+
+private:
+  struct sigaction Saved = {};
+  bool Ignored = false;
+  std::thread Raiser;
+};
+
+AgentOptions withMessage(std::string Message) {
+  AgentOptions Options;
+  Options.Message = std::move(Message);
+  return Options;
 }
 
 template <typename L> void checkChat(Span<const Byte> Wasm) {
@@ -162,6 +302,420 @@ template <typename L> void checkChat(Span<const Byte> Wasm) {
     ASSERT_TRUE(Res.Outcome);
     ASSERT_TRUE(*Res.Outcome);
     EXPECT_EQ((*Res.Outcome)->End.Case, Finish::Kind::InputRequired);
+  }
+}
+
+template <typename L> void checkDriver(Span<const Byte> Wasm) {
+  // 1. A reply Hi prints Hi.
+  {
+    TestServer Server;
+    Server.expect(replyScript({"Hi"}));
+    auto Res = drive(Wasm, withMessage("hello"), Server.port());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Out, "Hi\n");
+  }
+
+  // 2. A message that ends with ? gives 3.
+  {
+    TestServer Server;
+    Server.expect(replyScript({"Hi"}));
+    auto Res = drive(Wasm, withMessage("hello?"), Server.port());
+    EXPECT_EQ(Res.Status, 3) << Res.Err;
+  }
+
+  // 3. nomodel gives 1 and names the alias.
+  {
+    auto Res = drive(Wasm, withMessage("nomodel"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("missing"), std::string::npos) << Res.Err;
+  }
+
+  // 4. trap gives 1 and names the trap.
+  {
+    auto Res = drive(Wasm, withMessage("trap"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("unreachable"), std::string::npos) << Res.Err;
+  }
+
+  // 5. leak returns long before the settle limit.
+  {
+    const auto Start = std::chrono::steady_clock::now();
+    auto Res = drive(Wasm, withMessage("leak"), closedPort());
+    EXPECT_LT(std::chrono::steady_clock::now() - Start, 8s);
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+  }
+
+  // 6. Loop mode: two runs, the status of the last.
+  {
+    TestServer Server;
+    auto Script = replyScript({"Hi"});
+    Script.Connections = 2;
+    Server.expect(std::move(Script));
+    auto Res = drive(Wasm, AgentOptions{}, Server.port(), "a\n\nb?\n");
+    EXPECT_EQ(Res.Status, 3) << Res.Err;
+    EXPECT_EQ(Server.requests().size(), 2U);
+  }
+
+  // 7. --json-events prints JSON lines, the outcome last.
+  {
+    TestServer Server;
+    Server.expect(replyScript({"Hi"}));
+    auto Options = withMessage("hello");
+    Options.JsonEvents = true;
+    auto Res = drive(Wasm, Options, Server.port());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    simdjson::dom::parser Parser;
+    std::string_view Type;
+    size_t Lines = 0;
+    std::string_view Rest = Res.Out;
+    while (!Rest.empty()) {
+      const auto End = Rest.find('\n');
+      ASSERT_NE(End, std::string_view::npos) << Res.Out;
+      const std::string Line(Rest.substr(0, End));
+      Rest.remove_prefix(End + 1);
+      simdjson::dom::element Doc;
+      ASSERT_EQ(Parser.parse(Line).get(Doc), simdjson::SUCCESS) << Line;
+      ASSERT_EQ(Doc["type"].get(Type), simdjson::SUCCESS) << Line;
+      ++Lines;
+    }
+    EXPECT_GE(Lines, 2U);
+    EXPECT_EQ(Type, "outcome");
+  }
+
+  // 8. A Ctrl-C while chat waits for the head cancels the run.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::sleep(10s)}));
+    InterruptAfter Interrupt(300ms, {},
+                             [&Server]() { return Server.received(); });
+    const auto Start = std::chrono::steady_clock::now();
+    auto Res = drive(Wasm, withMessage("hello"), Server.port());
+    const auto Took = std::chrono::steady_clock::now() - Start;
+    EXPECT_TRUE(Interrupt.finish());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_LT(Took, 5s);
+    EXPECT_NE(Res.Err.find("cancelled"), std::string::npos) << Res.Err;
+  }
+
+  // 9. The driver deadline cancels a stream that never ends.
+  {
+    TestServer Server;
+    std::vector<ServerStep> Steps{ServerStep::send(std::string(SseHead))};
+    for (int I = 0; I < 300; ++I) {
+      Steps.push_back(ServerStep::send(textFrame("x")));
+      Steps.push_back(ServerStep::sleep(100ms));
+    }
+    Server.expect(respond(std::move(Steps)));
+    auto Options = withMessage("hello");
+    Options.MaxDurationSeconds = 1;
+    const auto Start = std::chrono::steady_clock::now();
+    auto Res = drive(Wasm, Options, Server.port(), {}, 1s);
+    EXPECT_LT(std::chrono::steady_clock::now() - Start, 15s);
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("cancelled"), std::string::npos) << Res.Err;
+  }
+
+  // 10. A Ctrl-C at the loop-mode read ends the loop before a line comes.
+  {
+    std::array<int, 2> Fds;
+    ASSERT_EQ(::pipe(Fds.data()), 0);
+    FilePtr Input(::fdopen(Fds[0], "r"));
+    ASSERT_TRUE(Input);
+    const int Writer = Fds[1];
+    InterruptAfter Interrupt(300ms, [Writer]() {
+      std::this_thread::sleep_for(100ms);
+      [[maybe_unused]] const auto Wrote = ::write(Writer, "hello\n", 6);
+      ::close(Writer);
+    });
+    const auto Start = std::chrono::steady_clock::now();
+    auto Res = drive(Wasm, AgentOptions{}, closedPort(), {}, 10s, Input.get());
+    const auto Took = std::chrono::steady_clock::now() - Start;
+    EXPECT_TRUE(Interrupt.finish());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_LT(Took, 5s);
+    EXPECT_TRUE(Res.Entries.empty());
+    EXPECT_NE(Res.Err.find("interrupted"), std::string::npos) << Res.Err;
+  }
+
+  // 11. --compact leaves a fixture.compact entry.
+  {
+    auto Options = withMessage("focus");
+    Options.Compact = true;
+    auto Res = drive(Wasm, Options, closedPort());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    ASSERT_EQ(Res.Entries.size(), 1U);
+    EXPECT_EQ(Res.Entries[0].Kind, "fixture.compact");
+  }
+}
+
+TEST(AgentRunTest, Driver) {
+  // Test runAgent, for both fixtures unless a case says otherwise.
+  // 1. A reply Hi prints Hi on Out, and the status is 0.
+  // 2. A message that ends with ? gives 3.
+  // 3. nomodel gives 1, and Err names missing.
+  // 4. trap gives 1, and Err holds the trap.
+  // 5. leak keeps a session.follow stream past its outcome and gives 0
+  //    within 3 s, long before the 10 s settle limit.
+  // 6. Loop mode over a, an empty line and b? runs twice and gives 3.
+  // 7. Each line of --json-events parses, and the last is the outcome.
+  // 8. A Ctrl-C before acceptance gives 1 within 5 s, with cancelled.
+  // 9. The driver deadline ends a stream that never ends, with 1.
+  // 10. A Ctrl-C at the loop-mode read gives 1, and no run starts.
+  // 11. --compact leaves a fixture.compact entry and gives 0.
+  // 12. TooNewAgent gives 1 and names its run export and the imports.
+  // 13. A run export of another type is refused with the shape message.
+  // 14. --compact on an agent with no compact export gives 1.
+  // 15. An agent with no run export, or a run of another line, gives 1
+  //     and names the lines that this host serves.
+  // 16. --compact on a compact export of another type gives 1 with the
+  //     shape message.
+  // 17. --effort turbo is a usage error on 0.4 and reaches the 0.5 agent.
+  // 18. The first run instantiates the agent once.
+  // 19. With no api setting, a text reply of /responses prints its text.
+
+  // The agent of cases 13 and 14: a run with the right labels and a u32
+  // result, and no compact.
+  // (component
+  //   (core module $m
+  //     (memory (export "mem") 1)
+  //     (func (export "run") (param i32 i32 i32 i32) (result i32)
+  //       i32.const 0)
+  //     (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+  //       i32.const 0))
+  //   (core instance $i (instantiate $m))
+  //   (func $run (param "message" string) (param "options" string)
+  //     (result u32)
+  //     (canon lift (core func $i "run") (memory $i "mem")
+  //       (realloc (func $i "realloc"))))
+  //   (instance $run-inst (export "run" (func $run)))
+  //   (export "cosmonic:agent/run@0.5.0" (instance $run-inst)))
+  std::array<WasmEdge::Byte, 262> WrongShape{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x4e, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x01, 0x60, 0x04, 0x7f,
+      0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x00, 0x05, 0x03,
+      0x01, 0x00, 0x01, 0x07, 0x17, 0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
+      0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, 0x07, 0x72, 0x65, 0x61, 0x6c, 0x6c,
+      0x6f, 0x63, 0x00, 0x01, 0x0a, 0x0b, 0x02, 0x04, 0x00, 0x41, 0x00, 0x0b,
+      0x04, 0x00, 0x41, 0x00, 0x0b, 0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65,
+      0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x17,
+      0x01, 0x40, 0x02, 0x07, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x73,
+      0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x73, 0x00, 0x79, 0x06,
+      0x1d, 0x03, 0x00, 0x00, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02,
+      0x01, 0x00, 0x03, 0x6d, 0x65, 0x6d, 0x00, 0x00, 0x01, 0x00, 0x07, 0x72,
+      0x65, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x08, 0x0a, 0x01, 0x00, 0x00, 0x00,
+      0x02, 0x03, 0x00, 0x04, 0x01, 0x00, 0x05, 0x0a, 0x01, 0x01, 0x01, 0x00,
+      0x03, 0x72, 0x75, 0x6e, 0x01, 0x00, 0x0b, 0x1e, 0x01, 0x00, 0x18, 0x63,
+      0x6f, 0x73, 0x6d, 0x6f, 0x6e, 0x69, 0x63, 0x3a, 0x61, 0x67, 0x65, 0x6e,
+      0x74, 0x2f, 0x72, 0x75, 0x6e, 0x40, 0x30, 0x2e, 0x35, 0x2e, 0x30, 0x05,
+      0x00, 0x00, 0x00, 0x36, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65,
+      0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00, 0x11, 0x01,
+      0x00, 0x01, 0x6d, 0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01, 0x69, 0x01,
+      0x07, 0x01, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x0c, 0x05, 0x01,
+      0x00, 0x08, 0x72, 0x75, 0x6e, 0x2d, 0x69, 0x6e, 0x73, 0x74};
+  checkDriver<Line04>(agentFixture04());
+  checkDriver<Line05>(agentFixture05());
+
+  // 12. TooNewAgent is refused at the link.
+  {
+    auto Res = drive(tooNewAgent(), withMessage("hello"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("cosmonic:agent/run@0.5.0#run"), std::string::npos)
+        << Res.Err;
+    EXPECT_NE(Res.Err.find("do not match"), std::string::npos) << Res.Err;
+  }
+
+  // 13. WrongShape is refused before its run starts.
+  {
+    auto Res = drive(WrongShape, withMessage("hello"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("cosmonic:agent/run@0.5.0#run, but its shape does "
+                           "not match cosmonic:agent 0.5.0"),
+              std::string::npos)
+        << Res.Err;
+  }
+
+  // 14. WrongShape has no compact export.
+  {
+    auto Options = withMessage("focus");
+    Options.Compact = true;
+    auto Res = drive(WrongShape, Options, closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("fixture.wasm does not export compact"),
+              std::string::npos)
+        << Res.Err;
+  }
+
+  // 15. An empty component, and a run export of cosmonic:agent 0.6.0.
+  {
+    // (component)
+    std::array<WasmEdge::Byte, 8> Empty{0x00, 0x61, 0x73, 0x6d,
+                                        0x0d, 0x00, 0x01, 0x00};
+    auto Res = drive(Empty, withMessage("hello"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("exports nothing, and this host serves "
+                           "cosmonic:agent 0.4 and 0.5"),
+              std::string::npos)
+        << Res.Err;
+  }
+  {
+    // (component
+    //   (core module $m (func (export "run")))
+    //   (core instance $i (instantiate $m))
+    //   (func $run (canon lift (core func $i "run")))
+    //   (instance $run-inst (export "run" (func $run)))
+    //   (export "cosmonic:agent/run@0.6.0" (instance $run-inst)))
+    std::array<WasmEdge::Byte, 186> NextLine{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2c, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00,
+        0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, 0x00, 0x09, 0x04, 0x6e, 0x61,
+        0x6d, 0x65, 0x00, 0x02, 0x01, 0x6d, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00,
+        0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x09, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x05, 0x0a, 0x01, 0x01, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e,
+        0x01, 0x00, 0x0b, 0x1e, 0x01, 0x00, 0x18, 0x63, 0x6f, 0x73, 0x6d, 0x6f,
+        0x6e, 0x69, 0x63, 0x3a, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2f, 0x72, 0x75,
+        0x6e, 0x40, 0x30, 0x2e, 0x36, 0x2e, 0x30, 0x05, 0x00, 0x00, 0x00, 0x36,
+        0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e,
+        0x61, 0x6d, 0x65, 0x01, 0x06, 0x00, 0x11, 0x01, 0x00, 0x01, 0x6d, 0x01,
+        0x06, 0x00, 0x12, 0x01, 0x00, 0x01, 0x69, 0x01, 0x07, 0x01, 0x01, 0x00,
+        0x03, 0x72, 0x75, 0x6e, 0x01, 0x0c, 0x05, 0x01, 0x00, 0x08, 0x72, 0x75,
+        0x6e, 0x2d, 0x69, 0x6e, 0x73, 0x74};
+    auto Res = drive(NextLine, withMessage("hello"), closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("exports cosmonic:agent/run@0.6.0#run, and this "
+                           "host serves cosmonic:agent 0.4 and 0.5"),
+              std::string::npos)
+        << Res.Err;
+  }
+
+  // 16. WrongCompact takes focus as a string.
+  {
+    auto Options = withMessage("focus");
+    Options.Compact = true;
+    auto Res = drive(wrongCompact(), Options, closedPort());
+    EXPECT_EQ(Res.Status, 1);
+    EXPECT_NE(Res.Err.find("cosmonic:agent/compact@0.5.0#compact, but its "
+                           "shape does not match cosmonic:agent 0.5.0"),
+              std::string::npos)
+        << Res.Err;
+  }
+
+  // 17. --effort turbo on both lines.
+  {
+    auto Options = withMessage("effort");
+    Options.Effort = "turbo";
+    auto Res04 = drive(agentFixture04(), Options, closedPort());
+    EXPECT_EQ(Res04.Status, 2);
+    EXPECT_NE(Res04.Err.find("cosmonic:agent 0.4"), std::string::npos)
+        << Res04.Err;
+    auto Res05 = drive(agentFixture05(), Options, closedPort());
+    EXPECT_EQ(Res05.Status, 0) << Res05.Err;
+    EXPECT_EQ(Res05.Out, "turbo\n");
+  }
+
+  // 18. One debug line per instantiation.
+  {
+    std::ostringstream Log;
+    auto Logger = std::make_shared<spdlog::logger>(
+        "agent-run-lines",
+        std::make_shared<spdlog::sinks::ostream_sink_mt>(Log));
+    Logger->set_level(spdlog::level::debug);
+    const auto Previous = spdlog::default_logger();
+    spdlog::set_default_logger(Logger);
+    auto Res = drive(agentFixture05(), withMessage("effort"), closedPort());
+    spdlog::set_default_logger(Previous);
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    const std::string Lines = Log.str();
+    size_t Count = 0;
+    for (auto At = Lines.find("agent instantiated: "); At != std::string::npos;
+         At = Lines.find("agent instantiated: ", At + 1)) {
+      ++Count;
+    }
+    EXPECT_EQ(Count, 1U) << Lines;
+  }
+
+  // 19. No api setting.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::send(
+        std::string(SseHead) +
+        R"(data: {"type":"response.output_text.delta","output_index":0,)"
+        R"("content_index":0,"delta":"Hi"})"
+        "\n\n"
+        R"(data: {"type":"response.completed","response":{"output":[]}})"
+        "\n\n")}));
+    auto Res = drive(agentFixture05(), withMessage("hello"), Server.port(), {},
+                     10s, nullptr, 30min, std::nullopt);
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Out, "Hi\n");
+    const auto Seen = Server.requests();
+    ASSERT_EQ(Seen.size(), 1U);
+    EXPECT_EQ(Seen[0].Head.rfind("POST /v1/responses HTTP/1.1\r\n", 0), 0U);
+  }
+}
+
+// Test the limit of a run without --max-duration.
+// 1. Each run of loop mode whose stream never ends is cancelled at a limit
+//    of its own, with a line on Err.
+// 2. A run with a --max-duration larger than the limit is not cut.
+// 3. A run that ends before the limit prints no line.
+TEST(AgentRunTest, DefaultLimit) {
+  const auto Slow = [](int Frames) {
+    std::vector<ServerStep> Steps{ServerStep::send(std::string(SseHead))};
+    for (int I = 0; I < Frames; ++I) {
+      Steps.push_back(ServerStep::send(textFrame("x")));
+      Steps.push_back(ServerStep::sleep(100ms));
+    }
+    return Steps;
+  };
+  const auto End = R"(data: {"model":"m","choices":[{"index":0,"delta":{},)"
+                   R"("finish_reason":"stop"}]})"
+                   "\n\ndata: [DONE]\n\n"s;
+  constexpr auto Line = "wasmedge agent: the run reached the default limit of "
+                        "30 minutes, pass --max-duration for a longer run\n"sv;
+
+  // 1. Two runs whose streams never end.
+  {
+    TestServer Server;
+    auto Script = respond(Slow(300));
+    Script.Connections = 2;
+    Server.expect(std::move(Script));
+    const auto Start = std::chrono::steady_clock::now();
+    auto Res = drive(agentFixture04(), AgentOptions{}, Server.port(), "a\nb\n",
+                     10s, nullptr, 1s);
+    const auto Took = std::chrono::steady_clock::now() - Start;
+    EXPECT_GE(Took, 2s);
+    EXPECT_LT(Took, 10s);
+    EXPECT_EQ(Res.Status, 1) << Res.Err;
+    EXPECT_NE(Res.Err.find("cancelled"), std::string::npos) << Res.Err;
+    const auto At = Res.Err.find(Line);
+    ASSERT_NE(At, std::string::npos) << Res.Err;
+    EXPECT_NE(Res.Err.find(Line, At + 1), std::string::npos) << Res.Err;
+    EXPECT_EQ(Server.requests().size(), 2U);
+  }
+
+  // 2. A run with a --max-duration larger than the limit.
+  {
+    TestServer Server;
+    auto Steps = Slow(10);
+    Steps.push_back(ServerStep::send(End));
+    Server.expect(respond(std::move(Steps)));
+    auto Options = withMessage("hello");
+    Options.MaxDurationSeconds = 60;
+    auto Res = drive(agentFixture04(), Options, Server.port(), {}, 10s, nullptr,
+                     300ms);
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Err.find("default limit"), std::string::npos) << Res.Err;
+  }
+
+  // 3. A run that ends before the limit.
+  {
+    TestServer Server;
+    Server.expect(helloScript());
+    auto Res = drive(agentFixture04(), withMessage("hello"), Server.port());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Err.find("default limit"), std::string::npos) << Res.Err;
   }
 }
 

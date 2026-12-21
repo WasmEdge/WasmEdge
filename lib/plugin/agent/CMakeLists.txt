@@ -4,6 +4,7 @@
 wasmedge_add_library(wasmedgeAgent
   command.cpp
   core/json.cpp
+  core/session.cpp
   options/options.cpp
 )
 

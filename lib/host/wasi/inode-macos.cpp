@@ -827,6 +827,10 @@ WasiExpect<void> INode::getAddrinfo(std::string_view Node,
         SysResItem->ai_canonname == nullptr
             ? 0
             : std::strlen(SysResItem->ai_canonname) + 1;
+    if (CanonnameSize != 0 &&
+        CanonnameSize - 1 > std::numeric_limits<__wasi_size_t>::max()) {
+      return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+    }
     if (CanonnameSize > AiCanonnameArray[Idx].size()) {
       return WasiUnexpect(__WASI_ERRNO_FAULT);
     }
@@ -871,7 +875,9 @@ WasiExpect<void> INode::getAddrinfo(std::string_view Node,
     // process ai_canonname in addrinfo
     const auto &CurAiCanonname = AiCanonnameArray[Idx];
     CurAddrinfo->ai_canonname_len =
-        CurAiCanonname.empty() ? 0 : CurAiCanonname.size() - 1;
+        CurAiCanonname.empty()
+            ? 0
+            : static_cast<__wasi_size_t>(CurAiCanonname.size() - 1);
     if (!CurAiCanonname.empty()) {
       std::memcpy(CurAiCanonname.data(), SysResItem->ai_canonname,
                   CurAiCanonname.size());
@@ -1221,6 +1227,9 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
                                    Span<uint8_t> &Flag) const noexcept {
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
+  if (unlikely(Flag.size() > std::numeric_limits<socklen_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   socklen_t Size = static_cast<socklen_t>(Flag.size());
   if (auto Res =
           ::getsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(), &Size);
@@ -1256,8 +1265,12 @@ WasiExpect<void> INode::sockSetOpt(__wasi_sock_opt_level_t SockOptLevel,
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
 
-  if (auto Res = ::setsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(),
-                              Flag.size());
+  if (unlikely(Flag.size() > std::numeric_limits<socklen_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
+  const auto Size = static_cast<socklen_t>(Flag.size());
+  if (auto Res =
+          ::setsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(), Size);
       unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   }

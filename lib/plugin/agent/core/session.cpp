@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/session.h"
+#include "common/spdlog.h"
 #include "options/options.h"
 
 #include <algorithm>
@@ -9,7 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
-#include <limits>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
@@ -24,6 +25,9 @@ using namespace std::literals;
 
 constexpr std::string_view LogMagic = "WEAGLOG1"sv;
 constexpr uint8_t CommitRecord = 1;
+constexpr uint8_t ClearRecord = 2;
+constexpr uint64_t MaxRecordBytes = 64 << 20;
+constexpr uint64_t EntryOverheadBytes = 16;
 
 constexpr std::array<uint32_t, 256> makeCrcTable() noexcept {
   std::array<uint32_t, 256> Table{};
@@ -162,9 +166,10 @@ uint32_t readU32(cxx20::span<const uint8_t> Data) noexcept {
   return Value;
 }
 
-// One record of the log. The reason of a bad record says why it is bad.
+// One record of the log. Size is the full record size when the length is
+// usable, also for a wrong CRC-32.
 struct LogRecord {
-  enum class Status { Ok, Truncated, BadCrc } Code;
+  enum class Status { Ok, CutOff, TooLong, BadCrc } Code;
   cxx20::span<const uint8_t> Payload;
   uint64_t Size = 0;
 };
@@ -172,16 +177,19 @@ struct LogRecord {
 LogRecord readRecord(cxx20::span<const uint8_t> Log, uint64_t Offset) noexcept {
   const uint64_t Left = Log.size() - Offset;
   if (Left < 4) {
-    return {LogRecord::Status::Truncated, {}, 0};
+    return {LogRecord::Status::CutOff, {}, 0};
   }
   const uint64_t Length = readU32(Log.subspan(Offset, 4));
+  if (Length > MaxRecordBytes) {
+    return {LogRecord::Status::TooLong, {}, 0};
+  }
   if (Left - 4 < Length || Left - 4 - Length < 4) {
-    return {LogRecord::Status::Truncated, {}, 0};
+    return {LogRecord::Status::CutOff, {}, 0};
   }
   const auto Covered = Log.subspan(Offset, 4 + Length);
   const auto Stored = readU32(Log.subspan(Offset + 4 + Length, 4));
   if (logCrc32(Covered) != Stored) {
-    return {LogRecord::Status::BadCrc, {}, 0};
+    return {LogRecord::Status::BadCrc, {}, 8 + Length};
   }
   return {LogRecord::Status::Ok, Covered.subspan(4), 8 + Length};
 }
@@ -199,6 +207,10 @@ bool writeAll(int Fd, cxx20::span<const uint8_t> Data, uint64_t Offset,
       Error = errno;
       return false;
     }
+    if (Written == 0) {
+      Error = EIO;
+      return false;
+    }
     Done += static_cast<size_t>(Written);
   }
   return true;
@@ -212,6 +224,21 @@ bool syncFd(int Fd, int &Error) noexcept {
     }
   }
   return true;
+}
+
+bool truncateFd(int Fd, uint64_t Size, int &Error) noexcept {
+  while (::ftruncate(Fd, static_cast<off_t>(Size)) != 0) {
+    if (errno != EINTR) {
+      Error = errno;
+      return false;
+    }
+  }
+  return true;
+}
+
+std::filesystem::path parentOf(const std::filesystem::path &Path) {
+  return Path.has_parent_path() ? Path.parent_path()
+                                : std::filesystem::path(".");
 }
 
 cxx20::expected<void, std::string> syncDir(const std::filesystem::path &Dir) {
@@ -236,9 +263,7 @@ cxx20::expected<void, std::string> makeDirs(const std::filesystem::path &Dir) {
   for (const auto &Part : Dir) {
     Prefix /= Part;
     if (::mkdir(Prefix.c_str(), 0700) == 0) {
-      const auto Parent = Prefix.has_parent_path() ? Prefix.parent_path()
-                                                   : std::filesystem::path(".");
-      if (auto Synced = syncDir(Parent); !Synced) {
+      if (auto Synced = syncDir(parentOf(Prefix)); !Synced) {
         return Synced;
       }
       continue;
@@ -283,6 +308,106 @@ readAll(int Fd, const std::filesystem::path &Path) {
   return Data;
 }
 
+// Takes the lock of the session in Dir. Returns -1 when the lock file was
+// moved or replaced before the lock was taken, so the caller tries again.
+cxx20::expected<int, std::string> lockSession(const std::filesystem::path &Dir,
+                                              std::string_view Name) {
+  const auto LockPath = Dir / "lock";
+  const int Fd = ::open(LockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (Fd < 0) {
+    if (errno == ENOENT) {
+      return -1;
+    }
+    return cxx20::unexpected("cannot open "s + LockPath.string() + ": "s +
+                             systemError(errno));
+  }
+  while (::flock(Fd, LOCK_EX | LOCK_NB) != 0) {
+    const int Error = errno;
+    if (Error == EINTR) {
+      continue;
+    }
+    ::close(Fd);
+    if (Error == EWOULDBLOCK) {
+      return cxx20::unexpected("session \""s + std::string(Name) +
+                               "\" is in use by another command"s);
+    }
+    return cxx20::unexpected("cannot lock "s + LockPath.string() + ": "s +
+                             systemError(Error));
+  }
+  struct stat Held;
+  struct stat Named;
+  if (::fstat(Fd, &Held) != 0) {
+    const int Error = errno;
+    ::close(Fd);
+    return cxx20::unexpected("cannot stat "s + LockPath.string() + ": "s +
+                             systemError(Error));
+  }
+  if (::stat(LockPath.c_str(), &Named) != 0) {
+    const int Error = errno;
+    ::close(Fd);
+    if (Error == ENOENT) {
+      return -1;
+    }
+    return cxx20::unexpected("cannot stat "s + LockPath.string() + ": "s +
+                             systemError(Error));
+  }
+  if (Held.st_dev != Named.st_dev || Held.st_ino != Named.st_ino) {
+    ::close(Fd);
+    return -1;
+  }
+  return Fd;
+}
+
+uint64_t epochMs() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+// Moves the session in Dir aside to <Dir>.old-<ms>, under its lock.
+cxx20::expected<void, std::string>
+moveSessionAside(const std::filesystem::path &Dir, std::string_view Name) {
+  while (true) {
+    struct stat Info;
+    if (::stat(Dir.c_str(), &Info) != 0) {
+      if (errno == ENOENT) {
+        return {};
+      }
+      return cxx20::unexpected("cannot stat "s + Dir.string() + ": "s +
+                               systemError(errno));
+    }
+    auto Lock = lockSession(Dir, Name);
+    if (!Lock) {
+      return cxx20::unexpected(std::move(Lock.error()));
+    }
+    if (*Lock < 0) {
+      continue;
+    }
+    auto Old = Dir;
+    Old += ".old-"s + std::to_string(epochMs());
+    if (::rename(Dir.c_str(), Old.c_str()) != 0) {
+      const int Error = errno;
+      ::close(*Lock);
+      return cxx20::unexpected("cannot move "s + Dir.string() + " to "s +
+                               Old.string() + ": "s + systemError(Error));
+    }
+    auto Synced = syncDir(parentOf(Dir));
+    ::close(*Lock);
+    return Synced;
+  }
+}
+
+SessionError unavailable(std::string Message) {
+  return SessionError{SessionError::Kind::Unavailable, std::move(Message),
+                      LimitScope::Entry, 0, std::nullopt};
+}
+
+std::string brokenMessage(const std::filesystem::path &LogPath) {
+  return "cannot write "s + LogPath.string() +
+         ": an earlier failed write could not be undone"s;
+}
+
 SessionError invalid(std::string Message) {
   return SessionError{SessionError::Kind::InvalidArgument, std::move(Message),
                       LimitScope::Entry, 0, std::nullopt};
@@ -308,14 +433,18 @@ uint32_t logCrc32(cxx20::span<const uint8_t> Data) noexcept {
   return Crc ^ 0xFFFFFFFFu;
 }
 
-SessionStore::SessionStore(int Fd, std::filesystem::path LogPath,
+SessionStore::SessionStore(int LockFd, int Fd, std::filesystem::path LogPath,
                            std::string Author, Clock Now) noexcept
-    : Fd(Fd), LogPath(std::move(LogPath)), Author(std::move(Author)),
-      Now(std::move(Now)), Listeners(std::make_shared<Subscribers>()) {}
+    : LockFd(LockFd), Fd(Fd), LogPath(std::move(LogPath)),
+      Author(std::move(Author)), Now(std::move(Now)),
+      Listeners(std::make_shared<Subscribers>()) {}
 
 SessionStore::~SessionStore() noexcept {
   if (Fd >= 0) {
     ::close(Fd);
+  }
+  if (LockFd >= 0) {
+    ::close(LockFd);
   }
 }
 
@@ -327,81 +456,110 @@ SessionStore::open(const std::filesystem::path &SessionDir,
     return cxx20::unexpected("invalid session name \""s + std::string(Name) +
                              "\""s);
   }
-  if (Fresh) {
-    return cxx20::unexpected("fresh sessions are not implemented"s);
-  }
   if (!Now) {
-    Now = []() {
-      return static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(
-              std::chrono::system_clock::now().time_since_epoch())
-              .count());
-    };
+    Now = epochMs;
   }
   const auto Dir = SessionDir / std::filesystem::path(Name);
-  if (auto Made = makeDirs(Dir); !Made) {
-    return cxx20::unexpected(std::move(Made.error()));
+  if (Fresh) {
+    if (auto Moved = moveSessionAside(Dir, Name); !Moved) {
+      return cxx20::unexpected(std::move(Moved.error()));
+    }
+  }
+  int LockFd = -1;
+  while (LockFd < 0) {
+    if (auto Made = makeDirs(Dir); !Made) {
+      return cxx20::unexpected(std::move(Made.error()));
+    }
+    auto Lock = lockSession(Dir, Name);
+    if (!Lock) {
+      return cxx20::unexpected(std::move(Lock.error()));
+    }
+    LockFd = *Lock;
   }
 
   auto LogPath = Dir / "log";
   const int Fd = ::open(LogPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (Fd < 0) {
+    const int Error = errno;
+    ::close(LockFd);
     return cxx20::unexpected("cannot open "s + LogPath.string() + ": "s +
-                             systemError(errno));
+                             systemError(Error));
   }
   std::unique_ptr<SessionStore> Store(
-      new SessionStore(Fd, LogPath, std::move(Author), std::move(Now)));
+      new SessionStore(LockFd, Fd, LogPath, std::move(Author), std::move(Now)));
 
   auto Log = readAll(Fd, LogPath);
   if (!Log) {
     return cxx20::unexpected(std::move(Log.error()));
   }
-  if (Log->empty()) {
-    const auto *Magic = reinterpret_cast<const uint8_t *>(LogMagic.data());
-    int Error = 0;
-    if (!writeAll(Fd, {Magic, LogMagic.size()}, 0, Error) ||
-        !syncFd(Fd, Error)) {
-      return cxx20::unexpected("cannot write "s + LogPath.string() + ": "s +
-                               systemError(Error));
-    }
-    if (auto Synced = syncDir(Dir); !Synced) {
-      return cxx20::unexpected(std::move(Synced.error()));
-    }
-    Store->LogSize = LogMagic.size();
-    return Store;
-  }
-  if (auto Replayed = Store->replay(*Log); !Replayed) {
-    return cxx20::unexpected("session log "s + LogPath.string() + ": "s +
-                             Replayed.error());
+  if (auto Recovered = Store->recover(std::move(*Log)); !Recovered) {
+    return cxx20::unexpected(std::move(Recovered.error()));
   }
   return Store;
 }
 
 cxx20::expected<void, std::string>
-SessionStore::replay(cxx20::span<const uint8_t> Log) {
+SessionStore::recover(std::vector<uint8_t> Log) {
+  const auto Damaged = [this](uint64_t Offset) {
+    return cxx20::unexpected("session log "s + LogPath.string() +
+                             " is damaged at offset "s +
+                             std::to_string(Offset) +
+                             "; move the session aside or use --new-session"s);
+  };
+  const auto Failed = [this](std::string_view What, int Error) {
+    return cxx20::unexpected("cannot "s + std::string(What) + " "s +
+                             LogPath.string() + ": "s + systemError(Error));
+  };
+  int Error = 0;
+  if (Log.size() < LogMagic.size() &&
+      std::equal(Log.begin(), Log.end(), LogMagic.begin())) {
+    const auto *Magic = reinterpret_cast<const uint8_t *>(LogMagic.data());
+    if (!writeAll(Fd, {Magic, LogMagic.size()}, 0, Error) ||
+        !syncFd(Fd, Error)) {
+      return Failed("write"sv, Error);
+    }
+    if (auto Synced = syncDir(parentOf(LogPath)); !Synced) {
+      return Synced;
+    }
+    LogSize = LogMagic.size();
+    return {};
+  }
   if (Log.size() < LogMagic.size() ||
       !std::equal(LogMagic.begin(), LogMagic.end(), Log.begin())) {
-    return cxx20::unexpected("bad magic at offset 0"s);
+    return Damaged(0);
   }
+
+  const cxx20::span<const uint8_t> Data(Log);
   uint64_t Offset = LogMagic.size();
-  while (Offset < Log.size()) {
-    const auto Record = readRecord(Log, Offset);
+  while (Offset < Data.size()) {
+    const auto Record = readRecord(Data, Offset);
     switch (Record.Code) {
-    case LogRecord::Status::Truncated:
-      return cxx20::unexpected("cut-off record at offset "s +
-                               std::to_string(Offset));
-    case LogRecord::Status::BadCrc:
-      return cxx20::unexpected("bad CRC-32 in the record at offset "s +
-                               std::to_string(Offset));
     case LogRecord::Status::Ok:
+      if (auto Applied = replayRecord(Record.Payload); !Applied) {
+        spdlog::debug("session log {}: bad record at offset {}: {}"sv,
+                      LogPath.string(), Offset, Applied.error());
+        return Damaged(Offset);
+      }
+      Offset += Record.Size;
+      continue;
+    case LogRecord::Status::TooLong:
+      return Damaged(Offset);
+    case LogRecord::Status::BadCrc:
+      if (Offset + Record.Size != Data.size() &&
+          !std::all_of(Data.begin() + static_cast<ptrdiff_t>(Offset),
+                       Data.end(), [](uint8_t Byte) { return Byte == 0; })) {
+        return Damaged(Offset);
+      }
+      break;
+    case LogRecord::Status::CutOff:
       break;
     }
-    if (auto Applied = replayRecord(Record.Payload); !Applied) {
-      return cxx20::unexpected("bad record at offset "s +
-                               std::to_string(Offset) + ": "s +
-                               Applied.error());
+    if (!truncateFd(Fd, Offset, Error) || !syncFd(Fd, Error)) {
+      return Failed("truncate"sv, Error);
     }
-    Offset += Record.Size;
+    spdlog::warn("session log {}: dropped a cut-off record at offset {}"sv,
+                 LogPath.string(), Offset);
+    break;
   }
   LogSize = Offset;
   return {};
@@ -413,6 +571,17 @@ SessionStore::replayRecord(cxx20::span<const uint8_t> Payload) {
   const auto Type = In.u8();
   if (!Type) {
     return cxx20::unexpected("empty payload"s);
+  }
+  if (*Type == ClearRecord) {
+    const auto Seq = In.u64();
+    const auto Version = In.u64();
+    if (!Seq || !Version || !In.done()) {
+      return cxx20::unexpected("bad clear record"s);
+    }
+    forget();
+    SeqCounter = std::max(SeqCounter, *Seq);
+    VersionCounter = std::max(VersionCounter, *Version);
+    return {};
   }
   if (*Type != CommitRecord) {
     return cxx20::unexpected("unknown record type "s + std::to_string(*Type));
@@ -505,24 +674,34 @@ void SessionStore::retain(const std::string &Id, const Committed &Result) {
   }
 }
 
+void SessionStore::forget() noexcept {
+  Entries.clear();
+  State.reset();
+  Retained.clear();
+  RetainedOrder.clear();
+}
+
 SessionResult<void> SessionStore::append(const std::vector<uint8_t> &Record) {
   int Error = 0;
   if (writeAll(Fd, Record, LogSize, Error) && syncFd(Fd, Error)) {
     LogSize += Record.size();
     return {};
   }
-  while (::ftruncate(Fd, static_cast<off_t>(LogSize)) != 0 && errno == EINTR) {
+  int TruncateError = 0;
+  if (!truncateFd(Fd, LogSize, TruncateError)) {
+    Broken = true;
   }
-  return cxx20::unexpected(SessionError{SessionError::Kind::Unavailable,
-                                        "cannot write "s + LogPath.string() +
-                                            ": "s + systemError(Error),
-                                        LimitScope::Entry, 0, std::nullopt});
+  return cxx20::unexpected(unavailable("cannot write "s + LogPath.string() +
+                                       ": "s + systemError(Error)));
 }
 
 SessionResult<CommitResult>
 SessionStore::commit(std::vector<NewEntry> NewEntries,
                      std::optional<std::vector<uint8_t>> NewState,
                      CommitOptions Options) {
+  if (Broken) {
+    return cxx20::unexpected(unavailable(brokenMessage(LogPath)));
+  }
   if (Options.CommitId) {
     const auto &Id = *Options.CommitId;
     if (Id.empty()) {
@@ -571,7 +750,7 @@ SessionStore::commit(std::vector<NewEntry> NewEntries,
               std::to_string(MaxEntryBytes) + " bytes"s,
           LimitScope::Entry, MaxEntryBytes, static_cast<uint32_t>(I)));
     }
-    Total += Size;
+    Total += Size + NewEntries[I].Kind.size() + EntryOverheadBytes;
   }
   if (NewState) {
     if (NewState->size() > MaxStateBytes) {
@@ -614,8 +793,11 @@ SessionStore::commit(std::vector<NewEntry> NewEntries,
     Payload.str(
         {reinterpret_cast<const char *>(NewState->data()), NewState->size()});
   }
-  if (Payload.Bytes.size() > std::numeric_limits<uint32_t>::max() - 8u) {
-    return cxx20::unexpected(invalid("the commit record is over 4 GiB"s));
+  if (Payload.Bytes.size() > MaxRecordBytes) {
+    return cxx20::unexpected(
+        tooLarge("the commit record is over the record limit of "s +
+                     std::to_string(MaxRecordBytes) + " bytes"s,
+                 LimitScope::Session, MaxRecordBytes, std::nullopt));
   }
   if (auto Written = append(frameRecord(Payload.Bytes)); !Written) {
     return cxx20::unexpected(std::move(Written.error()));
@@ -656,9 +838,50 @@ std::vector<SessionEntry> SessionStore::read(uint64_t Start,
 }
 
 SessionResult<void> SessionStore::clear() {
-  return cxx20::unexpected(SessionError{SessionError::Kind::Unavailable,
-                                        "not implemented"s, LimitScope::Entry,
-                                        0, std::nullopt});
+  if (Broken) {
+    return cxx20::unexpected(unavailable(brokenMessage(LogPath)));
+  }
+  Encoder Payload;
+  Payload.u8(ClearRecord);
+  Payload.u64(SeqCounter);
+  Payload.u64(VersionCounter);
+  Encoder File;
+  File.raw(
+      {reinterpret_cast<const uint8_t *>(LogMagic.data()), LogMagic.size()});
+  File.raw(frameRecord(Payload.Bytes));
+
+  const auto Dir = parentOf(LogPath);
+  const auto TmpPath = Dir / "log.tmp";
+  const int TmpFd =
+      ::open(TmpPath.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (TmpFd < 0) {
+    return cxx20::unexpected(unavailable("cannot open "s + TmpPath.string() +
+                                         ": "s + systemError(errno)));
+  }
+  int Error = 0;
+  if (!writeAll(TmpFd, File.Bytes, 0, Error) || !syncFd(TmpFd, Error)) {
+    ::close(TmpFd);
+    ::unlink(TmpPath.c_str());
+    return cxx20::unexpected(unavailable("cannot write "s + TmpPath.string() +
+                                         ": "s + systemError(Error)));
+  }
+  if (::rename(TmpPath.c_str(), LogPath.c_str()) != 0) {
+    Error = errno;
+    ::close(TmpFd);
+    ::unlink(TmpPath.c_str());
+    return cxx20::unexpected(unavailable("cannot rename "s + TmpPath.string() +
+                                         ": "s + systemError(Error)));
+  }
+  ::close(Fd);
+  Fd = TmpFd;
+  LogSize = File.Bytes.size();
+  auto Synced = syncDir(Dir);
+  forget();
+  notify(SessionChange::Cleared);
+  if (!Synced) {
+    return cxx20::unexpected(unavailable(std::move(Synced.error())));
+  }
+  return {};
 }
 
 SessionStore::Subscription

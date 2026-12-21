@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+#include "common/defines.h"
 #include "core/session.h"
 
+#include <array>
+#include <csignal>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
+#include <regex>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <utility>
 #include <variant>
@@ -47,6 +54,31 @@ std::unique_ptr<SessionStore> openStore(const std::filesystem::path &Dir,
                                   Now ? std::move(Now) : counterClock());
   EXPECT_TRUE(Store) << (Store ? std::string() : Store.error());
   return Store ? std::move(*Store) : nullptr;
+}
+
+std::string openError(const std::filesystem::path &Dir, std::string_view Name,
+                      bool Fresh) {
+  auto Store = SessionStore::open(Dir, Name, "tester", Fresh, counterClock());
+  EXPECT_FALSE(Store);
+  return Store ? std::string() : Store.error();
+}
+
+std::string damaged(const std::filesystem::path &Log, uint64_t Offset) {
+  return "session log " + Log.string() + " is damaged at offset " +
+         std::to_string(Offset) +
+         "; move the session aside or use --new-session";
+}
+
+std::vector<uint8_t> readFile(const std::filesystem::path &Path) {
+  std::ifstream In(Path, std::ios::binary);
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>(In), {});
+}
+
+void writeFile(const std::filesystem::path &Path,
+               const std::vector<uint8_t> &Data) {
+  std::ofstream Out(Path, std::ios::binary | std::ios::trunc);
+  Out.write(reinterpret_cast<const char *>(Data.data()),
+            static_cast<std::streamsize>(Data.size()));
 }
 
 std::vector<uint8_t> bytes(std::string_view Text) {
@@ -216,6 +248,8 @@ TEST(AgentSessionTest, Commit) {
 // 2. An oversized state is too large for the state limit, with no index.
 // 3. 33 entries of 1 MiB are too large for the commit limit.
 // 4. An entry of exactly the entry limit commits.
+// 5. The kinds and 16 bytes per entry count toward the commit limit.
+// 6. A record over 64 MiB is too large for the session.
 TEST(AgentSessionTest, Limits) {
   TempDir Dir;
   auto Store = openStore(Dir.Path);
@@ -272,6 +306,38 @@ TEST(AgentSessionTest, Limits) {
     const auto *Done = committedOf(Result);
     ASSERT_NE(Done, nullptr);
     EXPECT_EQ(Done->End, endAt(1));
+  }
+
+  // 5. The kinds and 16 bytes per entry count toward the commit limit.
+  {
+    const size_t Fit = SessionStore::MaxCommitBytes / (256 + 16);
+    std::vector<NewEntry> Entries(Fit + 1, NewEntry{std::string(256, 'k'), {}});
+    auto Result = Store->commit(Entries, std::nullopt, {});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Code, SessionError::Kind::TooLarge);
+    EXPECT_EQ(Result.error().Scope, LimitScope::Session);
+    EXPECT_EQ(Result.error().Limit, 33554432u);
+    Entries.pop_back();
+    ASSERT_NE(committedOf(Store->commit(std::move(Entries), std::nullopt, {})),
+              nullptr);
+    Store.reset();
+    Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, endAt(1 + Fit));
+  }
+
+  // 6. A record over 64 MiB is too large for the session.
+  {
+    TempDir Other;
+    auto Big = SessionStore::open(Other.Path, "main"sv,
+                                  std::string(64 << 20, 'a'), false);
+    ASSERT_TRUE(Big);
+    auto Result = (*Big)->commit({entry("a", "b")}, std::nullopt, {});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Code, SessionError::Kind::TooLarge);
+    EXPECT_EQ(Result.error().Scope, LimitScope::Session);
+    EXPECT_EQ(Result.error().Limit, 67108864u);
+    EXPECT_EQ((*Big)->current().End, JournalEnd{});
   }
 }
 
@@ -341,6 +407,7 @@ TEST(AgentSessionTest, CommitId) {
 // 2. A commit id survives a reopen.
 // 3. Sequence numbers and versions continue after a reopen.
 // 4. The log and the session directory have private modes.
+// 5. One commit writes the bytes of the log format.
 TEST(AgentSessionTest, Reopen) {
   TempDir Dir;
   Snapshot Before;
@@ -413,6 +480,29 @@ TEST(AgentSessionTest, Reopen) {
     EXPECT_EQ(Info.st_mode & 0777, 0600u);
     ASSERT_EQ(::stat((Dir.Path / "main").c_str(), &Info), 0);
     EXPECT_EQ(Info.st_mode & 0777, 0700u);
+  }
+
+  // 5. One commit writes the bytes of the log format.
+  {
+    TempDir Golden;
+    auto Options = stateOptions(std::nullopt, JournalEnd{});
+    Options.CommitId = "id";
+    {
+      auto One = openStore(Golden.Path);
+      ASSERT_TRUE(One);
+      ASSERT_NE(
+          committedOf(One->commit({entry("k", "d")}, bytes("s"), Options)),
+          nullptr);
+    }
+    const std::vector<uint8_t> Expected = {
+        0x57, 0x45, 0x41, 0x47, 0x4c, 0x4f, 0x47, 0x31, 0x3e, 0x00, 0x00, 0x00,
+        0x01, 0xe8, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00,
+        0x00, 0x00, 0x69, 0x64, 0x06, 0x00, 0x00, 0x00, 0x74, 0x65, 0x73, 0x74,
+        0x65, 0x72, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x6b, 0x01, 0x00, 0x00, 0x00, 0x64,
+        0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x73, 0xf2, 0x6a, 0x16, 0x27};
+    EXPECT_EQ(readFile(Golden.Path / "main" / "log"), Expected);
   }
 }
 
@@ -492,5 +582,356 @@ TEST(AgentSessionTest, Subscribe) {
             nullptr);
   EXPECT_EQ(Changes.size(), 1u);
 }
+
+// Test SessionStore::clear.
+// 1. Clear empties the entries and the state.
+// 2. The counters go on, and the empty conditions match again.
+// 3. Clear forgets the commit ids.
+// 4. A subscriber gets Cleared.
+// 5. The counters survive a reopen, and the log holds only the clear and after.
+// 6. A reopen right after clear takes the counters from the clear record.
+TEST(AgentSessionTest, Clear) {
+  TempDir Dir;
+  const auto LogPath = Dir.Path / "main" / "log";
+  {
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    ASSERT_NE(committedOf(Store->commit(
+                  {entry("a", "1"), entry("a", "2"), entry("a", "3")},
+                  std::nullopt, idOptions("k"))),
+              nullptr);
+    ASSERT_NE(committedOf(Store->commit({}, bytes("s1"),
+                                        stateOptions(std::nullopt, endAt(3)))),
+              nullptr);
+    std::vector<SessionChange> Changes;
+    auto Sub = Store->subscribe(
+        [&Changes](SessionChange Change) { Changes.push_back(Change); });
+
+    // 1. Clear empties the entries and the state.
+    ASSERT_TRUE(Store->clear());
+    EXPECT_FALSE(Store->current().State.has_value());
+    EXPECT_EQ(Store->current().End, JournalEnd{});
+    EXPECT_TRUE(Store->read(1, 10).empty());
+
+    // 4. A subscriber gets Cleared.
+    ASSERT_EQ(Changes.size(), 1u);
+    EXPECT_EQ(Changes[0], SessionChange::Cleared);
+
+    // 2. The counters go on, and the empty conditions match again.
+    {
+      auto Result = Store->commit({entry("b", "4")}, bytes("s2"),
+                                  stateOptions(std::nullopt, JournalEnd{}));
+      const auto *Done = committedOf(Result);
+      ASSERT_NE(Done, nullptr);
+      EXPECT_EQ(Done->End, endAt(4));
+      EXPECT_EQ(Done->Version, "v2"s);
+      auto Entries = Store->read(1, 10);
+      ASSERT_EQ(Entries.size(), 1u);
+      EXPECT_EQ(Entries[0].Seq, 4u);
+    }
+
+    // 3. Clear forgets the commit ids: the old result had End 3.
+    {
+      auto Result = Store->commit({}, std::nullopt, idOptions("k"));
+      const auto *Done = committedOf(Result);
+      ASSERT_NE(Done, nullptr);
+      EXPECT_EQ(Done->End, endAt(4));
+    }
+  }
+
+  // 5. The counters survive a reopen, and the log holds only the clear and
+  // after.
+  {
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, endAt(4));
+    EXPECT_EQ(Store->current().State->Version, "v2");
+    auto Next = Store->commit({entry("c", "5")}, std::nullopt, {});
+    ASSERT_NE(committedOf(Next), nullptr);
+    EXPECT_EQ(committedOf(Next)->End, endAt(5));
+    auto State = Store->commit({}, bytes("s3"), stateOptions("v2"s, endAt(5)));
+    ASSERT_NE(committedOf(State), nullptr);
+    EXPECT_EQ(committedOf(State)->Version, "v3"s);
+  }
+  {
+    // The magic and the clear record of seq counter 3 and version counter 1.
+    const std::vector<uint8_t> Head = {
+        0x57, 0x45, 0x41, 0x47, 0x4c, 0x4f, 0x47, 0x31, 0x11, 0x00, 0x00,
+        0x00, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x52, 0x70, 0x64, 0xa4};
+    const auto Log = readFile(LogPath);
+    ASSERT_GE(Log.size(), Head.size());
+    EXPECT_TRUE(std::equal(Head.begin(), Head.end(), Log.begin()));
+    size_t Offset = Head.size();
+    int Commits = 0;
+    while (Offset + 4 < Log.size()) {
+      const uint32_t Length = Log[Offset] | (Log[Offset + 1] << 8) |
+                              (Log[Offset + 2] << 16) |
+                              (uint32_t(Log[Offset + 3]) << 24);
+      EXPECT_EQ(Log[Offset + 4], 1u);
+      Offset += 8 + Length;
+      ++Commits;
+    }
+    EXPECT_EQ(Offset, Log.size());
+    EXPECT_EQ(Commits, 3);
+  }
+
+  // 6. A reopen right after clear takes the counters from the clear record.
+  {
+    TempDir Other;
+    {
+      auto Store = openStore(Other.Path);
+      ASSERT_TRUE(Store);
+      ASSERT_NE(committedOf(Store->commit(
+                    {entry("a", "1"), entry("a", "2"), entry("a", "3")},
+                    bytes("s1"), stateOptions(std::nullopt, JournalEnd{}))),
+                nullptr);
+      ASSERT_TRUE(Store->clear());
+    }
+    auto Store = openStore(Other.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, JournalEnd{});
+    EXPECT_FALSE(Store->current().State.has_value());
+    auto Result = Store->commit({entry("b", "4")}, bytes("s2"),
+                                stateOptions(std::nullopt, JournalEnd{}));
+    const auto *Done = committedOf(Result);
+    ASSERT_NE(Done, nullptr);
+    EXPECT_EQ(Done->End, endAt(4));
+    EXPECT_EQ(Done->Version, "v2"s);
+  }
+}
+
+// Test the recovery of a damaged log.
+// 1. A cut-off last record is dropped and cut from the file.
+// 2. A wrong CRC-32 in the last record drops only that record.
+// 3. A wrong CRC-32 in the first of two records is damage at offset 8.
+// 4. A length of 0x7fffffff in the last record is damage.
+// 5. A file with the bytes WEAG gets a fresh magic and opens empty.
+// 6. A file that starts with XXXXXXXX is damage.
+// 7. A zero-filled tail is cut from the file.
+// 8. A zero-filled tail shorter than a record header is cut from the file.
+TEST(AgentSessionTest, Recovery) {
+  TempDir Dir;
+  const auto LogPath = Dir.Path / "main" / "log";
+  uint64_t FirstEnd = 0;
+  {
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    ASSERT_NE(committedOf(Store->commit({entry("a", "one")}, std::nullopt, {})),
+              nullptr);
+    FirstEnd = std::filesystem::file_size(LogPath);
+    ASSERT_NE(committedOf(Store->commit({entry("b", "two")}, std::nullopt, {})),
+              nullptr);
+  }
+  const auto TwoCommits = readFile(LogPath);
+  ASSERT_GT(TwoCommits.size(), FirstEnd);
+
+  // 1. A cut-off last record is dropped and cut from the file.
+  {
+    auto Log = TwoCommits;
+    Log.resize(Log.size() - 3);
+    writeFile(LogPath, Log);
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, endAt(1));
+    EXPECT_EQ(std::filesystem::file_size(LogPath), FirstEnd);
+  }
+
+  // 2. A wrong CRC-32 in the last record drops only that record.
+  {
+    auto Log = TwoCommits;
+    Log.back() ^= 0xff;
+    writeFile(LogPath, Log);
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, endAt(1));
+    EXPECT_EQ(std::filesystem::file_size(LogPath), FirstEnd);
+  }
+
+  // 3. A wrong CRC-32 in the first of two records is damage at offset 8.
+  {
+    auto Log = TwoCommits;
+    Log[FirstEnd - 1] ^= 0xff;
+    writeFile(LogPath, Log);
+    EXPECT_EQ(openError(Dir.Path, "main"sv, false), damaged(LogPath, 8));
+  }
+
+  // 4. A length of 0x7fffffff in the last record is damage.
+  {
+    auto Log = TwoCommits;
+    Log[FirstEnd] = 0xff;
+    Log[FirstEnd + 1] = 0xff;
+    Log[FirstEnd + 2] = 0xff;
+    Log[FirstEnd + 3] = 0x7f;
+    writeFile(LogPath, Log);
+    EXPECT_EQ(openError(Dir.Path, "main"sv, false), damaged(LogPath, FirstEnd));
+  }
+
+  // 5. A file with the bytes WEAG gets a fresh magic and opens empty.
+  {
+    writeFile(LogPath, bytes("WEAG"));
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, JournalEnd{});
+    EXPECT_FALSE(Store->current().State.has_value());
+    EXPECT_EQ(readFile(LogPath), bytes("WEAGLOG1"));
+  }
+
+  // 6. A file that starts with XXXXXXXX is damage.
+  {
+    writeFile(LogPath, bytes("XXXXXXXX"));
+    EXPECT_EQ(openError(Dir.Path, "main"sv, false), damaged(LogPath, 0));
+  }
+
+  // 7. A zero-filled tail is cut from the file.
+  {
+    auto Log = TwoCommits;
+    Log.resize(Log.size() + 40, 0);
+    writeFile(LogPath, Log);
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store);
+    EXPECT_EQ(Store->current().End, endAt(2));
+    EXPECT_EQ(readFile(LogPath), TwoCommits);
+  }
+
+  // 8. A zero-filled tail shorter than a record header is cut from the file.
+  for (const size_t Zeros : {3u, 6u}) {
+    auto Log = TwoCommits;
+    Log.resize(Log.size() + Zeros, 0);
+    writeFile(LogPath, Log);
+    auto Store = openStore(Dir.Path);
+    ASSERT_TRUE(Store) << Zeros;
+    EXPECT_EQ(Store->current().End, endAt(2)) << Zeros;
+    EXPECT_EQ(readFile(LogPath), TwoCommits) << Zeros;
+  }
+}
+
+// Test the session lock.
+// 1. A second open of a session in use fails, and the first store commits.
+// 2. After the first store is destroyed, the session opens.
+// 3. Another session in the same directory opens at the same time.
+TEST(AgentSessionTest, Lock) {
+  TempDir Dir;
+  auto First = SessionStore::open(Dir.Path, "s"sv, "tester", false);
+  ASSERT_TRUE(First) << First.error();
+
+  // 1. A second open of a session in use fails, and the first store commits.
+  EXPECT_EQ(openError(Dir.Path, "s"sv, false),
+            "session \"s\" is in use by another command");
+  EXPECT_NE(committedOf((*First)->commit({entry("a", "x")}, std::nullopt, {})),
+            nullptr);
+
+  // 3. Another session in the same directory opens at the same time.
+  {
+    auto Other = SessionStore::open(Dir.Path, "t"sv, "tester", false);
+    EXPECT_TRUE(Other) << (Other ? std::string() : Other.error());
+  }
+
+  // 2. After the first store is destroyed, the session opens.
+  First->reset();
+  auto Again = SessionStore::open(Dir.Path, "s"sv, "tester", false);
+  ASSERT_TRUE(Again) << Again.error();
+  EXPECT_EQ((*Again)->current().End, endAt(1));
+}
+
+// Test fresh sessions.
+// 1. Fresh moves the old session to s.old-<ms> and gives an empty session.
+// 2. Fresh on a session in use fails and moves nothing.
+TEST(AgentSessionTest, FreshSession) {
+  TempDir Dir;
+  {
+    auto Store = SessionStore::open(Dir.Path, "s"sv, "tester", false);
+    ASSERT_TRUE(Store) << Store.error();
+    ASSERT_NE(
+        committedOf((*Store)->commit({entry("a", "x")}, std::nullopt, {})),
+        nullptr);
+  }
+  const auto OldDirs = [&Dir]() {
+    std::vector<std::filesystem::path> Found;
+    const std::regex Pattern("s\\.old-[0-9]+");
+    for (const auto &Item : std::filesystem::directory_iterator(Dir.Path)) {
+      if (std::regex_match(Item.path().filename().string(), Pattern)) {
+        Found.push_back(Item.path());
+      }
+    }
+    return Found;
+  };
+
+  // 1. Fresh moves the old session to s.old-<ms> and gives an empty session.
+  auto Store = SessionStore::open(Dir.Path, "s"sv, "tester", true);
+  ASSERT_TRUE(Store) << Store.error();
+  EXPECT_EQ((*Store)->current().End, JournalEnd{});
+  EXPECT_TRUE((*Store)->read(1, 10).empty());
+  {
+    auto Found = OldDirs();
+    ASSERT_EQ(Found.size(), 1u);
+    EXPECT_GT(std::filesystem::file_size(Found[0] / "log"), 8u);
+  }
+
+  // 2. Fresh on a session in use fails and moves nothing.
+  EXPECT_EQ(openError(Dir.Path, "s"sv, true),
+            "session \"s\" is in use by another command");
+  EXPECT_EQ(OldDirs().size(), 1u);
+  EXPECT_TRUE(std::filesystem::exists(Dir.Path / "s" / "log"));
+  EXPECT_NE(committedOf((*Store)->commit({entry("a", "y")}, std::nullopt, {})),
+            nullptr);
+}
+
+#if WASMEDGE_OS_LINUX
+// Restores the file size limit and the SIGXFSZ action.
+struct FileLimitGuard {
+  FileLimitGuard() {
+    ::getrlimit(RLIMIT_FSIZE, &Saved);
+    OldHandler = std::signal(SIGXFSZ, SIG_IGN);
+  }
+  ~FileLimitGuard() { restore(); }
+  void restore() {
+    if (Active) {
+      ::setrlimit(RLIMIT_FSIZE, &Saved);
+      std::signal(SIGXFSZ, OldHandler);
+      Active = false;
+    }
+  }
+  struct rlimit Saved{};
+  void (*OldHandler)(int) = SIG_DFL;
+  bool Active = true;
+};
+
+// Test a failed log write.
+// 1. A write over the file size limit is Unavailable and changes nothing.
+TEST(AgentSessionTest, FailedWrite) {
+  TempDir Dir;
+  const auto LogPath = Dir.Path / "main" / "log";
+  auto Store = openStore(Dir.Path);
+  ASSERT_TRUE(Store);
+  ASSERT_NE(committedOf(Store->commit({entry("a", "x")}, std::nullopt, {})),
+            nullptr);
+  const auto Size = std::filesystem::file_size(LogPath);
+
+  // 1. A write over the file size limit is Unavailable and changes nothing.
+  {
+    FileLimitGuard Guard;
+    struct rlimit Lower = Guard.Saved;
+    Lower.rlim_cur = Size + 100;
+    ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &Lower), 0);
+    auto Result = Store->commit(
+        {NewEntry{"big", std::vector<uint8_t>(1000, 0x5a)}}, std::nullopt, {});
+    Guard.restore();
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Code, SessionError::Kind::Unavailable);
+    EXPECT_NE(Result.error().Message.find("File too large"), std::string::npos)
+        << Result.error().Message;
+    EXPECT_EQ(std::filesystem::file_size(LogPath), Size);
+    EXPECT_EQ(Store->current().End, endAt(1));
+  }
+  ASSERT_NE(committedOf(Store->commit({entry("b", "y")}, std::nullopt, {})),
+            nullptr);
+  Store.reset();
+  auto Again = openStore(Dir.Path);
+  ASSERT_TRUE(Again);
+  EXPECT_EQ(Again->current().End, endAt(2));
+  EXPECT_EQ(Again->read(2, 1)[0].Kind, "b");
+}
+#endif
 
 } // namespace

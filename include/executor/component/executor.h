@@ -132,9 +132,12 @@ public:
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
   writeStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
               Span<const uint8_t> Data);
+  /// Write Vals as the writer, as above; a Stop that holds before a reader
+  /// comes cancels the copy, and the result is Cancelled.
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
   writeStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-              std::vector<ComponentValVariant> Vals);
+              std::vector<ComponentValVariant> Vals,
+              const std::function<bool()> &Stop = {});
   /// Read up to Max elements into Out as the reader, blocking until written
   /// or dropped.
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
@@ -146,6 +149,10 @@ public:
   /// Drop the end behind a handle.
   void dropStreamHandle(const Runtime::Component::CallingFrame &Frame,
                         uint32_t HandleIdx);
+  /// True when the host table of the root of Frame has no end at HandleIdx,
+  /// or the peer of that end was dropped. Never blocks.
+  bool isStreamPeerDropped(const Runtime::Component::CallingFrame &Frame,
+                           uint32_t HandleIdx) const noexcept;
   /// Write one value from a detached host task, then drop the writer handle.
   void spawnStreamWrite(Runtime::Component::CallingFrame &Frame,
                         uint32_t HandleIdx, ComponentValVariant Val);
@@ -861,17 +868,18 @@ private:
                       Runtime::Instance::Component::StreamInstance::Role Role,
                       uint32_t Length) noexcept;
   /// One copy on the end Role of S behind HandleIdx, blocking until its
-  /// result; a wait that fails drops the end.
+  /// result or Stop holds; a wait that fails drops the end.
   Expect<std::pair<Runtime::Instance::Component::StreamInstance::CopyResult,
                    uint32_t>>
   copyHostBuffer(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
                  Runtime::Instance::Component::StreamInstance &S,
-                 Runtime::Instance::Component::StreamInstance::Role Role);
-  /// Copy the loaded host buffer until Total elements moved.
+                 Runtime::Instance::Component::StreamInstance::Role Role,
+                 const std::function<bool()> &Stop = {});
+  /// Copy the loaded host buffer until Total elements moved or Stop holds.
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
   writeHostBuffer(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
                   Runtime::Instance::Component::StreamInstance &S,
-                  uint32_t Total);
+                  uint32_t Total, const std::function<bool()> &Stop = {});
   /// Load and copy the host buffer of the writer of S in turns, as CopyOnce
   /// runs one, until Total elements moved, a copy did not complete, or none
   /// moved; returns the last result and the count moved.

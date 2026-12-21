@@ -40,9 +40,7 @@ void resolveLater(Runtime::Component::CallingFrame &Frame, uint32_t Done,
 /// HandleIdx was dropped.
 inline bool isPeerGone(const Runtime::Component::CallingFrame &Frame,
                        uint32_t HandleIdx) noexcept {
-  const auto *End =
-      Frame.getInstance()->getRoot()->findHostStreamHandle(HandleIdx);
-  return End == nullptr || End->Stream->getPeer(End->Role) == nullptr;
+  return Frame.getExecutor().isStreamPeerDropped(Frame, HandleIdx);
 }
 
 /// Read the stream behind HandleIdx until Consume fails or the writer drops,

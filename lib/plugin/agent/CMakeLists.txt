@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 wasmedge_setup_simdjson()
+find_package(OpenSSL 1.1.1 REQUIRED)
 
 wasmedge_add_library(wasmedgeAgent
   command.cpp
@@ -10,6 +11,9 @@ wasmedge_add_library(wasmedgeAgent
   core/jsonread.cpp
   core/models.cpp
   core/net.cpp
+  core/openai.cpp
+  core/openaishared.cpp
+  core/provider.cpp
   core/session.cpp
   options/options.cpp
 )
@@ -25,4 +29,9 @@ target_link_libraries(wasmedgeAgent
   wasmedgePO
   wasmedgeHostModuleWasi
   simdjson::simdjson
+)
+
+target_link_libraries(wasmedgeAgent
+  PRIVATE
+  OpenSSL::Crypto
 )

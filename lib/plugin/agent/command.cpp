@@ -3,10 +3,12 @@
 
 #include "plugin/agent/command.h"
 #include "common/spdlog.h"
+#include "core/session.h"
 #include "options/options.h"
 #include "po/argument_parser.h"
 
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
@@ -206,6 +208,16 @@ int command(int Argc, const char *Argv[]) noexcept {
     Options.SessionDir = std::move(*Default);
   }
 
+  const auto Author = std::filesystem::path(Options.AgentPath).stem().string();
+  auto Store = SessionStore::open(Options.SessionDir, Options.Session, Author,
+                                  Options.NewSession);
+  if (!Store) {
+    fmt::print(stderr, "wasmedge agent: {}\n"sv, Store.error());
+    return EXIT_FAILURE;
+  }
+
+  fmt::print(stderr, "wasmedge agent: running agents is not available in "
+                     "this build yet\n"sv);
   return EXIT_FAILURE;
 }
 

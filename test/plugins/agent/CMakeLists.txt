@@ -4,6 +4,7 @@
 find_package(OpenSSL 1.1.1 REQUIRED)
 
 wasmedge_add_executable(wasmedgeAgentTests
+  AgentAnthropicTest.cpp
   AgentCommandTest.cpp
   AgentHttpTest.cpp
   AgentJsonTest.cpp

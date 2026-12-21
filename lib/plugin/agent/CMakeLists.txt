@@ -6,6 +6,7 @@ find_package(OpenSSL 1.1.1 REQUIRED)
 
 wasmedge_add_library(wasmedgeAgent
   command.cpp
+  core/anthropic.cpp
   core/http.cpp
   core/json.cpp
   core/jsonread.cpp

@@ -5,6 +5,7 @@ wasmedge_setup_simdjson()
 
 wasmedge_add_library(wasmedgeAgent
   command.cpp
+  core/http.cpp
   core/json.cpp
   core/jsonread.cpp
   core/session.cpp

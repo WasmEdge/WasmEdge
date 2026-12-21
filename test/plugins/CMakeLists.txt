@@ -71,8 +71,8 @@ if(WASMEDGE_PLUGIN_ZLIB)
   add_subdirectory(wasmedge_zlib)
 endif()
 
-# The optional agent module.
-if(WASMEDGE_BUILD_AGENT)
+# The optional agent module. Its tests parse their components from WAT.
+if(WASMEDGE_BUILD_AGENT AND WASMEDGE_BUILD_WAT)
   add_subdirectory(agent)
 endif()
 

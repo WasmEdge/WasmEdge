@@ -19,6 +19,8 @@ wasmedge_add_library(wasmedgeAgent
   core/responses.cpp
   core/session.cpp
   core/text.cpp
+  host/host.cpp
+  host/instances.cpp
   options/options.cpp
   wit/types.cpp
 )

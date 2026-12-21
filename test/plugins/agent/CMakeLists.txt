@@ -7,6 +7,7 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentAnthropicTest.cpp
   AgentChatTest.cpp
   AgentCommandTest.cpp
+  AgentHostTest.cpp
   AgentHttpTest.cpp
   AgentJsonTest.cpp
   AgentModelsTest.cpp
@@ -15,11 +16,14 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentResponsesTest.cpp
   AgentSessionTest.cpp
   AgentWitTest.cpp
+  fixtures.cpp
 )
 
 target_link_libraries(wasmedgeAgentTests
   PRIVATE
   wasmedgeAgent
+  wasmedgeLoader
+  wasmedgeWat
   OpenSSL::SSL
   ${GTEST_BOTH_LIBRARIES}
 )

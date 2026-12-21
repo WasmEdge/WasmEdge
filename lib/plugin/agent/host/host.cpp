@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+#include "host/host.h"
+
+#include "host/instances.h"
+#include "wit/lines.h"
+
+#include <utility>
+
+namespace WasmEdge {
+namespace Agent {
+
+AgentHost::AgentHost(ModelRegistry Models, SessionStore &Session,
+                     std::string CacheScope)
+    : Models(std::move(Models)), Session(Session),
+      CacheScope(std::move(CacheScope)) {
+  if (auto Wake = WakeSource::create()) {
+    CancelWake.emplace(std::move(*Wake));
+  }
+}
+
+void AgentHost::beginRun() {
+  Cancelled.store(false, std::memory_order_release);
+  Ended.store(false, std::memory_order_release);
+  if (CancelWake) {
+    CancelWake->drain();
+  }
+}
+
+void AgentHost::cancelCalls() noexcept {
+  Cancelled.store(true, std::memory_order_release);
+  if (CancelWake) {
+    CancelWake->signal();
+  }
+}
+
+bool AgentHost::callsCancelled() const noexcept {
+  return Cancelled.load(std::memory_order_acquire);
+}
+
+void AgentHost::endRun() noexcept {
+  Ended.store(true, std::memory_order_release);
+  cancelCalls();
+}
+
+bool AgentHost::runEnded() const noexcept {
+  return Ended.load(std::memory_order_acquire);
+}
+
+uint64_t AgentHost::cancelHandle() const noexcept {
+  return CancelWake ? CancelWake->getHandle() : UINT64_MAX;
+}
+
+std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
+AgentHost::newInstances() {
+  auto Insts = newLineInstances<Line04>(*this);
+  for (auto &Inst : newLineInstances<Line05>(*this)) {
+    Insts.push_back(std::move(Inst));
+  }
+  return Insts;
+}
+
+} // namespace Agent
+} // namespace WasmEdge

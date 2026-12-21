@@ -3,22 +3,31 @@
 
 #include "host/instances.h"
 
+#include "common/spdlog.h"
+#include "core/chat.h"
+#include "core/freeform.h"
 #include "core/inference.h"
+#include "core/provider.h"
 #include "core/run.h"
 #include "core/session.h"
 #include "core/tooltypes.h"
 #include "executor/component/executor.h"
+#include "host/framewait.h"
 #include "runtime/component/callingframe.h"
 #include "runtime/component/hostfunc.h"
 #include "runtime/component/wit.h"
 #include "system/wake.h"
 #include "wit/types.h"
 
+#include <chrono>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace WasmEdge {
@@ -26,6 +35,7 @@ namespace Agent {
 
 namespace {
 
+using namespace std::literals;
 using Runtime::Component::Borrow;
 using Runtime::Component::CallingFrame;
 using Runtime::Component::Future;
@@ -263,23 +273,192 @@ public:
 
 // chat
 
+/// The writer task of a chat reply: sends the chunks, then the outcome.
+class ChatWriter {
+public:
+  ChatWriter(AgentHost &Host, std::shared_ptr<ChatCall> Call, uint32_t Chunks,
+             uint32_t Outcome) noexcept
+      : Host(Host), Call(std::move(Call)), Chunks(Chunks), Outcome(Outcome) {}
+
+  Expect<void> operator()(CallingFrame &Frame) {
+    auto &Exec = Frame.getExecutor();
+    FrameWait Wait(Frame, Host, [&Exec, &Frame, Writer = Chunks]() {
+      return Exec.isStreamPeerDropped(Frame, Writer);
+    });
+    const auto Stop = [this]() { return Host.runEnded(); };
+    bool ChunksOpen = true;
+    const auto Failed = [&](const ErrCode &Code) {
+      if (ChunksOpen) {
+        Exec.dropStreamHandle(Frame, Chunks);
+      }
+      Exec.dropStreamHandle(Frame, Outcome);
+      return Unexpect(Code);
+    };
+    std::map<uint32_t, bool> IsWrapped;
+    std::map<uint32_t, FreeformUnwrapper> Unwrappers;
+    bool Wanted = true;
+    while (auto Batch = Call->next(Wait)) {
+      if (!Wanted) {
+        continue;
+      }
+      std::vector<ComponentValVariant> Vals;
+      for (auto &Piece : *Batch) {
+        Piece.Finish.reset();
+        Piece.Tokens.reset();
+        if (auto *Delta = std::get_if<ToolCallDelta>(&Piece.Delta)) {
+          if (Delta->Name) {
+            IsWrapped[Delta->Index] =
+                Call->wrappedTools().count(*Delta->Name) != 0;
+          }
+          if (IsWrapped[Delta->Index] && !Delta->ArgumentsDelta.empty()) {
+            Delta->ArgumentsDelta =
+                Unwrappers[Delta->Index].feed(Delta->ArgumentsDelta);
+            if (Delta->ArgumentsDelta.empty() && !Delta->Id && !Delta->Name &&
+                Piece.Adaptations.empty()) {
+              continue;
+            }
+          }
+        }
+        Vals.push_back(Wit<Chunk>::into(std::move(Piece)));
+      }
+      if (Vals.empty()) {
+        continue;
+      }
+      auto Copied = Exec.writeStream(Frame, Chunks, std::move(Vals), Stop);
+      if (!Copied) {
+        return Failed(Copied.error());
+      }
+      if (*Copied != CopyResult::Completed) {
+        Wanted = false;
+        Call->cancel();
+      }
+    }
+    if (auto Code = Wait.abortCode()) {
+      return Unexpect(*Code);
+    }
+    if (Wanted) {
+      std::vector<ComponentValVariant> Vals;
+      for (auto &[Index, Unwrap] : Unwrappers) {
+        if (auto Tail = Unwrap.finish(); !Tail.empty()) {
+          Chunk Piece;
+          Piece.Delta =
+              ToolCallDelta{Index, std::nullopt, std::nullopt, std::move(Tail)};
+          Vals.push_back(Wit<Chunk>::into(std::move(Piece)));
+        }
+      }
+      if (!Vals.empty()) {
+        if (auto Res = Exec.writeStream(Frame, Chunks, std::move(Vals), Stop);
+            !Res) {
+          return Failed(Res.error());
+        }
+      }
+    }
+    Exec.dropStreamHandle(Frame, Chunks);
+    ChunksOpen = false;
+    std::vector<ComponentValVariant> Vals;
+    Vals.push_back(
+        Wit<Expected<Completion, GenerationError>>::into(Call->outcome()));
+    if (auto Res = Exec.writeStream(Frame, Outcome, std::move(Vals), Stop);
+        !Res) {
+      return Failed(Res.error());
+    }
+    Exec.dropStreamHandle(Frame, Outcome);
+    return {};
+  }
+
+private:
+  AgentHost &Host;
+  std::shared_ptr<ChatCall> Call;
+  uint32_t Chunks;
+  uint32_t Outcome;
+};
+
 /// `chat`
-template <typename L> class ChatCall : public AgentFunction<ChatCall<L>> {
+template <typename L>
+class ChatFunction : public AgentFunction<ChatFunction<L>> {
 public:
   static constexpr const char *ParamNames[] = {"model", "messages",
                                                "messages-done", "options"};
-  using AgentFunction<ChatCall<L>>::AgentFunction;
+  ChatFunction(AgentHost &Owner, ComponentValType ChunkType,
+               ComponentValType OutcomeType) noexcept
+      : AgentFunction<ChatFunction<L>>(Owner), ChunkType(std::move(ChunkType)),
+        OutcomeType(std::move(OutcomeType)) {}
+
   Expect<Expected<Reply, RequestError>>
-  body(CallingFrame &Frame, ModelBorrow, Stream<Message> Messages,
-       Future<Expected<WitUnit, std::string>> Done, ChatOptionsOf<L>) {
-    Frame.getExecutor().dropStreamHandle(Frame, Messages.HandleIdx);
-    Frame.getExecutor().dropStreamHandle(Frame, Done.HandleIdx);
-    RequestError Err;
-    Err.Case = RequestError::Kind::Other;
-    Err.Text = "chat is not available";
-    return Expected<Reply, RequestError>(
-        Unexpected<RequestError>(std::move(Err)));
+  body(CallingFrame &Frame, ModelBorrow Model, Stream<Message> Messages,
+       Future<Expected<WitUnit, std::string>> Done, ChatOptionsOf<L> Options) {
+    using Result = Expected<Reply, RequestError>;
+    const auto CallStart = std::chrono::steady_clock::now();
+    auto &Exec = Frame.getExecutor();
+    AgentHost &Host = this->Host;
+    ChatRequest Request;
+    std::vector<ComponentValVariant> Vals;
+    while (true) {
+      EXPECTED_TRY(auto Read,
+                   Exec.readStream(Frame, Messages.HandleIdx, Vals, MaxRead));
+      for (const auto &Val : Vals) {
+        Request.Messages.push_back(Wit<Message>::from(Val));
+      }
+      if (Read != CopyResult::Completed) {
+        break;
+      }
+    }
+    Exec.dropStreamHandle(Frame, Messages.HandleIdx);
+    EXPECTED_TRY(Exec.readStream(Frame, Done.HandleIdx, Vals, 1));
+    Exec.dropStreamHandle(Frame, Done.HandleIdx);
+    if (Vals.empty()) {
+      return Result(Unexpected<RequestError>(
+          requestError(RequestError::Kind::MessagesIncomplete,
+                       "messages-done was dropped")));
+    }
+    if (auto Finished = Wit<Expected<WitUnit, std::string>>::from(Vals[0]);
+        !Finished) {
+      return Result(Unexpected<RequestError>(
+          requestError(RequestError::Kind::MessagesIncomplete,
+                       std::move(Finished.error()))));
+    }
+    if (Frame.isCancelled()) {
+      return Result(Unexpected<RequestError>(requestError(
+          RequestError::Kind::Cancelled, "the call was cancelled")));
+    }
+
+    const auto *Handle = Host.modelHandles().getHolder(Model.Rep);
+    if (Handle == nullptr) {
+      return Result(Unexpected<RequestError>(
+          requestError(RequestError::Kind::Other, "unknown model")));
+    }
+    Request.Options = std::move(Options.Value);
+    Request.CacheScope = Host.cacheScope();
+    Request.AllowUrl = [](std::string_view) { return false; };
+    for (const auto &[Name, Value] : Request.Options.Meta.Labels) {
+      spdlog::debug("chat label {}={}"sv, Name, Value);
+    }
+
+    FrameWait Wait(Frame, Host, nullptr);
+    auto Call = ChatCall::start(*Handle, Request, Wait, CallStart);
+    if (auto Code = Wait.abortCode()) {
+      return Unexpect(*Code);
+    }
+    if (!Call) {
+      return Result(Unexpected<RequestError>(std::move(Call.error())));
+    }
+    if (Frame.isCancelled()) {
+      return Result(Unexpected<RequestError>(requestError(
+          RequestError::Kind::Cancelled, "the call was cancelled")));
+    }
+    const auto ChunkEnds = Exec.newHostStream(Frame, false, ChunkType);
+    const auto OutcomeEnds = Exec.newHostStream(Frame, true, OutcomeType);
+    Frame.spawn(ChatWriter(Host, std::shared_ptr<ChatCall>(std::move(*Call)),
+                           ChunkEnds.first, OutcomeEnds.first));
+    return Result(Reply{
+        Stream<Chunk>{ChunkEnds.second},
+        Future<Expected<Completion, GenerationError>>{OutcomeEnds.second}});
   }
+
+private:
+  static constexpr uint32_t MaxRead = 64;
+  ComponentValType ChunkType;
+  ComponentValType OutcomeType;
 };
 
 template <typename L> class ChatInstance : public ComponentInstance {
@@ -297,7 +476,10 @@ public:
     T.of<RequestError>("request-error");
     T.of<GenerationError>("generation-error");
     T.of<Reply>("reply");
-    addHostFunc("chat", std::make_unique<ChatCall<L>>(Host));
+    addHostFunc("chat",
+                std::make_unique<ChatFunction<L>>(
+                    Host, ty<Chunk>(T.mint()),
+                    ty<Expected<Completion, GenerationError>>(T.mint())));
   }
 };
 

@@ -10,7 +10,13 @@ if(WASMEDGE_BUILD_WASI_NN_RPC)
   add_definitions(-DWASMEDGE_BUILD_WASI_NN_RPC)
 endif()
 
-get_filename_component(CMAKE_AR_NAME "${CMAKE_AR}" NAME)
+if(CMAKE_GENERATOR STREQUAL "Xcode")
+  set(CMAKE_AR_NAME libtool)
+  set(WASMEDGE_STATIC_LIB_TOOL xcrun libtool)
+else()
+  get_filename_component(CMAKE_AR_NAME "${CMAKE_AR}" NAME)
+  set(WASMEDGE_STATIC_LIB_TOOL "${CMAKE_AR}")
+endif()
 
 # Helper function to construct commands and dependencies.
 function(wasmedge_add_static_lib_component_command target)
@@ -23,6 +29,11 @@ function(wasmedge_add_static_lib_component_command target)
       )
       set(WASMEDGE_STATIC_LIB_AR_CMDS ${WASMEDGE_STATIC_LIB_AR_CMDS} ${CMDS} PARENT_SCOPE)
     elseif(CMAKE_AR_NAME STREQUAL "libtool")
+      # Apple libtool accepts a shared library as an archive member.
+      get_target_property(target_type ${target} TYPE)
+      if(target_type STREQUAL "SHARED_LIBRARY")
+        message(FATAL_ERROR "WASMEDGE_BUILD_STATIC_LIB needs a static archive, but the ${target} target is a shared library.")
+      endif()
       set(WASMEDGE_STATIC_LIB_LIBTOOL_FILES ${WASMEDGE_STATIC_LIB_LIBTOOL_FILES} $<TARGET_FILE:${target}> PARENT_SCOPE)
     endif()
   else()
@@ -47,7 +58,6 @@ function(wasmedge_add_libs_component_command target_path)
   string(REGEX REPLACE "^lib" "" target_name ${target_name})
   string(REGEX REPLACE "\.a$" "" target_name ${target_name})
   if(APPLE)
-    get_filename_component(CMAKE_AR_NAME "${CMAKE_AR}" NAME)
     if(CMAKE_AR_NAME STREQUAL "ar")
       list(APPEND CMDS
         COMMAND ${CMAKE_COMMAND} -E make_directory objs/${target_name}
@@ -229,8 +239,10 @@ if(WASMEDGE_BUILD_STATIC_LIB)
   endif()
 
   if(CMAKE_AR_NAME STREQUAL "libtool")
+    # Apple libtool only warns about a missing input. Let ls stop the build.
     add_custom_command(OUTPUT "libwasmedge.a"
-      COMMAND ${CMAKE_AR} -static -o libwasmedge.a ${WASMEDGE_STATIC_LIB_LIBTOOL_FILES} $<TARGET_OBJECTS:wasmedgeCAPI>
+      COMMAND ls ${WASMEDGE_STATIC_LIB_LIBTOOL_FILES} $<TARGET_OBJECTS:wasmedgeCAPI> > /dev/null
+      COMMAND ${WASMEDGE_STATIC_LIB_TOOL} -static -o libwasmedge.a ${WASMEDGE_STATIC_LIB_LIBTOOL_FILES} $<TARGET_OBJECTS:wasmedgeCAPI>
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
       DEPENDS ${WASMEDGE_STATIC_LIB_DEPS} wasmedgeCAPI
       COMMAND_EXPAND_LISTS

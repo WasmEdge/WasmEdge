@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/chat.h"
+#include "core/freeform.h"
 #include "core/models.h"
 #include "core/net.h"
 #include "core/responses.h"
@@ -165,6 +166,15 @@ Drained drain(ChatCall &Call, IoWait &Wait) {
     }
   }
   Out.Outcome = Call.outcome();
+  return Out;
+}
+
+std::string feedAll(std::string_view Text, size_t Step) {
+  FreeformUnwrapper Unwrap;
+  std::string Out;
+  for (size_t I = 0; I < Text.size(); I += Step) {
+    Out += Unwrap.feed(Text.substr(I, Step));
+  }
   return Out;
 }
 
@@ -1052,6 +1062,56 @@ TEST(AgentChatTest, Fallback) {
       EXPECT_EQ(Log.text(), onceLine("400"));
     }
   }
+}
+
+TEST(AgentChatTest, Freeform) {
+  // Test FreeformUnwrapper.
+  // 1. {"input":"a\"b\n"} fed whole gives a"b and a real newline.
+  // 2. The same text fed one byte at a time gives the same result.
+  // 3. { "input" : "\u00e9"} gives é, also split inside the escape.
+  // 4. {"other":1} gives nothing.
+  // 5. The end of a cut stream gives U+FFFD for a partial character or a
+  //    lone high surrogate.
+  constexpr std::string_view Escaped = R"({"input":"a\"b\n"})";
+  constexpr std::string_view Unicode = R"({ "input" : "\u00e9"})";
+
+  // Fed whole.
+  EXPECT_EQ(feedAll(Escaped, Escaped.size()), "a\"b\n");
+  EXPECT_EQ(FreeformUnwrapper().feed(R"({"input":"c\\d\/"})"), "c\\d/");
+
+  // Fed one byte at a time.
+  EXPECT_EQ(feedAll(Escaped, 1), "a\"b\n");
+
+  // A \u escape, whole and split.
+  EXPECT_EQ(feedAll(Unicode, Unicode.size()), "\xc3\xa9");
+  EXPECT_EQ(feedAll(Unicode, 1), "\xc3\xa9");
+  EXPECT_EQ(feedAll(Unicode, 3), "\xc3\xa9");
+  EXPECT_EQ(feedAll(R"({"input":"\ud83d\ude00"})", 1), "\xf0\x9f\x98\x80");
+
+  // A raw UTF-8 character split between pieces comes out whole.
+  {
+    FreeformUnwrapper Unwrap;
+    EXPECT_EQ(Unwrap.feed("{\"input\":\"\xc3"), "");
+    EXPECT_EQ(Unwrap.feed("\xa9\"}"), "\xc3\xa9");
+  }
+
+  // Another shape gives nothing, and so does text after the value.
+  EXPECT_EQ(feedAll(R"({"other":1})", 1), "");
+  EXPECT_EQ(FreeformUnwrapper().feed(R"({"input":"a"} "b")"), "a");
+
+  // The end of a cut stream.
+  {
+    FreeformUnwrapper Unwrap;
+    EXPECT_EQ(Unwrap.feed("{\"input\":\"a\xc3"), "a");
+    EXPECT_EQ(Unwrap.finish(), "\xef\xbf\xbd");
+    EXPECT_EQ(Unwrap.finish(), "");
+  }
+  {
+    FreeformUnwrapper Unwrap;
+    EXPECT_EQ(Unwrap.feed(R"({"input":"\ud83d)"), "");
+    EXPECT_EQ(Unwrap.finish(), "\xef\xbf\xbd");
+  }
+  EXPECT_EQ(FreeformUnwrapper().finish(), "");
 }
 
 } // namespace

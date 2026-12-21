@@ -16,9 +16,11 @@ constexpr std::string_view AgentWat = R"wat(
 ;;
 ;; The memory map, with the Canonical ABI layouts of the values:
 ;;   16..192  string constants
+;;   368..512 more string constants
 ;;   1024     run-event (80 bytes): case u8 at 0, payload at 8
 ;;   1152     new-entry (16 bytes) of a commit
 ;;   1280     return area of a host call (128 bytes)
+;;   1408     event of waitable-set.wait: handle, then code
 ;;   1536     result<run-outcome, run-error> (108 bytes): case u8 at 0,
 ;;            payload at 8; the finish case is at 76, a run-error payload
 ;;            at 16
@@ -52,15 +54,13 @@ constexpr std::string_view AgentWat = R"wat(
     (func $open (param i32 i32 i32)))
   (import "cosmonic:agent/models@@VERSION@" "describe"
     (func $describe (param i32 i32 i32)))
-  (import "cosmonic:agent/chat@@VERSION@" "chat"
-    (func $chat (param i32 i32)))
+  (import "cosmonic:agent/chat@@VERSION@" "[async-lower]chat"
+    (func $chat (param i32 i32) (result i32)))
   (import "cosmonic:agent/chat@@VERSION@" "[stream-new-0]chat"
     (func $msgs-new (result i64)))
   (import "cosmonic:agent/chat@@VERSION@"
     "[async-lower][stream-write-0]chat"
     (func $msgs-write (param i32 i32 i32) (result i32)))
-  (import "cosmonic:agent/chat@@VERSION@" "[stream-cancel-write-0]chat"
-    (func $msgs-cancel (param i32) (result i32)))
   (import "cosmonic:agent/chat@@VERSION@" "[stream-drop-writable-0]chat"
     (func $msgs-drop (param i32)))
   (import "cosmonic:agent/chat@@VERSION@" "[future-new-1]chat"
@@ -68,8 +68,6 @@ constexpr std::string_view AgentWat = R"wat(
   (import "cosmonic:agent/chat@@VERSION@"
     "[async-lower][future-write-1]chat"
     (func $done-write (param i32 i32) (result i32)))
-  (import "cosmonic:agent/chat@@VERSION@" "[future-cancel-write-1]chat"
-    (func $done-cancel (param i32) (result i32)))
   (import "cosmonic:agent/chat@@VERSION@" "[future-drop-writable-1]chat"
     (func $done-drop (param i32)))
   (import "cosmonic:agent/chat@@VERSION@" "[stream-read-2]chat"
@@ -92,6 +90,12 @@ constexpr std::string_view AgentWat = R"wat(
   (import "cosmonic:agent/session@@VERSION@" "clear"
     (func $clear (param i32)))
   (import "$root" "[thread-yield]" (func $yield (result i32)))
+  (import "$root" "[waitable-set-new]" (func $set-new (result i32)))
+  (import "$root" "[waitable-set-wait]"
+    (func $set-wait (param i32 i32) (result i32)))
+  (import "$root" "[waitable-set-drop]" (func $set-drop (param i32)))
+  (import "$root" "[waitable-join]" (func $join (param i32 i32)))
+  (import "$root" "[subtask-drop]" (func $subtask-drop (param i32)))
   (import "[export]cosmonic:agent/run@@VERSION@" "[task-return]run"
     (func $run-return (param i32 i32 i32 i32)))
   (import "[export]cosmonic:agent/run@@VERSION@" "[stream-new-0]run"
@@ -148,6 +152,8 @@ constexpr std::string_view AgentWat = R"wat(
   (data (i32.const 168) "trap")
   (data (i32.const 176) "too-large")
   (data (i32.const 188) "leak")
+  (data (i32.const 368) "wind")
+  (data (i32.const 376) "wound")
 
   ;; A bump allocator that never frees.
   (func (export "cabi_realloc")
@@ -259,6 +265,59 @@ constexpr std::string_view AgentWat = R"wat(
     (if (i32.load8_u (i32.const 1280)) (then (return (i32.const 0))))
     (i32.load (i32.const 1288)))
 
+  ;; Wait until chat returns, dropping the writers of the message and of
+  ;; messages-done once their writes complete; WM and WD are the write
+  ;; statuses, Status that of the async call.
+  (func $settle-chat (param $msgs i32) (param $wm i32) (param $done i32)
+    (param $wd i32) (param $status i32)
+    (local $set i32) (local $left i32) (local $task i32) (local $event i32)
+    (local $handle i32)
+    (local.set $set (call $set-new))
+    (if (i32.eq (local.get $wm) (i32.const -1))
+      (then
+        (call $join (local.get $msgs) (local.get $set))
+        (local.set $left (i32.or (local.get $left) (i32.const 1))))
+      (else (call $msgs-drop (local.get $msgs))))
+    (if (i32.eq (local.get $wd) (i32.const -1))
+      (then
+        (call $join (local.get $done) (local.get $set))
+        (local.set $left (i32.or (local.get $left) (i32.const 2))))
+      (else (call $done-drop (local.get $done))))
+    (if (i32.ne (i32.and (local.get $status) (i32.const 0xf)) (i32.const 2))
+      (then
+        (local.set $task (i32.shr_u (local.get $status) (i32.const 4)))
+        (call $join (local.get $task) (local.get $set))
+        (local.set $left (i32.or (local.get $left) (i32.const 4)))))
+    (block $settled
+      (loop $next
+        (br_if $settled (i32.eqz (local.get $left)))
+        (local.set $event (call $set-wait (local.get $set) (i32.const 1408)))
+        (local.set $handle (i32.load (i32.const 1408)))
+        ;; stream write: the message was read.
+        (if (i32.and (i32.eq (local.get $event) (i32.const 3))
+              (i32.eq (local.get $handle) (local.get $msgs)))
+          (then
+            (call $join (local.get $msgs) (i32.const 0))
+            (call $msgs-drop (local.get $msgs))
+            (local.set $left (i32.and (local.get $left) (i32.const 6)))))
+        ;; future write: messages-done was read.
+        (if (i32.and (i32.eq (local.get $event) (i32.const 5))
+              (i32.eq (local.get $handle) (local.get $done)))
+          (then
+            (call $join (local.get $done) (i32.const 0))
+            (call $done-drop (local.get $done))
+            (local.set $left (i32.and (local.get $left) (i32.const 5)))))
+        ;; subtask: chat returned.
+        (if (i32.and (i32.eq (local.get $event) (i32.const 1))
+              (i32.and (i32.eq (local.get $handle) (local.get $task))
+                (i32.eq (i32.load (i32.const 1412)) (i32.const 2))))
+          (then
+            (call $join (local.get $task) (i32.const 0))
+            (call $subtask-drop (local.get $task))
+            (local.set $left (i32.and (local.get $left) (i32.const 3)))))
+        (br $next)))
+    (call $set-drop (local.get $set)))
+
   ;; Call chat with the message of the run at Msg, and stream its text.
   ;; Leaves the outcome; Finish is the finish case on success.
   (func $converse (param $msg i32) (param $finish i32)
@@ -282,13 +341,8 @@ constexpr std::string_view AgentWat = R"wat(
     (local.set $wm (call $msgs-write (local.get $msgs) (i32.const 3136)
       (i32.const 1)))
     (local.set $wd (call $done-write (local.get $done) (i32.const 3168)))
-    (call $chat (i32.const 2048) (i32.const 3072))
-    (if (i32.eq (local.get $wm) (i32.const -1))
-      (then (drop (call $msgs-cancel (local.get $msgs)))))
-    (call $msgs-drop (local.get $msgs))
-    (if (i32.eq (local.get $wd) (i32.const -1))
-      (then (drop (call $done-cancel (local.get $done)))))
-    (call $done-drop (local.get $done))
+    (call $settle-chat (local.get $msgs) (local.get $wm) (local.get $done)
+      (local.get $wd) (call $chat (i32.const 2048) (i32.const 3072)))
     (block $finished
       ;; A request-error: cancelled, or model-refused.
       (if (i32.load8_u (i32.const 3072))
@@ -443,6 +497,29 @@ constexpr std::string_view AgentWat = R"wat(
           (if (i32.eq (local.get $model) (i32.const -1))
             (then (call $no-model (i32.const 1288)))
             (else (call $model-drop (local.get $model))))
+          (br $acted)))
+      ;; wind follows the session and sends wind; then it commits wound and
+      ;; finishes done if the follow stream gives it, else cancelled.
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 368)
+            (i32.const 4))
+        (then
+          (call $err (i32.const 0))
+          (local.set $s (call $follow-from (i64.const 0)))
+          (if (local.get $s)
+            (then
+              (drop (call $entries-read (local.get $s) (i32.const 4096)
+                (i32.const 1)))
+              (drop (call $emit (i32.const 368) (i32.const 4)))
+              (call $commit-one (i32.const 376) (i32.const 5) (i32.const 0)
+                (i32.const 0) (i32.const 0) (i32.const -1))
+              (if (i32.ge_u (call $entries-read (local.get $s) (i32.const 4096)
+                    (i32.const 1)) (i32.const 0x10))
+                (then
+                  (if (call $streq (i32.load (i32.const 4120))
+                        (i32.load (i32.const 4124)) (i32.const 376)
+                        (i32.const 5))
+                    (then (call $ok (i32.const 0))))))
+              (call $entries-drop (local.get $s))))
           (br $acted)))
       ;; leak keeps an unread session.follow stream open past the outcome.
       (if (call $streq (local.get $text) (local.get $word) (i32.const 188)

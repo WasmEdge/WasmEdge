@@ -14,6 +14,7 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentOpenAITest.cpp
   AgentOptionsTest.cpp
   AgentResponsesTest.cpp
+  AgentRunTest.cpp
   AgentSessionTest.cpp
   AgentWitTest.cpp
   fixtures.cpp

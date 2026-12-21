@@ -34,6 +34,13 @@ endif()
 include(TensorflowDeps)
 wasmedge_setup_tflite_target(wasmedgePluginWasmEdgeTensorflowLite)
 
+if(ANDROID)
+  install(FILES ${WASMEDGE_TENSORFLOW_DEPS_TFLITE_LIB}
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT WasmEdge
+  )
+endif()
+
 install(
   TARGETS wasmedgePluginWasmEdgeTensorflowLite
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/wasmedge

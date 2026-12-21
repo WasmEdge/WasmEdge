@@ -3,6 +3,7 @@
 
 wasmedge_add_executable(wasmedgeHostWasiTests
   LinuxTest.cpp
+  MacOSTest.cpp
   WasiSocketTest.cpp
   WasiTest.cpp
 )

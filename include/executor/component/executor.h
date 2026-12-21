@@ -222,6 +222,18 @@ public:
                  const Component::EmbedderWait &Wait = {});
   /// @}
 
+  /// Whether Got has the type of Want, as the linker matches a function
+  /// import: the same async flag and labels, and structurally equal value
+  /// types, each read in the type instance of its function.
+  Expect<bool>
+  matchFunctionTypes(const Runtime::Instance::ComponentFunctionInstance &Want,
+                     const Runtime::Instance::ComponentFunctionInstance &Got) {
+    if (Want.getTypeInstance() == nullptr || Got.getTypeInstance() == nullptr) {
+      return false;
+    }
+    return matchFuncType(*Want.getTypeInstance(), Want.getFuncType(), Got);
+  }
+
 private:
   /// The flat value limits before values go through memory.
   static inline constexpr const uint32_t MaxFlatParams = 16;

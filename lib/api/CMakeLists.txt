@@ -141,6 +141,15 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge.h
   )
 
+  if(CMAKE_GENERATOR STREQUAL "Xcode")
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shared_library.cpp"
+      CONTENT "#include <wasmedge/wasmedge.h>\n"
+    )
+    target_sources(wasmedge_shared PRIVATE
+      "${CMAKE_CURRENT_BINARY_DIR}/shared_library.cpp"
+    )
+  endif()
+
   set_target_properties(wasmedge_shared PROPERTIES
     PUBLIC_HEADER "${WASMEDGE_CAPI_HEADERS}"
     VERSION "${WASMEDGE_CAPI_VERSION}"

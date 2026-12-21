@@ -2,11 +2,19 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/http.h"
+#include "core/net.h"
+#include "testserver.h"
 
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -25,6 +33,59 @@ std::string readResponse(std::string_view Bytes, bool &Ended) {
   }
   Ended = *Res;
   return Body;
+}
+
+using AgentTest::SeenRequest;
+using AgentTest::ServerScript;
+using AgentTest::ServerStep;
+using AgentTest::TestServer;
+using Clock = std::chrono::steady_clock;
+
+HttpRequest makeRequest(uint16_t Port, bool Tls = false,
+                        std::string Body = "{}") {
+  HttpRequest Request;
+  Request.Target.Tls = Tls;
+  Request.Target.Host = "127.0.0.1";
+  Request.Target.Port = Port;
+  Request.Target.Path = "/v1/chat";
+  Request.Headers.emplace_back("Content-Type", "application/json");
+  Request.Body = std::move(Body);
+  return Request;
+}
+
+std::unique_ptr<PollWait> makeWait() {
+  auto Res = PollWait::create();
+  EXPECT_TRUE(Res);
+  return Res ? std::move(*Res) : nullptr;
+}
+
+// Read the whole body, or the failure of the first read that fails.
+cxx20::expected<std::string, HttpFailure> readAll(HttpExchange &Exchange,
+                                                  IoWait &Wait) {
+  std::string Body;
+  while (true) {
+    auto Res = Exchange.read(Wait);
+    if (!Res) {
+      return cxx20::unexpected(Res.error());
+    }
+    if (!*Res) {
+      return Body;
+    }
+    Body += **Res;
+  }
+}
+
+ServerScript respond(std::vector<ServerStep> Steps,
+                     ServerScript::Read Mode = ServerScript::Read::Request) {
+  ServerScript Script;
+  Script.Mode = Mode;
+  Script.Steps = std::move(Steps);
+  return Script;
+}
+
+std::chrono::milliseconds since(Clock::time_point Start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                               Start);
 }
 
 // Test parseUrl and isLoopbackHost.
@@ -403,6 +464,265 @@ TEST(AgentHttpTest, Sse) {
       Failed = !Parser.feed(Line, Out);
     }
     EXPECT_TRUE(Failed);
+  }
+}
+
+// Test HttpExchange.
+// 1. A Content-Length response, and the request the server saw.
+// 2. A chunked SSE body sent in three parts.
+// 3. A port with no listener.
+// 4. A name that does not resolve.
+// 5. A server that sends the head and then nothing.
+// 6. A deadline that passes while the server waits.
+// 7. A cancel from another thread while the server waits.
+// 8. A server that closes before the head.
+// 9. A plain server behind an https URL.
+// 10. A TLS server with a trusted certificate.
+// 11. A TLS server with a certificate that is not trusted.
+// 12. A server that answers 413 after the head of a large request.
+// 13. A stream that goes past the total time.
+// 14. A head that comes after the connect timeout.
+TEST(AgentHttpTest, Exchange) {
+  using Kind = HttpFailure::Kind;
+  const std::string Head200 = "HTTP/1.1 200 OK\r\n";
+  // A Content-Length response, and the request the server saw.
+  {
+    TestServer Server;
+    Server.expect(
+        respond({ServerStep::send(Head200 + "Content-Length: 5\r\n\r\nhello"),
+                 ServerStep::close()}));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    EXPECT_EQ((*Exchange)->head().Status, 200);
+    auto Body = readAll(**Exchange, *Wait);
+    ASSERT_TRUE(Body) << Body.error().Detail;
+    EXPECT_EQ(*Body, "hello");
+    auto End = (*Exchange)->read(*Wait);
+    ASSERT_TRUE(End);
+    EXPECT_FALSE(*End);
+    const std::vector<SeenRequest> Seen = Server.requests();
+    ASSERT_EQ(Seen.size(), 1U);
+    EXPECT_EQ(Seen[0].Head.substr(0, 24), "POST /v1/chat HTTP/1.1\r\n");
+    EXPECT_NE(Seen[0].Head.find("\r\nHost: 127.0.0.1:" +
+                                std::to_string(Server.port()) + "\r\n"),
+              std::string::npos);
+    EXPECT_EQ(Seen[0].Body, "{}");
+  }
+  // A chunked SSE body sent in three parts.
+  {
+    TestServer Server;
+    Server.expect(respond(
+        {ServerStep::send(Head200 + "Content-Type: text/event-stream\r\n"
+                                    "Transfer-Encoding: chunked\r\n\r\n"
+                                    "b\r\ndata: one\n\n"),
+         ServerStep::sleep(std::chrono::milliseconds(20)),
+         ServerStep::send("\r\nb\r\ndata: two\n\n"),
+         ServerStep::sleep(std::chrono::milliseconds(20)),
+         ServerStep::send("\r\n0\r\n\r\n")}));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    auto Body = readAll(**Exchange, *Wait);
+    ASSERT_TRUE(Body) << Body.error().Detail;
+    EXPECT_EQ(*Body, "data: one\n\ndata: two\n\n");
+  }
+  // A port with no listener.
+  {
+    const int Fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in Addr{};
+    Addr.sin_family = AF_INET;
+    Addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t Len = sizeof(Addr);
+    ASSERT_EQ(::bind(Fd, reinterpret_cast<sockaddr *>(&Addr), sizeof(Addr)), 0);
+    ASSERT_EQ(::getsockname(Fd, reinterpret_cast<sockaddr *>(&Addr), &Len), 0);
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(ntohs(Addr.sin_port)),
+                                        *Wait, HttpTimeouts{}, std::nullopt);
+    ::close(Fd);
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Connect);
+  }
+  // A name that does not resolve.
+  {
+    HttpRequest Request = makeRequest(80);
+    Request.Target.Host = "nothing.invalid";
+    HttpTimeouts Timeouts;
+    Timeouts.Connect = std::chrono::milliseconds(500);
+    auto Wait = makeWait();
+    const auto Start = Clock::now();
+    auto Exchange = HttpExchange::start(Request, *Wait, Timeouts, std::nullopt);
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Resolve);
+    EXPECT_LT(since(Start), std::chrono::seconds(5));
+  }
+  // A server that sends the head and then nothing.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::send(Head200 + "\r\n"),
+                           ServerStep::sleep(std::chrono::seconds(10))}));
+    HttpTimeouts Timeouts;
+    Timeouts.Idle = std::chrono::milliseconds(200);
+    auto Wait = makeWait();
+    const auto Start = Clock::now();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        Timeouts, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    auto Body = (*Exchange)->read(*Wait);
+    ASSERT_FALSE(Body);
+    EXPECT_EQ(Body.error().Case, Kind::Idle);
+    EXPECT_LT(since(Start), std::chrono::seconds(5));
+  }
+  // A deadline that passes while the server waits.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::sleep(std::chrono::seconds(10))}));
+    auto Wait = makeWait();
+    const auto Start = Clock::now();
+    auto Exchange =
+        HttpExchange::start(makeRequest(Server.port()), *Wait, HttpTimeouts{},
+                            Start + std::chrono::milliseconds(200));
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Deadline);
+    EXPECT_LT(since(Start), std::chrono::seconds(5));
+  }
+  // A cancel from another thread while the server waits.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::send(Head200 + "\r\n"),
+                           ServerStep::sleep(std::chrono::seconds(10))}));
+    auto Wait = makeWait();
+    const auto Start = Clock::now();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    std::thread Canceller([&Wait]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      Wait->cancel();
+    });
+    auto Body = (*Exchange)->read(*Wait);
+    Canceller.join();
+    ASSERT_FALSE(Body);
+    EXPECT_EQ(Body.error().Case, Kind::Cancelled);
+    EXPECT_TRUE(Wait->cancelled());
+    EXPECT_LT(since(Start), std::chrono::seconds(5));
+  }
+  // A server that closes before the head.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::close()}));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Closed);
+  }
+  // A plain server behind an https URL.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::send(Head200 + "\r\n")},
+                          ServerScript::Read::Nothing));
+    HttpTimeouts Timeouts;
+    Timeouts.Connect = std::chrono::milliseconds(500);
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port(), true), *Wait,
+                                        Timeouts, std::nullopt);
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Tls);
+  }
+  // A TLS server with a trusted certificate.
+  {
+    const std::filesystem::path CertPath =
+        std::filesystem::temp_directory_path() /
+        ("wasmedge-agent-cert-" + std::to_string(::getpid()) + ".pem");
+    std::ofstream(CertPath) << AgentTest::TestCertPem;
+    std::optional<std::string> Saved;
+    if (const char *Old = std::getenv("SSL_CERT_FILE")) {
+      Saved = Old;
+    }
+    ::setenv("SSL_CERT_FILE", CertPath.c_str(), 1);
+    TestServer Server(true);
+    Server.expect(respond(
+        {ServerStep::send(Head200 + "Content-Length: 6\r\n\r\nsecret")}));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port(), true), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    if (Saved) {
+      ::setenv("SSL_CERT_FILE", Saved->c_str(), 1);
+    } else {
+      ::unsetenv("SSL_CERT_FILE");
+    }
+    std::error_code Error;
+    std::filesystem::remove(CertPath, Error);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    EXPECT_EQ((*Exchange)->head().Status, 200);
+    auto Body = readAll(**Exchange, *Wait);
+    ASSERT_TRUE(Body) << Body.error().Detail;
+    EXPECT_EQ(*Body, "secret");
+  }
+  // A TLS server with a certificate that is not trusted.
+  {
+    TestServer Server(true);
+    Server.expect(respond(
+        {ServerStep::send(Head200 + "Content-Length: 6\r\n\r\nsecret")}));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port(), true), *Wait,
+                                        HttpTimeouts{}, std::nullopt);
+    ASSERT_FALSE(Exchange);
+    EXPECT_EQ(Exchange.error().Case, Kind::Tls);
+  }
+  // A server that answers 413 after the head of a large request.
+  {
+    TestServer Server;
+    Server.expect(respond({ServerStep::send("HTTP/1.1 413 Payload Too Large\r\n"
+                                            "Content-Length: 0\r\n\r\n"),
+                           ServerStep::close()},
+                          ServerScript::Read::Head));
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(
+        makeRequest(Server.port(), false, std::string(4 * 1024 * 1024, 'x')),
+        *Wait, HttpTimeouts{}, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    EXPECT_EQ((*Exchange)->head().Status, 413);
+  }
+  // A stream that goes past the total time.
+  {
+    TestServer Server;
+    std::vector<ServerStep> Steps{
+        ServerStep::send(Head200 + "Content-Type: text/event-stream\r\n\r\n")};
+    for (int I = 0; I < 40; ++I) {
+      Steps.push_back(ServerStep::send(": ping\n\n"));
+      Steps.push_back(ServerStep::sleep(std::chrono::milliseconds(50)));
+    }
+    Server.expect(respond(std::move(Steps)));
+    HttpTimeouts Timeouts;
+    Timeouts.Total = std::chrono::milliseconds(300);
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        Timeouts, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    auto Body = readAll(**Exchange, *Wait);
+    ASSERT_FALSE(Body);
+    EXPECT_EQ(Body.error().Case, Kind::TooLong);
+  }
+  // A head that comes after the connect timeout.
+  {
+    TestServer Server;
+    Server.expect(
+        respond({ServerStep::sleep(std::chrono::milliseconds(800)),
+                 ServerStep::send(Head200 + "Content-Length: 2\r\n\r\nok")}));
+    HttpTimeouts Timeouts;
+    Timeouts.Connect = std::chrono::milliseconds(300);
+    auto Wait = makeWait();
+    auto Exchange = HttpExchange::start(makeRequest(Server.port()), *Wait,
+                                        Timeouts, std::nullopt);
+    ASSERT_TRUE(Exchange) << Exchange.error().Detail;
+    EXPECT_EQ((*Exchange)->head().Status, 200);
+    auto Body = readAll(**Exchange, *Wait);
+    ASSERT_TRUE(Body) << Body.error().Detail;
+    EXPECT_EQ(*Body, "ok");
   }
 }
 

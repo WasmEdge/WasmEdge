@@ -8,6 +8,7 @@ wasmedge_add_library(wasmedgeAgent
   core/http.cpp
   core/json.cpp
   core/jsonread.cpp
+  core/net.cpp
   core/session.cpp
   options/options.cpp
 )

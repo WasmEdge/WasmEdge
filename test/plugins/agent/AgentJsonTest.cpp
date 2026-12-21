@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/json.h"
+#include "core/jsonread.h"
 
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -106,6 +107,87 @@ TEST(AgentJsonTest, Writer) {
     EXPECT_EQ(Writer.string("first").take(), "\"first\"");
     EXPECT_EQ(Writer.take(), "");
     EXPECT_EQ(Writer.number(int64_t{2}).take(), "2");
+  }
+}
+
+// Test JsonDoc and the getters.
+// 1. A parsed object gives its string, number and boolean.
+// 2. A wrong type gives no value.
+// 3. A missing key gives no value.
+// 4. A number above 32 bits gives no value from getU32.
+// 5. Malformed input fails with a message.
+// 6. Input over the size limit fails.
+// 7. isJsonObject accepts objects only.
+// 8. Invalid UTF-8 fails to parse.
+// 9. A moved document keeps its root.
+// 10. Minify gives the compact text.
+TEST(AgentJsonTest, Reader) {
+  // 1. A parsed object gives its string, number and boolean.
+  auto Doc = JsonDoc::parse(R"({"a":"x","n":7,"b":true})");
+  ASSERT_TRUE(Doc);
+  auto Root = Doc->root();
+  EXPECT_EQ(getString(Root, "a"), "x"sv);
+  EXPECT_EQ(getU32(Root, "n"), 7u);
+  EXPECT_EQ(getU64(Root, "n"), 7u);
+  EXPECT_EQ(getBool(Root, "b"), true);
+
+  // 2. A wrong type gives no value.
+  EXPECT_EQ(getU32(Root, "a"), std::nullopt);
+  EXPECT_EQ(getString(Root, "n"), std::nullopt);
+  EXPECT_EQ(getBool(Root, "n"), std::nullopt);
+  EXPECT_EQ(getObject(Root, "a"), std::nullopt);
+  EXPECT_EQ(getArray(Root, "a"), std::nullopt);
+
+  // 3. A missing key gives no value.
+  EXPECT_EQ(getString(Root, "missing"), std::nullopt);
+  EXPECT_EQ(getU32(Root, "missing"), std::nullopt);
+
+  // 4. A number above 32 bits gives no value from getU32.
+  {
+    auto Big = JsonDoc::parse(R"({"n":4294967296})");
+    ASSERT_TRUE(Big);
+    EXPECT_EQ(getU32(Big->root(), "n"), std::nullopt);
+    EXPECT_EQ(getU64(Big->root(), "n"), 4294967296ull);
+  }
+
+  // 5. Malformed input fails with a message.
+  {
+    auto Bad = JsonDoc::parse("{");
+    ASSERT_FALSE(Bad);
+    EXPECT_FALSE(Bad.error().empty());
+  }
+
+  // 6. Input over the size limit fails.
+  {
+    std::string Huge(MaxJsonBytes + 1, ' ');
+    auto Bad = JsonDoc::parse(Huge);
+    ASSERT_FALSE(Bad);
+    EXPECT_EQ(Bad.error(), "JSON input is larger than 16 MiB");
+  }
+
+  // 7. isJsonObject accepts objects only.
+  EXPECT_TRUE(isJsonObject("{}"));
+  EXPECT_TRUE(isJsonObject(R"({"a":[1]})"));
+  EXPECT_FALSE(isJsonObject("[]"));
+  EXPECT_FALSE(isJsonObject("\"x\""));
+  EXPECT_FALSE(isJsonObject("{"));
+  EXPECT_FALSE(isJsonObject(""));
+
+  // 8. Invalid UTF-8 fails to parse.
+  EXPECT_FALSE(JsonDoc::parse("\"\xff\""sv));
+
+  // 9. A moved document keeps its root.
+  {
+    JsonDoc Moved = std::move(*Doc);
+    EXPECT_EQ(getString(Moved.root(), "a"), "x"sv);
+    EXPECT_EQ(getU32(Moved.root(), "n"), 7u);
+  }
+
+  // 10. Minify gives the compact text.
+  {
+    auto Spaced = JsonDoc::parse("{ \"a\" : [ 1 , 2 ] }");
+    ASSERT_TRUE(Spaced);
+    EXPECT_EQ(minify(Spaced->root()), R"({"a":[1,2]})");
   }
 }
 

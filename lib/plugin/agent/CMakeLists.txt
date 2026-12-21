@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+wasmedge_setup_simdjson()
+
 wasmedge_add_library(wasmedgeAgent
   command.cpp
   core/json.cpp
+  core/jsonread.cpp
   core/session.cpp
   options/options.cpp
 )
@@ -18,4 +21,5 @@ target_link_libraries(wasmedgeAgent
   wasmedgeCommon
   wasmedgePO
   wasmedgeHostModuleWasi
+  simdjson::simdjson
 )

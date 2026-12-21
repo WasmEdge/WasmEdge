@@ -1451,10 +1451,13 @@ WasiExpect<void> INode::updateStat() const noexcept {
 Poller::Poller(PollerContext &C) noexcept : FdHolder(::kqueue()), Ctx(&C) {}
 
 WasiExpect<void> Poller::prepare(Span<__wasi_event_t> E) noexcept {
+  if (unlikely(E.size() > std::numeric_limits<int>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   WasiEvents = E;
   try {
     Events.reserve(E.size());
-    KEvents.reserve(Events.size());
+    KEvents.reserve(E.size());
   } catch (std::bad_alloc &) {
     return WasiUnexpect(__WASI_ERRNO_NOMEM);
   }
@@ -1654,8 +1657,9 @@ void Poller::wait() noexcept {
                   [](const OptionalEvent &Event) { return Event.Valid; });
   const struct timespec NoWait = {0, 0};
   KEvents.resize(Events.size());
-  const int Count = ::kevent(Fd, nullptr, 0, KEvents.data(), KEvents.size(),
-                             HasResult ? &NoWait : nullptr);
+  const int Count =
+      ::kevent(Fd, nullptr, 0, KEvents.data(), static_cast<int>(KEvents.size()),
+               HasResult ? &NoWait : nullptr);
   if (unlikely(Count < 0)) {
     const auto Error = fromErrNo(errno);
     for (auto &Event : Events) {
@@ -1671,17 +1675,23 @@ void Poller::wait() noexcept {
     auto &Event = *reinterpret_cast<OptionalEvent *>(KEvent.udata);
     Event.Valid = true;
     Event.error = __WASI_ERRNO_SUCCESS;
+    if (unlikely(Event.type != __WASI_EVENTTYPE_CLOCK &&
+                 KEvent.ident > std::numeric_limits<int>::max())) {
+      Event.error = __WASI_ERRNO_OVERFLOW;
+      continue;
+    }
     switch (Event.type) {
     case __WASI_EVENTTYPE_CLOCK:
       break;
     case __WASI_EVENTTYPE_FD_READ: {
+      const int NodeFd = static_cast<int>(KEvent.ident);
       Event.fd_readwrite.flags = static_cast<__wasi_eventrwflags_t>(0);
       if (KEvent.flags & EV_EOF) {
         Event.fd_readwrite.flags |= __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP;
       }
       bool UnknownNBytes = false;
       int ReadBufUsed = 0;
-      if (auto Res = ::ioctl(KEvent.ident, FIONREAD, &ReadBufUsed);
+      if (auto Res = ::ioctl(NodeFd, FIONREAD, &ReadBufUsed);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }
@@ -1693,6 +1703,7 @@ void Poller::wait() noexcept {
       break;
     }
     case __WASI_EVENTTYPE_FD_WRITE: {
+      const int NodeFd = static_cast<int>(KEvent.ident);
       Event.fd_readwrite.flags = static_cast<__wasi_eventrwflags_t>(0);
       if (KEvent.flags & EV_EOF) {
         Event.fd_readwrite.flags |= __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP;
@@ -1700,13 +1711,13 @@ void Poller::wait() noexcept {
       bool UnknownNBytes = false;
       int WriteBufSize = 0;
       socklen_t IntSize = sizeof(WriteBufSize);
-      if (auto Res = ::getsockopt(KEvent.ident, SOL_SOCKET, SO_SNDBUF,
-                                  &WriteBufSize, &IntSize);
+      if (auto Res = ::getsockopt(NodeFd, SOL_SOCKET, SO_SNDBUF, &WriteBufSize,
+                                  &IntSize);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }
       int WriteBufUsed = 0;
-      if (auto Res = ::ioctl(KEvent.ident, TIOCOUTQ, &WriteBufUsed);
+      if (auto Res = ::ioctl(NodeFd, TIOCOUTQ, &WriteBufUsed);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }

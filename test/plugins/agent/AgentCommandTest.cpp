@@ -35,7 +35,7 @@ public:
 // Test the agent command entry point.
 // 1. --help succeeds and names the limits of its options.
 // 2. An unknown option is a usage error.
-// 3. A session opens, then the command reports that running is unavailable.
+// 3. A session opens, and the agent file does not exist.
 // 4. A session held by a store is refused with the lock message.
 // 5. --new-session moves an existing session aside.
 TEST(AgentCommandTest, Command) {
@@ -59,7 +59,7 @@ TEST(AgentCommandTest, Command) {
     std::array<const char *, 3> Argv = {"agent", "--no-such-option", "a.wasm"};
     EXPECT_EQ(WasmEdge::Agent::command(3, Argv.data()), 2);
   }
-  // 3. A session opens, then the command reports that running is unavailable.
+  // 3. A session opens, and the agent file does not exist.
   {
     TempDir Dir;
     const std::string Path = Dir.Path.string();
@@ -67,9 +67,8 @@ TEST(AgentCommandTest, Command) {
         "agent", "--session-dir", Path.c_str(), "--session", "s", "a.wasm"};
     testing::internal::CaptureStderr();
     EXPECT_EQ(WasmEdge::Agent::command(6, Argv.data()), 1);
-    EXPECT_EQ(testing::internal::GetCapturedStderr(),
-              "wasmedge agent: running agents is not available in this build "
-              "yet\n");
+    EXPECT_NE(testing::internal::GetCapturedStderr().find("a.wasm"),
+              std::string::npos);
     struct stat Stat;
     ASSERT_EQ(::stat((Dir.Path / "s" / "log").c_str(), &Stat), 0);
     EXPECT_EQ(Stat.st_mode & 0777, 0600U);

@@ -26,7 +26,9 @@ wasmedge_add_library(wasmedgeAgent
   host/host.cpp
   host/instances.cpp
   options/options.cpp
+  wit/shape.cpp
   wit/types.cpp
+  wit/witjson.cpp
 )
 
 target_include_directories(wasmedgeAgent

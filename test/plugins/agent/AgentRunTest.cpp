@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -48,6 +49,7 @@ using AgentTest::agentFixture05;
 using AgentTest::AgentRig;
 using AgentTest::makeModels;
 using AgentTest::runAgent;
+using AgentTest::SeenRequest;
 using AgentTest::ServerScript;
 using AgentTest::ServerStep;
 using AgentTest::TestServer;
@@ -306,6 +308,124 @@ template <typename L> void checkChat(Span<const Byte> Wasm) {
     ASSERT_TRUE(Res.Outcome);
     ASSERT_TRUE(*Res.Outcome);
     EXPECT_EQ((*Res.Outcome)->End.Case, Finish::Kind::InputRequired);
+  }
+
+  // A freeform tool call streams its unwrapped input.
+  {
+    TestServer Server;
+    AgentRig Rig = serverRig(Server);
+    ASSERT_TRUE(Rig.load(Wasm));
+    const std::string Head =
+        R"(data: {"model":"m","choices":[{"index":0,"delta":{"tool_calls":[)";
+    Server.expect(respond(
+        {ServerStep::send(std::string(SseHead)),
+         ServerStep::send(
+             Head +
+             R"({"index":0,"id":"c1","type":"function","function":{)"
+             R"("name":"apply_patch","arguments":"{\"input\":\"*** pa"}}]}}]})"
+             "\n\n" +
+             Head +
+             R"({"index":0,"function":{"arguments":"tch\"}"}}]}}]})"
+             "\n\n"
+             R"(data: {"model":"m","choices":[{"index":0,"delta":{},)"
+             R"("finish_reason":"tool_calls"}]})"
+             "\n\ndata: [DONE]\n\n")}));
+    auto Res = runAgent<L>(Rig, "c6", "freeform");
+    EXPECT_EQ(Res.Texts, (std::vector<std::string>{"*** pa", "tch"}));
+    ASSERT_TRUE(Res.Outcome);
+    EXPECT_TRUE(*Res.Outcome);
+    const auto Seen = Server.requests();
+    ASSERT_EQ(Seen.size(), 1U);
+    EXPECT_NE(Seen[0].Body.find("apply_patch"), std::string::npos);
+  }
+
+  // The text of a native freeform call is not unwrapped, and the text of a
+  // wrapped one is.
+  {
+    TestServer Server;
+    AgentRig Rig = serverRig(Server, std::nullopt);
+    ASSERT_TRUE(Rig.load(Wasm));
+    ServerScript Script;
+    Script.Connections = 3;
+    Script.Answer = [Native = true](const SeenRequest &Request) mutable {
+      if (Request.Head.rfind("POST /v1/responses ", 0) != 0) {
+        return std::vector<ServerStep>{ServerStep::send(
+            std::string(SseHead) +
+            R"(data: {"model":"m","choices":[{"index":0,"delta":{)"
+            R"("tool_calls":[{"index":0,"id":"c2","type":"function",)"
+            R"("function":{"name":"apply_patch",)"
+            R"("arguments":"{\"input\":\"x\"}"}}]}}]})"
+            "\n\n"
+            R"(data: {"model":"m","choices":[{"index":0,"delta":{},)"
+            R"("finish_reason":"tool_calls"}]})"
+            "\n\ndata: [DONE]\n\n")};
+      }
+      if (!std::exchange(Native, false)) {
+        return std::vector<ServerStep>{ServerStep::send(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")};
+      }
+      return std::vector<ServerStep>{ServerStep::send(
+          std::string(SseHead) +
+          R"(data: {"type":"response.output_item.added","output_index":0,)"
+          R"("item":{"type":"custom_tool_call","id":"i1","call_id":"c1",)"
+          R"("name":"apply_patch","input":""}})"
+          "\n\n"
+          R"(data: {"type":"response.custom_tool_call_input.delta",)"
+          R"("output_index":0,"delta":"{\"input\":\"x\"}"})"
+          "\n\n"
+          R"(data: {"type":"response.output_item.done","output_index":0,)"
+          R"("item":{"type":"custom_tool_call","id":"i1","call_id":"c1",)"
+          R"("name":"apply_patch","input":"{\"input\":\"x\"}"}})"
+          "\n\n"
+          R"(data: {"type":"response.completed","response":{"output":[]}})"
+          "\n\n")};
+    };
+    Server.expect(std::move(Script));
+    auto First = runAgent<L>(Rig, "n1", "freeform");
+    EXPECT_EQ(First.Texts, (std::vector<std::string>{R"({"input":"x"})"}));
+    ASSERT_TRUE(First.Outcome);
+    EXPECT_TRUE(*First.Outcome);
+    auto Second = runAgent<L>(Rig, "n2", "freeform");
+    EXPECT_EQ(Second.Texts, (std::vector<std::string>{"x"}));
+    ASSERT_TRUE(Second.Outcome);
+    EXPECT_TRUE(*Second.Outcome);
+    const auto Seen = Server.requests();
+    ASSERT_EQ(Seen.size(), 3U);
+    EXPECT_NE(Seen[0].Body.find(R"("type":"custom")"), std::string::npos);
+    EXPECT_NE(Seen[2].Body.find(R"("type":"function")"), std::string::npos);
+  }
+
+  // An err on messages-done gives messages-incomplete with its text.
+  {
+    TestServer Server;
+    AgentRig Rig = serverRig(Server);
+    ASSERT_TRUE(Rig.load(Wasm));
+    auto Res = runAgent<L>(Rig, "c7", "incomplete");
+    ASSERT_TRUE(Res.Outcome);
+    ASSERT_FALSE(*Res.Outcome);
+    EXPECT_EQ(Res.Outcome->error().Case, RunError::Kind::ModelRefused);
+    EXPECT_EQ(Res.Outcome->error().Refused.Case,
+              RequestError::Kind::MessagesIncomplete);
+    EXPECT_EQ(Res.Outcome->error().Refused.Text, "cut");
+    EXPECT_TRUE(Server.requests().empty());
+  }
+
+  // A model that the host no longer knows gives other("unknown model").
+  {
+    TestServer Server;
+    AgentRig Rig = serverRig(Server);
+    ASSERT_TRUE(Rig.load(Wasm));
+    auto Res = runAgent<L>(Rig, "c8", "unknown", std::nullopt, std::nullopt,
+                           [&Rig](const RunEvent &) {
+                             EXPECT_TRUE(Rig.Host->modelHandles().remove(1));
+                           });
+    EXPECT_EQ(Res.Texts, (std::vector<std::string>{"opened"}));
+    ASSERT_TRUE(Res.Outcome);
+    ASSERT_FALSE(*Res.Outcome);
+    EXPECT_EQ(Res.Outcome->error().Case, RunError::Kind::ModelRefused);
+    EXPECT_EQ(Res.Outcome->error().Refused.Case, RequestError::Kind::Other);
+    EXPECT_EQ(Res.Outcome->error().Refused.Text, "unknown model");
+    EXPECT_TRUE(Server.requests().empty());
   }
 }
 
@@ -782,6 +902,14 @@ TEST(AgentRunTest, Chat) {
   //    within 2 s, and the outcome is cancelled.
   // 5. A message that ends with ? finishes input-required.
   // 6. A 0.4 run and a 0.5 run in turn in one store reach the same server.
+  // 7. freeform offers apply_patch as a freeform tool, and the arguments of
+  //    its call arrive unwrapped, piece by piece.
+  // 8. The text of a native freeform call arrives as it is, and after a
+  //    fallback the wrapped call arrives unwrapped.
+  // 9. incomplete ends the messages with err("cut"): model-refused with
+  //    messages-incomplete("cut"), and no request.
+  // 10. unknown loses its model handle in the host after open: model-refused
+  //     with other("unknown model"), and no request.
   checkChat<Line04>(agentFixture04());
   checkChat<Line05>(agentFixture05());
 

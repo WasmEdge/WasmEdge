@@ -1475,7 +1475,8 @@ TEST(APIWasmCUnitTest, Table) {
   wasm_table_delete(table_nomax);
   wasm_tabletype_delete(ttype_nomax);
 
-  // A rejected set or grow does not box its reference.
+  // A rejected set or grow does not box its reference. A box would take the
+  // slot that was released last.
   {
     auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
     ASSERT_NE(nullptr, Heap);
@@ -1483,6 +1484,7 @@ TEST(APIWasmCUnitTest, Table) {
     int After = 0;
     auto BoxBefore = Heap->boxExtern(&Before);
     ASSERT_TRUE(BoxBefore);
+    Heap->unboxExtern(&Before);
     wasm_foreign_t *unboxed = wasm_foreign_new(store);
     ASSERT_NE(nullptr, unboxed);
     wasm_ref_t *unboxed_ref = wasm_foreign_as_ref(unboxed);
@@ -1492,9 +1494,10 @@ TEST(APIWasmCUnitTest, Table) {
     EXPECT_EQ(2U, wasm_table_size(table));
     auto BoxAfter = Heap->boxExtern(&After);
     ASSERT_TRUE(BoxAfter);
-    EXPECT_EQ(*BoxAfter,
-              *BoxBefore + WasmEdge::Runtime::RefHeap::getSlotStride(
-                               WasmEdge::Runtime::HeapKind::ExternBox));
+    EXPECT_EQ(static_cast<uint32_t>(*BoxAfter),
+              static_cast<uint32_t>(*BoxBefore));
+    EXPECT_NE(*BoxAfter, *BoxBefore);
+    Heap->unboxExtern(&After);
     wasm_foreign_delete(unboxed);
   }
 

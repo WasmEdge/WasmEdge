@@ -215,6 +215,8 @@ struct wasm_allocmgr_t {
     void (*finalizer)(void *);
     // Releases the references that the object owns, or null.
     void (*releaser)(void *);
+    // Set when an externref to the object has a box in the reference heap.
+    bool boxed = false;
   };
 
   template <typename T, typename = void>
@@ -243,6 +245,14 @@ struct wasm_allocmgr_t {
     }
   }
 
+  // Release the box of `target` when the object is deleted.
+  void mark_boxed(const void *target) noexcept {
+    if (auto it = entries.find(const_cast<void *>(target));
+        it != entries.end()) {
+      it->second.boxed = true;
+    }
+  }
+
   template <typename T> void unlink(T *target) {
     if (closing) {
       return;
@@ -251,6 +261,11 @@ struct wasm_allocmgr_t {
     if (it != entries.end()) {
       it->second.refcount -= 1;
       if (it->second.refcount == 0) {
+        // An externref that is still in use reads as null from here on, so
+        // the finalizer cannot get the object back.
+        if (it->second.boxed) {
+          WasmEdge::RefVariant::releaseExtern(target);
+        }
         if (target->finalizer) {
           target->finalizer(target->info);
         }
@@ -571,16 +586,6 @@ private:
   wasm_import_module_t *failedPrev = nullptr;
   wasm_import_module_t *failedNext = nullptr;
 };
-
-// Make the externref of a wasm::Ref, or nothing if the reference heap cannot
-// box a non-null ref. The externref does not keep the object of `ref` alive.
-std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
-  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
-  if (!val) {
-    return std::nullopt;
-  }
-  return *val;
-}
 
 std::optional<WasmEdge::RefVariant>
 make_table_value(const WasmEdge::Runtime::Instance::TableInstance &inst,
@@ -1406,6 +1411,21 @@ retrieve_funcinst(const wasm::Ref *ref) {
   return nullptr;
 }
 
+// Make the externref of a wasm::Ref, or nothing if the reference heap cannot
+// box a non-null ref. The externref does not keep the object of `ref` alive,
+// and it reads as null after the object is deleted.
+std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
+  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
+  if (!val) {
+    return std::nullopt;
+  }
+  if (ref) {
+    const auto *obj = static_cast<const wasm_ref_t *>(ref);
+    obj->store->allocmgr.mark_boxed(obj->inner);
+  }
+  return *val;
+}
+
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
 // and a function whose type does not match becomes a null funcref. A bottom
@@ -1672,6 +1692,9 @@ wasm_allocmgr_t::~wasm_allocmgr_t() {
   // Release the owned references while every object is alive, then delete
   // the objects in any order.
   for (auto &&[ptr, entry] : entries) {
+    if (entry.boxed) {
+      WasmEdge::RefVariant::releaseExtern(ptr);
+    }
     if (entry.releaser) {
       entry.releaser(ptr);
     }

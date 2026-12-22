@@ -347,9 +347,13 @@ public:
                                uint64_t FieldBytes) noexcept;
 
   /// Word of the box of `Host`, or 0 for a null `Host`. The same host
-  /// pointer always gives the same box. Boxes live until the heap is
-  /// destroyed.
+  /// pointer gives the same box until `unboxExtern` releases it. Other boxes
+  /// live until the heap is destroyed.
   WASMEDGE_EXPORT Expect<uint64_t> boxExtern(const void *Host) noexcept;
+
+  /// Release the box of `Host`, if it has one. The words of the box then
+  /// decode to null.
+  WASMEDGE_EXPORT void unboxExtern(const void *Host) noexcept;
 
   /// Owning handle of an object that `UniqueHeapPtr::release` gave out, or
   /// an empty handle if `Ptr` is not a live object of `T` in this heap.

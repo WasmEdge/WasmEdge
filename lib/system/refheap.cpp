@@ -741,6 +741,12 @@ RefVariant RefVariant::makeExtern(const void *P) noexcept {
   return RefVariant();
 }
 
+void RefVariant::releaseExtern(const void *P) noexcept {
+  if (auto *Heap = Runtime::RefHeap::getGlobal()) {
+    Heap->unboxExtern(P);
+  }
+}
+
 namespace {
 
 void *decodeRef(Runtime::HeapKind Kind, uint64_t Off) noexcept {
@@ -800,6 +806,16 @@ Expect<uint64_t> RefHeap::boxExtern(const void *Host) noexcept {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
   return Res.Off;
+}
+
+void RefHeap::unboxExtern(const void *Host) noexcept {
+  std::unique_lock Lock(BoxMutex);
+  if (auto It = Boxes.find(Host); It != Boxes.end()) {
+    const uint64_t Off = It->second;
+    Boxes.erase(It);
+    destroy(static_cast<ExternBox *>(decodeObject(HeapKind::ExternBox, Off)),
+            Off);
+  }
 }
 
 HeapHeader *RefHeap::getHeader(uint64_t Off) const noexcept {

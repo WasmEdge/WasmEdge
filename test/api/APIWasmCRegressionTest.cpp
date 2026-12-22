@@ -1605,6 +1605,58 @@ TEST(APIWasmCRegressionTest, PassedRefIsFinalized) {
   EXPECT_EQ(100, finalized);
 }
 
+struct TableFinalizerEnv {
+  wasm_table_t *table;
+  wasm_ref_t *seen;
+};
+
+void readTableFinalizer(void *data) {
+  auto *env = static_cast<TableFinalizerEnv *>(data);
+  env->seen = wasm_table_get(env->table, 0);
+}
+
+// Regression test: an externref in a table reads as null after its object is
+// deleted, also in the finalizer and after a new object takes the address.
+TEST(APIWasmCRegressionTest, ReleasedForeignLeavesTable) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_limits_t limits = {1, 1};
+  wasm_tabletype_t *ttype =
+      wasm_tabletype_new(wasm_valtype_new(WASM_EXTERNREF), &limits);
+  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
+  wasm_tabletype_delete(ttype);
+  ASSERT_NE(nullptr, table);
+
+  wasm_foreign_t *first = wasm_foreign_new(store);
+  ASSERT_NE(nullptr, first);
+  TableFinalizerEnv env = {table, wasm_foreign_as_ref(first)};
+  wasm_foreign_set_host_info_with_finalizer(first, &env, readTableFinalizer);
+  ASSERT_TRUE(wasm_table_set(table, 0, wasm_foreign_as_ref(first)));
+  wasm_ref_t *got = wasm_table_get(table, 0);
+  ASSERT_NE(nullptr, got);
+  EXPECT_TRUE(wasm_ref_same(got, wasm_foreign_as_ref(first)));
+  wasm_ref_delete(got);
+
+  wasm_foreign_delete(first);
+  EXPECT_EQ(nullptr, env.seen);
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
+
+  wasm_foreign_t *second = wasm_foreign_new(store);
+  ASSERT_NE(nullptr, second);
+  wasm_tabletype_t *otype = wasm_table_type(table);
+  wasm_table_t *other =
+      wasm_table_new(store, otype, wasm_foreign_as_ref(second));
+  wasm_tabletype_delete(otype);
+  ASSERT_NE(nullptr, other);
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
+
+  wasm_table_delete(other);
+  wasm_foreign_delete(second);
+  wasm_table_delete(table);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+}
+
 // Regression test: a global keeps the reference that the caller set, and two
 // globals that hold each other are deleted with the store.
 TEST(APIWasmCRegressionTest, GlobalKeepsReleasedRef) {

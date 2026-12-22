@@ -1511,7 +1511,8 @@ TEST(RefHeapTest, BoxExtern) {
   // Test RefHeap::boxExtern.
   //
   //   1.  A host pointer gets one box, and null gets offset 0.
-  //   2.  A full box partition reports RefHeapFull.
+  //   2.  A released box gives null, and its host pointer gets a new box.
+  //   3.  A full box partition reports RefHeapFull until a box is released.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -1547,7 +1548,29 @@ TEST(RefHeapTest, BoxExtern) {
     EXPECT_EQ(boxedHost(*Heap, F->getOffset()), nullptr);
   }
 
-  // A full box partition reports RefHeapFull.
+  // A released box gives null, and its host pointer gets a new box.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    int Host = 0;
+    int Other = 0;
+    auto Old = Heap->boxExtern(&Host);
+    ASSERT_TRUE(Old);
+    Heap->unboxExtern(&Other);
+    Heap->unboxExtern(nullptr);
+    EXPECT_EQ(boxedHost(*Heap, *Old), &Host);
+    Heap->unboxExtern(&Host);
+    EXPECT_EQ(boxedHost(*Heap, *Old), nullptr);
+    Heap->unboxExtern(&Host);
+    auto New = Heap->boxExtern(&Host);
+    ASSERT_TRUE(New);
+    EXPECT_NE(*New, *Old);
+    EXPECT_EQ(boxedHost(*Heap, *New), &Host);
+    EXPECT_EQ(boxedHost(*Heap, *Old), nullptr);
+  }
+
+  // A full box partition reports RefHeapFull until a box is released.
   for (const HeapMode Mode : Modes) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, 65536});
@@ -1567,6 +1590,10 @@ TEST(RefHeapTest, BoxExtern) {
     auto Again = Heap->boxExtern(&Hosts[0]);
     ASSERT_TRUE(Again);
     EXPECT_EQ(boxedHost(*Heap, *Again), &Hosts[0]);
+    Heap->unboxExtern(&Hosts[0]);
+    auto Last = Heap->boxExtern(&Hosts[Boxed]);
+    ASSERT_TRUE(Last);
+    EXPECT_EQ(boxedHost(*Heap, *Last), &Hosts[Boxed]);
   }
 }
 

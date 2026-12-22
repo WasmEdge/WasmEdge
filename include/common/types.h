@@ -435,6 +435,9 @@ struct RefVariant {
   tryMakeExtern(const void *P) noexcept;
   // Same as tryMakeExtern, but a full heap gives a null reference.
   WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
+  // Release the box of the host pointer. Every external reference to it then
+  // decodes to null.
+  WASMEDGE_EXPORT static void releaseExtern(const void *P) noexcept;
 
   // Getter for the heap offset with its generation, or the tagged i31 value.
   uint64_t getOffset() const noexcept { return Word; }

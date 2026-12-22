@@ -12,8 +12,10 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "common/defines.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "system/fault.h"
 #include "vm/vm.h"
 
 #ifdef WASMEDGE_USE_LLVM
@@ -23,9 +25,13 @@
 
 #include "gtest/gtest.h"
 
+#include <array>
+#include <csignal>
+#include <cstdint>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -699,5 +705,25 @@ TEST(ThreadTest, AsyncExecute) {
     }
   }
 }
+
+#if !WASMEDGE_OS_WINDOWS
+// A trap leaves the alternate signal stack state of the thread unchanged,
+// whatever the memory of the fault handler held before.
+TEST(ThreadTest, FaultHandler) {
+  alignas(WasmEdge::Fault) std::array<unsigned char, sizeof(WasmEdge::Fault)>
+      Storage;
+  Storage.fill(0xff);
+  auto *FaultHandler = new (Storage.data()) WasmEdge::Fault;
+  const uint32_t Code = PREPARE_FAULT(*FaultHandler);
+  if (Code == 0) {
+    WasmEdge::Fault::emitFault(WasmEdge::ErrCode::Value::Unreachable);
+  }
+  FaultHandler->~Fault();
+  EXPECT_EQ(Code, static_cast<uint32_t>(WasmEdge::ErrCode::Value::Unreachable));
+  stack_t Stack;
+  ASSERT_EQ(sigaltstack(nullptr, &Stack), 0);
+  EXPECT_EQ(Stack.ss_flags & SS_ONSTACK, 0);
+}
+#endif
 
 } // namespace

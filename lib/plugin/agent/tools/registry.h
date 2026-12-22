@@ -107,8 +107,11 @@ public:
   static constexpr size_t ResponseCap = 64 * 1024;
   /// How long the destructor waits for the workers after it stops them.
   static constexpr auto JoinGrace = std::chrono::seconds(1);
+  /// Loads the tools of Specs. The start code of each tool stops once
+  /// StopHandle is readable or StartLimit passes, and then build fails.
   static cxx20::expected<std::unique_ptr<ToolRegistry>, std::string>
-  build(const std::vector<ToolSpec> &Specs);
+  build(const std::vector<ToolSpec> &Specs, uint64_t StopHandle = UINT64_MAX,
+        std::chrono::milliseconds StartLimit = Deadline);
   /// Tools that loadTool gave and nameTools named.
   static std::unique_ptr<ToolRegistry> build(std::vector<LoadedTool> Tools);
 
@@ -117,6 +120,10 @@ public:
   /// Stops live stores, then joins the workers. A worker that is still in a
   /// host call after JoinGrace is detached; it owns what it uses.
   ~ToolRegistry();
+
+  /// How many workers the destructors of all registries detached. While one
+  /// runs, the process must not run its static destructors.
+  static size_t detachedWorkers() noexcept;
 
   /// For tests: a shorter deadline.
   void setDeadline(std::chrono::milliseconds Value) noexcept;

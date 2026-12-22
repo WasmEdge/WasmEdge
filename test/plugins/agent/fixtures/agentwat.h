@@ -16,10 +16,16 @@ constexpr std::string_view AgentWat = R"wat(
 ;;
 ;; The memory map, with the Canonical ABI layouts of the values:
 ;;   16..192  string constants
+;;   192..368 the tool behavior: the prefix tool: at 192, the call id at
+;;            200, the case names of dispatch-error in 20-byte slots from
+;;            208, their lengths at 352, and the dispatch-error case of each
+;;            outcome-error case at 360
 ;;   368..512 more string constants
 ;;   1024     run-event (80 bytes): case u8 at 0, payload at 8
 ;;   1152     new-entry (16 bytes) of a commit
-;;   1280     return area of a host call (128 bytes)
+;;   1280     return area of a host call (128 bytes); for tools.call the
+;;            result<tool-response, call-error>: case u8 at 0, the output
+;;            list at 4, the call-error case at 4 and its own case at 8
 ;;   1408     event of waitable-set.wait: handle, then code
 ;;   1536     result<run-outcome, run-error> (108 bytes): case u8 at 0,
 ;;            payload at 8; the finish case is at 76, a run-error payload
@@ -42,9 +48,10 @@ constexpr std::string_view AgentWat = R"wat(
   ;; Imported only so that the link checks the shapes of the host.
   (import "cosmonic:agent/inference-types@@VERSION@" "[method]model.describe"
     (func (param i32 i32)))
-  (import "cosmonic:agent/tools@@VERSION@" "list" (func (param i32)))
+  (import "cosmonic:agent/tools@@VERSION@" "list"
+    (func $tools-list (param i32)))
   (import "cosmonic:agent/tools@@VERSION@" "call"
-    (func (param i32 i32 i32 i32 i32 i32 i32 i32)))
+    (func $tools-call (param i32 i32 i32 i32 i32 i32 i32 i32)))
   (import "cosmonic:agent/session@@VERSION@" "current" (func (param i32)))
   (import "cosmonic:agent/session@@VERSION@" "read"
     (func (param i64 i32 i32)))
@@ -152,6 +159,17 @@ constexpr std::string_view AgentWat = R"wat(
   (data (i32.const 168) "trap")
   (data (i32.const 176) "too-large")
   (data (i32.const 188) "leak")
+  (data (i32.const 192) "tool:")
+  (data (i32.const 200) "c1")
+  (data (i32.const 208) "unknown-tool")
+  (data (i32.const 228) "invalid-arguments")
+  (data (i32.const 248) "upstream")
+  (data (i32.const 268) "denied")
+  (data (i32.const 288) "cancelled")
+  (data (i32.const 308) "timed-out")
+  (data (i32.const 328) "other")
+  (data (i32.const 352) "\0c\11\08\06\09\09\05")
+  (data (i32.const 360) "\02\04\05\06")
   (data (i32.const 368) "wind")
   (data (i32.const 376) "wound")
 
@@ -211,6 +229,13 @@ constexpr std::string_view AgentWat = R"wat(
     (i32.store (i32.const 1036) (local.get $l))
     (i32.eq (i32.and (call $run-events-write (global.get $events)
       (i32.const 1024) (i32.const 1)) (i32.const 0xf)) (i32.const 1)))
+
+  ;; Write counts with zero counters, which a driver prints as a status line.
+  (func $emit-counts
+    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 80))
+    (i32.store8 (i32.const 1024) (i32.const 3))
+    (drop (call $run-events-write (global.get $events) (i32.const 1024)
+      (i32.const 1))))
 
   ;; The outcome ok(run-outcome) with the finish case Finish.
   (func $ok (param $finish i32)
@@ -317,6 +342,63 @@ constexpr std::string_view AgentWat = R"wat(
             (local.set $left (i32.and (local.get $left) (i32.const 3)))))
         (br $next)))
     (call $set-drop (local.get $set)))
+
+  ;; tool:NAME:JSON lists the tools, sends counts, then calls NAME with JSON
+  ;; as the arguments; sends the first text part, or the case name of the
+  ;; error.
+  ;; Leaves err(cancelled) when the reader dropped the events.
+  (func $use-tool (param $p i32) (param $l i32)
+    (local $i i32) (local $json i32) (local $parts i32) (local $n i32)
+    (local $k i32) (local $case i32)
+    (local.set $i (i32.const 5))
+    (block $out
+      (loop $next
+        (br_if $out (i32.ge_u (local.get $i) (local.get $l)))
+        (br_if $out (i32.eq (i32.load8_u (i32.add (local.get $p)
+          (local.get $i))) (i32.const 58)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $next)))
+    (if (i32.lt_u (local.get $i) (local.get $l))
+      (then (local.set $json (i32.sub (local.get $l)
+        (i32.add (local.get $i) (i32.const 1))))))
+    (call $tools-list (i32.const 1280))
+    (call $emit-counts)
+    (call $tools-call (i32.const 200) (i32.const 2)
+      (i32.add (local.get $p) (i32.const 5))
+      (i32.sub (local.get $i) (i32.const 5))
+      (i32.const 0)
+      (i32.add (i32.add (local.get $p) (local.get $i)) (i32.const 1))
+      (local.get $json)
+      (i32.const 1280))
+    (if (i32.load8_u (i32.const 1280))
+      (then
+        (local.set $case (i32.load8_u (i32.const 1288)))
+        (if (i32.load8_u (i32.const 1284))
+          (then (local.set $case (i32.load8_u (i32.add (i32.const 360)
+            (local.get $case))))))
+        (if (call $emit
+              (i32.add (i32.const 208) (i32.mul (local.get $case)
+                (i32.const 20)))
+              (i32.load8_u (i32.add (i32.const 352) (local.get $case))))
+          (then (call $err (i32.const 0))))
+        (return)))
+    (local.set $parts (i32.load (i32.const 1284)))
+    (local.set $n (i32.load (i32.const 1288)))
+    (block $found
+      (loop $next
+        (br_if $found (i32.eq (local.get $k) (local.get $n)))
+        (if (i32.eqz (i32.load8_u (i32.add (local.get $parts)
+              (i32.mul (local.get $k) (i32.const 36)))))
+          (then
+            (if (call $emit
+                  (i32.load offset=4 (i32.add (local.get $parts)
+                    (i32.mul (local.get $k) (i32.const 36))))
+                  (i32.load offset=8 (i32.add (local.get $parts)
+                    (i32.mul (local.get $k) (i32.const 36)))))
+              (then (call $err (i32.const 0))))
+            (br $found)))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (br $next))))
 
   ;; Call chat with the message of the run at Msg, and stream its text.
   ;; Leaves the outcome; Finish is the finish case on success.
@@ -525,6 +607,13 @@ constexpr std::string_view AgentWat = R"wat(
       (if (call $streq (local.get $text) (local.get $word) (i32.const 188)
             (i32.const 4))
         (then (drop (call $follow-from (i64.const 0))) (br $acted)))
+      (if (i32.ge_u (local.get $len) (i32.const 5))
+        (then
+          (if (call $streq (local.get $text) (i32.const 5) (i32.const 192)
+                (i32.const 5))
+            (then
+              (call $use-tool (local.get $text) (local.get $len))
+              (br $acted)))))
       (if (call $streq (local.get $text) (local.get $word) (i32.const 168)
             (i32.const 4))
         (then (drop (call $yield)) unreachable))

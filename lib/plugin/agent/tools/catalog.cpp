@@ -193,7 +193,8 @@ bool docsMatch(const PackageDocs &Docs,
 
 } // namespace
 
-cxx20::expected<LoadedTool, std::string> loadTool(const ToolSpec &Spec) {
+cxx20::expected<LoadedTool, std::string> loadTool(const ToolSpec &Spec,
+                                                  const StartWatch &Watch) {
   const std::string Path = sanitize(Spec.Path);
   LoadedTool Tool;
   Tool.Spec = Spec;
@@ -217,9 +218,19 @@ cxx20::expected<LoadedTool, std::string> loadTool(const ToolSpec &Spec) {
     Docs = std::move(*Read);
   }
 
-  auto Store = ToolStore::open(Spec, Tool.Bytes);
+  auto Store = ToolStore::create(Spec, Tool.Bytes);
   if (!Store) {
     return cxx20::unexpected(std::move(Store.error()));
+  }
+  if (Watch) {
+    Watch(Store->get());
+  }
+  auto Started = (*Store)->instantiate();
+  if (Watch) {
+    Watch(nullptr);
+  }
+  if (!Started) {
+    return cxx20::unexpected(std::move(Started.error()));
   }
   auto &VM = (*Store)->vm();
   const auto *Active = VM.getActiveComponent();

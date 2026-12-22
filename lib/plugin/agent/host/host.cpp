@@ -4,6 +4,7 @@
 #include "host/host.h"
 
 #include "host/instances.h"
+#include "tools/registry.h"
 #include "wit/lines.h"
 
 #include <utility>
@@ -18,6 +19,12 @@ AgentHost::AgentHost(ModelRegistry Models, SessionStore &Session,
   if (auto Wake = WakeSource::create()) {
     CancelWake.emplace(std::move(*Wake));
   }
+}
+
+AgentHost::~AgentHost() noexcept = default;
+
+void AgentHost::setTools(std::unique_ptr<ToolRegistry> Registry) noexcept {
+  Tools = std::move(Registry);
 }
 
 void AgentHost::beginRun() {

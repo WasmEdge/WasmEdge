@@ -63,18 +63,6 @@ void ToolStore::stop() noexcept {
 }
 
 cxx20::expected<std::unique_ptr<ToolStore>, std::string>
-ToolStore::open(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
-  auto Store = create(Spec, Bytes);
-  if (!Store) {
-    return Store;
-  }
-  if (auto Res = (*Store)->instantiate(); !Res) {
-    return cxx20::unexpected(std::move(Res.error()));
-  }
-  return Store;
-}
-
-cxx20::expected<std::unique_ptr<ToolStore>, std::string>
 ToolStore::create(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
   const std::string Path = sanitize(Spec.Path);
   auto Dirs = preopens(Spec);

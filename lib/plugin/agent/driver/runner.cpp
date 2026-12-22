@@ -23,6 +23,7 @@
 #include "runtime/component/callingframe.h"
 #include "runtime/component/hostfunc.h"
 #include "system/wake.h"
+#include "tools/registry.h"
 #include "vm/component_vm.h"
 #include "wit/lines.h"
 #include "wit/types.h"
@@ -678,6 +679,14 @@ int runAgent(const AgentOptions &Options, ModelRegistry Models,
   if (auto Res = S.VM->validate(); !Res) {
     Say(fmt::format("{} is not valid: {}"sv, Path, Res.error()));
     return 1;
+  }
+  if (!Options.Tools.empty()) {
+    auto Registry = ToolRegistry::build(Options.Tools, Wake->getHandle());
+    if (!Registry) {
+      Say(Registry.error());
+      return 1;
+    }
+    S.Host.setTools(std::move(*Registry));
   }
   Driver Run(Options, Io, S, *Wake);
   return Run.start(*Hosts, Ast);

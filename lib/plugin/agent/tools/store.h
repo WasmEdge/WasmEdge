@@ -21,12 +21,9 @@ namespace Agent {
 /// One VM with the tool loaded and instantiated. One thread uses it at a time.
 class ToolStore {
 public:
-  /// Loads, validates and instantiates Bytes, the tool of Spec, with WASI
-  /// set up from the grants of Spec and the type instances of both lines.
-  static cxx20::expected<std::unique_ptr<ToolStore>, std::string>
-  open(const ToolSpec &Spec, Span<const uint8_t> Bytes);
-  /// The steps of open before instantiation: the store can be stopped from
-  /// here on.
+  /// Loads and validates Bytes, the tool of Spec, with WASI set up from the
+  /// grants of Spec and the type instances of both lines. The store can be
+  /// stopped from here on.
   static cxx20::expected<std::unique_ptr<ToolStore>, std::string>
   create(const ToolSpec &Spec, Span<const uint8_t> Bytes);
   /// Instantiates the tool, which runs its start code.

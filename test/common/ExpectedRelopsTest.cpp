@@ -4,7 +4,6 @@
 
 using cxx20::expected;
 using cxx20::unexpect;
-using cxx20::unexpected;
 
 TEST(ExpectedRelopsTest, RelationOperators) {
   // Test the relational operators of expected.
@@ -66,11 +65,11 @@ TEST(ExpectedRelopsTest, RelationOperators) {
     expected<int, int> o1 = 42;
     expected<int, int> o2{unexpect, 42};
 
-    EXPECT_TRUE(o2 == unexpected(42));
-    EXPECT_FALSE(o2 != unexpected(42));
-    EXPECT_TRUE(o2 != unexpected(0));
-    EXPECT_FALSE(o1 == unexpected(42));
-    EXPECT_TRUE(o1 != unexpected(42));
-    EXPECT_TRUE(unexpected(42) != o1);
+    EXPECT_TRUE(o2 == cxx20::unexpected(42));
+    EXPECT_FALSE(o2 != cxx20::unexpected(42));
+    EXPECT_TRUE(o2 != cxx20::unexpected(0));
+    EXPECT_FALSE(o1 == cxx20::unexpected(42));
+    EXPECT_TRUE(o1 != cxx20::unexpected(42));
+    EXPECT_TRUE(cxx20::unexpected(42) != o1);
   }
 }

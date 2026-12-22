@@ -1662,4 +1662,159 @@ TEST(ComponentEmbedderTest, ReadBytesAsValues) {
   }
 }
 
+TEST(ComponentEmbedderTest, FutureTakesOneValue) {
+  // Test the count of values in a write to a future.
+  // 1. An embedder write of two values or none fails, and one value still
+  // moves.
+  // 2. A host write of two values fails, and the reader sees the drop.
+  CopySignals Sig;
+  Runtime::Instance::ComponentInstance Host("host");
+  addCopyFuncs(Host, Sig);
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, CopyWasm);
+
+  // 1. The embedder writes.
+  {
+    auto Ends = VM.newStream(true, ComponentValType(ComponentTypeCode::U32));
+    ASSERT_TRUE(Ends);
+    std::vector<ComponentValVariant> Params{makeEnd(Ends->second, false)};
+    ASSERT_TRUE(VM.execute("take", Params));
+    for (const auto &Vals :
+         {std::vector<ComponentValVariant>{uint32_t(1), uint32_t(2)},
+          std::vector<ComponentValVariant>{}}) {
+      auto Written = VM.writeStream(Ends->first, Vals);
+      ASSERT_FALSE(Written);
+      EXPECT_EQ(Written.error(), ErrCode::Value::FuncSigMismatch);
+    }
+    auto Written = VM.writeStream(Ends->first, {uint32_t(3)});
+    ASSERT_TRUE(Written);
+    EXPECT_EQ(Written->Result, CopyResult::Completed);
+    EXPECT_EQ(Written->Moved, 1U);
+    EXPECT_TRUE(VM.dropStream(Ends->first));
+    ASSERT_TRUE(VM.settle());
+    EXPECT_EQ(Sig.Taken, std::vector<uint32_t>{3U});
+  }
+
+  // 2. A host writes.
+  {
+    const uint32_t Idx = getReturnedEnd(VM, "offer");
+    std::vector<ComponentValVariant> Out;
+    auto Read = VM.readStream(Idx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Result, CopyResult::Dropped);
+    EXPECT_TRUE(Out.empty());
+    ASSERT_FALSE(Sig.Offered);
+    EXPECT_EQ(Sig.Offered.error(), ErrCode::Value::FuncSigMismatch);
+    EXPECT_TRUE(VM.dropStream(Idx));
+  }
+}
+
+TEST(ComponentEmbedderTest, ShortWriteDropsEnds) {
+  // Test the ends in the values that a write does not move.
+  // 1. The reader takes one of two values: the end in the other one drops.
+  // 2. The reader is gone: the end in a further write drops too.
+  // 3. The wait of the write ends first: the end drops.
+  // 4. A host write drops its ends when it fails or falls short.
+  CopySignals Sig;
+  Runtime::Instance::ComponentInstance Host("host");
+  addCopyFuncs(Host, Sig);
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, CopyWasm);
+  const ComponentValType Byte(ComponentTypeCode::U8);
+  const ComponentValType Bytes(/*TypeIndex=*/0u);
+
+  // 1. and 2. The host reads one value.
+  {
+    auto Outer = VM.newStream(false, Bytes);
+    auto First = VM.newStream(false, Byte);
+    auto Second = VM.newStream(false, Byte);
+    auto Third = VM.newStream(false, Byte);
+    ASSERT_TRUE(Outer && First && Second && Third);
+    std::vector<ComponentValVariant> Params{makeEnd(Outer->second, true)};
+    ASSERT_TRUE(VM.execute("nested", Params));
+    auto Written =
+        VM.writeStream(Outer->first, {makeEnd(First->second, true),
+                                      makeEnd(Second->second, true)});
+    ASSERT_TRUE(Written);
+    EXPECT_EQ(Written->Result, CopyResult::Dropped);
+    EXPECT_EQ(Written->Moved, 1U);
+    auto Inner = VM.writeStream(Second->first, {uint8_t(1)});
+    ASSERT_TRUE(Inner);
+    EXPECT_EQ(Inner->Result, CopyResult::Dropped);
+
+    Written = VM.writeStream(Outer->first, {makeEnd(Third->second, true)});
+    ASSERT_TRUE(Written);
+    EXPECT_EQ(Written->Result, CopyResult::Dropped);
+    EXPECT_EQ(Written->Moved, 0U);
+    Inner = VM.writeStream(Third->first, {uint8_t(1)});
+    ASSERT_TRUE(Inner);
+    EXPECT_EQ(Inner->Result, CopyResult::Dropped);
+  }
+
+  // 3. A deadline in the past, then a wait that nothing can end.
+  {
+    EmbedderWait Past;
+    Past.Deadline = std::chrono::steady_clock::now();
+    auto Outer = VM.newStream(false, Bytes);
+    auto First = VM.newStream(false, Byte);
+    auto Second = VM.newStream(false, Byte);
+    ASSERT_TRUE(Outer && First && Second);
+    auto Written =
+        VM.writeStream(Outer->first, {makeEnd(First->second, true)}, Past);
+    ASSERT_TRUE(Written);
+    EXPECT_EQ(Written->Status, EmbedderStatus::TimedOut);
+    Written = VM.writeStream(Outer->first, {makeEnd(Second->second, true)});
+    ASSERT_FALSE(Written);
+    EXPECT_EQ(Written.error(), ErrCode::Value::ComponentAsyncDeadlock);
+    for (const uint32_t Idx : {First->first, Second->first}) {
+      auto Inner = VM.writeStream(Idx, {uint8_t(1)});
+      ASSERT_TRUE(Inner);
+      EXPECT_EQ(Inner->Result, CopyResult::Dropped);
+    }
+  }
+
+  // 4. The embedder reads one of the two streams a host writes.
+  {
+    const uint32_t Idx = getReturnedEnd(VM, "pair");
+    std::vector<ComponentValVariant> Out;
+    auto Read = VM.readStream(Idx, Out, 1);
+    ASSERT_TRUE(Read);
+    EXPECT_EQ(Read->Moved, 1U);
+    EXPECT_TRUE(VM.dropStream(Idx));
+    ASSERT_TRUE(VM.settle());
+    ASSERT_FALSE(Sig.Repeated);
+    EXPECT_EQ(Sig.Repeated.error(), ErrCode::Value::FuncSigMismatch);
+    EXPECT_TRUE(Sig.IsRepeatedDropped);
+    ASSERT_TRUE(Sig.Written);
+    EXPECT_EQ(*Sig.Written, CopyResult::Dropped);
+    EXPECT_TRUE(Sig.IsUnmovedDropped);
+  }
+}
+
+TEST(ComponentEmbedderTest, FailedCopyTraps) {
+  // Test a guest string out of bounds, which only the copy finds.
+  // 1. The embedder read returns the error.
+  // 2. The instance is trapped: it takes no further call.
+  CopySignals Sig;
+  Runtime::Instance::ComponentInstance Host("host");
+  addCopyFuncs(Host, Sig);
+  VM::ComponentVM VM(componentConf());
+  loadWithHost(VM, Host, CopyWasm);
+  const uint32_t Idx = getReturnedEnd(VM, "bad");
+
+  // 1. The read fails.
+  std::vector<ComponentValVariant> Out;
+  auto Read = VM.readStream(Idx, Out, 1);
+  ASSERT_FALSE(Read);
+  EXPECT_EQ(Read.error(), ErrCode::Value::ComponentStringPointerOutOfBounds);
+
+  // 2. The instance takes no further call.
+  Read = VM.readStream(Idx, Out, 1);
+  ASSERT_FALSE(Read);
+  EXPECT_EQ(Read.error(), ErrCode::Value::ComponentCannotEnter);
+  auto Res = VM.execute("hello");
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::ComponentCannotEnter);
+}
+
 } // namespace

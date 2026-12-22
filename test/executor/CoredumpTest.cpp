@@ -1127,6 +1127,44 @@ TEST(CoredumpTest, Tables) {
   }
 }
 
+TEST(CoredumpTest, Memory64) {
+  // Test coredump data segments for 64-bit memory.
+  //
+  //   1.  Encode the segment offset with i64.const.
+  //   2.  Restore the data at the original offset.
+
+  // The segments of a 64-bit memory have i64.const offsets.
+  CoredumpState State;
+  // (module (memory i64 1) (data (i64.const 1024) "\fe\ca"))
+  const std::array<WasmEdge::Byte, 24> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x05, 0x03, 0x01, 0x04,
+      0x01, 0x0b, 0x09, 0x01, 0x00, 0x42, 0x80, 0x08, 0x0b, 0x02, 0xfe, 0xca};
+  ASSERT_TRUE(State.VM->loadWasm(Wasm));
+  ASSERT_TRUE(State.VM->validate());
+  ASSERT_TRUE(State.VM->instantiate());
+  const std::array Modules{State.VM->getActiveModule()};
+  Coredump::Request Req;
+  Req.Modules = Modules;
+  AST::Module Mod;
+  ASSERT_NO_FATAL_FAILURE(State.generate(Req, Mod));
+  ASSERT_EQ(Mod.getDataSection().getContent().size(), 1U);
+  const auto &Seg = Mod.getDataSection().getContent()[0];
+  ASSERT_EQ(Seg.getExpr().getInstrs().size(), 2U);
+  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getOpCode(), OpCode::I64__const);
+  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<uint64_t>(), 1024U);
+
+  // A restore puts the data back at its offset.
+  auto *Target = const_cast<Runtime::Instance::ModuleInstance *>(Modules[0]);
+  auto &Mem = *Target->getMemoryInstances()[0];
+  ASSERT_TRUE(Mem.fillBytes(0xA5, 0, Mem.getSize()));
+  const std::array Targets{Target};
+  ASSERT_TRUE(Coredump::restore({Targets, State.Path}));
+  const auto Bytes = Mem.getBytes(1024, 2);
+  ASSERT_TRUE(Bytes);
+  EXPECT_EQ((*Bytes)[0], 0xFE);
+  EXPECT_EQ((*Bytes)[1], 0xCA);
+}
+
 TEST(CoredumpTest, References) {
   // Test the references of a coredump.
   //

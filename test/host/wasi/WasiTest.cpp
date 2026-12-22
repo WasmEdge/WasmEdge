@@ -5517,6 +5517,40 @@ TEST(WasiTest, FdReadEndOfFile) {
   Env.fini();
 }
 
+TEST(WasiTest, PathOpenTruncate) {
+  // Test path_open with the truncate flag and without the create flag.
+  //
+  //   1.  A file that exists is emptied.
+  //   2.  A file that is missing is not created.
+  SymlinkTestRoot Root("wasmedge-wasi-open-truncate");
+  writeFile(Root.Path / "data.txt", "hello");
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  const auto Truncate = [&](std::string_view Name) -> __wasi_errno_t {
+    auto Fd = Env.pathOpen(RootFd, Name, static_cast<__wasi_lookupflags_t>(0),
+                           __WASI_OFLAGS_TRUNC, __WASI_RIGHTS_FD_WRITE,
+                           static_cast<__wasi_rights_t>(0),
+                           static_cast<__wasi_fdflags_t>(0));
+    if (!Fd) {
+      return Fd.error();
+    }
+    EXPECT_TRUE(Env.fdClose(*Fd));
+    return __WASI_ERRNO_SUCCESS;
+  };
+
+  // A file that exists is emptied.
+  EXPECT_EQ(Truncate("data.txt"sv), __WASI_ERRNO_SUCCESS);
+  EXPECT_EQ(readFile(Root.Path / "data.txt"), "");
+
+  // A file that is missing is not created.
+  EXPECT_EQ(Truncate("none.txt"sv), __WASI_ERRNO_NOENT);
+  EXPECT_FALSE(std::filesystem::exists(Root.Path / "none.txt"));
+
+  Env.fini();
+}
+
 TEST(WasiTest, PathNoFollowSymlink) {
   // Test the path functions that must not follow symlinks.
   //

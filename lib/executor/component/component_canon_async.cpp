@@ -306,6 +306,13 @@ Expect<void> ComponentExecutor::moveElements(
         Block = Copy;
       }
     }
+    if (DstBuffer.IsHost && !DstBuffer.HostVals.empty()) {
+      // A host that reads values gets one for each byte.
+      std::copy(Block.begin(), Block.end(),
+                DstBuffer.HostVals.begin() + DstBuffer.HostBase +
+                    DstBuffer.Progress);
+      return {};
+    }
     if (DstBuffer.IsHost) {
       DstBuffer.HostBytes.resize(
           std::max<size_t>(DstBuffer.HostBytes.size(),
@@ -340,7 +347,7 @@ Expect<void> ComponentExecutor::moveElements(
   }
   if (DstBuffer.IsHost) {
     // A host that reads bytes gets the values of a host that wrote values.
-    if (IsByte) {
+    if (IsByte && DstBuffer.HostVals.empty()) {
       DstBuffer.HostBytes.resize(
           std::max<size_t>(DstBuffer.HostBytes.size(),
                            DstBuffer.HostBase + DstBuffer.Progress + Count));

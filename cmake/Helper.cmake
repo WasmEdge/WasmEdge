@@ -183,6 +183,15 @@ function(wasmedge_setup_target target)
     MACOSX_RPATH ON
     INTERPROCEDURAL_OPTIMIZATION ${WASMEDGE_INTERPROCEDURAL_OPTIMIZATION}
   )
+  # At install time, install_name_tool renews the signature of the linker, but
+  # breaks the one of Xcode.
+  if(CMAKE_GENERATOR STREQUAL "Xcode" AND CMAKE_SYSTEM_NAME MATCHES "Darwin"
+      AND NOT DEFINED CMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY
+      AND NOT DEFINED CMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM)
+    set_target_properties(${target} PROPERTIES
+      XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO
+    )
+  endif()
   if(WASMEDGE_BUILD_FUZZING)
     target_compile_definitions(${target}
       PUBLIC

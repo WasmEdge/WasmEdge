@@ -15,6 +15,9 @@
 #   6ef1e50  main on 2026-12-17, 0.5.0 with other shapes -> TooNewAgent
 # Each package directory holds the WIT files of that commit and a deps/
 # directory with wasi:clocks@0.3.0 (components/minimal-agent/wit/deps).
+# providerwat.h is embedded with 710cf61 -> ProviderShell04 and 5d605e7 ->
+# ProviderShell05. toolswat.h is embedded with tools.wit -> ToolsShell, and the
+# docs package of tools.wit is ToolsDocs.
 #
 # Run it from the directory that holds pkg-710cf61, pkg-5d605e7 and
 # pkg-6ef1e50.
@@ -82,6 +85,30 @@ wasm-tools component new "$Work/wrong.embed.wasm" -o "$Work/wrong.wasm"
 wasm-tools validate --features all "$Work/wrong.wasm"
 wasm-tools strip --all "$Work/wrong.wasm" -o "$Work/wrong.strip.wasm"
 
+# provider <pkg> <version>
+provider() {
+  wat providerwat.h | sed -e "s/@VERSION@/$2/g" >"$Work/provider-$2.wat"
+  wasm-tools parse "$Work/provider-$2.wat" -o "$Work/provider-$2.core.wasm"
+  wasm-tools component embed "$1" --world tool-provider \
+    "$Work/provider-$2.core.wasm" -o "$Work/provider-$2.embed.wasm"
+  wasm-tools component new "$Work/provider-$2.embed.wasm" \
+    -o "$Work/provider-$2.wasm"
+  wasm-tools validate --features all "$Work/provider-$2.wasm"
+  shell "$Work/provider-$2"
+}
+
+provider pkg-710cf61 0.4.7
+provider pkg-5d605e7 0.5.0
+
+wat toolswat.h >"$Work/tools.wat"
+wasm-tools parse "$Work/tools.wat" -o "$Work/tools.core.wasm"
+wasm-tools component embed "$Here/tools.wit" --world tools \
+  "$Work/tools.core.wasm" -o "$Work/tools.embed.wasm"
+wasm-tools component new "$Work/tools.embed.wasm" -o "$Work/tools.wasm"
+wasm-tools validate --features all "$Work/tools.wasm"
+shell "$Work/tools"
+wasm-tools component wit "$Here/tools.wit" --wasm -o "$Work/toolsdocs.wasm"
+
 # array <name> <file>
 array() {
   local Size
@@ -103,4 +130,12 @@ array() {
   array TooNewAgent "$Work/toonew.strip.wasm"
   echo
   array WrongCompact "$Work/wrong.strip.wasm"
+  echo
+  array ProviderShell04 "$Work/provider-0.4.7.shell.wasm"
+  echo
+  array ProviderShell05 "$Work/provider-0.5.0.shell.wasm"
+  echo
+  array ToolsShell "$Work/tools.shell.wasm"
+  echo
+  array ToolsDocs "$Work/toolsdocs.wasm"
 } >"$Here/agentfixtures.inc"

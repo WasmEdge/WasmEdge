@@ -17,6 +17,12 @@ Span<const Byte> agentFixture05();
 Span<const Byte> tooNewAgent();
 /// An agent whose compact export has another type.
 Span<const Byte> wrongCompact();
+/// The tool provider of fixtures/providerwat.h, for each line.
+Span<const Byte> provider04();
+Span<const Byte> provider05();
+/// The tools of fixtures/toolswat.h, and the docs package of tools.wit.
+Span<const Byte> toolsKit();
+Span<const Byte> toolsDocs();
 
 } // namespace AgentTest
 } // namespace Agent

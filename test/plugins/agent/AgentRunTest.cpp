@@ -7,6 +7,8 @@
 #include "core/inference.h"
 #include "core/run.h"
 #include "core/session.h"
+#include "core/text.h"
+#include "driver/gueststreams.h"
 #include "driver/runner.h"
 #include "fixtures.h"
 #include "options/options.h"
@@ -19,6 +21,7 @@
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <csignal>
@@ -746,6 +749,88 @@ TEST(AgentRunTest, Chat) {
     auto Res05 = runAgent<Line05>(Rig, "b2", "hello");
     EXPECT_EQ(Res05.Texts, HelloPieces);
     EXPECT_EQ(Server.requests().size(), 2U);
+  }
+}
+
+// Test the lines that GuestStreams logs.
+// 1. Each line gets the label, and the last one needs no newline.
+// 2. A line of 64 KiB is not cut.
+// 3. A longer line is cut before the character at 64 KiB.
+// 4. A cut in invalid UTF-8 or controls gives what sanitize gives.
+TEST(AgentRunTest, GuestStreams) {
+  constexpr size_t Cap = 65536;
+  const auto LinesOf = [](std::string_view Text) {
+    std::ostringstream Log;
+    auto Logger = std::make_shared<spdlog::logger>(
+        "guest-streams", std::make_shared<spdlog::sinks::ostream_sink_mt>(Log));
+    Logger->set_level(spdlog::level::debug);
+    Logger->set_pattern("%v");
+    const auto Previous = spdlog::default_logger();
+    spdlog::set_default_logger(Logger);
+    {
+      GuestStreams Streams("guest");
+      EXPECT_TRUE(Streams.open());
+      while (!Text.empty()) {
+        const auto Put = ::write(Streams.out(), Text.data(), Text.size());
+        if (Put <= 0) {
+          ADD_FAILURE() << "cannot write to the pipe";
+          break;
+        }
+        Text.remove_prefix(static_cast<size_t>(Put));
+      }
+    }
+    spdlog::set_default_logger(Previous);
+    std::vector<std::string> Lines;
+    std::istringstream In(Log.str());
+    for (std::string Line; std::getline(In, Line);) {
+      EXPECT_EQ(Line.substr(0, 7), "guest: ");
+      Lines.push_back(Line.substr(std::min<size_t>(Line.size(), 7)));
+    }
+    return Lines;
+  };
+  const auto Repeat = [](std::string_view Part, size_t Count) {
+    std::string Text;
+    for (size_t I = 0; I < Count; ++I) {
+      Text += Part;
+    }
+    return Text;
+  };
+  using Lines = std::vector<std::string>;
+
+  // 1. Each line gets the label, and the last one needs no newline.
+  EXPECT_EQ(LinesOf("one\n\ntwo"), (Lines{"one", "", "two"}));
+
+  // 2. A line of 64 KiB is not cut.
+  {
+    const std::string Full(Cap, 'x');
+    EXPECT_EQ(LinesOf(Full + "\nend\n"), (Lines{Full, "end"}));
+  }
+
+  // 3. A longer line is cut before the character at 64 KiB.
+  {
+    const std::string Head = "ab" + Repeat("\u20ac", 21844);
+    ASSERT_EQ(Head.size(), Cap - 2);
+    EXPECT_EQ(LinesOf(Head + "\u20ac!\nend"), (Lines{Head, "\u20ac!", "end"}));
+    const std::string Emoji = "a" + Repeat("\U0001F600", 40000);
+    std::string Joined;
+    const auto Pieces = LinesOf(Emoji);
+    EXPECT_EQ(Pieces.size(), 3U);
+    for (const auto &Piece : Pieces) {
+      EXPECT_LE(Piece.size(), Cap);
+      Joined += Piece;
+    }
+    EXPECT_EQ(Joined, Emoji);
+  }
+
+  // 4. A cut in invalid UTF-8 or controls gives what sanitize gives.
+  for (const std::string &Text :
+       {Repeat("\x80", 70000), "a" + Repeat("\xf0\x9f\x98", 30000),
+        "a" + Repeat("\xc2\x9b", 40000), Repeat("\x1b[31m\xe2\x82", 20000)}) {
+    std::string Joined;
+    for (const auto &Piece : LinesOf(Text)) {
+      Joined += Piece;
+    }
+    EXPECT_EQ(Joined, sanitize(Text));
   }
 }
 

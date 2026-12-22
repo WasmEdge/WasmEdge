@@ -14,6 +14,7 @@
 #include "core/inference.h"
 #include "core/run.h"
 #include "core/text.h"
+#include "driver/gueststreams.h"
 #include "driver/printer.h"
 #include "executor/component/executor.h"
 #include "host/host.h"
@@ -26,7 +27,6 @@
 #include "wit/lines.h"
 #include "wit/types.h"
 
-#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
@@ -110,81 +110,6 @@ struct PipeSignalScope {
   ~PipeSignalScope() noexcept { std::signal(SIGPIPE, Saved); }
 };
 
-bool closeOnExec(int Fd) noexcept {
-  return ::fcntl(Fd, F_SETFD, FD_CLOEXEC) == 0;
-}
-
-/// The standard streams of the guest: stdin reads /dev/null, and stdout and
-/// stderr go to a pipe whose lines a thread logs at debug level.
-class GuestStreams {
-public:
-  ~GuestStreams() noexcept {
-    closeFd(WriteFd);
-    if (Reader.joinable()) {
-      Reader.join();
-    }
-    closeFd(ReadFd);
-    closeFd(NullFd);
-  }
-
-  bool open() noexcept {
-    NullFd = ::open("/dev/null", O_RDONLY);
-    if (NullFd < 0 || !closeOnExec(NullFd)) {
-      return false;
-    }
-    std::array<int, 2> Fds;
-    if (::pipe(Fds.data()) != 0) {
-      return false;
-    }
-    ReadFd = Fds[0];
-    WriteFd = Fds[1];
-    if (!closeOnExec(ReadFd) || !closeOnExec(WriteFd)) {
-      return false;
-    }
-    Reader = std::thread([Fd = ReadFd]() { logLines(Fd); });
-    return true;
-  }
-
-  int in() const noexcept { return NullFd; }
-  int out() const noexcept { return WriteFd; }
-
-private:
-  static void closeFd(int &Fd) noexcept {
-    if (Fd >= 0) {
-      ::close(Fd);
-      Fd = -1;
-    }
-  }
-
-  static void logLines(int Fd) {
-    std::string Pending;
-    std::array<char, 4096> Buffer;
-    while (true) {
-      const auto Got = ::read(Fd, Buffer.data(), Buffer.size());
-      if (Got < 0 && errno == EINTR) {
-        continue;
-      }
-      if (Got <= 0) {
-        break;
-      }
-      Pending.append(Buffer.data(), static_cast<size_t>(Got));
-      for (auto End = Pending.find('\n'); End != std::string::npos;
-           End = Pending.find('\n')) {
-        spdlog::debug("agent output: {}"sv, sanitize(Pending.substr(0, End)));
-        Pending.erase(0, End + 1);
-      }
-    }
-    if (!Pending.empty()) {
-      spdlog::debug("agent output: {}"sv, sanitize(Pending));
-    }
-  }
-
-  int NullFd = -1;
-  int ReadFd = -1;
-  int WriteFd = -1;
-  std::thread Reader;
-};
-
 /// The host, its instances and the VM. The host outlives the VM, because
 /// tasks of the VM hold it by reference.
 struct Stage {
@@ -198,7 +123,7 @@ struct Stage {
   }
 
   AgentHost Host;
-  GuestStreams Streams;
+  GuestStreams Streams{"agent output"};
   std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>> Insts;
   std::unique_ptr<VM::ComponentVM> VM;
 };

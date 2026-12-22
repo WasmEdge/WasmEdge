@@ -1,0 +1,214 @@
+/// The fixture tools of AgentToolsTest.
+package test:tools@0.1.0;
+
+/// Tools that the tests call.
+interface kit {
+  /// A temperature scale.
+  enum scale {
+    /// Degrees Celsius.
+    celsius,
+    /// Degrees Fahrenheit.
+    fahrenheit,
+    /// Kelvin.
+    kelvin,
+  }
+
+  /// Why a conversion failed.
+  variant error {
+    /// The value is below absolute zero. The payload says by how much.
+    below-absolute-zero(string),
+  }
+
+  /// Arguments for `convert`.
+  record convert-args {
+    /// The temperature to convert.
+    value: f64,
+    /// The scale `value` is in.
+    %from: scale,
+    /// The scale to convert to.
+    to: scale,
+  }
+
+  /// What `convert` returns.
+  record convert-result {
+    /// The converted temperature, rounded to two decimal places.
+    value: f64,
+  }
+
+  record inner {
+    name: string,
+  }
+
+  variant shape {
+    dot,
+    circle(f64),
+  }
+
+  enum color {
+    red,
+    green,
+  }
+
+  flags perms {
+    read,
+    write,
+  }
+
+  record everything {
+    flag: bool,
+    small: u8,
+    tiny: s8,
+    short: u16,
+    signed-short: s16,
+    word: u32,
+    signed-word: s32,
+    wide: u64,
+    signed-wide: s64,
+    single: f32,
+    double: f64,
+    letter: char,
+    text: string,
+    numbers: list<u32>,
+    quad: list<u8, 4>,
+    pair: tuple<string, u8>,
+    inner: inner,
+    shape: shape,
+    color: color,
+    perms: perms,
+    maybe: option<string>,
+    outcome: result<u32, string>,
+  }
+
+  resource thing;
+
+  /// Convert a temperature from one scale to another.
+  convert: func(args: convert-args) -> result<convert-result, error>;
+
+  /// Return the input.
+  echo: func(args: everything) -> everything;
+
+  /// Shout the text.
+  ///
+  /// Freeform: the text to shout.
+  shout: func(text: string) -> string;
+
+  /// Never return.
+  spin: func();
+
+  /// Trap.
+  crash: func();
+
+  /// Return n euro signs.
+  big: func(n: u32) -> string;
+
+  /// Look up a host name.
+  lookup: func(host: string) -> result<string, string>;
+
+  /// List the preopened directories.
+  dirs: func() -> list<string>;
+
+  /// Name the interface.
+  %list: func() -> string;
+
+  /// Take a thing.
+  hold: func(x: borrow<thing>);
+}
+
+/// Shared types.
+interface geometry {
+  /// A point.
+  record point {
+    /// The x coordinate.
+    x: f64,
+    /// The y coordinate.
+    y: f64,
+  }
+}
+
+/// More tools.
+interface more {
+  use geometry.{point};
+
+  /// Name the interface.
+  %list: func() -> string;
+
+  /// Place a point.
+  place: func(at: point) -> string;
+}
+
+world tools {
+  import wasi:sockets/instance-network@0.2.12;
+  import wasi:sockets/ip-name-lookup@0.2.12;
+  import wasi:filesystem/preopens@0.2.12;
+
+  export kit;
+  export geometry;
+  export more;
+}
+
+package wasi:sockets@0.2.12 {
+  interface network {
+    resource network;
+
+    enum error-code {
+      unknown,
+      access-denied,
+      not-supported,
+      invalid-argument,
+      out-of-memory,
+      timeout,
+      concurrency-conflict,
+      not-in-progress,
+      would-block,
+      invalid-state,
+      new-socket-limit,
+      address-not-bindable,
+      address-in-use,
+      remote-unreachable,
+      connection-refused,
+      connection-reset,
+      connection-aborted,
+      datagram-too-large,
+      name-unresolvable,
+      temporary-resolver-failure,
+      permanent-resolver-failure,
+    }
+
+    type ipv4-address = tuple<u8, u8, u8, u8>;
+    type ipv6-address = tuple<u16, u16, u16, u16, u16, u16, u16, u16>;
+
+    variant ip-address {
+      ipv4(ipv4-address),
+      ipv6(ipv6-address),
+    }
+  }
+
+  interface instance-network {
+    use network.{network};
+
+    instance-network: func() -> network;
+  }
+
+  interface ip-name-lookup {
+    use network.{network, error-code, ip-address};
+
+    resource resolve-address-stream {
+      resolve-next-address: func() -> result<option<ip-address>, error-code>;
+    }
+
+    resolve-addresses: func(network: borrow<network>, name: string)
+      -> result<resolve-address-stream, error-code>;
+  }
+}
+
+package wasi:filesystem@0.2.12 {
+  interface types {
+    resource descriptor;
+  }
+
+  interface preopens {
+    use types.{descriptor};
+
+    get-directories: func() -> list<tuple<descriptor, string>>;
+  }
+}

@@ -38,4 +38,12 @@ target_sources(wasmedgeAgentTests
   $<TARGET_OBJECTS:wasmedgeHostModuleWasiTLS>
 )
 
+if(TARGET wasmedge)
+  add_dependencies(wasmedgeAgentTests wasmedge)
+  target_compile_definitions(wasmedgeAgentTests
+    PRIVATE
+    WASMEDGE_AGENT_TOOL="$<TARGET_FILE:wasmedge>"
+  )
+endif()
+
 add_test(wasmedgeAgentTests wasmedgeAgentTests)

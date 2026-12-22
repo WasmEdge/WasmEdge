@@ -18,6 +18,7 @@
 #include "runtime/component/hostfunc.h"
 #include "runtime/component/wit.h"
 #include "system/wake.h"
+#include "tools/registry.h"
 #include "wit/types.h"
 
 #include <chrono>
@@ -495,13 +496,39 @@ public:
 
 // tools
 
+/// Parks the task until Job is ready. A cancelled task or run, or an abort,
+/// cancels Job, which then holds the cancelled result.
+Expect<void> awaitJob(CallingFrame &Frame, AgentHost &Host, PendingBase &Job) {
+  FrameWait Wait(Frame, Host, nullptr);
+  while (!Job.done()) {
+    const uint64_t Handle = Job.readyHandle();
+    const auto Until = std::chrono::steady_clock::now() +
+                       (Handle == UINT64_MAX ? std::chrono::milliseconds(10)
+                                             : std::chrono::seconds(1));
+    const WaitResult Res = Wait.wait(Handle, false, Until);
+    if (Res == WaitResult::Ready) {
+      continue;
+    }
+    Job.cancel();
+    if (Res == WaitResult::Aborted) {
+      return Unexpect(Wait.abortCode().value_or(ErrCode::Value::Interrupted));
+    }
+  }
+  return {};
+}
+
 /// `list`
 class ToolsList : public AgentFunction<ToolsList> {
 public:
   using AgentFunction::AgentFunction;
-  Expect<Expected<std::vector<OfferedTool>, ListError>> body(CallingFrame &) {
-    return Expected<std::vector<OfferedTool>, ListError>(
-        std::vector<OfferedTool>{});
+  Expect<ListResult> body(CallingFrame &Frame) {
+    auto *Tools = Host.tools();
+    if (Tools == nullptr) {
+      return ListResult(std::vector<OfferedTool>{});
+    }
+    auto Job = Tools->startList();
+    EXPECTED_TRY(awaitJob(Frame, Host, *Job));
+    return Job->take();
   }
 };
 
@@ -510,13 +537,17 @@ class ToolsCall : public AgentFunction<ToolsCall> {
 public:
   static constexpr const char *ParamNames[] = {"request"};
   using AgentFunction::AgentFunction;
-  Expect<Expected<ToolResponse, CallError>> body(CallingFrame &,
-                                                 ToolCall Request) {
-    CallError Err;
-    Err.NotDispatched.Case = DispatchError::Kind::UnknownTool;
-    Err.NotDispatched.Text = std::move(Request.Name);
-    return Expected<ToolResponse, CallError>(
-        Unexpected<CallError>(std::move(Err)));
+  Expect<CallResult> body(CallingFrame &Frame, ToolCall Request) {
+    auto *Tools = Host.tools();
+    if (Tools == nullptr) {
+      CallError Err;
+      Err.NotDispatched.Case = DispatchError::Kind::UnknownTool;
+      Err.NotDispatched.Text = std::move(Request.Name);
+      return CallResult(Unexpected<CallError>(std::move(Err)));
+    }
+    auto Job = Tools->startCall(std::move(Request));
+    EXPECTED_TRY(awaitJob(Frame, Host, *Job));
+    return Job->take();
   }
 };
 

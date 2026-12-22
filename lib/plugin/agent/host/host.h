@@ -19,6 +19,8 @@
 namespace WasmEdge {
 namespace Agent {
 
+class ToolRegistry;
+
 /// The state that the instance sets of both lines share, for one session.
 class AgentHost {
 public:
@@ -29,11 +31,16 @@ public:
 
   AgentHost(ModelRegistry Models, SessionStore &Session,
             std::string CacheScope);
+  ~AgentHost() noexcept;
 
   ModelRegistry &models() noexcept { return Models; }
   SessionStore &session() noexcept { return Session; }
   const std::string &cacheScope() const noexcept { return CacheScope; }
   ModelTable &modelHandles() noexcept { return Handles; }
+  /// The tools that tools.list and tools.call serve; null when no tool was
+  /// given.
+  void setTools(std::unique_ptr<ToolRegistry> Registry) noexcept;
+  ToolRegistry *tools() noexcept { return Tools.get(); }
 
   /// Clears the cancel flag and drains the cancel wake, before each run.
   void beginRun();
@@ -59,6 +66,7 @@ private:
   SessionStore &Session;
   std::string CacheScope;
   ModelTable Handles;
+  std::unique_ptr<ToolRegistry> Tools;
   std::atomic<bool> Cancelled{false};
   std::atomic<bool> Ended{false};
   std::optional<WakeSource> CancelWake;

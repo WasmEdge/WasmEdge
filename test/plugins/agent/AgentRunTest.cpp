@@ -51,6 +51,7 @@ using AgentTest::runAgent;
 using AgentTest::ServerScript;
 using AgentTest::ServerStep;
 using AgentTest::TestServer;
+using AgentTest::toolsKit;
 using AgentTest::tooNewAgent;
 using AgentTest::wrongCompact;
 
@@ -719,6 +720,54 @@ TEST(AgentRunTest, DefaultLimit) {
     auto Res = drive(agentFixture04(), withMessage("hello"), Server.port());
     EXPECT_EQ(Res.Status, 0) << Res.Err;
     EXPECT_EQ(Res.Err.find("default limit"), std::string::npos) << Res.Err;
+  }
+}
+
+// Test the tools interface, with ToolsKit offered as a tool.
+// 1. convert of 212 fahrenheit to celsius on the 0.4 fixture prints
+//    {"value":100}.
+// 2. The same on the 0.5 fixture.
+// 3. A tool that does not exist prints unknown-tool.
+// 4. With no tool, convert prints unknown-tool.
+TEST(AgentRunTest, Tools) {
+  AgentTest::TempDir Dir;
+  std::filesystem::create_directories(Dir.Path);
+  ToolSpec Kit;
+  Kit.Path = (Dir.Path / "kit.wasm").string();
+  {
+    std::ofstream File(Kit.Path, std::ios::binary);
+    File.write(reinterpret_cast<const char *>(toolsKit().data()),
+               static_cast<std::streamsize>(toolsKit().size()));
+  }
+  const std::string Convert =
+      R"(tool:convert:{"value":212,"from":"fahrenheit","to":"celsius"})";
+  auto WithKit = [&Kit](std::string Message) {
+    auto Options = withMessage(std::move(Message));
+    Options.Tools.push_back(Kit);
+    return Options;
+  };
+
+  // 1 and 2. convert on both fixtures.
+  for (const auto Wasm : {Span<const Byte>(agentFixture04()),
+                          Span<const Byte>(agentFixture05())}) {
+    auto Res = drive(Wasm, WithKit(Convert), closedPort());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Out, "{\"value\":100}\n");
+  }
+
+  // 3. A tool that does not exist.
+  {
+    auto Res = drive(agentFixture04(), WithKit("tool:nope:{}"), closedPort());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Out, "unknown-tool\n");
+  }
+
+  // 4. No tool.
+  {
+    auto Res =
+        drive(agentFixture04(), withMessage("tool:convert:{}"), closedPort());
+    EXPECT_EQ(Res.Status, 0) << Res.Err;
+    EXPECT_EQ(Res.Out, "unknown-tool\n");
   }
 }
 

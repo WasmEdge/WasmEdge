@@ -8,10 +8,12 @@
 #include "driver/runner.h"
 #include "options/options.h"
 #include "po/argument_parser.h"
+#include "tools/registry.h"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -249,7 +251,16 @@ int command(int Argc, const char *Argv[]) noexcept {
                          Credentials::fromEnvironment());
   RunnerIo Io;
   Io.Terminal = ::isatty(1) != 0;
-  return runAgent(Options, std::move(Registry), **Store, Io);
+  const size_t Detached = ToolRegistry::detachedWorkers();
+  const int Status = runAgent(Options, std::move(Registry), **Store, Io);
+  if (ToolRegistry::detachedWorkers() != Detached) {
+    Store->reset();
+    spdlog::default_logger()->flush();
+    std::fflush(stdout);
+    std::fflush(stderr);
+    ::_exit(Status);
+  }
+  return Status;
 }
 
 } // namespace Agent

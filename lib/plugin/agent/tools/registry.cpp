@@ -6,6 +6,7 @@
 #include "common/spdlog.h"
 #include "core/text.h"
 #include "executor/component/executor.h"
+#include "system/poll.h"
 #include "tools/store.h"
 #include "wit/types.h"
 #include "wit/witjson.h"
@@ -117,6 +118,99 @@ bool readOnlyHolds(const ToolSpec &Spec) noexcept {
 bool reservedName(std::string_view Name) noexcept {
   return Name == "find_tools"sv || Name == "load_tools"sv;
 }
+
+std::atomic<size_t> Detached{0};
+
+/// Stops the tool store that loadTool instantiates once StopHandle is
+/// readable or the store started Limit ago.
+class StartWatcher {
+public:
+  enum class Why : uint8_t { None, Stopped, TimedOut };
+
+  StartWatcher(uint64_t StopHandle, std::chrono::milliseconds Limit,
+               WakeSource Quit)
+      : StopHandle(StopHandle), Limit(Limit), Quit(std::move(Quit)) {
+    Thread = std::thread([this]() { loop(); });
+  }
+  StartWatcher(const StartWatcher &) = delete;
+  StartWatcher &operator=(const StartWatcher &) = delete;
+  ~StartWatcher() noexcept {
+    {
+      std::unique_lock Lock(Mutex);
+      Done = true;
+    }
+    Quit.signal();
+    Thread.join();
+  }
+
+  void watch(ToolStore *Store) noexcept {
+    {
+      std::unique_lock Lock(Mutex);
+      Live = Store;
+      if (Store != nullptr) {
+        Fired = Why::None;
+        Due = std::chrono::steady_clock::now() + Limit;
+        if (Stopped) {
+          Store->stop();
+          Fired = Why::Stopped;
+        }
+      }
+    }
+    Quit.signal();
+  }
+  /// Why the latest store was stopped.
+  Why fired() const noexcept {
+    std::unique_lock Lock(Mutex);
+    return Fired;
+  }
+  bool stopped() const noexcept {
+    std::unique_lock Lock(Mutex);
+    return Stopped;
+  }
+
+private:
+  void loop() noexcept {
+    std::unique_lock Lock(Mutex);
+    while (!Done) {
+      std::vector<PollEntry> Entries{PollEntry{Quit.getHandle(), false, false}};
+      if (!Stopped && StopHandle != UINT64_MAX) {
+        Entries.push_back(PollEntry{StopHandle, false, false});
+      }
+      std::optional<std::chrono::steady_clock::time_point> Until;
+      if (Live != nullptr && Fired == Why::None) {
+        Until = Due;
+      }
+      Lock.unlock();
+      Poll::wait(Entries, Until);
+      Quit.drain();
+      Lock.lock();
+      if (Entries.size() > 1 && Entries[1].Ready) {
+        Stopped = true;
+      }
+      if (Live == nullptr || Fired != Why::None) {
+        continue;
+      }
+      if (Stopped) {
+        Live->stop();
+        Fired = Why::Stopped;
+      } else if (std::chrono::steady_clock::now() >= Due) {
+        Live->stop();
+        Fired = Why::TimedOut;
+      }
+    }
+  }
+
+  const uint64_t StopHandle;
+  const std::chrono::milliseconds Limit;
+  WakeSource Quit;
+  mutable std::mutex Mutex;
+  ToolStore *Live = nullptr;
+  std::chrono::steady_clock::time_point Due;
+  Why Fired = Why::None;
+  bool Stopped = false;
+  bool Done = false;
+  std::thread Thread;
+};
 
 } // namespace
 
@@ -398,6 +492,7 @@ void ToolRegistry::State::shutdown() {
       spdlog::warn("a tool worker is still in a host call after it was "
                    "stopped; it ends on its own"sv);
       Entry.Thread.detach();
+      Detached.fetch_add(1, std::memory_order_relaxed);
     }
   }
   for (auto &Entry : Running) {
@@ -744,14 +839,35 @@ ToolRegistry::ToolRegistry(std::shared_ptr<State> Shared) noexcept
     : Shared(std::move(Shared)) {}
 
 cxx20::expected<std::unique_ptr<ToolRegistry>, std::string>
-ToolRegistry::build(const std::vector<ToolSpec> &Specs) {
+ToolRegistry::build(const std::vector<ToolSpec> &Specs, uint64_t StopHandle,
+                    std::chrono::milliseconds StartLimit) {
   std::vector<LoadedTool> Tools;
-  for (const auto &Spec : Specs) {
-    auto Tool = loadTool(Spec);
-    if (!Tool) {
-      return cxx20::unexpected(std::move(Tool.error()));
+  if (!Specs.empty()) {
+    auto Quit = WakeSource::create();
+    if (!Quit) {
+      return cxx20::unexpected(fmt::format(
+          "cannot watch the start of the tools: {}"sv, Quit.error()));
     }
-    Tools.push_back(std::move(*Tool));
+    StartWatcher Watcher(StopHandle, StartLimit, std::move(*Quit));
+    const StartWatch Watch = [&Watcher](ToolStore *Store) {
+      Watcher.watch(Store);
+    };
+    for (const auto &Spec : Specs) {
+      const std::string Path = sanitize(Spec.Path);
+      auto Tool = loadTool(Spec, Watch);
+      if (Watcher.fired() == StartWatcher::Why::TimedOut) {
+        return cxx20::unexpected(fmt::format("{} did not start within {} ms"sv,
+                                             Path, StartLimit.count()));
+      }
+      if (Watcher.stopped()) {
+        return cxx20::unexpected(
+            fmt::format("interrupted while {} started"sv, Path));
+      }
+      if (!Tool) {
+        return cxx20::unexpected(std::move(Tool.error()));
+      }
+      Tools.push_back(std::move(*Tool));
+    }
   }
   if (auto Named = nameTools(Tools); !Named) {
     return cxx20::unexpected(std::move(Named.error()));
@@ -767,6 +883,10 @@ ToolRegistry::build(std::vector<LoadedTool> Tools) {
 }
 
 ToolRegistry::~ToolRegistry() { Shared->shutdown(); }
+
+size_t ToolRegistry::detachedWorkers() noexcept {
+  return Detached.load(std::memory_order_relaxed);
+}
 
 void ToolRegistry::setDeadline(std::chrono::milliseconds Value) noexcept {
   Shared->DeadlineMs.store(Value.count(), std::memory_order_relaxed);

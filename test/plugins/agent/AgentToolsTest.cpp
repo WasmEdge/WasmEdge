@@ -787,6 +787,7 @@ TEST(AgentToolsTest, CallErrors) {
 // 2. provider_slow gives outcome-unknown(timed-out) in under 2 s.
 // 3. A tool whose start code loops gives not-dispatched(timed-out).
 // 4. nap in a host call gives outcome-unknown(timed-out).
+// 5. A tool whose start code loops fails build at the start limit.
 TEST(AgentToolsTest, Deadline) {
   TempDir Dir;
   ToolSpec Kit;
@@ -797,6 +798,17 @@ TEST(AgentToolsTest, Deadline) {
                         std::chrono::seconds Limit = std::chrono::seconds(2)) {
     return std::chrono::steady_clock::now() - Begin < Limit;
   };
+
+  // (component
+  //   (core module $m
+  //     (func $start (loop $forever (br $forever)))
+  //     (start $start))
+  //   (core instance (instantiate $m)))
+  const std::array<uint8_t, 48> LoopStart = {
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x20, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00, 0x08, 0x01, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00,
+      0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
 
   // 1 and 2. spin and provider_slow end at the deadline.
   {
@@ -815,16 +827,6 @@ TEST(AgentToolsTest, Deadline) {
 
   // 3. A tool whose start code loops gives not-dispatched(timed-out).
   {
-    // (component
-    //   (core module $m
-    //     (func $start (loop $forever (br $forever)))
-    //     (start $start))
-    //   (core instance (instantiate $m)))
-    const std::array<uint8_t, 48> LoopStart = {
-        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x20, 0x00, 0x61,
-        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-        0x03, 0x02, 0x01, 0x00, 0x08, 0x01, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00,
-        0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
     auto Loaded = loadTool(Kit);
     ASSERT_TRUE(Loaded) << Loaded.error();
     std::vector<LoadedTool> Tools{std::move(*Loaded)};
@@ -856,6 +858,18 @@ TEST(AgentToolsTest, Deadline) {
     EXPECT_TRUE(Under(Begin));
     // Let the detached worker end its nap before the process exits.
     std::this_thread::sleep_until(Called + std::chrono::milliseconds(7000));
+  }
+
+  // 5. A tool whose start code loops fails build at the start limit.
+  {
+    ToolSpec Loop;
+    Loop.Path = writeFile(Dir.Path / "loop.wasm", LoopStart);
+    const auto Begin = std::chrono::steady_clock::now();
+    auto Registry =
+        ToolRegistry::build({Loop}, UINT64_MAX, std::chrono::milliseconds(300));
+    EXPECT_TRUE(Under(Begin));
+    ASSERT_FALSE(Registry);
+    EXPECT_EQ(Registry.error(), Loop.Path + " did not start within 300 ms");
   }
 }
 

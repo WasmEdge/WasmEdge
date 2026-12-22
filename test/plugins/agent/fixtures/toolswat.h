@@ -13,13 +13,15 @@ constexpr std::string_view ToolsWat = R"wat(
 ;; The fixture tools of AgentToolsTest: the core module of tools.wit.
 ;;
 ;; The memory map, with the Canonical ABI layouts of the values:
-;;   16..80     string constants
+;;   16..85     string constants
 ;;   1024       return area of an export (32 bytes)
 ;;   1088       return area of resolve-addresses and get-directories
 ;;   1120       result<option<ip-address>, error-code>: case u8 at 0, the
-;;              option case or the error-code at 2
+;;              option case or the error-code at 2; also the results of open-at
+;;              (payload at 4) and write (payload at 8)
 ;;   2048       digits of a number, written from 2112 down
-;;   4096       error-code names, 32 bytes each: the length, then the text
+;;   4096       error-code names, 32 bytes each: the length, then the text;
+;;              21 of wasi:sockets, then 37 of wasi:filesystem from 4768
 ;;   8192       the heap of cabi_realloc
 (module
   (import "wasi:sockets/instance-network@0.2.12" "instance-network"
@@ -36,6 +38,10 @@ constexpr std::string_view ToolsWat = R"wat(
     (func $resolve-drop (param i32)))
   (import "wasi:filesystem/types@0.2.12" "[resource-drop]descriptor"
     (func $descriptor-drop (param i32)))
+  (import "wasi:filesystem/types@0.2.12" "[method]descriptor.open-at"
+    (func $open-at (param i32 i32 i32 i32 i32 i32 i32)))
+  (import "wasi:filesystem/types@0.2.12" "[method]descriptor.write"
+    (func $write (param i32 i32 i32 i64 i32)))
   (import "wasi:filesystem/preopens@0.2.12" "get-directories"
     (func $get-directories (param i32)))
   (import "wasi:clocks/monotonic-clock@0.2.12" "subscribe-duration"
@@ -53,6 +59,7 @@ constexpr std::string_view ToolsWat = R"wat(
   (data (i32.const 32) "found")
   (data (i32.const 48) " below absolute zero")
   (data (i32.const 72) "placed")
+  (data (i32.const 80) "saved")
 
   (data (i32.const 4096) "\07unknown")
   (data (i32.const 4128) "\0daccess-denied")
@@ -75,6 +82,44 @@ constexpr std::string_view ToolsWat = R"wat(
   (data (i32.const 4672) "\11name-unresolvable")
   (data (i32.const 4704) "\1atemporary-resolver-failure")
   (data (i32.const 4736) "\1apermanent-resolver-failure")
+
+  (data (i32.const 4768) "\06access")
+  (data (i32.const 4800) "\0bwould-block")
+  (data (i32.const 4832) "\07already")
+  (data (i32.const 4864) "\0ebad-descriptor")
+  (data (i32.const 4896) "\04busy")
+  (data (i32.const 4928) "\08deadlock")
+  (data (i32.const 4960) "\05quota")
+  (data (i32.const 4992) "\05exist")
+  (data (i32.const 5024) "\0efile-too-large")
+  (data (i32.const 5056) "\15illegal-byte-sequence")
+  (data (i32.const 5088) "\0bin-progress")
+  (data (i32.const 5120) "\0binterrupted")
+  (data (i32.const 5152) "\07invalid")
+  (data (i32.const 5184) "\02io")
+  (data (i32.const 5216) "\0cis-directory")
+  (data (i32.const 5248) "\04loop")
+  (data (i32.const 5280) "\0etoo-many-links")
+  (data (i32.const 5312) "\0cmessage-size")
+  (data (i32.const 5344) "\0dname-too-long")
+  (data (i32.const 5376) "\09no-device")
+  (data (i32.const 5408) "\08no-entry")
+  (data (i32.const 5440) "\07no-lock")
+  (data (i32.const 5472) "\13insufficient-memory")
+  (data (i32.const 5504) "\12insufficient-space")
+  (data (i32.const 5536) "\0dnot-directory")
+  (data (i32.const 5568) "\09not-empty")
+  (data (i32.const 5600) "\0fnot-recoverable")
+  (data (i32.const 5632) "\0bunsupported")
+  (data (i32.const 5664) "\06no-tty")
+  (data (i32.const 5696) "\0eno-such-device")
+  (data (i32.const 5728) "\08overflow")
+  (data (i32.const 5760) "\0dnot-permitted")
+  (data (i32.const 5792) "\04pipe")
+  (data (i32.const 5824) "\09read-only")
+  (data (i32.const 5856) "\0cinvalid-seek")
+  (data (i32.const 5888) "\0etext-file-busy")
+  (data (i32.const 5920) "\0ccross-device")
 
   ;; A bump allocator that never frees.
   (func $realloc (export "cabi_realloc")
@@ -286,6 +331,37 @@ constexpr std::string_view ToolsWat = R"wat(
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $next)))
     (call $text (local.get $out) (local.get $n)))
+
+  ;; save: result<string, string> with its case at 0 and the string at 4. It
+  ;; opens the file with create and write, and writes the text at offset 0.
+  (func (export "test:tools/kit@0.1.0#save")
+    (param $p i32) (param $l i32) (param $text i32) (param $size i32)
+    (result i32)
+    (local $dir i32) (local $file i32) (local $out i32)
+    (call $get-directories (i32.const 1088))
+    (if (i32.eqz (i32.load (i32.const 1092)))
+      (then unreachable))
+    (local.set $dir (i32.load (i32.load (i32.const 1088))))
+    (call $open-at (local.get $dir) (i32.const 0) (local.get $p) (local.get $l)
+      (i32.const 1) (i32.const 2) (i32.const 1120))
+    (if (i32.load8_u (i32.const 1120))
+      (then (local.set $out (call $code-err (i32.add (i32.const 21)
+        (i32.load8_u (i32.const 1124))))))
+      (else
+        (local.set $file (i32.load (i32.const 1124)))
+        (call $write (local.get $file) (local.get $text) (local.get $size)
+          (i64.const 0) (i32.const 1120))
+        (if (i32.load8_u (i32.const 1120))
+          (then (local.set $out (call $code-err (i32.add (i32.const 21)
+            (i32.load8_u (i32.const 1128))))))
+          (else
+            (i32.store (i32.const 1024) (i32.const 0))
+            (i32.store (i32.const 1028) (i32.const 80))
+            (i32.store (i32.const 1032) (i32.const 5))
+            (local.set $out (i32.const 1024))))
+        (call $descriptor-drop (local.get $file))))
+    (call $descriptor-drop (local.get $dir))
+    (local.get $out))
 
   (func (export "test:tools/kit@0.1.0#list") (result i32)
     (call $text (i32.const 16) (i32.const 3)))

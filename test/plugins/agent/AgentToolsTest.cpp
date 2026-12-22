@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <set>
@@ -232,11 +233,11 @@ TEST(AgentToolsTest, LoadTool) {
     for (const auto &Func : Tool->Functions) {
       Names.insert(Func.Interface + "." + Func.Function);
     }
-    EXPECT_EQ(Names,
-              (std::set<std::string>{
-                  "kit.big", "kit.big-error", "kit.convert", "kit.crash",
-                  "kit.dirs", "kit.echo", "kit.list", "kit.lookup", "kit.nap",
-                  "kit.shout", "kit.spin", "more.list", "more.place"}));
+    EXPECT_EQ(Names, (std::set<std::string>{
+                         "kit.big", "kit.big-error", "kit.convert", "kit.crash",
+                         "kit.dirs", "kit.echo", "kit.list", "kit.lookup",
+                         "kit.nap", "kit.save", "kit.shout", "kit.spin",
+                         "more.list", "more.place"}));
     const auto *Convert = findFunction(*Tool, "kit"sv, "convert"sv);
     ASSERT_NE(Convert, nullptr);
     EXPECT_EQ(Convert->Export, "test:tools/kit@0.1.0#convert"s);
@@ -447,8 +448,8 @@ TEST(AgentToolsTest, NameTools) {
     EXPECT_EQ(
         toolNames(Tools[0]),
         (std::set<std::string>{"big", "big_error", "convert", "crash", "dirs",
-                               "echo", "kit_list", "lookup", "nap", "shout",
-                               "spin", "more_list", "place"}));
+                               "echo", "kit_list", "lookup", "nap", "save",
+                               "shout", "spin", "more_list", "place"}));
   }
 
   // 2. Two copies of ToolsKit fail with the colliding name.
@@ -514,7 +515,7 @@ TEST(AgentToolsTest, DocsMismatch) {
             "missing":{"docs":"Missing."}}}}})"sv));
     auto Tool = loadTool(Spec);
     ASSERT_TRUE(Tool) << Tool.error();
-    EXPECT_EQ(Tool->Functions.size(), 13U);
+    EXPECT_EQ(Tool->Functions.size(), 14U);
     EXPECT_TRUE(Plain(*Tool));
   }
 
@@ -591,8 +592,8 @@ TEST(AgentToolsTest, ListTools) {
     }
     EXPECT_EQ(Names, (std::set<std::string>{"big", "big_error", "convert",
                                             "crash", "dirs", "echo", "kit_list",
-                                            "lookup", "nap", "shout", "spin",
-                                            "more_list", "place",
+                                            "lookup", "nap", "save", "shout",
+                                            "spin", "more_list", "place",
                                             "provider_echo", "provider_slow"}));
   }
 
@@ -981,6 +982,8 @@ TEST(AgentToolsTest, Truncation) {
 // 1. lookup of localhost fails with no grant.
 // 2. lookup of localhost gives found with allow-host=localhost.
 // 3. dirs gives the guest path of a dir= grant.
+// 4. save through a dir= grant writes a new file and an existing file.
+// 5. save through a dir= grant with :ro is refused and changes no file.
 TEST(AgentToolsTest, Grants) {
   TempDir Dir;
   std::filesystem::create_directories(Dir.Path / "data");
@@ -1017,6 +1020,54 @@ TEST(AgentToolsTest, Grants) {
     ASSERT_TRUE(Registry);
     auto Response = respond(*Registry, jsonCall("dirs", "{}"));
     EXPECT_EQ(textOf(Response), R"(["/data"])"s);
+  }
+
+  const auto Data = Dir.Path / "data";
+  const auto Old = Data / "old.txt";
+  const auto New = Data / "new.txt";
+  const auto Save = [&Kit, &Data](std::string_view Suffix, std::string Name) {
+    auto Spec = parseToolSpec(Kit.Path + ",dir=" + Data.string() + ":/data"s +
+                              std::string(Suffix));
+    if (!Spec) {
+      ADD_FAILURE() << Spec.error();
+      return ToolResponse{};
+    }
+    auto Registry = registryOf({*Spec});
+    if (!Registry) {
+      ADD_FAILURE() << "no registry";
+      return ToolResponse{};
+    }
+    return respond(*Registry,
+                   jsonCall("save", R"({"name":")" + Name +
+                                        R"(","text":"from the tool"})"));
+  };
+  const auto ReadFile = [](const std::filesystem::path &Path) {
+    std::ifstream In(Path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(In), {});
+  };
+
+  // 4. save through a dir= grant writes a new file and an existing file.
+  {
+    std::ofstream(Old) << "old";
+    for (const auto &Path : {Old, New}) {
+      auto Response = Save(""sv, Path.filename().string());
+      EXPECT_FALSE(Response.IsError) << textOf(Response);
+      EXPECT_EQ(textOf(Response), "saved"s);
+      EXPECT_EQ(ReadFile(Path), "from the tool"s);
+    }
+  }
+
+  // 5. save through a dir= grant with :ro is refused and changes no file.
+  {
+    std::ofstream(Old) << "old";
+    std::filesystem::remove(New);
+    for (const auto &Path : {Old, New}) {
+      auto Response = Save(":ro"sv, Path.filename().string());
+      EXPECT_TRUE(Response.IsError);
+      EXPECT_EQ(textOf(Response), "not-permitted"s);
+    }
+    EXPECT_EQ(ReadFile(Old), "old"s);
+    EXPECT_FALSE(std::filesystem::exists(New));
   }
 }
 

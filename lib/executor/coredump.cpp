@@ -63,8 +63,9 @@ void serializeValue(const Loader::Serializer &Ser, const ValVariant &Val,
                     const ValType &Type, bool ForWasmgdb,
                     std::vector<Byte> &OutVec) noexcept {
   auto PushRaw = [&OutVec](const auto &Num) {
-    Byte Bytes[sizeof(Num)];
-    std::memcpy(Bytes, &Num, sizeof(Num));
+    const auto Raw = EndianValue(Num).le();
+    Byte Bytes[sizeof(Raw)];
+    std::memcpy(Bytes, &Raw, sizeof(Raw));
     OutVec.insert(OutVec.end(), std::begin(Bytes), std::end(Bytes));
   };
   switch (Type.getCode()) {

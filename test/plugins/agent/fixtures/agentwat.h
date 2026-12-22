@@ -31,12 +31,15 @@ constexpr std::string_view AgentWat = R"wat(
 ;;            payload at 8; the finish case is at 76, a run-error payload
 ;;            at 16
 ;;   2048     parameters of chat: model, messages, messages-done, then the
-;;            zero chat-options at 2064, with room for both lines
+;;            chat-options at 2064, with room for both lines; tools is at
+;;            2180
+;;   2816     tool-def (56 bytes) of the freeform tool: input case at 28
 ;;   3072     return area of chat: case u8 at 0, payload at 8; a
 ;;            request-error is 32 bytes
 ;;   3136     message: user(user-message) at 4
 ;;   3168     result<_, string> of messages-done: ok
-;;   3200     chunk (176 bytes): the chunk-delta text case at 0, string at 4
+;;   3200     chunk (176 bytes): the chunk-delta text case at 0, string at 4;
+;;            the tool-call case at 0, its arguments-delta at 32
 ;;   3584     result<completion, generation-error>: case u8 at 0, payload
 ;;            at 4; a generation-error is 28 bytes
 ;;   4096     entry (40 bytes): kind at 24
@@ -172,6 +175,12 @@ constexpr std::string_view AgentWat = R"wat(
   (data (i32.const 360) "\02\04\05\06")
   (data (i32.const 368) "wind")
   (data (i32.const 376) "wound")
+  (data (i32.const 384) "freeform")
+  (data (i32.const 400) "apply_patch")
+  (data (i32.const 416) "incomplete")
+  (data (i32.const 432) "cut")
+  (data (i32.const 440) "unknown")
+  (data (i32.const 448) "opened")
 
   ;; A bump allocator that never frees.
   (func (export "cabi_realloc")
@@ -400,15 +409,27 @@ constexpr std::string_view AgentWat = R"wat(
         (local.set $k (i32.add (local.get $k) (i32.const 1)))
         (br $next))))
 
-  ;; Call chat with the message of the run at Msg, and stream its text.
-  ;; Leaves the outcome; Finish is the finish case on success.
-  (func $converse (param $msg i32) (param $finish i32)
+  ;; Call chat with the message of the run at Msg, and stream its text and
+  ;; the arguments of its tool calls. Leaves the outcome; Finish is the
+  ;; finish case on success. Mode 1 offers the freeform tool apply_patch,
+  ;; mode 2 ends the messages with err("cut"), and mode 3 sends opened once
+  ;; the model is open.
+  (func $converse (param $msg i32) (param $finish i32) (param $mode i32)
     (local $model i32) (local $ends i64) (local $msgs i32) (local $done i32)
     (local $wm i32) (local $wd i32) (local $chunks i32) (local $completion i32)
-    (local $r i32)
+    (local $r i32) (local $go i32) (local $tp i32) (local $tl i32)
     (local.set $model (call $open-model (i32.const 96) (i32.const 7)))
     (if (i32.eq (local.get $model) (i32.const -1))
       (then (call $no-model (i32.const 1288)) (return)))
+    (if (i32.eq (local.get $mode) (i32.const 3))
+      (then (drop (call $emit (i32.const 448) (i32.const 6)))))
+    (memory.fill (i32.const 2816) (i32.const 0) (i32.const 56))
+    (i32.store (i32.const 2816) (i32.const 400))
+    (i32.store (i32.const 2820) (i32.const 11))
+    (i32.store8 (i32.const 2844) (i32.const 2))
+    (i32.store (i32.const 2180) (select (i32.const 2816) (i32.const 0)
+      (i32.eq (local.get $mode) (i32.const 1))))
+    (i32.store (i32.const 2184) (i32.eq (local.get $mode) (i32.const 1)))
     (local.set $ends (call $msgs-new))
     (local.set $msgs (i32.wrap_i64 (i64.shr_u (local.get $ends) (i64.const 32))))
     (i32.store (i32.const 2052) (i32.wrap_i64 (local.get $ends)))
@@ -420,6 +441,11 @@ constexpr std::string_view AgentWat = R"wat(
     (i32.store8 (i32.const 3136) (i32.const 1))
     (memory.copy (i32.const 3140) (local.get $msg) (i32.const 20))
     (memory.fill (i32.const 3168) (i32.const 0) (i32.const 12))
+    (if (i32.eq (local.get $mode) (i32.const 2))
+      (then
+        (i32.store8 (i32.const 3168) (i32.const 1))
+        (i32.store (i32.const 3172) (i32.const 432))
+        (i32.store (i32.const 3176) (i32.const 3))))
     (local.set $wm (call $msgs-write (local.get $msgs) (i32.const 3136)
       (i32.const 1)))
     (local.set $wd (call $done-write (local.get $done) (i32.const 3168)))
@@ -441,11 +467,23 @@ constexpr std::string_view AgentWat = R"wat(
         (loop $next
           (local.set $r (call $chunks-read (local.get $chunks) (i32.const 3200)
             (i32.const 1)))
-          (if (i32.and (i32.ge_u (local.get $r) (i32.const 0x10))
-                (i32.eqz (i32.load8_u (i32.const 3200))))
+          (local.set $go (i32.const 0))
+          (if (i32.ge_u (local.get $r) (i32.const 0x10))
             (then
-              (if (call $emit (i32.load (i32.const 3204))
-                    (i32.load (i32.const 3208)))
+              (if (i32.eqz (i32.load8_u (i32.const 3200)))
+                (then
+                  (local.set $go (i32.const 1))
+                  (local.set $tp (i32.load (i32.const 3204)))
+                  (local.set $tl (i32.load (i32.const 3208)))))
+              (if (i32.and (i32.eq (i32.load8_u (i32.const 3200)) (i32.const 2))
+                    (i32.ne (i32.load (i32.const 3236)) (i32.const 0)))
+                (then
+                  (local.set $go (i32.const 1))
+                  (local.set $tp (i32.load (i32.const 3232)))
+                  (local.set $tl (i32.load (i32.const 3236)))))))
+          (if (local.get $go)
+            (then
+              (if (call $emit (local.get $tp) (local.get $tl))
                 (then
                   (call $chunks-drop (local.get $chunks))
                   (call $completion-drop (local.get $completion))
@@ -617,7 +655,22 @@ constexpr std::string_view AgentWat = R"wat(
       (if (call $streq (local.get $text) (local.get $word) (i32.const 168)
             (i32.const 4))
         (then (drop (call $yield)) unreachable))
-      (call $converse (local.get $p) (local.get $finish)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 384)
+            (i32.const 8))
+        (then
+          (call $converse (local.get $p) (local.get $finish) (i32.const 1))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 416)
+            (i32.const 10))
+        (then
+          (call $converse (local.get $p) (local.get $finish) (i32.const 2))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 440)
+            (i32.const 7))
+        (then
+          (call $converse (local.get $p) (local.get $finish) (i32.const 3))
+          (br $acted)))
+      (call $converse (local.get $p) (local.get $finish) (i32.const 0)))
     (call $run-events-drop (global.get $events))
     (drop (call $run-outcome-write (global.get $outcome) (i32.const 1536)))
     (call $run-outcome-drop (global.get $outcome)))

@@ -23,6 +23,13 @@
 # pkg-6ef1e50.
 set -euo pipefail
 
+Want=1.258.0
+Have=$(wasm-tools --version 2>/dev/null | awk '{print $2}' || true)
+if [ "$Have" != "$Want" ]; then
+  echo "build.sh: needs wasm-tools $Want, found ${Have:-none}" >&2
+  exit 1
+fi
+
 Here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 Work=$(mktemp -d "$PWD/fixtures.XXXXXX")
 trap 'rm -rf "$Work"' EXIT

@@ -292,6 +292,7 @@ TEST(AgentPrinterTest, Json) {
   //   6. Field names are in snake case, and cases keep their names.
   //   7. The printer writes JSON lines to Out only.
   //   8. A dropped outcome prints one error line.
+  //   9. compacted, unrepresentable and generation-error keep their fields.
 
   // 1. A text delta.
   EXPECT_EQ(eventJson(delta("a")), R"({"type":"text-delta","data":"a"})");
@@ -405,6 +406,51 @@ TEST(AgentPrinterTest, Json) {
     Text.Printer.droppedOutcome();
     EXPECT_EQ(Text.out(), "a\n");
     EXPECT_EQ(Text.err(), "");
+  }
+  // 9. compacted, unrepresentable and generation-error.
+  {
+    RunEvent Compacted;
+    Compacted.Case = RunEvent::Kind::Compacted;
+    Compacted.Compaction.Through = {1, 5};
+    Compacted.Compaction.Trigger = CompactionTrigger::Overflow;
+    Compacted.Compaction.Kept = 3;
+    Compacted.Compaction.TokensBefore = 100;
+    Compacted.Compaction.Seq = 7;
+    EXPECT_EQ(eventJson(Compacted),
+              R"({"type":"compacted","data":{"through":{"start":1,"end":5},)"
+              R"("trigger":"overflow","kept":3,"tokens_before":100,)"
+              R"("tokens_after":null,"seq":7}})");
+
+    RunError Refused;
+    Refused.Case = RunError::Kind::ModelRefused;
+    Refused.Refused.Case = RequestError::Kind::Unrepresentable;
+    Adaptation Ignored;
+    Ignored.Case = Adaptation::Kind::OptionIgnored;
+    Ignored.Option = RequestOption::FreeformTools;
+    Ignored.Detail = "d";
+    Adaptation Dropped;
+    Dropped.Case = Adaptation::Kind::PartDropped;
+    Dropped.Part = PartKind::ToolUse;
+    Dropped.Location = PartRef{1, 2, std::nullopt};
+    Refused.Refused.Adaptations = {Ignored, Dropped};
+    EXPECT_EQ(outcomeJson(cxx20::unexpected(Refused)),
+              R"({"type":"error","data":{"model-refused":{"unrepresentable":[)"
+              R"({"location":null,"kind":{"option-ignored":"freeform-tools"},)"
+              R"("detail":"d"},{"location":{"message_index":1,)"
+              R"("part_index":2,"output_index":null},)"
+              R"("kind":{"part-dropped":"tool-use"},"detail":""}]}}})");
+
+    RunError Failed;
+    Failed.Case = RunError::Kind::ModelFailed;
+    Failed.Failure.Case = GenerationError::Kind::ContextLengthExceeded;
+    Failed.Failure.Overflow = {9000, std::nullopt, "long"};
+    EXPECT_EQ(outcomeJson(cxx20::unexpected(Failed)),
+              R"({"type":"error","data":{"model-failed":{)"
+              R"("context-length-exceeded":{"prompt_tokens":9000,)"
+              R"("context_length":null,"detail":"long"}}}})");
+    Failed.Failure.Case = GenerationError::Kind::TimedOut;
+    EXPECT_EQ(outcomeJson(cxx20::unexpected(Failed)),
+              R"({"type":"error","data":{"model-failed":"timed-out"}})");
   }
 }
 

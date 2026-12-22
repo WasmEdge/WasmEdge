@@ -94,6 +94,25 @@ constexpr std::array RequestOptionNames{"tools"sv,
                                         "seed"sv,
                                         "stop"sv};
 
+template <typename E> constexpr size_t caseCount(E Last) noexcept {
+  return static_cast<size_t>(Last) + 1;
+}
+
+static_assert(EventNames.size() == caseCount(RunEvent::Kind::Other));
+static_assert(TriggerNames.size() == caseCount(CompactionTrigger::Requested));
+static_assert(PlanStatusNames.size() == caseCount(PlanStatus::Completed));
+static_assert(FinishNames.size() == caseCount(Finish::Kind::Other));
+static_assert(FinishNotes.size() == caseCount(Finish::Kind::Other));
+static_assert(StartErrorNames.size() == caseCount(StartError::Kind::Other));
+static_assert(RunErrorNames.size() == caseCount(RunError::Kind::Other));
+static_assert(RequestErrorNames.size() == caseCount(RequestError::Kind::Other));
+static_assert(GenerationErrorNames.size() ==
+              caseCount(GenerationError::Kind::Other));
+static_assert(AdaptationNames.size() ==
+              caseCount(Adaptation::Kind::OptionClamped));
+static_assert(PartKindNames.size() == caseCount(PartKind::Opaque));
+static_assert(RequestOptionNames.size() == caseCount(RequestOption::Stop));
+
 template <typename T, size_t N>
 std::string_view nameOf(const std::array<std::string_view, N> &Names,
                         T Case) noexcept {

@@ -740,13 +740,14 @@ Expect<void> ComponentExecutor::runCanonThreadNewIndirect(
   const uint64_t FuncIdx = Tab->getTableType().getLimit().is64()
                                ? Args[0].get<uint64_t>()
                                : static_cast<uint64_t>(Args[0].get<uint32_t>());
-  const uint32_t Context = Args[1].get<uint32_t>();
+  // The context has the parameter type of the start type, the type the
+  // function of the table must have.
+  const ValVariant Context = Args[1];
+  const AST::FunctionType StartType({Canon.getFuncType().getParamTypes()[1]},
+                                    {});
   EXPECTED_TRY(auto Ref, Tab->getRefAddr(FuncIdx));
   const auto *Func = Ref.getPtr<Runtime::Instance::FunctionInstance>();
-  const ValType I32V(TypeCode::I32);
-  if (Func == nullptr ||
-      Func->getFuncType().getParamTypes() != std::vector<ValType>{I32V} ||
-      !Func->getFuncType().getReturnTypes().empty()) {
+  if (Func == nullptr || Func->getFuncType() != StartType) {
     spdlog::error(ErrCode::Value::ComponentThreadStartTypeMismatch);
     return Unexpect(ErrCode::Value::ComponentThreadStartTypeMismatch);
   }
@@ -754,8 +755,7 @@ Expect<void> ComponentExecutor::runCanonThreadNewIndirect(
   Runtime::Component::Thread *Cur = newRootThread(
       *Inst->getRoot(), *T,
       [this, T, Inst, Func, Context](Runtime::Component::Thread &Thread) {
-        auto Res =
-            invokeCore(Func, std::vector<ValVariant>{ValVariant(Context)});
+        auto Res = invokeCore(Func, std::vector<ValVariant>{Context});
         if (Res) {
           T->removeThread(Thread);
           return;

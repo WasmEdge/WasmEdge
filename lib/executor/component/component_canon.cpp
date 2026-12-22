@@ -311,14 +311,27 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
       break;
     }
     case ComponentCanonOpCode::Thread__new_indirect: {
-      // The thread index carries the address type of the table.
+      // The function index carries the address type of the table, and the
+      // context the parameter type of the start type.
       EXPECTED_TRY(
           auto *Tab,
           CompInst.getCoreTable(Canon.getTargetIndex()).map_error(ReportError));
       const ValType TabAddr(Tab->getTableType().getLimit().is64()
                                 ? TypeCode::I64
                                 : TypeCode::I32);
-      auto Func = Builtin(SharedType(TabAddr));
+      EXPECTED_TRY(
+          const auto Start,
+          CompInst.getCoreType(Canon.getIndex()).map_error(ReportError));
+      const auto *StartType = std::get_if<const AST::SubType *>(&Start);
+      assuming(StartType != nullptr);
+      auto [Params, Results] =
+          AST::Component::Canonical::getBuiltinCoreFuncType(
+              Code, TabAddr,
+              (*StartType)
+                  ->getCompositeType()
+                  .getFuncType()
+                  .getParamTypes()[0]);
+      auto Func = Builtin(AST::FunctionType(Params, Results));
       Func->setTable(Tab);
       CompInst.addCoreHostFunction(std::move(Func));
       break;

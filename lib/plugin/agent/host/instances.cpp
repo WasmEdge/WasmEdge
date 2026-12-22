@@ -107,33 +107,42 @@ protected:
 
 // inference-types
 
-/// `[method]model.describe`
-class ModelDescribe : public AgentFunction<ModelDescribe> {
+/// `[method]model.describe`. With no host, as in a tool store, no model
+/// handle exists.
+class ModelDescribe : public Runtime::Component::HostFunction<ModelDescribe> {
 public:
   static constexpr const char *ParamNames[] = {"self"};
-  using AgentFunction::AgentFunction;
+  explicit ModelDescribe(AgentHost *Host) noexcept
+      : Runtime::Component::HostFunction<ModelDescribe>(true), Host(Host) {}
   Expect<ModelDescription> body(CallingFrame &, ModelBorrow Self) {
-    const ModelHandle *Handle = Host.modelHandles().get(Self.Rep);
+    const ModelHandle *Handle =
+        Host != nullptr ? Host->modelHandles().get(Self.Rep) : nullptr;
     if (Handle == nullptr) {
       return Unexpect(ErrCode::Value::ComponentUnknownHandle);
     }
-    if (auto Desc = Host.models().describe(Handle->Binding.Alias)) {
+    if (auto Desc = Host->models().describe(Handle->Binding.Alias)) {
       return std::move(*Desc);
     }
     return Handle->Description;
   }
+
+private:
+  AgentHost *Host;
 };
 
 template <typename L> class InferenceTypesInstance : public ComponentInstance {
 public:
-  InferenceTypesInstance(AgentHost &Host)
+  explicit InferenceTypesInstance(AgentHost *Host)
       : ComponentInstance(interfaceName<L>("inference-types")) {
     TypeExports T(*this);
     const auto &Mint = T.mint();
     T.prim("json", PrimValType::String);
     T.prim("media-type", PrimValType::String);
-    ModelType = addHostResourceType<ModelHandle>(
-        [&Host](uint64_t Rep) { Host.modelHandles().remove(Rep); });
+    ModelType = addHostResourceType<ModelHandle>([Host](uint64_t Rep) {
+      if (Host != nullptr) {
+        Host->modelHandles().remove(Rep);
+      }
+    });
     exportType("model", ModelType);
     T.add("supported-operations",
           Runtime::Component::AgentNamedTypes::supportedOperations(Mint));
@@ -739,7 +748,7 @@ template <typename L>
 std::vector<std::unique_ptr<ComponentInstance>>
 newLineInstances(AgentHost &Host) {
   std::vector<std::unique_ptr<ComponentInstance>> Insts;
-  auto Types = std::make_unique<InferenceTypesInstance<L>>(Host);
+  auto Types = std::make_unique<InferenceTypesInstance<L>>(&Host);
   const auto *ModelType = Types->modelType();
   ComponentInstance &Root = *Types;
   Insts.push_back(std::move(Types));
@@ -762,6 +771,21 @@ template std::vector<std::unique_ptr<ComponentInstance>>
 newLineInstances<Line04>(AgentHost &Host);
 template std::vector<std::unique_ptr<ComponentInstance>>
 newLineInstances<Line05>(AgentHost &Host);
+
+template <typename L>
+std::vector<std::unique_ptr<ComponentInstance>> newTypeInstances() {
+  std::vector<std::unique_ptr<ComponentInstance>> Insts;
+  Insts.push_back(std::make_unique<InferenceTypesInstance<L>>(nullptr));
+  Insts.push_back(std::make_unique<ToolTypesInstance<L>>());
+  Insts[1]->addDependency(*Insts[0]);
+  Insts[1]->setParent(*Insts[0]);
+  return Insts;
+}
+
+template std::vector<std::unique_ptr<ComponentInstance>>
+newTypeInstances<Line04>();
+template std::vector<std::unique_ptr<ComponentInstance>>
+newTypeInstances<Line05>();
 
 } // namespace Agent
 } // namespace WasmEdge

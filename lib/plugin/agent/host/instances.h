@@ -27,5 +27,17 @@ extern template std::vector<
     std::unique_ptr<Runtime::Instance::ComponentInstance>>
 newLineInstances<Line05>(AgentHost &Host);
 
+/// inference-types and tool-types of the line L, as one instance tree.
+template <typename L>
+std::vector<std::unique_ptr<Runtime::Instance::ComponentInstance>>
+newTypeInstances();
+
+extern template std::vector<
+    std::unique_ptr<Runtime::Instance::ComponentInstance>>
+newTypeInstances<Line04>();
+extern template std::vector<
+    std::unique_ptr<Runtime::Instance::ComponentInstance>>
+newTypeInstances<Line05>();
+
 } // namespace Agent
 } // namespace WasmEdge

@@ -20,12 +20,16 @@ wasmedge_add_library(wasmedgeAgent
   core/responses.cpp
   core/session.cpp
   core/text.cpp
+  driver/gueststreams.cpp
   driver/printer.cpp
   driver/runner.cpp
   host/framewait.cpp
   host/host.cpp
   host/instances.cpp
   options/options.cpp
+  tools/catalog.cpp
+  tools/docs.cpp
+  tools/store.cpp
   wit/shape.cpp
   wit/types.cpp
   wit/witjson.cpp

@@ -5,6 +5,8 @@
 
 #include "common/configure.h"
 #include "fixtures/agentwat.h"
+#include "fixtures/providerwat.h"
+#include "fixtures/toolswat.h"
 #include "loader/serialize.h"
 #include "wat/parser.h"
 
@@ -90,6 +92,13 @@ std::vector<Byte> makeAgent(Span<const Byte> Shell, std::string_view Version,
   return fill(Shell, Wat);
 }
 
+std::vector<Byte> makeProvider(Span<const Byte> Shell,
+                               std::string_view Version) {
+  std::string Wat(ProviderWat);
+  replaceAll(Wat, "@VERSION@"sv, Version);
+  return fill(Shell, Wat);
+}
+
 } // namespace
 
 // On 0.4 effort is an enum with its case at 97.
@@ -110,6 +119,23 @@ Span<const Byte> agentFixture05() {
 Span<const Byte> tooNewAgent() { return TooNewAgent; }
 
 Span<const Byte> wrongCompact() { return WrongCompact; }
+
+Span<const Byte> provider04() {
+  static const auto Wasm = makeProvider(ProviderShell04, "0.4.7"sv);
+  return Wasm;
+}
+
+Span<const Byte> provider05() {
+  static const auto Wasm = makeProvider(ProviderShell05, "0.5.0"sv);
+  return Wasm;
+}
+
+Span<const Byte> toolsKit() {
+  static const auto Wasm = fill(ToolsShell, ToolsWat);
+  return Wasm;
+}
+
+Span<const Byte> toolsDocs() { return ToolsDocs; }
 
 } // namespace AgentTest
 } // namespace Agent

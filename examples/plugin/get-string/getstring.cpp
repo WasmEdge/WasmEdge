@@ -47,13 +47,15 @@ public:
       return Unexpect(ErrCode::Value::HostFuncError);
     }
 
+    // Copy no more than the buffer can hold.
+    const auto Src = String.substr(0, BufLen);
     if (Upper) {
       char *const End =
-          std::transform(String.begin(), String.end(), Buf.data(),
+          std::transform(Src.begin(), Src.end(), Buf.data(),
                          [](unsigned char C) { return std::toupper(C); });
       *Written = End - Buf.data();
     } else {
-      char *const End = std::copy(String.begin(), String.end(), Buf.data());
+      char *const End = std::copy(Src.begin(), Src.end(), Buf.data());
       *Written = End - Buf.data();
     }
     return {};

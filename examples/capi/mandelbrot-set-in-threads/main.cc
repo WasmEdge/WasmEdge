@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
   WasmEdge_Value Returns[1];
   Res = WasmEdge_VMExecuteRegistered(VMCxt, ModName, FuncName, NULL, 0, Returns,
                                      1);
-  int64_t Offset = (int64_t)WasmEdge_ValueGetExternRef(Returns[0]);
+  uint32_t Offset = (uint32_t)WasmEdge_ValueGetI32(Returns[0]);
   cout << "Offset: " << Offset << "\n";
 
   unsigned char Image[WIDTH * HEIGHT * 4];

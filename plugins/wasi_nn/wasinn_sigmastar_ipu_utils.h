@@ -4,7 +4,8 @@
 //
 // These helpers are intentionally free of SigmaStar SDK headers so they can be
 // unit-tested in the standard wasmedgeWasiNNTests target without a board or a
-// licensed SDK installation.
+// licensed SDK installation. POSIX-only filesystem helpers are guarded so the
+// header remains usable on Windows.
 #pragma once
 
 #include <algorithm>
@@ -16,8 +17,17 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "common/span.h"
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace WasmEdge::Host::WASINN::SigmaStarIPUDetail {
 
@@ -126,10 +136,316 @@ inline bool parseTarEntry(WasmEdge::Span<const uint8_t> Tar, size_t Off,
   return true;
 }
 
+#if !defined(_WIN32)
+// ---- POSIX filesystem extraction (SDK-independent) ------------------------
+// These helpers live in the SDK-independent header so the real filesystem
+// extraction path -- not only tar metadata parsing -- is unit-testable in a
+// default build (review: test extraction for traversal and resource limits).
+class ScopedFd {
+public:
+  explicit ScopedFd(int Fd = -1) noexcept : Fd_(Fd) {}
+  ~ScopedFd() noexcept { reset(); }
+  ScopedFd(const ScopedFd &) = delete;
+  ScopedFd &operator=(const ScopedFd &) = delete;
+  ScopedFd(ScopedFd &&Other) noexcept : Fd_(Other.Fd_) { Other.Fd_ = -1; }
+  ScopedFd &operator=(ScopedFd &&Other) noexcept {
+    if (this != &Other) {
+      reset();
+      Fd_ = Other.Fd_;
+      Other.Fd_ = -1;
+    }
+    return *this;
+  }
+  int get() const noexcept { return Fd_; }
+  bool valid() const noexcept { return Fd_ >= 0; }
+  int release() noexcept {
+    int F = Fd_;
+    Fd_ = -1;
+    return F;
+  }
+  void reset(int Fd = -1) noexcept {
+    if (Fd_ >= 0)
+      ::close(Fd_);
+    Fd_ = Fd;
+  }
+
+private:
+  int Fd_;
+};
+
+// Open every parent directory component of Rel starting from a pinned root
+// descriptor. Each component is opened with O_NOFOLLOW|O_DIRECTORY so no
+// symlink is ever followed, and missing directories are created atomically
+// with owner-only permissions.
+inline ScopedFd openParentDirAt(int RootFd, const std::filesystem::path &Rel,
+                                ExtractionBudget &Budget) noexcept {
+  const auto Parent = Rel.parent_path();
+  if (Parent.is_absolute())
+    return ScopedFd();
+  int Cur = ::openat(RootFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (Cur < 0)
+    return ScopedFd();
+  ScopedFd Current(Cur);
+  for (const auto &Part : Parent) {
+    const std::string Name = Part.string();
+    if (Name.empty() || Name == ".")
+      continue;
+    if (Name == ".." || Name == "/")
+      return ScopedFd();
+    int Next = ::openat(Current.get(), Name.c_str(),
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (Next < 0) {
+      if (errno != ENOENT)
+        return ScopedFd();
+      if (!Budget.addEntry())
+        return ScopedFd();
+      if (::mkdirat(Current.get(), Name.c_str(), S_IRWXU) != 0)
+        return ScopedFd();
+      Next = ::openat(Current.get(), Name.c_str(),
+                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    if (Next < 0)
+      return ScopedFd();
+    Current.reset(Next);
+  }
+  return Current;
+}
+
+// Create one regular file relative to a pinned parent descriptor. The leaf is
+// also opened with O_NOFOLLOW so a planted symlink cannot redirect the write.
+inline bool writeFileAt(int ParentFd, const std::string &Leaf,
+                        const uint8_t *Data, size_t Size,
+                        ExtractionBudget &Budget) noexcept {
+  if (Leaf.empty() || Leaf == "." || Leaf == ".." ||
+      Leaf.find('/') != std::string::npos || Leaf.find('\\') != std::string::npos)
+    return false;
+  if (!Budget.addEntry() || !Budget.addBytes(Size))
+    return false;
+  int Fd = ::openat(ParentFd, Leaf.c_str(),
+                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+                    S_IRUSR | S_IWUSR);
+  if (Fd < 0)
+    return false;
+  ScopedFd Out(Fd);
+  size_t Written = 0;
+  while (Written < Size) {
+    const ssize_t N = ::write(Out.get(), Data + Written, Size - Written);
+    if (N < 0) {
+      if (errno == EINTR)
+        continue;
+      return false;
+    }
+    if (N == 0)
+      return false;
+    Written += static_cast<size_t>(N);
+  }
+  return true;
+}
+
+// Verify that a directory tree contains only regular files and directories,
+// with no symbolic links at any level. Called immediately before every SDK
+// read so a guest that can write the staging parent cannot redirect model or
+// tokenizer reads to a path outside the preopen (review: no-follow tree).
+inline bool verifyTreeNoFollow(int DirFd, size_t Depth,
+                               ExtractionBudget &Budget) noexcept {
+  if (Depth > 16 || !Budget.addEntry())
+    return false;
+  DIR *D = ::fdopendir(::dup(DirFd));
+  if (D == nullptr)
+    return false;
+  bool Ok = true;
+  while (struct dirent *De = ::readdir(D)) {
+    const char *Name = De->d_name;
+    if (std::strcmp(Name, ".") == 0 || std::strcmp(Name, "..") == 0)
+      continue;
+    int Fd = ::openat(DirFd, Name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (Fd < 0) {
+      Ok = false;
+      break;
+    }
+    struct stat St {};
+    if (::fstat(Fd, &St) != 0) {
+      ::close(Fd);
+      Ok = false;
+      break;
+    }
+    if (S_ISDIR(St.st_mode)) {
+      int Sub = ::openat(DirFd, Name,
+                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      ::close(Fd);
+      if (Sub < 0) {
+        Ok = false;
+        break;
+      }
+      Ok = verifyTreeNoFollow(Sub, Depth + 1, Budget);
+      ::close(Sub);
+    } else if (S_ISREG(St.st_mode)) {
+      ::close(Fd);
+    } else {
+      ::close(Fd);
+      Ok = false;
+    }
+    if (!Ok)
+      break;
+  }
+  ::closedir(D);
+  return Ok;
+}
+
+inline bool verifyTreeNoFollow(int DirFd) noexcept {
+  ExtractionBudget Budget;
+  return verifyTreeNoFollow(DirFd, 0, Budget);
+}
+
+// Make an owned staging tree immutable to a guest that runs as the same OS
+// user but holds a writable preopen over the staging parent: every directory
+// becomes 0500 and every regular file 0400. The guest can no longer rename a
+// planted symlink into a model/tokenizer filename, so descriptor-bound SDK
+// reads (/proc/self/fd/N/<file>) cannot be redirected outside the preopen.
+// Any symlink or special file in the tree is rejected. Depth is bounded.
+inline bool makeTreeReadOnly(int DirFd, size_t Depth) noexcept {
+  if (Depth > 16)
+    return false;
+  DIR *D = ::fdopendir(::dup(DirFd));
+  if (D == nullptr)
+    return false;
+  bool Ok = true;
+  while (struct dirent *De = ::readdir(D)) {
+    const char *Name = De->d_name;
+    if (std::strcmp(Name, ".") == 0 || std::strcmp(Name, "..") == 0)
+      continue;
+    int Fd = ::openat(DirFd, Name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (Fd < 0) {
+      Ok = false;
+      break;
+    }
+    struct stat St {};
+    if (::fstat(Fd, &St) != 0) {
+      ::close(Fd);
+      Ok = false;
+      break;
+    }
+    if (S_ISDIR(St.st_mode)) {
+      if (::fchmod(Fd, S_IRUSR | S_IXUSR) != 0) { // 0500
+        ::close(Fd);
+        Ok = false;
+        break;
+      }
+      int Sub = ::openat(DirFd, Name,
+                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      ::close(Fd);
+      if (Sub < 0) {
+        Ok = false;
+        break;
+      }
+      Ok = makeTreeReadOnly(Sub, Depth + 1);
+      ::close(Sub);
+    } else if (S_ISREG(St.st_mode)) {
+      const bool Changed = ::fchmod(Fd, S_IRUSR) == 0; // 0400
+      ::close(Fd);
+      if (!Changed) {
+        Ok = false;
+        break;
+      }
+    } else {
+      ::close(Fd);
+      Ok = false;
+    }
+    if (!Ok)
+      break;
+  }
+  ::closedir(D);
+  return Ok;
+}
+
+inline bool makeTreeReadOnly(int DirFd) noexcept {
+  return makeTreeReadOnly(DirFd, 0);
+}
+
+// Create a fresh, owner-only directory atomically (mkdtemp applies 0700).
+inline std::filesystem::path createPrivateTempDir(
+    const std::filesystem::path &Base) noexcept {
+  constexpr const char *Prefix = "wasinn_sigs_ipu_";
+  std::string Tmpl = (Base / (std::string(Prefix) + "XXXXXX")).string();
+  std::vector<char> Buf(Tmpl.begin(), Tmpl.end());
+  Buf.push_back('\0');
+  if (::mkdtemp(Buf.data()) == nullptr)
+    return {};
+  return std::filesystem::path(Buf.data());
+}
+
+// Extract a ustar archive into Dest using descriptor-relative, no-follow
+// operations. Returns false on any malformed entry, traversal, planted link or
+// budget overflow. The yaml-free implementation is shared with unit tests.
+inline bool extractTar(WasmEdge::Span<const uint8_t> Tar,
+                       const std::filesystem::path &Dest) noexcept {
+  size_t Off = 0;
+  const size_t Total = Tar.size();
+  ExtractionBudget Budget;
+  ScopedFd Root(
+      ::open(Dest.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  if (!Root.valid())
+    return false;
+  while (Off + TarBlockSize <= Total) {
+    TarEntry Entry;
+    if (!parseTarEntry(Tar, Off, Entry))
+      return false;
+    if (Entry.End)
+      return true;
+    const std::string &Name = Entry.Name;
+    const size_t FileSize = Entry.Size;
+    const char TypeFlag = Entry.Type;
+    Off += TarBlockSize;
+    if (Off + FileSize > Total)
+      return false;
+    const bool IsFile = (TypeFlag == '0' || TypeFlag == '\0');
+    if (IsFile && safeRelativePath(Name)) {
+      const std::filesystem::path Rel(Name);
+      ScopedFd Parent = openParentDirAt(Root.get(), Rel, Budget);
+      if (!Parent.valid())
+        return false;
+      if (!writeFileAt(Parent.get(), Rel.filename().string(), Tar.data() + Off,
+                       FileSize, Budget))
+        return false;
+    }
+    Off += (FileSize + TarBlockSize - 1) / TarBlockSize * TarBlockSize;
+  }
+  return false; // no end-of-archive marker
+}
+#endif // !_WIN32
+
+// Restore owner write permission on a sealed tree so remove_all() can delete
+// it on graph reload/destruction. Sealed directories are 0500 (r-x) so they
+// are still traversable; files are 0400. Pure std::filesystem: available on
+// all platforms.
+inline void restoreTreeWritable(const std::filesystem::path &Root) noexcept {
+  std::error_code EC;
+  if (!std::filesystem::exists(Root, EC) || EC)
+    return;
+  for (std::filesystem::recursive_directory_iterator It(
+           Root, std::filesystem::directory_options::skip_permission_denied, EC),
+       End;
+       It != End && !EC; It.increment(EC)) {
+    const auto Mode = It->is_directory(EC)
+                          ? std::filesystem::perms::owner_read |
+                                std::filesystem::perms::owner_write |
+                                std::filesystem::perms::owner_exec
+                          : std::filesystem::perms::owner_read |
+                                std::filesystem::perms::owner_write;
+    std::filesystem::permissions(It->path(), Mode,
+                                 std::filesystem::perm_options::replace, EC);
+  }
+  if (!EC)
+    std::filesystem::permissions(
+        Root,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+            std::filesystem::perms::owner_exec,
+        std::filesystem::perm_options::replace, EC);
+}
+
 // ---- UTF-8 stream boundaries ----------------------------------------------
 // Longest prefix of S that is well-formed UTF-8 according to Unicode scalar
-// value limits. A trailing partial sequence is held back for the next token;
-// overlong forms, surrogates and code points above U+10FFFF are rejected.
+// value limits. A trailing partial sequence is held back for the next token.
 inline size_t utf8SafePrefixLength(const std::string &S) noexcept {
   size_t I = 0;
   while (I < S.size()) {
@@ -177,6 +493,20 @@ inline size_t utf8SafePrefixLength(const std::string &S) noexcept {
   return I;
 }
 
+// Append one incrementally decoded token and return only the bytes that are
+// now safe to emit. Pending holds the not-yet-emitted (possibly partial UTF-8)
+// tail. This decodes each token exactly once: O(total bytes) instead of the
+// O(N^2) full-prefix decoding of earlier revisions (review: incremental
+// decoding).
+inline std::string appendDecodePiece(std::string &Pending,
+                                     const std::string &Piece) noexcept {
+  Pending += Piece;
+  const size_t Safe = utf8SafePrefixLength(Pending);
+  std::string Out = Pending.substr(0, Safe);
+  Pending.erase(0, Safe);
+  return Out;
+}
+
 // ---- guest-controlled metadata JSON ---------------------------------------
 inline size_t skipJsonWhitespace(const std::string &S, size_t I) noexcept {
   while (I < S.size()) {
@@ -212,6 +542,16 @@ inline bool skipJsonString(const std::string &S, size_t &I) noexcept {
   return false;
 }
 
+inline int hexDigit(char C) noexcept {
+  if (C >= '0' && C <= '9')
+    return C - '0';
+  if (C >= 'a' && C <= 'f')
+    return C - 'a' + 10;
+  if (C >= 'A' && C <= 'F')
+    return C - 'A' + 10;
+  return -1;
+}
+
 inline bool readJsonString(const std::string &S, size_t &I,
                            std::string &Out) noexcept {
   if (I >= S.size() || S[I] != '"')
@@ -235,12 +575,23 @@ inline bool readJsonString(const std::string &S, size_t &I,
       case 'n':  Out += '\n'; break;
       case 'r':  Out += '\r'; break;
       case 't':  Out += '\t'; break;
-      case 'u':
+      case 'u': {
         if (I + 4 > S.size())
           return false;
+        unsigned Value = 0;
+        for (size_t J = 0; J < 4; ++J) {
+          const int D = hexDigit(S[I + J]);
+          if (D < 0)
+            return false;
+          Value = (Value << 4) | static_cast<unsigned>(D);
+        }
         I += 4;
-        Out += '?';
+        // Option names are ASCII; decode BMP ASCII escapes so an escaped key
+        // such as "max_new_tok\u0065ns" still selects the option. Non-ASCII
+        // escapes cannot name an option and are kept as a placeholder.
+        Out += (Value <= 0x7F) ? static_cast<char>(Value) : '?';
         break;
+      }
       default:
         return false;
       }
@@ -309,9 +660,7 @@ inline bool skipJsonValue(const std::string &S, size_t &I, int Depth) noexcept {
   return I > Start;
 }
 
-// A scalar JSON value is only complete when followed by a delimiter. Used to
-// reject prefixes such as `64abc` or `falsehood` without discarding later
-// fields in the same object.
+// A scalar JSON value is only complete when followed by a delimiter.
 inline bool isJsonValueDelimiter(const std::string &S, size_t I) noexcept {
   if (I >= S.size())
     return true;
@@ -327,11 +676,14 @@ struct GenerationSettings {
   bool UseChatTemplate = true;
 };
 
-// Parse top-level "max_new_tokens" (strict positive integer) and
-// "use_chat_template" (JSON boolean). Malformed fields keep their defaults.
+// Parse top-level "max_new_tokens" and "use_chat_template". Parsing starts
+// from Base and only overwrites fields that are actually present and valid,
+// so a partial update never resets an omitted setting (review: partial
+// metadata updates).
 inline GenerationSettings
-parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta) noexcept {
-  GenerationSettings Out;
+parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta,
+                        GenerationSettings Base = {}) noexcept {
+  GenerationSettings Out = Base;
   const std::string S(Meta.begin(), Meta.end());
   size_t I = skipJsonWhitespace(S, 0);
   if (I >= S.size() || S[I] != '{')
@@ -351,8 +703,6 @@ parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta) noexcept {
     ++I;
     I = skipJsonWhitespace(S, I);
 
-    // Each option is independent: a mistyped value keeps that option's
-    // default but must not hide a later, valid option in the same object.
     bool Handled = false;
     if (Key == "max_new_tokens") {
       int Value = 0;
@@ -395,13 +745,11 @@ parseGenerationSettings(WasmEdge::Span<const uint8_t> Meta) noexcept {
   return Out;
 }
 
-// Backward-compatible helper retained for existing callers and tests.
 inline int parseMaxNewTokens(WasmEdge::Span<const uint8_t> Meta) noexcept {
   return parseGenerationSettings(Meta).MaxNewTokens;
 }
 
-// Output metadata at index 1, matching the GGML/BitNet token-count contract
-// so generic WASI-NN clients can read generation statistics unchanged.
+// Output metadata at index 1, matching the GGML/BitNet token-count contract.
 inline std::string buildOutputMetadata(size_t InputTokens, size_t OutputTokens,
                                        int MaxNewTokens,
                                        bool UseChatTemplate) noexcept {
@@ -412,9 +760,37 @@ inline std::string buildOutputMetadata(size_t InputTokens, size_t OutputTokens,
          (UseChatTemplate ? "true" : "false") + "}";
 }
 
+// ---- retained text prompt state -------------------------------------------
+// Keep the raw UTF-8 prompt after tokenization. When use_chat_template changes
+// the derived InputIds are stale and must be recomputed on the next compute
+// (review: retain raw prompt when chat-template settings change).
+struct TextPromptState {
+  std::string Raw;
+  bool Has = false;
+  bool Tokenized = false;
+  bool TokenizedWithChatTemplate = true;
+
+  void setPrompt(const char *Data, size_t Len) noexcept {
+    Raw.assign(Data, Len);
+    Has = true;
+    Tokenized = false;
+  }
+  void clear() noexcept {
+    Raw.clear();
+    Has = false;
+    Tokenized = false;
+    TokenizedWithChatTemplate = true;
+  }
+  bool needsTokenization(bool CurrentUseChatTemplate) const noexcept {
+    return Has && (!Tokenized || TokenizedWithChatTemplate != CurrentUseChatTemplate);
+  }
+  void markTokenized(bool CurrentUseChatTemplate) noexcept {
+    Tokenized = true;
+    TokenizedWithChatTemplate = CurrentUseChatTemplate;
+  }
+};
+
 // ---- stream state helpers --------------------------------------------------
-// Number of staged tokens a getters may expose. Streaming clients must not see
-// tokens that a later compute_single has not produced yet.
 inline size_t visibleTokenCount(bool ComputeSingleStarted,
                                 size_t NextTokenIndex,
                                 size_t OutputSize) noexcept {
@@ -422,9 +798,6 @@ inline size_t visibleTokenCount(bool ComputeSingleStarted,
                               : OutputSize;
 }
 
-// Size-probe semantics shared by text and token-id getters: always report the
-// required byte count (so the guest can retry with a larger buffer) and only
-// succeed when the supplied buffer is large enough.
 inline bool outputBufferFits(size_t OutBufferSize, size_t Required,
                              uint32_t &BytesWritten) noexcept {
   BytesWritten = static_cast<uint32_t>(Required);
@@ -432,13 +805,10 @@ inline bool outputBufferFits(size_t OutBufferSize, size_t Required,
 }
 
 struct StreamFragment {
-  size_t Offset = 0; // safe decoded byte offset before the current token
-  std::string Text;  // bytes contributed by the current token
+  size_t Offset = 0;
+  std::string Text;
 };
 
-// Derive the fragment emitted for the current token from the decoded prefix of
-// the preceding tokens and of the current prefix. It does not depend on getter
-// call history, so repeated reads are idempotent.
 inline StreamFragment streamTextFragment(const std::string &PrevDecoded,
                                          const std::string &FullDecoded) noexcept {
   const size_t FullSafe = utf8SafePrefixLength(FullDecoded);

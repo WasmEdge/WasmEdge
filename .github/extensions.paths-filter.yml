@@ -18,6 +18,9 @@ wasi_nn:
   - 'plugins/wasi_nn/wasinn_neuralspeed.h'
   - 'plugins/wasi_nn/wasinn_onnx.cpp'
   - 'plugins/wasi_nn/wasinn_onnx.h'
+  - 'plugins/wasi_nn/wasinn_sigmastar_ipu.cpp'
+  - 'plugins/wasi_nn/wasinn_sigmastar_ipu.h'
+  - 'plugins/wasi_nn/wasinn_sigmastar_ipu_utils.h'
   - 'plugins/wasi_nn/wasinn_tempfile.h'
   - 'plugins/wasi_nn/wasinn_tf.cpp'
   - 'plugins/wasi_nn/wasinn_tf.h'
@@ -33,6 +36,7 @@ wasi_nn:
   - 'test/plugins/wasi_nn/helper.cpp'
   - 'test/plugins/wasi_nn/helper.h'
   - 'test/plugins/wasi_nn/WasiNNTest.cpp'
+  - 'test/plugins/wasi_nn/WasiNNSigmaStarIPUTest.cpp'
 wasi_nn-bitnet-arm-tl1:
   - 'cmake/wasi_nn/bitnet.cmake'
   - 'plugins/wasi_nn/bitnet.patch'

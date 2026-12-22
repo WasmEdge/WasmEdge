@@ -8,6 +8,8 @@
 #include "wasinntypes.h"
 
 #ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_SIGMASTAR_IPU
+#include "wasinn_sigmastar_ipu_utils.h"
+
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -41,6 +43,7 @@ struct Graph {
   // model/tokenizer reads by replacing the staging directory.
   std::string ModelFdPath;
   int StagingFd = -1;                     // pinned directory descriptor
+  bool StagingSealed = false;             // owned staging made 0500/0400
   std::unique_ptr<sgsmz::Model> Model;    // from_pretrained() result
   int MaxNewTokens = 32;                  // graph-level default
   bool UseChatTemplate = true;            // graph-level load-time default
@@ -60,6 +63,10 @@ struct Graph {
     }
     if (!ModelDir.empty()) {
       std::error_code EC;
+      if (StagingSealed) {
+        SigmaStarIPUDetail::restoreTreeWritable(ModelDir);
+        StagingSealed = false;
+      }
       std::filesystem::remove_all(ModelDir, EC);
     }
   }
@@ -126,18 +133,20 @@ struct Context {
   bool InputIsText = false;               // setInput used U8 text tensor
   bool UseChatTemplate = true;            // effective setting for this context
   int MaxNewTokens = 32;                  // per-context generation limit
-  // Raw UTF-8 prompt is retained until generation so that metadata arriving
-  // before or after set_input(0) yields the same tokenization.
-  std::string PendingTextPrompt;
-  bool HasPendingTextPrompt = false;
+  // Raw UTF-8 prompt is retained after tokenization so a later chat-template
+  // change invalidates InputIds and retokenizes from the original text.
+  SigmaStarIPUDetail::TextPromptState Prompt;
 
   // Phase 2 single-token streaming state.
   bool ComputeSingleStarted = false;      // compute_single has begun
   size_t NextTokenIndex = 0;              // next token to emit via get_output_single
 
-  // U8 text-mode streaming: decode the full generated prefix and emit only
-  // the newly completed UTF-8 bytes, so partial sequences are preserved.
+  // U8 text-mode streaming: decode each token once and accumulate the decoded
+  // prefix incrementally, emitting only newly completed UTF-8 bytes. This is
+  // O(total bytes) rather than O(N^2) full-prefix decode calls.
   size_t StreamTextBytesEmitted = 0;      // bytes of decoded prefix already returned
+  size_t StreamDecodedThrough = 0;        // token count in StreamDecodedPrefix
+  std::string StreamDecodedPrefix;        // decode of tokens [0 .. Through-1]
   size_t StreamTextFragmentIndex = 0;     // token index the cached fragment belongs to
   std::string StreamTextFragment;         // cached fragment for repeatable reads
   bool StreamTextFragmentValid = false;

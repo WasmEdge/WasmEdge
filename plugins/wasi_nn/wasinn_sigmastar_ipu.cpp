@@ -33,136 +33,9 @@ using namespace WasmEdge::Host;  // makes WASINN:: visible without pulling in ba
 
 constexpr const char *TAG = "[WASI-NN] SigmaStarIPU backend: ";
 
-// RAII owner for a file descriptor used during extraction.
-class ScopedFd {
-public:
-  explicit ScopedFd(int Fd = -1) noexcept : Fd_(Fd) {}
-  ~ScopedFd() noexcept { reset(); }
-  ScopedFd(const ScopedFd &) = delete;
-  ScopedFd &operator=(const ScopedFd &) = delete;
-  ScopedFd(ScopedFd &&Other) noexcept : Fd_(Other.Fd_) { Other.Fd_ = -1; }
-  ScopedFd &operator=(ScopedFd &&Other) noexcept {
-    if (this != &Other) {
-      reset();
-      Fd_ = Other.Fd_;
-      Other.Fd_ = -1;
-    }
-    return *this;
-  }
-  int get() const noexcept { return Fd_; }
-  bool valid() const noexcept { return Fd_ >= 0; }
-  int release() noexcept {
-    int F = Fd_;
-    Fd_ = -1;
-    return F;
-  }
-  void reset(int Fd = -1) noexcept {
-    if (Fd_ >= 0)
-      ::close(Fd_);
-    Fd_ = Fd;
-  }
-
-private:
-  int Fd_;
-};
-
-// Open every parent directory component of Rel starting from a pinned root
-// descriptor. Each component is opened with O_NOFOLLOW|O_DIRECTORY so no
-// symlink is ever followed, and missing directories are created atomically
-// with owner-only permissions. A guest holding a writable /tmp preopen cannot
-// swap a checked pathname for an absolute symlink between validation and the
-// write, because no path outside the pinned descriptor tree is ever resolved
-// (review: descriptor-relative, no-follow creation to prevent symlink races).
-// Newly created directories are charged to the shared entry budget. Returns
-// an owning descriptor for the parent directory, or an invalid descriptor on
-// any symlink, traversal, budget overflow or filesystem error.
-ScopedFd openParentDirAt(int RootFd, const std::filesystem::path &Rel,
-                         ExtractionBudget &Budget) noexcept {
-  const auto Parent = Rel.parent_path();
-  if (Parent.is_absolute())
-    return ScopedFd();
-  // Duplicate the pinned root so the caller keeps ownership of RootFd.
-  int Cur = ::openat(RootFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (Cur < 0)
-    return ScopedFd();
-  ScopedFd Current(Cur);
-  for (const auto &Part : Parent) {
-    const std::string Name = Part.string();
-    // A leading "." is emitted by ordinary archives such as
-    // `tar -cf model.tar -C model .`; it is harmless. Parent traversal and
-    // root components are unsafe and must never be created.
-    if (Name.empty() || Name == ".")
-      continue;
-    if (Name == ".." || Name == "/")
-      return ScopedFd();
-    int Next = ::openat(Current.get(), Name.c_str(),
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (Next < 0) {
-      if (errno != ENOENT)
-        return ScopedFd();
-      if (!Budget.addEntry())
-        return ScopedFd();
-      if (::mkdirat(Current.get(), Name.c_str(), S_IRWXU) != 0)
-        return ScopedFd();
-      Next = ::openat(Current.get(), Name.c_str(),
-                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    }
-    if (Next < 0)
-      return ScopedFd();
-    Current.reset(Next);
-  }
-  return Current; // ownership transferred to caller
-}
-
-// Create one regular file relative to a pinned parent descriptor. The final
-// component is also opened with O_NOFOLLOW, so a planted symlink at the leaf
-// cannot redirect the write outside the extraction tree. Budget is charged
-// before touching the filesystem for both the entry and its bytes.
-bool writeFileAt(int ParentFd, const std::string &Leaf, const uint8_t *Data,
-                 size_t Size, ExtractionBudget &Budget) noexcept {
-  if (Leaf.empty() || Leaf == "." || Leaf == ".." ||
-      Leaf.find('/') != std::string::npos || Leaf.find('\\') != std::string::npos)
-    return false;
-  if (!Budget.addEntry() || !Budget.addBytes(Size))
-    return false;
-  int Fd = ::openat(ParentFd, Leaf.c_str(),
-                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
-                    S_IRUSR | S_IWUSR);
-  if (Fd < 0)
-    return false;
-  ScopedFd Out(Fd);
-  size_t Written = 0;
-  while (Written < Size) {
-    const ssize_t N = ::write(Out.get(), Data + Written, Size - Written);
-    if (N < 0) {
-      if (errno == EINTR)
-        continue;
-      return false;
-    }
-    if (N == 0)
-      return false;
-    Written += static_cast<size_t>(N);
-  }
-  return true;
-}
-
-// Create a fresh, owner-only directory atomically. mkdtemp() applies mode
-// 0700 at creation time, so there is no window in which a permissive umask
-// would let another local user open a model file between mkdir and chmod.
-std::filesystem::path createPrivateTempDir(
-    const std::filesystem::path &Base) noexcept {
-  // The XXXXXX suffix from mkdtemp() already guarantees uniqueness. Do not
-  // embed a heap address in the name: another guest sharing /tmp (or any
-  // local user listing it) could recover a host pointer despite mode 0700
-  // (review: omit the pointer from the prefix).
-  constexpr const char *Prefix = "wasinn_sigs_ipu_";
-  std::string Tmpl = (Base / (std::string(Prefix) + "XXXXXX")).string();
-  std::vector<char> Buf(Tmpl.begin(), Tmpl.end());
-  Buf.push_back('\0');
-  if (::mkdtemp(Buf.data()) == nullptr)
-    return {};
-  return std::filesystem::path(Buf.data());
-}
+// Extraction primitives (ScopedFd, openParentDirAt, writeFileAt,
+// createPrivateTempDir, extractTar) live in the SDK-independent
+// wasinn_sigmastar_ipu_utils.h so the real filesystem path is unit-testable.
 
 // On Linux the SDK can be given a descriptor-bound pathname: /proc/self/fd/N
 // resolves through the pinned descriptor even if the original pathname was
@@ -176,63 +49,6 @@ std::string fdPath(int Fd) noexcept {
 #endif
 }
 
-bool extractTar(WasmEdge::Span<const uint8_t> Tar,
-                const std::filesystem::path &Dest) noexcept {
-  constexpr size_t Block = 512;
-  size_t Off = 0;
-  const size_t Total = Tar.size();
-  ExtractionBudget Budget;
-  // Pin the extraction root with a descriptor. Every later open is relative
-  // to this descriptor with O_NOFOLLOW, so a guest holding a writable /tmp
-  // preopen cannot redirect a checked pathname to an absolute symlink between
-  // validation and write (TOCTOU).
-  ScopedFd Root(::open(Dest.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  if (!Root.valid()) {
-    spdlog::error("{}cannot open extraction root '{}'", TAG, Dest.string());
-    return false;
-  }
-  while (Off + Block <= Total) {
-    TarEntry Entry;
-    if (!parseTarEntry(Tar, Off, Entry)) {
-      spdlog::error("{}malformed tar header at offset {}", TAG, Off);
-      return false;
-    }
-    if (Entry.End)
-      return true;
-    const std::string &Name = Entry.Name;
-    const size_t FileSize = Entry.Size;
-    const char TypeFlag = Entry.Type;
-    Off += Block; // advance past header
-
-    if (Off + FileSize > Total) {
-      spdlog::error("{}tar entry '{}' size {} exceeds archive", TAG, Name, FileSize);
-      return false;
-    }
-    // Only extract regular files ('0' or NUL) with safe relative paths.
-    const bool IsFile = (TypeFlag == '0' || TypeFlag == '\0');
-    if (IsFile && safeRelativePath(Name)) {
-      const std::filesystem::path Rel(Name);
-      // Charge directories against the same shared budget as files, before
-      // creating them, and refuse symlinks at every level.
-      ScopedFd Parent = openParentDirAt(Root.get(), Rel, Budget);
-      if (!Parent.valid()) {
-        spdlog::error("{}unsafe or over-budget tar path '{}'", TAG, Name);
-        return false;
-      }
-      if (!writeFileAt(Parent.get(), Rel.filename().string(),
-                       Tar.data() + Off, FileSize, Budget)) {
-        spdlog::error("{}extraction budget exceeded or write failed for '{}'",
-                      TAG, Name);
-        return false;
-      }
-    }
-    // Advance past data, rounded up to 512-byte boundary.
-    size_t Padded = (FileSize + Block - 1) / Block * Block;
-    Off += Padded;
-  }
-  return false; // no end-of-archive marker
-}
-
 } // namespace
 
 namespace WasmEdge::Host::WASINN::SigmaStarIPU {
@@ -241,6 +57,20 @@ namespace WasmEdge::Host::WASINN::SigmaStarIPU {
 // is retained only for logging and cleanup.
 std::string modelAccessPath(const Graph &SG) noexcept {
   return SG.ModelFdPath.empty() ? SG.ModelPath.string() : SG.ModelFdPath;
+}
+
+// Reset per-response streaming state. Every place that invalidates OutputIds
+// must call this so a stale token cursor or cached UTF-8 fragment never leaks
+// into the next response.
+void resetStreamState(Context &SC) noexcept {
+  SC.ComputeSingleStarted = false;
+  SC.NextTokenIndex = 0;
+  SC.StreamTextBytesEmitted = 0;
+  SC.StreamDecodedThrough = 0;
+  SC.StreamDecodedPrefix.clear();
+  SC.StreamTextFragmentIndex = 0;
+  SC.StreamTextFragment.clear();
+  SC.StreamTextFragmentValid = false;
 }
 
 Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
@@ -273,6 +103,10 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     SG.Model.reset();  // destructor frees MI_IPU channels
   }
   if (!SG.ModelDir.empty()) {
+    if (SG.StagingSealed) {
+      restoreTreeWritable(SG.ModelDir);
+      SG.StagingSealed = false;
+    }
     std::filesystem::remove_all(SG.ModelDir, EC);
     if (EC) {
       spdlog::warn("{}reload: failed to remove old temp dir {}: {}", TAG,
@@ -374,6 +208,18 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     }
   }
 
+  // A host-authorised --nn-preload directory may itself be a symlink. Resolve
+  // it before pinning so the no-follow open does not reject a trusted preload
+  // (review: allow trusted preload symlinks before pinning). Owned staging is
+  // created by us with mkdtemp and must never be a symlink.
+  if (SG.ModelDir.empty()) {
+    std::error_code CanonEC;
+    std::filesystem::path Canon =
+        std::filesystem::canonical(ModelPath, CanonEC);
+    if (!CanonEC && !Canon.empty())
+      ModelPath = Canon;
+  }
+
   // Pin the resolved directory with a descriptor and perform every SDK read
   // through /proc/self/fd/N. A guest that can write the staging parent may
   // rename the pathname, but descriptor-bound reads cannot be redirected to a
@@ -421,6 +267,24 @@ Expect<ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
       SG.ModelDir.clear();
     }
     return ErrNo::ModelNotFound;
+  }
+
+  // Owned tar staging: reject any symlink/special file before the SDK reads,
+  // then make the tree immutable (0500 dirs / 0400 files). A guest sharing the
+  // OS user and holding a writable preopen over the staging parent can no
+  // longer rename a planted link into a model filename, so descriptor-bound
+  // reads cannot escape the preopen (review: staging outside guest writes).
+  if (!SG.ModelDir.empty()) {
+    if (!verifyTreeNoFollow(Pinned.get()) || !makeTreeReadOnly(Pinned.get())) {
+      spdlog::error("{}staging tree contains a link or cannot be sealed", TAG);
+      G.setInvalid();
+      std::filesystem::remove_all(SG.ModelDir, EC);
+      SG.ModelDir.clear();
+      return ErrNo::RuntimeError;
+    }
+    // Sealing is irreversible for our process; remember that cleanup must
+    // restore write permission before remove_all on reload/destruction.
+    SG.StagingSealed = true;
   }
 
   // The concrete architecture (e.g. Qwen2ForCausalLM) is registered by the
@@ -483,14 +347,10 @@ Expect<ErrNo> initExecCtx(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   SC.InputIsText = false;
   SC.UseChatTemplate = SG.UseChatTemplate;
   SC.MaxNewTokens = SG.MaxNewTokens;
-  SC.PendingTextPrompt.clear();
-  SC.HasPendingTextPrompt = false;
-  // Phase 3: reset single-token streaming state on context re-init, otherwise
-  // a reused context can emit stale tokens from a prior stream.
-  SC.ComputeSingleStarted = false;
-  SC.NextTokenIndex = 0;
-  SC.StreamTextBytesEmitted = 0;
-  SC.StreamTextFragmentValid = false;
+  SC.Prompt.clear();
+  // Reset streaming state on context re-init so a reused context cannot emit
+  // stale tokens or a cached UTF-8 fragment from a prior stream.
+  resetStreamState(SC);
   return ErrNo::Success;
 }
 
@@ -508,11 +368,13 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       spdlog::error("{}set_input: metadata must be a non-empty U8 tensor", TAG);
       return ErrNo::InvalidArgument;
     }
+    // Parse against the current context values so a partial update (e.g. only
+    // max_new_tokens) does not reset an omitted setting such as
+    // use_chat_template (review: partial metadata updates). Generation
+    // settings are per context and never written to the shared model.
     const auto Settings = parseGenerationSettings(
-        WasmEdge::Span<const uint8_t>(Tensor.Tensor.begin(), Tensor.Tensor.end()));
-    // Generation settings are per context. Writing them to the shared model
-    // would leak one context's values into another context's compute and
-    // metadata (review: store limits per context).
+        WasmEdge::Span<const uint8_t>(Tensor.Tensor.data(), Tensor.Tensor.size()),
+        GenerationSettings{SC.MaxNewTokens, SC.UseChatTemplate});
     SC.MaxNewTokens = Settings.MaxNewTokens;
     SC.UseChatTemplate = Settings.UseChatTemplate;
     spdlog::info("{}set_input: metadata max_new_tokens={} use_chat_template={}",
@@ -543,14 +405,10 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     // before or after this call (review: retain raw prompt).
     SC.OutputIds.clear();
     SC.HasOutput = false;
-    SC.ComputeSingleStarted = false;
-    SC.NextTokenIndex = 0;
-    SC.StreamTextBytesEmitted = 0;
-    SC.StreamTextFragmentValid = false;
+    resetStreamState(SC);
     SC.InputIds.clear();
-    SC.PendingTextPrompt.assign(
+    SC.Prompt.setPrompt(
         reinterpret_cast<const char *>(Tensor.Tensor.data()), Tensor.Tensor.size());
-    SC.HasPendingTextPrompt = true;
     SC.InputIsText = true;
     SC.HasInput = true;
     spdlog::info("{}set_input: retained {} bytes text; tokenization deferred",
@@ -586,8 +444,7 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   // A new I32 prompt must not leave the previous response's token count in
   // output metadata (review: clear stale OutputIds on token-id input).
   SC.OutputIds.clear();
-  SC.PendingTextPrompt.clear();
-  SC.HasPendingTextPrompt = false;
+  SC.Prompt.clear();
   // The dispatcher supplies a span at a guest-controlled address, which need
   // not be aligned for int32_t. Copy element by element through memcpy to
   // avoid undefined behaviour on unaligned tensors.
@@ -601,12 +458,9 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   SC.InputIsText = false;
   SC.HasInput = !SC.InputIds.empty();
   SC.HasOutput = false;
-  // Phase 3: also reset streaming state on new input, so a context switching
-  // from single-token mode to normal mode starts clean.
-  SC.ComputeSingleStarted = false;
-  SC.NextTokenIndex = 0;
-  SC.StreamTextBytesEmitted = 0;
-  SC.StreamTextFragmentValid = false;
+  // Reset streaming state on new input so a context switching from
+  // single-token mode to normal mode starts clean.
+  resetStreamState(SC);
   if (!SC.HasInput) {
     spdlog::error("{}set_input: empty token tensor", TAG);
     return ErrNo::InvalidArgument;
@@ -615,16 +469,16 @@ Expect<ErrNo> setInput(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
 }
 
 // Tokenize a retained U8 prompt immediately before generation, so metadata
-// supplied before or after set_input(0) uses the same effective settings.
+// supplied before or after set_input(0) uses the same effective settings, and
+// so a later chat-template change invalidates the derived InputIds and
+// retokenizes from the original text (review: retain raw prompt).
 ErrNo ensureTextTokenized(Graph &SG, Context &SC) noexcept {
-  if (!SC.HasPendingTextPrompt)
+  if (!SC.Prompt.needsTokenization(SC.UseChatTemplate))
     return ErrNo::Success;
   if (!SG.Model || SG.ModelPath.empty()) {
     spdlog::error("{}tokenize: model not loaded", TAG);
     SC.InputIds.clear();
     SC.HasInput = false;
-    SC.HasPendingTextPrompt = false;
-    SC.PendingTextPrompt.clear();
     return ErrNo::RuntimeError;
   }
   try {
@@ -633,8 +487,8 @@ ErrNo ensureTextTokenized(Graph &SG, Context &SC) noexcept {
           std::make_unique<sgsmz::AutoTokenizer>(modelAccessPath(SG));
     }
     std::vector<std::pair<std::string, std::string>> Messages;
-    Messages.emplace_back("user", SC.PendingTextPrompt);
-    std::string Formatted = SC.PendingTextPrompt;
+    Messages.emplace_back("user", SC.Prompt.Raw);
+    std::string Formatted = SC.Prompt.Raw;
     if (SC.UseChatTemplate) {
       Formatted = SG.Tokenizer->apply_chat_template(Messages, true);
     }
@@ -644,21 +498,18 @@ ErrNo ensureTextTokenized(Graph &SG, Context &SC) noexcept {
       spdlog::error("{}tokenize: tokenizer returned no input_ids", TAG);
       SC.InputIds.clear();
       SC.HasInput = false;
-      SC.HasPendingTextPrompt = false;
-      SC.PendingTextPrompt.clear();
       return ErrNo::RuntimeError;
     }
     SC.InputIds = It->second;
-    SC.HasPendingTextPrompt = false;
-    SC.PendingTextPrompt.clear();
+    // Keep the raw prompt; only record that InputIds now reflect the current
+    // template setting so a later change can invalidate them.
+    SC.Prompt.markTokenized(SC.UseChatTemplate);
     SC.HasInput = true;
     return ErrNo::Success;
   } catch (const std::exception &E) {
     spdlog::error("{}tokenize threw: {}", TAG, E.what());
     SC.InputIds.clear();
     SC.HasInput = false;
-    SC.HasPendingTextPrompt = false;
-    SC.PendingTextPrompt.clear();
     return ErrNo::RuntimeError;
   }
 }
@@ -690,10 +541,7 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     // A normal compute() replaces OutputIds. Reset any state left by a prior
     // streaming session so a later compute_single() cannot resume at a stale
     // cursor or immediately signal EndOfSequence against the new output.
-    SC.ComputeSingleStarted = false;
-    SC.NextTokenIndex = 0;
-    SC.StreamTextBytesEmitted = 0;
-    SC.StreamTextFragmentValid = false;
+    resetStreamState(SC);
     const size_t Count = SC.OutputIds.size();
     const double Ttft = Collector.ttftMs();
     const double Total = Collector.totalMs();
@@ -710,10 +558,7 @@ Expect<ErrNo> compute(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     // getOutput cannot return stale tokens from a previous successful run.
     SC.OutputIds.clear();
     SC.HasOutput = false;
-    SC.ComputeSingleStarted = false;
-    SC.NextTokenIndex = 0;
-    SC.StreamTextBytesEmitted = 0;
-    SC.StreamTextFragmentValid = false;
+    resetStreamState(SC);
     spdlog::error("{}generate() threw: {}", TAG, E.what());
     return ErrNo::RuntimeError;
   }
@@ -826,17 +671,12 @@ Expect<ErrNo> computeSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
     } catch (const std::exception &E) {
       SC.OutputIds.clear();
       SC.HasOutput = false;
-      SC.ComputeSingleStarted = false;
-      SC.NextTokenIndex = 0;
-      SC.StreamTextBytesEmitted = 0;
-      SC.StreamTextFragmentValid = false;
+      resetStreamState(SC);
       spdlog::error("{}compute_single: generate() threw: {}", TAG, E.what());
       return ErrNo::RuntimeError;
     }
     SC.OutputIds = Collector.generated();
-    SC.NextTokenIndex = 0;
-    SC.StreamTextBytesEmitted = 0;
-    SC.StreamTextFragmentValid = false;
+    resetStreamState(SC);
     SC.ComputeSingleStarted = true;
     SC.HasOutput = true;
     spdlog::info("{}compute_single: staged {} tokens", TAG, SC.OutputIds.size());
@@ -898,13 +738,13 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
   }
 
   // Text mode (U8 input): emit the bytes contributed by the current token.
-  // The boundary is derived from the decoded prefix of the preceding tokens
-  // and of the current token -- never from getter call history -- so two
-  // consecutive compute_single calls without an intervening getter still
-  // return only the current token's text, while repeated reads stay identical
-  // (review: derive text boundaries independently of getter history).
-  // The per-token fragment cache is keyed by NextTokenIndex for efficiency;
-  // it does not influence the boundary.
+  // Each token is decoded exactly once and appended to an incremental prefix;
+  // the fragment is the UTF-8-safe delta over the prior prefix. This replaces
+  // the earlier O(N^2) scheme that re-decoded the full prefix for every token
+  // (review: avoid quadratic token decoding). Boundaries are derived from the
+  // decoded data, never from getter history, so repeated reads stay identical
+  // and two compute_single calls with no intervening getter still emit only
+  // the current token's bytes.
   const size_t Cur = SC.NextTokenIndex;
   auto &SG = G.get<Graph>();
   if (SC.StreamTextFragmentValid && SC.StreamTextFragmentIndex == Cur) {
@@ -920,18 +760,23 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
       SG.Tokenizer =
           std::make_unique<sgsmz::AutoTokenizer>(modelAccessPath(SG));
     }
-    std::vector<int> Prefix(SC.OutputIds.begin(),
-                            SC.OutputIds.begin() + Cur + 1);
-    const std::string Full = SG.Tokenizer->decode(Prefix);
-    std::string Prev;
-    if (Cur > 0) {
-      Prefix.pop_back();
-      Prev = SG.Tokenizer->decode(Prefix);
+    // Catch the incremental prefix up to just before the current token. A
+    // caller that skips getters still advances every token once, so no token
+    // is decoded twice across the whole stream.
+    while (SC.StreamDecodedThrough < Cur) {
+      const std::vector<int> One{SC.OutputIds[SC.StreamDecodedThrough]};
+      SC.StreamDecodedPrefix += SG.Tokenizer->decode(One);
+      ++SC.StreamDecodedThrough;
     }
+    const std::string Prev = SC.StreamDecodedPrefix;
+    const std::vector<int> One{SC.OutputIds[Cur]};
+    const std::string Full = Prev + SG.Tokenizer->decode(One);
     const StreamFragment Fragment = streamTextFragment(Prev, Full);
-    const size_t From = Fragment.Offset;
+    // Commit the current token to the prefix so the next call starts from it.
+    SC.StreamDecodedPrefix = Full;
+    SC.StreamDecodedThrough = Cur + 1;
+    SC.StreamTextBytesEmitted = Fragment.Offset;
     const std::string Text = Fragment.Text;
-    SC.StreamTextBytesEmitted = From;
     SC.StreamTextFragment = Text;
     SC.StreamTextFragmentIndex = Cur;
     SC.StreamTextFragmentValid = true;
@@ -949,10 +794,7 @@ Expect<ErrNo> getOutputSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &G,
 Expect<ErrNo> finiSingle(WASINN::WasiNNEnvironment &, WASINN::Graph &,
                          WASINN::Context &C) noexcept {
   auto &SC = C.get<Context>();
-  SC.ComputeSingleStarted = false;
-  SC.NextTokenIndex = 0;
-  SC.StreamTextBytesEmitted = 0;
-  SC.StreamTextFragmentValid = false;
+  resetStreamState(SC);
   SC.OutputIds.clear();
   SC.HasOutput = false;
   return ErrNo::Success;

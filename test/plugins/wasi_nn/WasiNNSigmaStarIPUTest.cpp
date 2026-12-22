@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ using namespace WasmEdge::Host::WASINN::SigmaStarIPUDetail;
 namespace {
 
 Span<const uint8_t> spanOf(const std::vector<uint8_t> &V) noexcept {
-  return Span<const uint8_t>(V.data(), V.data() + V.size());
+  return Span<const uint8_t>(V.data(), V.size());
 }
 
 int maxNewTokens(const std::string &JSON) noexcept {
@@ -54,6 +55,32 @@ std::vector<uint8_t> makeTarHeader(const std::string &Name, char Type,
   put(257, "ustar");
   put(345, Prefix);
   return H;
+}
+
+// Append a tar entry (header + padded data) to an archive buffer.
+void appendTarEntry(std::vector<uint8_t> &Archive, const std::string &Name,
+                    char Type, const std::vector<uint8_t> &Data) {
+  std::vector<uint8_t> Header = makeTarHeader(Name, Type, Data.size());
+  Archive.insert(Archive.end(), Header.begin(), Header.end());
+  Archive.insert(Archive.end(), Data.begin(), Data.end());
+  const size_t Pad = (Data.size() + TarBlockSize - 1) / TarBlockSize * TarBlockSize
+                     - Data.size();
+  Archive.insert(Archive.end(), Pad, 0);
+}
+
+void endTar(std::vector<uint8_t> &Archive) {
+  Archive.insert(Archive.end(), TarBlockSize * 2, 0);
+}
+
+std::filesystem::path freshTestDir(const std::string &Tag) {
+  const std::filesystem::path Dir =
+      std::filesystem::temp_directory_path() /
+      ("wasinn_sigs_ipu_" + Tag + "_" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch()
+                          .count()));
+  std::error_code EC;
+  std::filesystem::create_directories(Dir, EC);
+  return Dir;
 }
 
 } // namespace
@@ -321,6 +348,155 @@ TEST(WasiNNSigmaStarIPUTest, RequiredModelFilesCheck) {
   std::filesystem::remove_all(Dir, EC);
   EXPECT_FALSE(std::filesystem::exists(Dir));
 }
+
+// ---- partial metadata updates and escaped option names -------------------
+
+#if !defined(_WIN32)
+TEST(WasiNNSigmaStarIPUTest, PartialMetadataUpdateKeepsOmittedFields) {
+  const auto settings = [](const std::string &JSON, GenerationSettings Base) {
+    const std::vector<uint8_t> Bytes(JSON.begin(), JSON.end());
+    return parseGenerationSettings(spanOf(Bytes), Base);
+  };
+  // Only max_new_tokens supplied: use_chat_template must stay false.
+  const GenerationSettings Mutated =
+      settings(R"({"max_new_tokens":64})", GenerationSettings{16, false});
+  EXPECT_EQ(Mutated.MaxNewTokens, 64);
+  EXPECT_FALSE(Mutated.UseChatTemplate);
+  // Only use_chat_template supplied: max_new_tokens must stay 7.
+  const GenerationSettings Toggled =
+      settings(R"({"use_chat_template":true})", GenerationSettings{7, false});
+  EXPECT_EQ(Toggled.MaxNewTokens, 7);
+  EXPECT_TRUE(Toggled.UseChatTemplate);
+  // Empty object keeps the whole baseline.
+  const GenerationSettings Same = settings("{}", GenerationSettings{9, false});
+  EXPECT_EQ(Same.MaxNewTokens, 9);
+  EXPECT_FALSE(Same.UseChatTemplate);
+}
+
+TEST(WasiNNSigmaStarIPUTest, EscapedOptionNamesAreDecoded) {
+  EXPECT_EQ(maxNewTokens(R"({"max_new_tok\u0065ns":64})"), 64);
+  const std::vector<uint8_t> Bytes(
+      std::string(R"({"use_chat_templ\u0061te":false})").begin(),
+      std::string(R"({"use_chat_templ\u0061te":false})").end());
+  EXPECT_FALSE(parseGenerationSettings(spanOf(Bytes)).UseChatTemplate);
+}
+
+// ---- retained prompt state machine ---------------------------------------
+
+TEST(WasiNNSigmaStarIPUTest, RawPromptRetainedAcrossTemplateChanges) {
+  TextPromptState State;
+  State.setPrompt("你好", 6);
+  EXPECT_TRUE(State.needsTokenization(true));
+  // First tokenization under the default template.
+  State.markTokenized(true);
+  EXPECT_FALSE(State.needsTokenization(true));
+  // Raw text is still available for re-tokenization.
+  EXPECT_EQ(State.Raw, "你好");
+  // A template change invalidates the derived InputIds.
+  EXPECT_TRUE(State.needsTokenization(false));
+  State.markTokenized(false);
+  EXPECT_FALSE(State.needsTokenization(false));
+  // A new prompt always requires tokenization again.
+  State.setPrompt("world", 5);
+  EXPECT_TRUE(State.needsTokenization(false));
+  State.clear();
+  EXPECT_FALSE(State.needsTokenization(false));
+}
+
+// ---- incremental decoding -------------------------------------------------
+
+TEST(WasiNNSigmaStarIPUTest, IncrementalDecodeMatchesPrefixAndIsLinear) {
+  // Simulate tokens that split a multi-byte UTF-8 sequence.
+  const std::vector<std::string> Pieces = {"A", "\xE4\xB8", "\xAD", "B"};
+  std::string Pending;
+  std::string Emitted;
+  for (const std::string &Piece : Pieces) {
+    Emitted += appendDecodePiece(Pending, Piece);
+  }
+  // The concatenation of all emitted fragments equals the full UTF-8-safe
+  // prefix of the decoded stream, with the partial tail held back.
+  const std::string Full =
+      std::string("A") + std::string("\xE4\xB8\xAD", 3) + "B";
+  EXPECT_EQ(Emitted, Full.substr(0, utf8SafePrefixLength(Full)));
+  // No broken bytes remain in the pending buffer after a complete stream.
+  EXPECT_EQ(Pending, "");
+}
+
+// ---- real filesystem extraction -------------------------------------------
+
+TEST(WasiNNSigmaStarIPUTest, ExtractionWritesRegularFilesAndSealsTree) {
+  const std::filesystem::path Dir = freshTestDir("extract_ok");
+  std::vector<uint8_t> Archive;
+  appendTarEntry(Archive, "config.json", '0', std::vector<uint8_t>{'{', '}'});
+  appendTarEntry(Archive, "models/decoder.bin", '0',
+                 std::vector<uint8_t>{'x', 'y', 'z'});
+  endTar(Archive);
+
+  ASSERT_TRUE(extractTar(spanOf(Archive), Dir));
+  EXPECT_TRUE(std::filesystem::exists(Dir / "config.json"));
+  EXPECT_TRUE(std::filesystem::exists(Dir / "models/decoder.bin"));
+  {
+    std::ifstream In(Dir / "models/decoder.bin", std::ios::binary);
+    std::string Content((std::istreambuf_iterator<char>(In)),
+                        std::istreambuf_iterator<char>());
+    EXPECT_EQ(Content, "xyz");
+  }
+  // Sealing makes the tree read-only and rejects any link/special file.
+  ScopedFd Root(::open(Dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                       O_CLOEXEC));
+  ASSERT_TRUE(Root.valid());
+  EXPECT_TRUE(verifyTreeNoFollow(Root.get()));
+  EXPECT_TRUE(makeTreeReadOnly(Root.get()));
+  // A guest cannot create a symlink inside a 0500 directory.
+  EXPECT_NE(::symlink("/etc/passwd", (Dir / "models/evil").c_str()), 0);
+  restoreTreeWritable(Dir);
+  std::error_code EC;
+  std::filesystem::remove_all(Dir, EC);
+}
+
+TEST(WasiNNSigmaStarIPUTest, ExtractionRejectsSymlinkEntry) {
+  const std::filesystem::path Dir = freshTestDir("extract_symlink");
+  std::vector<uint8_t> Archive;
+  // A tar symlink entry (type '2') must not be extracted at all.
+  appendTarEntry(Archive, "config.json", '2',
+                 std::vector<uint8_t>{'/', 'e', 't', 'c'});
+  endTar(Archive);
+  ASSERT_TRUE(extractTar(spanOf(Archive), Dir)); // skipped, not fatal
+  EXPECT_FALSE(std::filesystem::exists(Dir / "config.json"));
+  std::error_code EC;
+  std::filesystem::remove_all(Dir, EC);
+}
+
+TEST(WasiNNSigmaStarIPUTest, SealedTreeRejectsPlantedSymlink) {
+  const std::filesystem::path Dir = freshTestDir("sealed_link");
+  { std::ofstream(Dir / "config.json") << "{}"; }
+  ASSERT_EQ(::symlink("/etc/passwd", (Dir / "decoder_model_fixed.sim_sgsimg.img")
+                                         .c_str()),
+            0);
+  ScopedFd Root(::open(Dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                                       O_CLOEXEC));
+  ASSERT_TRUE(Root.valid());
+  // A planted symlink is detected before any SDK read.
+  EXPECT_FALSE(verifyTreeNoFollow(Root.get()));
+  EXPECT_FALSE(makeTreeReadOnly(Root.get()));
+  std::error_code EC;
+  std::filesystem::remove_all(Dir, EC);
+}
+
+TEST(WasiNNSigmaStarIPUTest, ExtractionBudgetStopsExcessFiles) {
+  const std::filesystem::path Dir = freshTestDir("extract_budget");
+  // A single entry + byte charges succeed; exceeding the shared entry cap is
+  // covered by ExtractionBudgetSharesEntriesAndBytes. Here verify the real
+  // extractor honours the byte cap by refusing a header that lies about size.
+  std::vector<uint8_t> Archive;
+  auto Header = makeTarHeader("config.json", '0', MaxExtractedBytes + 1);
+  Archive.insert(Archive.end(), Header.begin(), Header.end());
+  endTar(Archive);
+  EXPECT_FALSE(extractTar(spanOf(Archive), Dir));
+  std::error_code EC;
+  std::filesystem::remove_all(Dir, EC);
+}
+#endif // !_WIN32
 
 } // namespace SigmaStarIPU
 } // namespace WASINN

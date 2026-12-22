@@ -113,6 +113,9 @@ interface kit {
   /// List the preopened directories.
   dirs: func() -> list<string>;
 
+  /// Write text to the file name in the first preopened directory.
+  save: func(name: string, text: string) -> result<string, string>;
+
   /// Name the interface.
   %list: func() -> string;
 
@@ -210,7 +213,75 @@ package wasi:sockets@0.2.12 {
 
 package wasi:filesystem@0.2.12 {
   interface types {
-    resource descriptor;
+    type filesize = u64;
+
+    enum error-code {
+      access,
+      would-block,
+      already,
+      bad-descriptor,
+      busy,
+      deadlock,
+      quota,
+      exist,
+      file-too-large,
+      illegal-byte-sequence,
+      in-progress,
+      interrupted,
+      invalid,
+      io,
+      is-directory,
+      loop,
+      too-many-links,
+      message-size,
+      name-too-long,
+      no-device,
+      no-entry,
+      no-lock,
+      insufficient-memory,
+      insufficient-space,
+      not-directory,
+      not-empty,
+      not-recoverable,
+      unsupported,
+      no-tty,
+      no-such-device,
+      overflow,
+      not-permitted,
+      pipe,
+      read-only,
+      invalid-seek,
+      text-file-busy,
+      cross-device,
+    }
+
+    flags path-flags {
+      symlink-follow,
+    }
+
+    flags open-flags {
+      create,
+      directory,
+      exclusive,
+      truncate,
+    }
+
+    flags descriptor-flags {
+      read,
+      write,
+      file-integrity-sync,
+      data-integrity-sync,
+      requested-write-sync,
+      mutate-directory,
+    }
+
+    resource descriptor {
+      open-at: func(path-flags: path-flags, path: string,
+        open-flags: open-flags, %flags: descriptor-flags)
+        -> result<descriptor, error-code>;
+      write: func(buffer: list<u8>, offset: filesize)
+        -> result<filesize, error-code>;
+    }
   }
 
   interface preopens {

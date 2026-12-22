@@ -715,6 +715,18 @@ Executor::getDataView(const RefVariant &Ref,
   return Heap->getDataView(Off, Kind);
 }
 
+Expect<Runtime::RefHeap::DataView>
+Executor::getDataView(const Runtime::Instance::ModuleInstance *ModInst,
+                      const RefVariant &Ref, const Runtime::HeapKind Kind,
+                      const uint32_t TypeIdx) const noexcept {
+  EXPECTED_TRY(const auto View, getDataView(Ref, Kind));
+  if (!Runtime::CanonicalTypeTable::getGlobal().isSubType(
+          ModInst->getCanonicalTypeId(TypeIdx), View.getHeader().TypeId)) {
+    return Unexpect(ErrCode::Value::MemoryOutOfBounds);
+  }
+  return View;
+}
+
 } // namespace Executor
 
 namespace Runtime::Instance {

@@ -478,6 +478,13 @@ private:
   getDataView(const RefVariant &Ref,
               const Runtime::HeapKind Kind) const noexcept;
 
+  /// Same as above, but the type of the object must also be the defined type
+  /// `TypeIdx` or a subtype of it.
+  Expect<Runtime::RefHeap::DataView>
+  getDataView(const Runtime::Instance::ModuleInstance *ModInst,
+              const RefVariant &Ref, const Runtime::HeapKind Kind,
+              const uint32_t TypeIdx) const noexcept;
+
   /// A field of a struct: its storage type and its checked address.
   struct StructField {
     const ValType &Type;

@@ -583,7 +583,8 @@ Expect<Executor::StructField>
 Executor::getStructField(const Runtime::Instance::ModuleInstance *ModInst,
                          const RefVariant &Ref, const uint32_t TypeIdx,
                          const uint32_t Off) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Struct));
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Struct, TypeIdx));
   const auto &VType = getStructStorageTypeByIdx(ModInst, TypeIdx, Off);
   const auto Positions =
       Runtime::CanonicalTypeTable::getGlobal()
@@ -715,7 +716,8 @@ Expect<ValVariant>
 Executor::arrayGet(const Runtime::Instance::ModuleInstance *ModInst,
                    const RefVariant &Ref, const uint32_t TypeIdx,
                    const uint32_t Idx, const bool IsSigned) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Array));
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Array, TypeIdx));
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   EXPECTED_TRY(const uint8_t *Elem,
                getElemSpan(View, Idx, 1,
@@ -727,7 +729,8 @@ Expect<void>
 Executor::arraySet(const Runtime::Instance::ModuleInstance *ModInst,
                    const RefVariant &Ref, const ValVariant &Val,
                    const uint32_t TypeIdx, const uint32_t Idx) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Array));
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Array, TypeIdx));
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   EXPECTED_TRY(uint8_t *Elem,
                getElemSpan(View, Idx, 1,
@@ -741,7 +744,8 @@ Executor::arrayFill(const Runtime::Instance::ModuleInstance *ModInst,
                     const RefVariant &Ref, const ValVariant &Val,
                     const uint32_t TypeIdx, const uint32_t Idx,
                     const uint32_t Cnt) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Array));
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Array, TypeIdx));
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, Idx, Cnt, ElemSize));
@@ -753,7 +757,8 @@ Expect<void> Executor::arrayInitData(
     const Runtime::Instance::ModuleInstance *ModInst, const RefVariant &Ref,
     const uint32_t TypeIdx, const uint32_t DataIdx, const uint32_t DstIdx,
     const uint32_t SrcIdx, const uint32_t Cnt) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Array));
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Array, TypeIdx));
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   const uint32_t BSize = VType.getBitWidth() / 8;
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, DstIdx, Cnt, BSize));
@@ -767,10 +772,10 @@ Expect<void> Executor::arrayInitData(
 
 Expect<void> Executor::arrayInitElem(
     const Runtime::Instance::ModuleInstance *ModInst, const RefVariant &Ref,
-    [[maybe_unused]] const uint32_t TypeIdx, const uint32_t ElemIdx,
-    const uint32_t DstIdx, const uint32_t SrcIdx,
-    const uint32_t Cnt) const noexcept {
-  EXPECTED_TRY(const auto View, getDataView(Ref, Runtime::HeapKind::Array));
+    const uint32_t TypeIdx, const uint32_t ElemIdx, const uint32_t DstIdx,
+    const uint32_t SrcIdx, const uint32_t Cnt) const noexcept {
+  EXPECTED_TRY(const auto View,
+               getDataView(ModInst, Ref, Runtime::HeapKind::Array, TypeIdx));
   EXPECTED_TRY(uint8_t *Elems,
                getElemSpan(View, DstIdx, Cnt,
                            static_cast<uint32_t>(sizeof(RefVariant))));
@@ -787,10 +792,12 @@ Executor::arrayCopy(const Runtime::Instance::ModuleInstance *ModInst,
                     const uint32_t DstIdx, const RefVariant &SrcRef,
                     const uint32_t SrcTypeIdx, const uint32_t SrcIdx,
                     const uint32_t Cnt) const noexcept {
-  EXPECTED_TRY(const auto SrcView,
-               getDataView(SrcRef, Runtime::HeapKind::Array));
-  EXPECTED_TRY(const auto DstView,
-               getDataView(DstRef, Runtime::HeapKind::Array));
+  EXPECTED_TRY(
+      const auto SrcView,
+      getDataView(ModInst, SrcRef, Runtime::HeapKind::Array, SrcTypeIdx));
+  EXPECTED_TRY(
+      const auto DstView,
+      getDataView(ModInst, DstRef, Runtime::HeapKind::Array, DstTypeIdx));
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(
       getArrayStorageTypeByIdx(ModInst, DstTypeIdx));
   assuming(ElemSize == Runtime::CanonicalTypeTable::getFieldSize(

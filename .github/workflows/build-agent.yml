@@ -1,0 +1,123 @@
+name: Agent
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/build-agent.yml"
+      - "include/executor/component/**"
+      - "include/host/wasi/**"
+      - "include/validator/**"
+      - "include/vm/**"
+      - "lib/executor/component/**"
+      - "lib/host/wasi/**"
+      - "lib/plugin/agent/**"
+      - "lib/validator/**"
+      - "lib/vm/**"
+      - "test/component/**"
+      - "test/plugins/agent/**"
+  pull_request:
+    paths:
+      - ".github/workflows/build-agent.yml"
+      - "include/executor/component/**"
+      - "include/host/wasi/**"
+      - "include/validator/**"
+      - "include/vm/**"
+      - "lib/executor/component/**"
+      - "lib/host/wasi/**"
+      - "lib/plugin/agent/**"
+      - "lib/validator/**"
+      - "lib/vm/**"
+      - "test/component/**"
+      - "test/plugins/agent/**"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y libssl-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+
+      - name: Build
+        shell: bash
+        run: |
+          cmake -Bbuild -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWASMEDGE_BUILD_TESTS=ON \
+            -DWASMEDGE_USE_LLVM=OFF \
+            -DWASMEDGE_BUILD_AGENT=ON
+          cmake --build build --target wasmedgeAgentTests wasmedgeComponentTests
+
+      - name: Test
+        shell: bash
+        run: |
+          export LD_LIBRARY_PATH="$(pwd)/build/lib/api:$LD_LIBRARY_PATH"
+          cd build
+          ctest --no-tests=error -R '^wasmedge(Agent|Component)Tests$' --output-on-failure
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install dependencies
+        run: |
+          brew install ninja openssl@3
+
+      - name: Build
+        run: |
+          cmake -Bbuild -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWASMEDGE_BUILD_TESTS=ON \
+            -DWASMEDGE_USE_LLVM=OFF \
+            -DWASMEDGE_BUILD_AGENT=ON \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          cmake --build build --target wasmedgeAgentTests wasmedgeComponentTests
+
+      - name: Test
+        run: |
+          export DYLD_LIBRARY_PATH="$(pwd)/build/lib/api:$DYLD_LIBRARY_PATH"
+          cd build
+          ctest --no-tests=error -R '^wasmedge(Agent|Component)Tests$' --output-on-failure

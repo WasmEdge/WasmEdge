@@ -791,8 +791,8 @@ const Shape *Context::copyInstanceExports(const Shape &CI,
   Result->DeclScope = CI.DeclScope;
   for (const auto &[Name, E] : CI.Exports) {
     Result->Exports.emplace(Name, copyExtern(E, Node, Copies));
-    Result->ExportOrder.emplace_back(Name);
   }
+  Result->ExportOrder = CI.ExportOrder;
   return Result;
 }
 

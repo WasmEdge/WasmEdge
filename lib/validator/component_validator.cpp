@@ -984,6 +984,7 @@ Expect<void> Validator::validate(const AST::Component::Export &Ex,
     CompCtx.getTop().Values.back().Consumed = true;
   }
   Out.Exports.emplace(std::string(Ex.getName()), Result);
+  Out.ExportOrder.emplace_back(Ex.getName());
   return {};
 }
 

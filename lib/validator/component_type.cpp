@@ -651,7 +651,12 @@ Expect<void> Validator::validate(const AST::Component::ComponentDecl &Decl,
     Out.Imports.emplace_back(std::string(ID.getName()), Ext);
     return {};
   }
-  return validate(Decl.getInstance(), Out.Exports);
+  const auto Before = Out.Exports.size();
+  EXPECTED_TRY(validate(Decl.getInstance(), Out.Exports));
+  if (Out.Exports.size() != Before && Decl.getInstance().isExportDecl()) {
+    Out.ExportOrder.emplace_back(Decl.getInstance().getExport().getName());
+  }
+  return {};
 }
 
 // externdesc resolution; a (sub resource) bound allocates a fresh resource id.

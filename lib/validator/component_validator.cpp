@@ -562,8 +562,9 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   case AST::Component::Alias::TargetType::Export: {
     if (Sort.isCore() &&
         Sort.getCoreSortType() != AST::Component::Sort::CoreSortType::Module) {
-      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
-      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentUnknownExport);
+      spdlog::error("    An instance exports no core sort but a module."sv);
+      return Unexpect(ErrCode::Value::ComponentUnknownExport);
     }
     const bool WantCoreModule = Sort.isCore();
     if (InTypeDecl &&
@@ -626,8 +627,9 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   }
   case AST::Component::Alias::TargetType::CoreExport: {
     if (!Sort.isCore()) {
-      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
-      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      spdlog::error("    A core instance exports core sorts only."sv);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (InTypeDecl) {
       spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);

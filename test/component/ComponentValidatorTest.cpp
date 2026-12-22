@@ -5256,6 +5256,8 @@ TEST(ComponentValidatorTest, AliasExportTarget) {
   //
   //   1.  Type alias of an exported function.
   //   2.  Core instance index out of bounds.
+  //   3.  Core function alias of an instance export.
+  //   4.  Function alias of a core instance export.
 
   // Type alias of an exported function.
   // (component
@@ -5286,10 +5288,27 @@ TEST(ComponentValidatorTest, AliasExportTarget) {
       0x00, 0x00, 0x01, 0x09, 0x01, 0x66, 0x00, 0x17, 0x0e, 0x63, 0x6f,
       0x6d, 0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d,
       0x65, 0x01, 0x06, 0x00, 0x00, 0x01, 0x00, 0x01, 0x66};
+  // Core function alias of an instance export. wasm-tools has no text for
+  // it: the component is encoded by hand.
+  // (component
+  //   (instance $x)
+  //   (alias export $x "f" (core func)))
+  std::array<WasmEdge::Byte, 22> CoreSortWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x05, 0x03, 0x01,
+      0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x66};
+  // Function alias of a core instance export, encoded by hand as well.
+  // (component
+  //   (core instance $i)
+  //   (alias core export $i "f" (func)))
+  std::array<WasmEdge::Byte, 21> CoreExportSortWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x02, 0x03, 0x01,
+      0x01, 0x00, 0x06, 0x06, 0x01, 0x01, 0x01, 0x00, 0x01, 0x66};
 
   const std::pair<Span<const uint8_t>, ErrCode::Value> Cases[] = {
       {SortWasm, ErrCode::Value::ComponentUnknownExport},
       {CoreInstanceWasm, ErrCode::Value::ComponentIndexOutOfBounds},
+      {CoreSortWasm, ErrCode::Value::ComponentUnknownExport},
+      {CoreExportSortWasm, ErrCode::Value::ComponentInvalidTypeReference},
   };
   for (size_t I = 0; I < std::size(Cases); ++I) {
     Loader::Loader Loader(Conf);

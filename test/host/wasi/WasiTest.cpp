@@ -7265,7 +7265,7 @@ TEST(WasiTest, PointerAlignment) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // Clean up the created socket
-      __wasi_fd_t CreatedFd;
+      __wasi_fd_t CreatedFd = 0;
       EXPECT_TRUE(MemInst.loadValue(CreatedFd, AlignedRoFdPtr));
       WasmEdge::Host::WasiFdClose WasiFdClose(Env);
       std::array<WasmEdge::ValVariant, 1> CloseErrno;

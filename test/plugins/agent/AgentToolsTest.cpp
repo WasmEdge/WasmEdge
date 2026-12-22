@@ -11,19 +11,26 @@
 #include "runtime/instance/component/component.h"
 #include "tools/catalog.h"
 #include "tools/docs.h"
+#include "tools/registry.h"
 #include "wit/lines.h"
 
 #include <gtest/gtest.h>
 
+#include <poll.h>
+
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -86,6 +93,75 @@ std::set<std::string> toolNames(const LoadedTool &Tool) {
     Names.insert(Func.Def.Name);
   }
   return Names;
+}
+
+// The result of Job once its ready handle is readable, waiting at most 5 s.
+template <typename T>
+std::optional<T> waitFor(const std::shared_ptr<Pending<T>> &Job) {
+  if (!Job->done()) {
+    pollfd Fd{static_cast<int>(Job->readyHandle()), POLLIN, 0};
+    poll(&Fd, 1, 5000);
+  }
+  if (!Job->done()) {
+    return std::nullopt;
+  }
+  return Job->take();
+}
+
+ToolCall jsonCall(std::string Name, std::string Json) {
+  return {"call-1", std::move(Name), {false, std::move(Json)}};
+}
+
+ToolCall textCall(std::string Name, std::string Text) {
+  return {"call-1", std::move(Name), {true, std::move(Text)}};
+}
+
+std::string textOf(const ToolResponse &Response, size_t Index = 0) {
+  if (Index >= Response.Output.size()) {
+    return "<no part " + std::to_string(Index) + ">";
+  }
+  const auto *Text = std::get_if<TextContent>(&Response.Output[Index]);
+  return Text != nullptr ? Text->Text : "<not text>"s;
+}
+
+// The response of Call, or a failure that names the error.
+ToolResponse respond(ToolRegistry &Registry, ToolCall Call) {
+  auto Result = waitFor(Registry.startCall(std::move(Call)));
+  if (!Result) {
+    ADD_FAILURE() << "the call did not finish within 5 s";
+    return {};
+  }
+  if (!*Result) {
+    const auto &Error = Result->error();
+    ADD_FAILURE() << "the call failed: dispatched " << Error.Dispatched << ": "
+                  << Error.NotDispatched.Text << Error.Unknown.Text;
+    return {};
+  }
+  return std::move(**Result);
+}
+
+// The error of Call; a response is a failure.
+CallError failure(ToolRegistry &Registry, ToolCall Call) {
+  auto Result = waitFor(Registry.startCall(std::move(Call)));
+  if (!Result) {
+    ADD_FAILURE() << "the call did not finish within 5 s";
+    return {};
+  }
+  if (*Result) {
+    ADD_FAILURE() << "the call gave a response: " << textOf(**Result);
+    return {};
+  }
+  return Result->error();
+}
+
+// A registry of Specs; a failure ends the test.
+std::unique_ptr<ToolRegistry> registryOf(const std::vector<ToolSpec> &Specs) {
+  auto Registry = ToolRegistry::build(Specs);
+  if (!Registry) {
+    ADD_FAILURE() << Registry.error();
+    return nullptr;
+  }
+  return std::move(*Registry);
 }
 
 // Test readPackageDocs.
@@ -156,10 +232,11 @@ TEST(AgentToolsTest, LoadTool) {
     for (const auto &Func : Tool->Functions) {
       Names.insert(Func.Interface + "." + Func.Function);
     }
-    EXPECT_EQ(Names, (std::set<std::string>{
-                         "kit.big", "kit.convert", "kit.crash", "kit.dirs",
-                         "kit.echo", "kit.list", "kit.lookup", "kit.shout",
-                         "kit.spin", "more.list", "more.place"}));
+    EXPECT_EQ(Names,
+              (std::set<std::string>{
+                  "kit.big", "kit.big-error", "kit.convert", "kit.crash",
+                  "kit.dirs", "kit.echo", "kit.list", "kit.lookup", "kit.nap",
+                  "kit.shout", "kit.spin", "more.list", "more.place"}));
     const auto *Convert = findFunction(*Tool, "kit"sv, "convert"sv);
     ASSERT_NE(Convert, nullptr);
     EXPECT_EQ(Convert->Export, "test:tools/kit@0.1.0#convert"s);
@@ -367,10 +444,11 @@ TEST(AgentToolsTest, NameTools) {
   {
     std::vector<LoadedTool> Tools{*Loaded};
     ASSERT_TRUE(nameTools(Tools));
-    EXPECT_EQ(toolNames(Tools[0]),
-              (std::set<std::string>{"big", "convert", "crash", "dirs", "echo",
-                                     "kit_list", "lookup", "shout", "spin",
-                                     "more_list", "place"}));
+    EXPECT_EQ(
+        toolNames(Tools[0]),
+        (std::set<std::string>{"big", "big_error", "convert", "crash", "dirs",
+                               "echo", "kit_list", "lookup", "nap", "shout",
+                               "spin", "more_list", "place"}));
   }
 
   // 2. Two copies of ToolsKit fail with the colliding name.
@@ -436,7 +514,7 @@ TEST(AgentToolsTest, DocsMismatch) {
             "missing":{"docs":"Missing."}}}}})"sv));
     auto Tool = loadTool(Spec);
     ASSERT_TRUE(Tool) << Tool.error();
-    EXPECT_EQ(Tool->Functions.size(), 11U);
+    EXPECT_EQ(Tool->Functions.size(), 13U);
     EXPECT_TRUE(Plain(*Tool));
   }
 
@@ -462,6 +540,514 @@ TEST(AgentToolsTest, TypeInstances) {
   EXPECT_EQ(Insts[1]->getComponentName(), "cosmonic:agent/tool-types@0.4.7"sv);
   for (auto &Inst : Insts) {
     Inst.release()->terminate();
+  }
+}
+
+// Test ToolRegistry::startList.
+// 1. ToolsKit and Provider04 give their tools with their annotations.
+// 2. allow-host=localhost turns the read-only claim to none.
+// 3. A writable dir= grant turns the read-only claim to none.
+// 4. A read-only dir= grant keeps the read-only claim.
+TEST(AgentToolsTest, ListTools) {
+  TempDir Dir;
+  std::filesystem::create_directories(Dir.Path / "data");
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  ToolSpec Provider;
+  Provider.Path = writeFile(Dir.Path / "p04.wasm", provider04());
+  const auto ReadOnlyOf = [&](const ToolSpec &Spec) -> std::optional<bool> {
+    auto Registry = registryOf({Spec});
+    if (!Registry) {
+      return std::nullopt;
+    }
+    auto Tools = waitFor(Registry->startList());
+    if (!Tools || !*Tools || (*Tools)->empty()) {
+      ADD_FAILURE() << "the list failed";
+      return std::nullopt;
+    }
+    EXPECT_EQ((*Tools)->front().Def.Name, "provider_echo"s);
+    return (*Tools)->front().Annotations.ReadOnly;
+  };
+
+  // 1. ToolsKit and Provider04 give their tools with their annotations.
+  {
+    auto Registry = registryOf({Kit, Provider});
+    ASSERT_TRUE(Registry);
+    auto Tools = waitFor(Registry->startList());
+    ASSERT_TRUE(Tools);
+    ASSERT_TRUE(*Tools) << Tools->error().Text;
+    std::set<std::string> Names;
+    for (const auto &Tool : **Tools) {
+      Names.insert(Tool.Def.Name);
+      if (Tool.Def.Name.substr(0, 9) == "provider_"sv) {
+        EXPECT_EQ(Tool.Annotations.ReadOnly, std::optional<bool>(true));
+        EXPECT_EQ(Tool.Def.Description, "Echo the arguments."s);
+      } else {
+        EXPECT_FALSE(Tool.Annotations.ReadOnly) << Tool.Def.Name;
+        EXPECT_FALSE(Tool.Annotations.Destructive) << Tool.Def.Name;
+        EXPECT_FALSE(Tool.Annotations.Idempotent) << Tool.Def.Name;
+        EXPECT_FALSE(Tool.Annotations.OpenWorld) << Tool.Def.Name;
+      }
+    }
+    EXPECT_EQ(Names, (std::set<std::string>{"big", "big_error", "convert",
+                                            "crash", "dirs", "echo", "kit_list",
+                                            "lookup", "nap", "shout", "spin",
+                                            "more_list", "place",
+                                            "provider_echo", "provider_slow"}));
+  }
+
+  // 2. allow-host=localhost turns the read-only claim to none.
+  {
+    ToolSpec Spec = Provider;
+    Spec.AllowHosts = {"localhost"};
+    EXPECT_EQ(ReadOnlyOf(Spec), std::nullopt);
+  }
+
+  // 3. A writable dir= grant turns the read-only claim to none.
+  {
+    ToolSpec Spec = Provider;
+    Spec.Dirs.push_back({(Dir.Path / "data").string(), "/data", false});
+    EXPECT_EQ(ReadOnlyOf(Spec), std::nullopt);
+  }
+
+  // 4. A read-only dir= grant keeps the read-only claim.
+  {
+    ToolSpec Spec = Provider;
+    Spec.Dirs.push_back({(Dir.Path / "data").string(), "/data", true});
+    EXPECT_EQ(ReadOnlyOf(Spec), std::optional<bool>(true));
+  }
+}
+
+// Test ToolRegistry::startCall.
+// 1. convert of 212 F to C gives the text {"value":100}.
+// 2. convert below 0 K gives is-error.
+// 3. echo gives its input back, with its text field after the JSON.
+// 4. shout with text input gives upper case.
+// 5. provider_echo gives the argument text.
+TEST(AgentToolsTest, CallTool) {
+  TempDir Dir;
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  Kit.Docs = writeFile(Dir.Path / "docs.wasm", toolsDocs());
+  ToolSpec Provider;
+  Provider.Path = writeFile(Dir.Path / "p05.wasm", provider05());
+  auto Registry = registryOf({Kit, Provider});
+  ASSERT_TRUE(Registry);
+
+  // 1. convert of 212 F to C gives the text {"value":100}.
+  {
+    auto Response = respond(
+        *Registry,
+        jsonCall("convert",
+                 R"({"value":212,"from":"fahrenheit","to":"celsius"})"));
+    EXPECT_FALSE(Response.IsError);
+    EXPECT_EQ(textOf(Response), R"({"value":100})"s);
+    EXPECT_EQ(Response.Structured, std::optional(R"({"value":100})"s));
+  }
+
+  // 2. convert below 0 K gives is-error.
+  {
+    auto Response =
+        respond(*Registry,
+                jsonCall("convert",
+                         R"({"value":-500,"from":"celsius","to":"kelvin"})"));
+    EXPECT_TRUE(Response.IsError);
+    EXPECT_NE(textOf(Response).find("below-absolute-zero"sv), std::string::npos)
+        << textOf(Response);
+  }
+
+  // 3. echo gives its input back, with its text field after the JSON.
+  {
+    const std::string Input =
+        R"({"flag":true,"small":7,"tiny":-3,"short":300,"signed_short":-300,)"
+        R"("word":70000,"signed_word":-70000,"wide":5000000000,)"
+        R"("signed_wide":-5000000000,"single":1.5,"double":2.25,)"
+        R"("letter":"x","text":"hi","numbers":[1,2],"quad":[1,2,3,4],)"
+        R"("pair":["a",9],"inner":{"name":"n"},"shape":{"circle":1.5},)"
+        R"("color":"green","perms":["read","write"],"maybe":"m",)"
+        R"("outcome":{"ok":5}})";
+    auto Response = respond(*Registry, jsonCall("echo", Input));
+    EXPECT_FALSE(Response.IsError);
+    std::string Header = Input;
+    Header.erase(Header.find(R"("text":"hi",)"sv), 12);
+    EXPECT_EQ(textOf(Response), Header + "\nhi");
+    EXPECT_EQ(Response.Structured, std::nullopt);
+  }
+
+  // 4. shout with text input gives upper case.
+  {
+    auto Response = respond(*Registry, textCall("shout", "hello, tools"));
+    EXPECT_EQ(textOf(Response), "HELLO, TOOLS"s);
+  }
+
+  // 5. provider_echo gives the argument text.
+  {
+    auto Response =
+        respond(*Registry, jsonCall("provider_echo", R"({"say":"hi"})"));
+    EXPECT_FALSE(Response.IsError);
+    EXPECT_EQ(textOf(Response), R"({"say":"hi"})"s);
+  }
+}
+
+// Test the error table of tools.call.
+// 1. An unknown name is not-dispatched(unknown-tool).
+// 2. Bad arguments are not-dispatched(invalid-arguments) with the path.
+// 3. JSON for shout is not-dispatched(invalid-arguments).
+// 4. Text for convert is not-dispatched(invalid-arguments).
+// 5. A store that fails to open is not-dispatched(upstream).
+// 6. A cancel before the result gives cancelled.
+TEST(AgentToolsTest, CallErrors) {
+  TempDir Dir;
+  std::filesystem::create_directories(Dir.Path / "gone");
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  Kit.Docs = writeFile(Dir.Path / "docs.wasm", toolsDocs());
+  auto Registry = registryOf({Kit});
+  ASSERT_TRUE(Registry);
+
+  // 1. An unknown name is not-dispatched(unknown-tool).
+  {
+    auto Error = failure(*Registry, jsonCall("missing", "{}"));
+    EXPECT_FALSE(Error.Dispatched);
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::UnknownTool);
+    EXPECT_NE(Error.NotDispatched.Text.find("missing"sv), std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+
+  // 2. Bad arguments are not-dispatched(invalid-arguments) with the path.
+  for (const auto *Json :
+       {R"({"value":1,"from":"celsius","to":"kelvin","extra":1})",
+        R"({"value":"hot","from":"celsius","to":"kelvin"})",
+        R"({"value":1,"to":"kelvin"})"}) {
+    auto Error = failure(*Registry, jsonCall("convert", Json));
+    EXPECT_FALSE(Error.Dispatched) << Json;
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::InvalidArguments)
+        << Json;
+    EXPECT_NE(Error.NotDispatched.Text.find("args"sv), std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+  {
+    auto Error = failure(*Registry, jsonCall("echo", R"({"small":300})"));
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::InvalidArguments);
+    EXPECT_NE(Error.NotDispatched.Text.find("small"sv), std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+
+  // 3. JSON for shout is not-dispatched(invalid-arguments).
+  {
+    auto Error = failure(*Registry, jsonCall("shout", R"({"text":"hi"})"));
+    EXPECT_FALSE(Error.Dispatched);
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::InvalidArguments);
+    EXPECT_NE(Error.NotDispatched.Text.find("text"sv), std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+
+  // 4. Text for convert is not-dispatched(invalid-arguments).
+  {
+    auto Error = failure(*Registry, textCall("convert", "212 F"));
+    EXPECT_FALSE(Error.Dispatched);
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::InvalidArguments);
+    EXPECT_NE(Error.NotDispatched.Text.find("JSON"sv), std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+
+  // 5. A store that fails to open is not-dispatched(upstream).
+  {
+    ToolSpec Spec = Kit;
+    Spec.Dirs.push_back({(Dir.Path / "gone").string(), "/gone", true});
+    auto Gone = registryOf({Spec});
+    ASSERT_TRUE(Gone);
+    std::filesystem::remove(Dir.Path / "gone");
+    auto Error = failure(*Gone, jsonCall("dirs", "{}"));
+    EXPECT_FALSE(Error.Dispatched);
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::Upstream);
+    EXPECT_NE(Error.NotDispatched.Text.find("does not exist"sv),
+              std::string::npos)
+        << Error.NotDispatched.Text;
+  }
+
+  // 6. A cancel before the result gives cancelled.
+  {
+    auto Job = Registry->startCall(jsonCall("spin", "{}"));
+    Job->cancel();
+    auto Result = waitFor(Job);
+    ASSERT_TRUE(Result);
+    ASSERT_FALSE(*Result);
+    if (Result->error().Dispatched) {
+      EXPECT_EQ(Result->error().Unknown.Case, OutcomeError::Kind::Cancelled);
+    } else {
+      EXPECT_EQ(Result->error().NotDispatched.Case,
+                DispatchError::Kind::Cancelled);
+    }
+  }
+}
+
+// Test the deadline of a call.
+// 1. spin gives outcome-unknown(timed-out) in under 2 s.
+// 2. provider_slow gives outcome-unknown(timed-out) in under 2 s.
+// 3. A tool whose start code loops gives not-dispatched(timed-out).
+// 4. nap in a host call gives outcome-unknown(timed-out).
+TEST(AgentToolsTest, Deadline) {
+  TempDir Dir;
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  ToolSpec Provider;
+  Provider.Path = writeFile(Dir.Path / "p04.wasm", provider04());
+  const auto Under = [](std::chrono::steady_clock::time_point Begin,
+                        std::chrono::seconds Limit = std::chrono::seconds(2)) {
+    return std::chrono::steady_clock::now() - Begin < Limit;
+  };
+
+  // 1 and 2. spin and provider_slow end at the deadline.
+  {
+    auto Registry = registryOf({Kit, Provider});
+    ASSERT_TRUE(Registry);
+    Registry->setDeadline(std::chrono::milliseconds(1500));
+    ASSERT_TRUE(waitFor(Registry->startList()));
+    for (const auto *Name : {"spin", "provider_slow"}) {
+      const auto Begin = std::chrono::steady_clock::now();
+      auto Error = failure(*Registry, jsonCall(Name, "{}"));
+      EXPECT_TRUE(Under(Begin, std::chrono::seconds(4))) << Name;
+      EXPECT_TRUE(Error.Dispatched) << Name;
+      EXPECT_EQ(Error.Unknown.Case, OutcomeError::Kind::TimedOut) << Name;
+    }
+  }
+
+  // 3. A tool whose start code loops gives not-dispatched(timed-out).
+  {
+    // (component
+    //   (core module $m
+    //     (func $start (loop $forever (br $forever)))
+    //     (start $start))
+    //   (core instance (instantiate $m)))
+    const std::array<uint8_t, 48> LoopStart = {
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x20, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00, 0x08, 0x01, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00,
+        0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+    auto Loaded = loadTool(Kit);
+    ASSERT_TRUE(Loaded) << Loaded.error();
+    std::vector<LoadedTool> Tools{std::move(*Loaded)};
+    ASSERT_TRUE(nameTools(Tools));
+    Tools[0].Bytes.assign(LoopStart.begin(), LoopStart.end());
+    auto Registry = ToolRegistry::build(std::move(Tools));
+    Registry->setDeadline(std::chrono::milliseconds(500));
+    auto Error = failure(*Registry, jsonCall("convert", "{\"value\":1,"
+                                                        "\"from\":\"celsius\","
+                                                        "\"to\":\"kelvin\"}"));
+    EXPECT_FALSE(Error.Dispatched);
+    EXPECT_EQ(Error.NotDispatched.Case, DispatchError::Kind::TimedOut);
+    const auto Begin = std::chrono::steady_clock::now();
+    Registry.reset();
+    EXPECT_TRUE(Under(Begin));
+  }
+
+  // 4. nap in a host call gives outcome-unknown(timed-out).
+  {
+    auto Registry = registryOf({Kit});
+    ASSERT_TRUE(Registry);
+    Registry->setDeadline(std::chrono::milliseconds(1500));
+    const auto Called = std::chrono::steady_clock::now();
+    auto Error = failure(*Registry, jsonCall("nap", R"({"ms":5000})"));
+    EXPECT_TRUE(Error.Dispatched);
+    EXPECT_EQ(Error.Unknown.Case, OutcomeError::Kind::TimedOut);
+    const auto Begin = std::chrono::steady_clock::now();
+    Registry.reset();
+    EXPECT_TRUE(Under(Begin));
+    // Let the detached worker end its nap before the process exits.
+    std::this_thread::sleep_until(Called + std::chrono::milliseconds(7000));
+  }
+}
+
+// Test a call after a trap.
+// 1. crash gives outcome-unknown(upstream).
+// 2. convert works after it.
+TEST(AgentToolsTest, TrapThenCall) {
+  TempDir Dir;
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  auto Registry = registryOf({Kit});
+  ASSERT_TRUE(Registry);
+
+  // 1. crash gives outcome-unknown(upstream).
+  {
+    auto Error = failure(*Registry, jsonCall("crash", "{}"));
+    EXPECT_TRUE(Error.Dispatched);
+    EXPECT_EQ(Error.Unknown.Case, OutcomeError::Kind::Upstream);
+    EXPECT_NE(Error.Unknown.Text.find("unreachable"sv), std::string::npos)
+        << Error.Unknown.Text;
+  }
+
+  // 2. convert works after it.
+  {
+    auto Response = respond(
+        *Registry,
+        jsonCall("convert",
+                 R"({"value":212,"from":"fahrenheit","to":"celsius"})"));
+    EXPECT_EQ(textOf(Response), R"({"value":100})"s);
+  }
+}
+
+// Test the truncation of a response.
+// 1. big of 30000 is cut to 64 KiB at a character boundary with a note.
+// 2. big_error of 30000 keeps is-error, and the note is the last part.
+// 3. A 40 KB list of dirs counts once and keeps structured.
+// 4. A 70 KB list of dirs drops structured and keeps the cut text.
+TEST(AgentToolsTest, Truncation) {
+  TempDir Dir;
+  std::filesystem::create_directories(Dir.Path / "data");
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  auto Registry = registryOf({Kit});
+  ASSERT_TRUE(Registry);
+  // A tool with Count grants of long guest paths, and the JSON of its dirs.
+  const auto LongDirs = [&Dir, &Kit](int Count, std::string &Json) {
+    ToolSpec Spec = Kit;
+    Json = "[";
+    for (int I = 0; I < Count; ++I) {
+      const std::string Guest =
+          "/" + std::string(1000, 'a') + std::to_string(I);
+      Spec.Dirs.push_back({(Dir.Path / "data").string(), Guest, true});
+      Json += (I == 0 ? "\""s : ",\""s) + Guest + "\"";
+    }
+    Json += "]";
+    return registryOf({Spec});
+  };
+
+  // 1. big of 30000 is cut to 64 KiB at a character boundary with a note.
+  {
+    auto Response = respond(*Registry, jsonCall("big", R"({"n":30000})"));
+    ASSERT_EQ(Response.Output.size(), 2U);
+    const std::string Text = textOf(Response);
+    EXPECT_LE(Text.size(), ToolRegistry::ResponseCap);
+    EXPECT_EQ(Text.size(), 65535U);
+    EXPECT_EQ(Text.substr(Text.size() - 3), "\u20ac"s);
+    EXPECT_FALSE(Response.IsError);
+    EXPECT_EQ(textOf(Response, 1),
+              "the tool returned 90000 bytes, cut to 65536"s);
+  }
+
+  // 2. big_error of 30000 keeps is-error, and the note is the last part.
+  {
+    auto Response = respond(*Registry, jsonCall("big_error", R"({"n":30000})"));
+    ASSERT_EQ(Response.Output.size(), 2U);
+    EXPECT_TRUE(Response.IsError);
+    EXPECT_EQ(textOf(Response).size(), 65535U);
+    EXPECT_EQ(textOf(Response, 1),
+              "the tool returned 90000 bytes, cut to 65536"s);
+  }
+
+  // 3. A 40 KB list of dirs counts once and keeps structured.
+  {
+    std::string Json;
+    auto Dirs = LongDirs(40, Json);
+    ASSERT_TRUE(Dirs);
+    auto Response = respond(*Dirs, jsonCall("dirs", "{}"));
+    ASSERT_EQ(Response.Output.size(), 1U);
+    EXPECT_EQ(textOf(Response), Json);
+    EXPECT_EQ(Response.Structured, std::optional(Json));
+  }
+
+  // 4. A 70 KB list of dirs drops structured and keeps the cut text.
+  {
+    std::string Json;
+    auto Dirs = LongDirs(70, Json);
+    ASSERT_TRUE(Dirs);
+    auto Response = respond(*Dirs, jsonCall("dirs", "{}"));
+    ASSERT_EQ(Response.Output.size(), 2U);
+    EXPECT_EQ(textOf(Response), Json.substr(0, ToolRegistry::ResponseCap));
+    EXPECT_EQ(textOf(Response, 1), "the tool returned " +
+                                       std::to_string(Json.size()) +
+                                       " bytes, cut to 65536");
+    EXPECT_EQ(Response.Structured, std::nullopt);
+  }
+}
+
+// Test the grants of a tool.
+// 1. lookup of localhost fails with no grant.
+// 2. lookup of localhost gives found with allow-host=localhost.
+// 3. dirs gives the guest path of a dir= grant.
+TEST(AgentToolsTest, Grants) {
+  TempDir Dir;
+  std::filesystem::create_directories(Dir.Path / "data");
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+
+  // 1. lookup of localhost fails with no grant.
+  {
+    auto Registry = registryOf({Kit});
+    ASSERT_TRUE(Registry);
+    auto Response =
+        respond(*Registry, jsonCall("lookup", R"({"host":"localhost"})"));
+    EXPECT_TRUE(Response.IsError);
+    EXPECT_EQ(textOf(Response), "access-denied"s);
+  }
+
+  // 2. lookup of localhost gives found with allow-host=localhost.
+  {
+    ToolSpec Spec = Kit;
+    Spec.AllowHosts = {"localhost"};
+    auto Registry = registryOf({Spec});
+    ASSERT_TRUE(Registry);
+    auto Response =
+        respond(*Registry, jsonCall("lookup", R"({"host":"localhost"})"));
+    EXPECT_FALSE(Response.IsError) << textOf(Response);
+    EXPECT_EQ(textOf(Response), "found"s);
+  }
+
+  // 3. dirs gives the guest path of a dir= grant.
+  {
+    ToolSpec Spec = Kit;
+    Spec.Dirs.push_back({(Dir.Path / "data").string(), "/data", true});
+    auto Registry = registryOf({Spec});
+    ASSERT_TRUE(Registry);
+    auto Response = respond(*Registry, jsonCall("dirs", "{}"));
+    EXPECT_EQ(textOf(Response), R"(["/data"])"s);
+  }
+}
+
+// Test calls that run at the same time.
+// 1. Two spin calls and one convert run in parallel; convert ends first.
+// 2. Destroying the registry stops a running spin and cancels it.
+TEST(AgentToolsTest, ParallelCalls) {
+  TempDir Dir;
+  ToolSpec Kit;
+  Kit.Path = writeFile(Dir.Path / "kit.wasm", toolsKit());
+  auto Registry = registryOf({Kit});
+  ASSERT_TRUE(Registry);
+
+  // 1. Two spin calls and one convert run in parallel; convert ends first.
+  {
+    auto Spin1 = Registry->startCall(jsonCall("spin", "{}"));
+    auto Spin2 = Registry->startCall(jsonCall("spin", "{}"));
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    auto Convert = waitFor(Registry->startCall(jsonCall(
+        "convert", R"({"value":212,"from":"fahrenheit","to":"celsius"})")));
+    ASSERT_TRUE(Convert);
+    ASSERT_TRUE(*Convert);
+    EXPECT_EQ(textOf(**Convert), R"({"value":100})"s);
+    EXPECT_FALSE(Spin1->done());
+    EXPECT_FALSE(Spin2->done());
+    for (const auto &Spin : {Spin1, Spin2}) {
+      Spin->cancel();
+      auto Result = waitFor(Spin);
+      ASSERT_TRUE(Result);
+      ASSERT_FALSE(*Result);
+      EXPECT_TRUE(Result->error().Dispatched);
+      EXPECT_EQ(Result->error().Unknown.Case, OutcomeError::Kind::Cancelled);
+    }
+  }
+
+  // 2. Destroying the registry stops a running spin and cancels it.
+  {
+    auto Spin = Registry->startCall(jsonCall("spin", "{}"));
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    Registry.reset();
+    ASSERT_TRUE(Spin->done());
+    auto Result = Spin->take();
+    ASSERT_FALSE(Result);
+    EXPECT_TRUE(Result.error().Dispatched);
+    EXPECT_EQ(Result.error().Unknown.Case, OutcomeError::Kind::Cancelled);
   }
 }
 

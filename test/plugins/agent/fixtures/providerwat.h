@@ -15,9 +15,9 @@ constexpr std::string_view ProviderWat = R"wat(
 ;;
 ;; The memory map, with the Canonical ABI layouts of the values:
 ;;   16..96   string constants
-;;   1024     tool-def (128 bytes): name at 0, title at 8, description at
-;;            20, input at 28 with its json-schema text at 32,
-;;            output-schema at 44, annotations at 56, version at 64
+;;   1024     two tool-defs (128 bytes each): name at 0, title at 8,
+;;            description at 20, input at 28 with its json-schema text at
+;;            32, output-schema at 44, annotations at 56, version at 64
 ;;   1280     tool-output (36 bytes): case u8 at 0, text at 4
 ;;   8192     the heap of cabi_realloc
 (module
@@ -71,18 +71,23 @@ constexpr std::string_view ProviderWat = R"wat(
         (br $next)))
     (i32.const 1))
 
-  ;; ok([provider_echo]), read-only: some(true).
+  ;; The tool-def at Ptr named by the string at Name, read-only: some(true).
+  (func $tool-def (param $ptr i32) (param $name i32)
+    (memory.fill (local.get $ptr) (i32.const 0) (i32.const 128))
+    (i32.store (local.get $ptr) (local.get $name))
+    (i32.store offset=4 (local.get $ptr) (i32.const 13))
+    (i32.store offset=20 (local.get $ptr) (i32.const 72))
+    (i32.store offset=24 (local.get $ptr) (i32.const 19))
+    (i32.store offset=32 (local.get $ptr) (i32.const 48))
+    (i32.store offset=36 (local.get $ptr) (i32.const 17))
+    (i32.store8 offset=56 (local.get $ptr) (i32.const 1))
+    (i32.store8 offset=57 (local.get $ptr) (i32.const 1)))
+
+  ;; ok([provider_echo, provider_slow]).
   (func (export "[async-lift-stackful]cosmonic:agent/tools@@VERSION@#list")
-    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 128))
-    (i32.store (i32.const 1024) (i32.const 16))
-    (i32.store (i32.const 1028) (i32.const 13))
-    (i32.store (i32.const 1044) (i32.const 72))
-    (i32.store (i32.const 1048) (i32.const 19))
-    (i32.store (i32.const 1056) (i32.const 48))
-    (i32.store (i32.const 1060) (i32.const 17))
-    (i32.store8 (i32.const 1080) (i32.const 1))
-    (i32.store8 (i32.const 1081) (i32.const 1))
-    (call $list-return (i32.const 0) (i32.const 1024) (i32.const 1)
+    (call $tool-def (i32.const 1024) (i32.const 16))
+    (call $tool-def (i32.const 1152) (i32.const 32))
+    (call $list-return (i32.const 0) (i32.const 1024) (i32.const 2)
       (i32.const 0)))
 
   ;; ok(tool-response) with the argument text as its one text part.

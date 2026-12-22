@@ -38,6 +38,12 @@ constexpr std::string_view ToolsWat = R"wat(
     (func $descriptor-drop (param i32)))
   (import "wasi:filesystem/preopens@0.2.12" "get-directories"
     (func $get-directories (param i32)))
+  (import "wasi:clocks/monotonic-clock@0.2.12" "subscribe-duration"
+    (func $subscribe-duration (param i64) (result i32)))
+  (import "wasi:io/poll@0.2.12" "[method]pollable.block"
+    (func $pollable-block (param i32)))
+  (import "wasi:io/poll@0.2.12" "[resource-drop]pollable"
+    (func $pollable-drop (param i32)))
 
   (memory (export "memory") 1)
   (global $heap (mut i32) (i32.const 8192))
@@ -197,7 +203,7 @@ constexpr std::string_view ToolsWat = R"wat(
   (func (export "test:tools/kit@0.1.0#crash")
     unreachable)
 
-  (func (export "test:tools/kit@0.1.0#big") (param $n i32) (result i32)
+  (func $big (export "test:tools/kit@0.1.0#big") (param $n i32) (result i32)
     (local $p i32) (local $i i32) (local $q i32)
     (local.set $p (call $realloc (i32.const 0) (i32.const 0) (i32.const 1)
       (i32.mul (local.get $n) (i32.const 3))))
@@ -212,6 +218,24 @@ constexpr std::string_view ToolsWat = R"wat(
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $next)))
     (call $text (local.get $p) (i32.mul (local.get $n) (i32.const 3))))
+
+  ;; big-error: err(big(n)) as a result<string, string>, the string at 4.
+  (func (export "test:tools/kit@0.1.0#big-error") (param $n i32) (result i32)
+    (local $ptr i32) (local $len i32)
+    (drop (call $big (local.get $n)))
+    (local.set $ptr (i32.load (i32.const 1024)))
+    (local.set $len (i32.load (i32.const 1028)))
+    (i32.store (i32.const 1024) (i32.const 1))
+    (i32.store (i32.const 1028) (local.get $ptr))
+    (i32.store (i32.const 1032) (local.get $len))
+    (i32.const 1024))
+
+  (func (export "test:tools/kit@0.1.0#nap") (param $ms i64)
+    (local $pollable i32)
+    (local.set $pollable (call $subscribe-duration
+      (i64.mul (local.get $ms) (i64.const 1000000))))
+    (call $pollable-block (local.get $pollable))
+    (call $pollable-drop (local.get $pollable)))
 
   ;; lookup: result<string, string> with its case at 0 and the string at 4.
   (func (export "test:tools/kit@0.1.0#lookup")

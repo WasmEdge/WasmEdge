@@ -101,6 +101,12 @@ interface kit {
   /// Return n euro signs.
   big: func(n: u32) -> string;
 
+  /// Fail with n euro signs.
+  big-error: func(n: u32) -> result<string, string>;
+
+  /// Sleep for ms milliseconds in a host call.
+  nap: func(ms: u64);
+
   /// Look up a host name.
   lookup: func(host: string) -> result<string, string>;
 
@@ -140,6 +146,7 @@ world tools {
   import wasi:sockets/instance-network@0.2.12;
   import wasi:sockets/ip-name-lookup@0.2.12;
   import wasi:filesystem/preopens@0.2.12;
+  import wasi:clocks/monotonic-clock@0.2.12;
 
   export kit;
   export geometry;
@@ -210,5 +217,23 @@ package wasi:filesystem@0.2.12 {
     use types.{descriptor};
 
     get-directories: func() -> list<tuple<descriptor, string>>;
+  }
+}
+
+package wasi:io@0.2.12 {
+  interface poll {
+    resource pollable {
+      block: func();
+    }
+  }
+}
+
+package wasi:clocks@0.2.12 {
+  interface monotonic-clock {
+    use wasi:io/poll@0.2.12.{pollable};
+
+    type duration = u64;
+
+    subscribe-duration: func(when: duration) -> pollable;
   }
 }

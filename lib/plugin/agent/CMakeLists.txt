@@ -29,6 +29,7 @@ wasmedge_add_library(wasmedgeAgent
   options/options.cpp
   tools/catalog.cpp
   tools/docs.cpp
+  tools/registry.cpp
   tools/store.cpp
   wit/shape.cpp
   wit/types.cpp

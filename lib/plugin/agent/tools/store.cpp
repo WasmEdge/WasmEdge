@@ -64,12 +64,25 @@ void ToolStore::stop() noexcept {
 
 cxx20::expected<std::unique_ptr<ToolStore>, std::string>
 ToolStore::open(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
+  auto Store = create(Spec, Bytes);
+  if (!Store) {
+    return Store;
+  }
+  if (auto Res = (*Store)->instantiate(); !Res) {
+    return cxx20::unexpected(std::move(Res.error()));
+  }
+  return Store;
+}
+
+cxx20::expected<std::unique_ptr<ToolStore>, std::string>
+ToolStore::create(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
   const std::string Path = sanitize(Spec.Path);
   auto Dirs = preopens(Spec);
   if (!Dirs) {
     return cxx20::unexpected(std::move(Dirs.error()));
   }
   std::unique_ptr<ToolStore> Store(new ToolStore());
+  Store->Path = Path;
   if (!Store->Streams.open()) {
     return cxx20::unexpected(
         fmt::format("cannot open the standard streams of {}"sv, Path));
@@ -134,11 +147,15 @@ ToolStore::open(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
     return cxx20::unexpected(
         fmt::format("{} is not valid: {}"sv, Path, Res.error()));
   }
-  if (auto Res = VM.instantiate(); !Res) {
+  return Store;
+}
+
+cxx20::expected<void, std::string> ToolStore::instantiate() {
+  if (auto Res = VM->instantiate(); !Res) {
     return cxx20::unexpected(
         fmt::format("cannot instantiate {}: {}"sv, Path, Res.error()));
   }
-  return Store;
+  return {};
 }
 
 } // namespace Agent

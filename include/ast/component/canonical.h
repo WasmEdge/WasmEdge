@@ -187,13 +187,13 @@ public:
   void setResult(std::optional<ComponentValType> R) noexcept { Result = R; }
 
   /// The core function type of the canonical built-in Code, as the Explainer's
-  /// synopsis tables give it, with AddrType for the address type of the memory
-  /// the definition names, or of the table for thread.new-indirect.
-  /// context.get and context.set take the context slot type, and task.return
-  /// the lowered results, so their callers form those types themselves.
+  /// synopsis tables give it. AddrType is the address type of the memory the
+  /// definition names; thread.new-indirect takes that of its table, and
+  /// CtxType from its start type. context.get, context.set and task.return
+  /// depend on other types, so their callers form those types themselves.
   static std::pair<std::vector<ValType>, std::vector<ValType>>
-  getBuiltinCoreFuncType(ComponentCanonOpCode Code,
-                         const ValType &AddrType) noexcept {
+  getBuiltinCoreFuncType(ComponentCanonOpCode Code, const ValType &AddrType,
+                         const ValType &CtxType = TypeCode::I32) noexcept {
     const ValType I32(TypeCode::I32);
     const ValType I64(TypeCode::I64);
     switch (Code) {
@@ -246,7 +246,7 @@ public:
     case ComponentCanonOpCode::Error_context__debug_message:
       return {{I32, AddrType}, {}};
     case ComponentCanonOpCode::Thread__new_indirect:
-      return {{AddrType, I32}, {I32}};
+      return {{AddrType, CtxType}, {I32}};
     default:
       assumingUnreachable();
     }

@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace WasmEdge {
@@ -23,6 +24,9 @@ class LogEnv {
 public:
   LogEnv() noexcept {
     using namespace std::literals;
+    // Every environment shares the loggers: get or create them one at a time.
+    static std::mutex Mutex;
+    std::unique_lock Lock(Mutex);
     // Get the stdout and stderr logger.
     StdoutLogger = spdlog::get("wasi_logging_stdout"s);
     if (!StdoutLogger) {

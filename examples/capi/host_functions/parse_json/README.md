@@ -18,6 +18,7 @@ sudo apt install -y libjson-c-dev
 
 ```bash
 # Compilation
+$ wat2wasm --enable-all parse-json.wat -o parse-json.wasm
 $ gcc host_function.c -ljson-c -lwasmedge -o host_function
 $ ./host_function
 Got the result: Success

@@ -57,7 +57,7 @@ cmake --build . -j
 ## Build and Run the example using Make
 
 ```bash
-cd ./examples/plugin/wasmedge-zlib/
+cd ../examples/plugin/wasmedge-zlib/
 make all # Build both native and WebAssembly versions
 make clean # Clean the build directory
 make native # Build the native version

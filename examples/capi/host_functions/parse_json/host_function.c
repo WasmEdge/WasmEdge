@@ -6,8 +6,13 @@ WasmEdge_Result parseJson(void *Data,
                           const WasmEdge_CallingFrameContext *CallingFrameCxt,
                           const WasmEdge_Value *In, WasmEdge_Value *Out) {
   FILE *Fp = fopen("test.json", "r");
+  if (Fp == NULL) {
+    perror("Failed to open test.json");
+    return WasmEdge_Result_Fail;
+  }
   char Buffer[1024];
-  fread(Buffer, 1024, 1, Fp);
+  size_t Len = fread(Buffer, 1, sizeof(Buffer) - 1, Fp);
+  Buffer[Len] = '\0';
   fclose(Fp);
 
   void *Input = WasmEdge_ValueGetExternRef(In[0]);
@@ -28,6 +33,7 @@ int main() {
   WasmEdge_String ExportName = WasmEdge_StringCreateByCString("extern");
   WasmEdge_ModuleInstanceContext *ImpObj =
       WasmEdge_ModuleInstanceCreate(ExportName);
+  WasmEdge_StringDelete(ExportName);
   WasmEdge_ValType ParamList[1] = {WasmEdge_ValTypeGenExternRef()};
   WasmEdge_ValType ReturnList[1] = {WasmEdge_ValTypeGenExternRef()};
   WasmEdge_FunctionTypeContext *HostFType =

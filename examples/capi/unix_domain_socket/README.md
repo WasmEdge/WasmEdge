@@ -9,7 +9,7 @@
 
 ### WasmEdge Installation
 
-Please follows the [installation step](https://wasmedge.org/book/en/quick_start/install.html) to install WasmEdge.
+Please follows the [installation step](https://wasmedge.org/docs/start/install) to install WasmEdge.
 
 ### Emscripten Installation
 

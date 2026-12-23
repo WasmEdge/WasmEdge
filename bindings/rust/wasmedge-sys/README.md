@@ -11,5 +11,5 @@ For developers, it is recommended that the APIs in `wasmedge-sys` are used to co
 ## See also
 
 * [WasmEdge Runtime Official Website](https://wasmedge.org/)
-* [WasmEdge Docs](https://wasmedge.org/book/en/)
+* [WasmEdge Docs](https://wasmedge.org/docs/)
 * [WasmEdge C API Documentation](https://wasmedge.org/docs/embed/c/reference/latest/)

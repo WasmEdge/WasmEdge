@@ -26,7 +26,7 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
   for (uint32_t I = 0; I < ModInst.getTableNum(); ++I) {
     auto *TabInst = ModInst.unsafeGetTable(I);
     ModInst.TableSizePtrs[I] = TabInst->getSizePtr();
-    ModInst.TableRefPtrs[I] = &TabInst->getDataPtr();
+    ModInst.TableRefPtrs[I] = TabInst->getDataAddr();
   }
 
   // Iterate through the table segments to instantiate and initialize table
@@ -61,7 +61,7 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
       return Unexpect(ErrCode::Value::AllocationFailed);
     }
     ModInst.TableSizePtrs[Index] = TabInst->getSizePtr();
-    ModInst.TableRefPtrs[Index] = &TabInst->getDataPtr();
+    ModInst.TableRefPtrs[Index] = TabInst->getDataAddr();
   }
   return {};
 }

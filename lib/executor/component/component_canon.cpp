@@ -22,7 +22,10 @@ namespace Component {
 Expect<void> CanonFunction::run(const Runtime::CallingFrame &,
                                 Span<const ValVariant> Args,
                                 Span<ValVariant> Rets) {
-  return Exec.runCanon(*this, Args, Rets);
+  auto Res = Exec.runCanon(*this, Args, Rets);
+  // The thread can have another stop state after a park.
+  Executor::reloadStop();
+  return Res;
 }
 
 } // namespace Component

@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -162,6 +163,90 @@ TEST(GCControllerTest, NestedRegistrationState) {
     EXPECT_EQ(C.currentMutatorState(), GC::MutatorState::NativeRunning);
   }
   EXPECT_EQ(C.currentMutatorState(), GC::MutatorState::Running);
+}
+
+TEST(GCControllerTest, RecoverDropsSkippedScopes) {
+  // Test a registration that recovers after a jump over the end of a callback,
+  // its NativeScope, and a nested registration. The thread runs again with the
+  // stack and the exception record of the registration, and the roots released
+  // in the callback end.
+  GC_TEST_ENV(E);
+  // The skipped objects stay in this storage and never end.
+  alignas(GC::CallbackScope) std::byte Callback[sizeof(GC::CallbackScope)];
+  alignas(GC::NativeScope) std::byte Native[sizeof(GC::NativeScope)];
+  alignas(GC::Registration) std::byte Nested[sizeof(GC::Registration)];
+  const int Producer = 0;
+  std::vector<ValVariant> Stack(1), Inner(2);
+  GC::PendingExnRecord Default;
+  GC::PendingExnRecord *Current = &Default;
+  {
+    GC::Registration Reg(*E.Ctrl, Stack, &Current);
+    const auto Ref = newNode(E, 1);
+    auto Root =
+        GC::RootReservation::make(E.alloc(), GC::RootKind::Host, &Producer, 1);
+    ASSERT_TRUE(Root);
+    Root->set(0, Ref);
+    Root->commit();
+
+    new (Callback) GC::CallbackScope(Reg);
+    new (Native) GC::NativeScope(*E.Ctrl);
+    EXPECT_TRUE(E.alloc().releaseRef(&Producer, Ref));
+    new (Nested) GC::Registration(*E.Ctrl, Inner, &Current);
+    EXPECT_EQ(countRoots(*E.Ctrl), 3U);
+    EXPECT_TRUE(E.Ctrl->collect());
+    EXPECT_TRUE(E.isLive(Ref));
+
+    Reg.recover();
+    EXPECT_EQ(E.Ctrl->currentMutatorState(), GC::MutatorState::Running);
+    EXPECT_EQ(Current, &Reg.getPendingExn());
+    EXPECT_EQ(countRoots(*E.Ctrl), 1U);
+    EXPECT_TRUE(E.Ctrl->collect());
+    EXPECT_FALSE(E.isLive(Ref));
+    const auto Late = newNode(E, 2);
+    EXPECT_FALSE(E.alloc().releaseRef(&Producer, Late));
+  }
+  EXPECT_EQ(Current, &Default);
+  EXPECT_EQ(E.Ctrl->currentMutatorState(), std::nullopt);
+}
+
+TEST(GCControllerTest, LongLocksAreCounted) {
+  // Test the number of the long locks of a thread.
+  //
+  //   1.  A LockDepthScope and the exclusive token count, on this thread only.
+  //   2.  The recovery of an invocation restores the number from its start.
+  GC_TEST_ENV(E);
+  const auto GetCounts = [] {
+    return std::pair(GC::Controller::getLongLockCount(),
+                     GC::Controller::getLockDepth());
+  };
+  const auto Expect = [&GetCounts](uint32_t Count) {
+    EXPECT_EQ(GetCounts(), std::pair(Count, Count));
+  };
+
+  // A LockDepthScope and the exclusive token count, on this thread only.
+  Expect(0);
+  {
+    const GC::LockDepthScope Lock(&E);
+    Expect(1);
+    {
+      auto Window =
+          GC::ExclusiveWindow::enter(*E.Ctrl, GC::ExclusiveState::Grow);
+      ASSERT_TRUE(Window);
+      Expect(2);
+      std::thread([&Expect] { Expect(0); }).join();
+    }
+    Expect(1);
+
+    // The recovery of an invocation restores the number from its start. The
+    // skipped scope never ends.
+    const GC::ProducerScope Invocation(&E);
+    alignas(GC::LockDepthScope) std::byte Skipped[sizeof(GC::LockDepthScope)];
+    new (Skipped) GC::LockDepthScope(&Skipped);
+    Expect(2);
+    Invocation.recover();
+    Expect(1);
+  }
+  Expect(0);
 }
 
 TEST(GCControllerTest, AuxRootsRestoreAfterNesting) {
@@ -660,7 +745,7 @@ TEST(GCControllerTest, WorkerStartUnderLimitRollsBack) {
       },
       60s, Limits);
   if (Res.ExitCode == kNoLimit) {
-    GTEST_SKIP() << "the thread limit does not stop a thread start";
+    GTEST_SKIP() << "this host or user has no thread limit for a process";
   }
   EXPECT_FALSE(Res.TimedOut);
   EXPECT_EQ(Res.ExitCode, 0) << Res.Output;

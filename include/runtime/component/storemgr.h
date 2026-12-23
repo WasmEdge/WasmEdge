@@ -65,14 +65,19 @@ public:
     if (NamedInst.find(Name) != NamedInst.cend()) {
       return Unexpect(ErrCode::Value::ComponentRegistrationConflict);
     }
-    NamedInst.emplace(Name, CompInst);
-    const_cast<Instance::ComponentInstance *>(CompInst)->linkStore(
-        this, Name,
-        [](const Instance::ComponentInstance::LinkedStoreKey &Key,
-           const Instance::ComponentInstance *) {
-          std::unique_lock CallbackLock(Key.first->Mutex);
-          Key.first->removeInstance(Key.second);
-        });
+    auto &Linked = *const_cast<Instance::ComponentInstance *>(CompInst);
+    Linked.linkStore(this, Name,
+                     [](const Instance::ComponentInstance::LinkedStoreKey &Key,
+                        const Instance::ComponentInstance *) {
+                       std::unique_lock CallbackLock(Key.first->Mutex);
+                       Key.first->removeInstance(Key.second);
+                     });
+    try {
+      NamedInst.emplace(Name, CompInst);
+    } catch (...) {
+      Linked.unlinkStore(this, Name);
+      throw;
+    }
     return {};
   }
 

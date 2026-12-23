@@ -75,7 +75,11 @@ WasmEdge_ModuleInstanceCreate(const WasmEdge_String ModuleName)
 /// \param HostData the host data to set for the module instance. When calling
 /// the finalizer, this pointer will be passed as the argument to the finalizer
 /// function.
-/// \param Finalizer the function to finalize the host data.
+/// \param Finalizer the function to finalize the host data. It can run on any
+/// thread that releases the instance. It can start executions, but it cannot
+/// wait for an asynchronous one, and it cannot reset or delete a VM or delete
+/// an executor. It must not wait for work of the host that needs the finalizer
+/// to return first.
 ///
 /// \returns pointer to context, NULL if failed.
 WASMEDGE_CAPI_EXPORT extern WasmEdge_ModuleInstanceContext *
@@ -569,6 +573,17 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ModuleInstanceDelete(
 
 // >>>>>>>> WasmEdge function instance functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
+/// Body of a host function.
+///
+/// The references in `Params` are valid until the host function returns.
+///
+/// The runtime takes the references in `Returns` after the host function
+/// returns. Until then, something must keep each struct and each array in it
+/// alive: an argument in `Params`, or a retention that no other thread
+/// releases. See `WasmEdge_ExecutorReleaseRef`. The host function can release
+/// its own retention before it returns. It must not give a reference that only
+/// a WasmEdge_Async owns and delete that object, and it must not let a host
+/// function in a nested execution release the only retention.
 typedef WasmEdge_Result (*WasmEdge_HostFunc_t)(
     void *Data, const WasmEdge_CallingFrameContext *CallFrameCxt,
     const WasmEdge_Value *Params, WasmEdge_Value *Returns);
@@ -631,6 +646,8 @@ WasmEdge_FunctionInstanceCreate(const WasmEdge_FunctionTypeContext *Type,
                                 WasmEdge_HostFunc_t HostFunc, void *Data,
                                 const uint64_t Cost) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Body of a host function of a language binding. The rules for the references
+/// are those of `WasmEdge_HostFunc_t`.
 typedef WasmEdge_Result (*WasmEdge_WrapFunc_t)(
     void *This, void *Data, const WasmEdge_CallingFrameContext *CallFrameCxt,
     const WasmEdge_Value *Params, const uint32_t ParamLen,
@@ -861,6 +878,10 @@ WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
 /// and owned by the context. The caller should __NOT__ call the
 /// `WasmEdge_TableTypeDelete`.
 ///
+/// A grow of the table changes the limit in the context. So the caller reads
+/// the limit only while no other thread can grow the table.
+/// `WasmEdge_TableInstanceGetSize` has no such rule.
+///
 /// \param Cxt the WasmEdge_TableInstanceContext.
 ///
 /// \returns pointer to context, NULL if failed.
@@ -869,6 +890,11 @@ WasmEdge_TableInstanceGetTableType(const WasmEdge_TableInstanceContext *Cxt)
     WASMEDGE_CAPI_NOEXCEPT;
 
 /// Get the reference value in a table instance.
+///
+/// This function retains nothing. For a struct or an array, it gives a null
+/// reference of the nullable form of the reference type of the table. Use
+/// `WasmEdge_TableInstanceGetDataRetained` to get the object. Another reference
+/// is borrowed: a function reference is valid while its module instance is.
 ///
 /// \param Cxt the WasmEdge_TableInstanceContext.
 /// \param [out] Data the result reference value.
@@ -880,6 +906,28 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result
 WasmEdge_TableInstanceGetData(const WasmEdge_TableInstanceContext *Cxt,
                               WasmEdge_Value *Data,
                               const uint64_t Offset) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the reference value in a table instance, and retain it.
+///
+/// This function gives the real value. If it is a struct or an array, the
+/// executor retains it until the caller releases it. See
+/// `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
+///
+/// This function returns an error if a context or the `Data` is NULL, or if the
+/// offset is not in the table. Then it retains nothing.
+///
+/// \param ExecCxt the WasmEdge_ExecutorContext that retains the reference. For
+/// a VM, use `WasmEdge_VMGetExecutorContext`.
+/// \param Cxt the WasmEdge_TableInstanceContext.
+/// \param [out] Data the result reference value.
+/// \param Offset the reference value offset (index) in the table instance.
+///
+/// \returns WasmEdge_Result. Call `WasmEdge_ResultGetMessage` for the error
+/// message.
+WASMEDGE_CAPI_EXPORT extern WasmEdge_Result
+WasmEdge_TableInstanceGetDataRetained(
+    WasmEdge_ExecutorContext *ExecCxt, const WasmEdge_TableInstanceContext *Cxt,
+    WasmEdge_Value *Data, const uint64_t Offset) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Set the reference value in a table instance.
 ///
@@ -1122,11 +1170,39 @@ WasmEdge_GlobalInstanceGetGlobalType(const WasmEdge_GlobalInstanceContext *Cxt)
 
 /// Get the value from a global instance.
 ///
+/// This function retains nothing. For a struct or an array, it gives a null
+/// reference of the nullable form of the value type of the global. Use
+/// `WasmEdge_GlobalInstanceGetValueRetained` to get the object. Another
+/// reference is borrowed: a function reference is valid while its module
+/// instance is.
+///
 /// \param Cxt the WasmEdge_GlobalInstanceContext.
 ///
 /// \returns the current value of the global instance.
 WASMEDGE_CAPI_EXPORT extern WasmEdge_Value WasmEdge_GlobalInstanceGetValue(
     const WasmEdge_GlobalInstanceContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the value from a global instance, and retain it.
+///
+/// This function gives the real value. If it is a struct or an array, the
+/// executor retains it until the caller releases it. See
+/// `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
+///
+/// This function returns an error if a context or the `Value` is NULL. Then it
+/// retains nothing.
+///
+/// \param ExecCxt the WasmEdge_ExecutorContext that retains the reference. For
+/// a VM, use `WasmEdge_VMGetExecutorContext`.
+/// \param Cxt the WasmEdge_GlobalInstanceContext.
+/// \param [out] Value the current value of the global instance.
+///
+/// \returns WasmEdge_Result. Call `WasmEdge_ResultGetMessage` for the error
+/// message.
+WASMEDGE_CAPI_EXPORT extern WasmEdge_Result
+WasmEdge_GlobalInstanceGetValueRetained(
+    WasmEdge_ExecutorContext *ExecCxt,
+    const WasmEdge_GlobalInstanceContext *Cxt,
+    WasmEdge_Value *Value) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Set the value in a global instance.
 ///

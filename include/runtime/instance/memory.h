@@ -34,6 +34,11 @@
 #include <utility>
 
 namespace WasmEdge {
+
+namespace Executor {
+struct StopState;
+} // namespace Executor
+
 namespace Runtime {
 namespace Instance {
 
@@ -404,35 +409,34 @@ public:
     return {};
   }
 
+  /// State of a waiter. The one change out of `Parked` decides the result of
+  /// the wait: a notify sets `Notified`, and the waiter itself sets `Left` when
+  /// it stops or times out.
+  enum class WaitState : uint8_t { Parked, Notified, Left };
+
   /// Waiter support for atomic wait/notify across threads.
   struct Waiter {
+    explicit Waiter(const Executor::StopState &S) noexcept : Stop(S) {}
+
+    /// Guards `State`. No thread takes another lock while it holds this one.
     std::mutex Mutex;
     std::condition_variable Cond;
-    bool Notified = false;
-    Waiter() noexcept = default;
+    WaitState State = WaitState::Parked;
+    /// Stop state of the invocation that waits. It outlives the entry.
+    const Executor::StopState &Stop;
   };
 
+  /// The mutex of the waiter list. A thread that holds it can take the mutex of
+  /// a waiter, and no other lock.
   std::mutex &getWaiterMapMutex() noexcept { return WaiterMapMutex; }
 
   std::unordered_multimap<uint64_t, Waiter> &getWaiterMap() noexcept {
     return WaiterMap;
   }
 
-  /// Wake all waiters on this memory instance (used by Executor::stop()).
-  void notifyAllWaiters() noexcept {
-    std::unique_lock<std::mutex> Locker(WaiterMapMutex);
-    for (auto &[Addr, W] : WaiterMap) {
-      // Lock the Waiter mutex and notify while holding it. This pairs with
-      // the wait loop which checks StopToken under this same mutex before
-      // entering Cond.wait(). The lock ensures we either:
-      // (a) block until the waiter enters Cond.wait() — then wake it, or
-      // (b) run before the waiter checks StopToken — it will see it set.
-      std::unique_lock<std::mutex> WaiterLocker(W.Mutex);
-      W.Cond.notify_all();
-    }
-  }
-
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// Update the page count in the limit and its live mirror synchronously.
   void setLivePageCount(const uint64_t Count) noexcept {
     MemType.getLimit().setMin(Count);

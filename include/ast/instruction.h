@@ -252,6 +252,7 @@ public:
 
 private:
   friend class InstrBuf;
+  friend struct WasmEdge::LayoutDigest;
 
   /// Constructor from the record address.
   explicit Instruction(const uint8_t *P) noexcept : Ptr(P) {}
@@ -602,6 +603,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// Size of an End record in bytes.
   static inline constexpr const uint32_t EndSize = static_cast<uint32_t>(
       sizeof(Instruction::Header) + sizeof(Instruction::EndImm));

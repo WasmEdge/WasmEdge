@@ -22,6 +22,7 @@ class Executable;
 /// Holder class for a library symbol.
 template <typename T = void> class Symbol {
 private:
+  friend struct LayoutDigest;
   friend class Executable;
   template <typename> friend class Symbol;
 

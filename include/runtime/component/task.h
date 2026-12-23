@@ -374,6 +374,8 @@ public:
   /// @}
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// The task state of the specification: resolution and cancellation.
   enum class TaskState : uint8_t {
     Initial,

@@ -3,13 +3,37 @@
 
 #include "gc/controller.h"
 
+#include "common/spdlog.h"
+#include "runtime/containerrecord.h"
 #include "runtime/instance/tag.h"
+#include "runtime/refheap.h"
+#include "runtime/sharedstate.h"
 
 #include <algorithm>
+#include <cassert>
 #include <exception>
+
+using namespace std::literals;
 
 namespace WasmEdge {
 namespace GC {
+
+namespace {
+/// Most workers of one controller. They all take the objects from one list
+/// under one mutex, so more threads add little. Each one also takes address
+/// space for its stack, which a 32-bit host lacks.
+constexpr uint32_t kMaxWorkers = 4;
+
+/// Raise or lower the lock depth of a thread for a long lock.
+void raiseLongLock(ThreadRecord &Thread) noexcept {
+  ++Thread.LockDepth;
+  ++Thread.LongLocks;
+}
+void lowerLongLock(ThreadRecord &Thread) noexcept {
+  --Thread.LockDepth;
+  --Thread.LongLocks;
+}
+} // namespace
 
 void PendingExnRecord::set(Runtime::Instance::TagInstance &T, uint64_t Off,
                            Span<const ValVariant> Vals) noexcept {
@@ -54,6 +78,7 @@ Registration::Registration(Controller &C, std::vector<ValVariant> &S,
     Ctrl.admitLocked(Lock, *Record);
   }
   Outer = std::exchange(Record->Top, this);
+  Callbacks = Record->Callbacks;
 }
 
 Registration::~Registration() noexcept {
@@ -73,7 +98,20 @@ Registration::~Registration() noexcept {
   }
 }
 
+void Registration::recover() noexcept {
+  if (CurrentExn != nullptr) {
+    *CurrentExn = &PendingExn;
+  }
+  {
+    std::unique_lock Lock(Ctrl.RegistryMtx);
+    Record->Top = this;
+    Ctrl.admitLocked(Lock, *Record);
+  }
+  Ctrl.endCallbacks(*Record, Callbacks);
+}
+
 NativeScope::NativeScope(Controller &C) noexcept : Ctrl(C) {
+  assert(Runtime::ContainerRecord::ReadLock::getDepth() == 0);
   std::unique_lock Lock(Ctrl.RegistryMtx);
   Record = Ctrl.findRecordLocked(std::this_thread::get_id());
   if (Record != nullptr) {
@@ -83,17 +121,59 @@ NativeScope::NativeScope(Controller &C) noexcept : Ctrl(C) {
 }
 
 NativeScope::~NativeScope() noexcept {
+  assert(Runtime::ContainerRecord::ReadLock::getDepth() == 0);
   if (Record != nullptr && Saved == MutatorState::Running) {
     std::unique_lock Lock(Ctrl.RegistryMtx);
     Ctrl.admitLocked(Lock, *Record);
   }
 }
 
+void enterNative(std::optional<NativeScope> &Scope) noexcept {
+  if (auto *Heap = Runtime::getSharedState().Heap.load()) {
+    Scope.emplace(*Heap->getController());
+  }
+}
+
+LockDepthScope::LockDepthScope(const void *Lock) noexcept
+    : Lock(Lock), Outer(std::exchange(getThreadRecord().Locks, this)) {
+  raiseLongLock(getThreadRecord());
+}
+
+LockDepthScope::~LockDepthScope() noexcept {
+  auto &Thread = getThreadRecord();
+  Thread.Locks = Outer;
+  lowerLongLock(Thread);
+}
+
+ProducerScope::ProducerScope(const void *Producer) noexcept
+    : Producer(Producer),
+      Outer(std::exchange(getThreadRecord().Producers, this)),
+      Locks(getThreadRecord().Locks), LockDepth(getThreadRecord().LockDepth),
+      LongLocks(getThreadRecord().LongLocks),
+      Finalizers(getThreadRecord().Finalizers) {}
+
+ProducerScope::~ProducerScope() noexcept {
+  getThreadRecord().Producers = Outer;
+}
+
+void ProducerScope::recover() const noexcept {
+  auto &Thread = getThreadRecord();
+  Thread.Producers = this;
+  Thread.Locks = Locks;
+  Thread.LockDepth = LockDepth;
+  Thread.LongLocks = LongLocks;
+  Thread.Finalizers = Finalizers;
+}
+
+uint32_t &FinalizerScope::getDepth() noexcept {
+  return getThreadRecord().Finalizers;
+}
+
 Expect<ExclusiveWindow> ExclusiveWindow::enter(Controller &C,
                                                ExclusiveState S) noexcept {
   EXPECTED_TRY(C.takeToken(S));
   if (Controller::stopsMutators(S)) {
-    C.stopMutators();
+    C.stopMutators(S);
   }
   return ExclusiveWindow(C, S);
 }
@@ -138,6 +218,22 @@ std::optional<MutatorState> Controller::currentMutatorState() noexcept {
   return std::nullopt;
 }
 
+bool Controller::holdsLongLock(const void *Lock) noexcept {
+  const auto *Scope = getThreadRecord().Locks;
+  while (Scope != nullptr && Scope->Lock != Lock) {
+    Scope = Scope->Outer;
+  }
+  return Scope != nullptr;
+}
+
+bool Controller::isInInvocationOf(const void *Producer) noexcept {
+  const auto *Scope = getThreadRecord().Producers;
+  while (Scope != nullptr && Scope->Producer != Producer) {
+    Scope = Scope->Outer;
+  }
+  return Scope != nullptr;
+}
+
 Controller::MutatorRecord *
 Controller::findRecordLocked(std::thread::id Tid) noexcept {
   auto *R = Records;
@@ -145,6 +241,19 @@ Controller::findRecordLocked(std::thread::id Tid) noexcept {
     R = R->Next;
   }
   return R;
+}
+
+Controller::MutatorRecord *Controller::findCallbackRecord() noexcept {
+  std::unique_lock Lock(RegistryMtx);
+  auto *const R = findRecordLocked(std::this_thread::get_id());
+  return R != nullptr && R->Callbacks != 0 ? R : nullptr;
+}
+
+void Controller::endCallbacks(MutatorRecord &R, uint32_t Depth) noexcept {
+  R.Callbacks = Depth;
+  if (unlikely(R.LastRelease != nullptr && R.LastRelease->Depth > Depth)) {
+    R.LastRelease = Alloc.endDeferredRoots(R.LastRelease, Depth);
+  }
 }
 
 void Controller::setStateLocked(MutatorRecord &R, MutatorState S) noexcept {
@@ -181,7 +290,7 @@ void Controller::park() noexcept {
   }
 }
 
-void Controller::stopMutators() noexcept {
+bool Controller::stopMutators(ExclusiveState S) noexcept {
   const auto Self = std::this_thread::get_id();
   std::unique_lock Lock(RegistryMtx);
   assuming(!StopFlag.load(std::memory_order_relaxed));
@@ -190,7 +299,11 @@ void Controller::stopMutators() noexcept {
   const auto *R = findRecordLocked(Self);
   const uint32_t Own =
       R != nullptr && R->State == MutatorState::Running ? 1 : 0;
-  StoppedCV.wait(Lock, [&] { return RunningCount == Own; });
+  StoppedCV.wait(Lock, [&] {
+    return RunningCount == Own ||
+           (S == ExclusiveState::Collect && isShutDown());
+  });
+  return RunningCount == Own;
 }
 
 void Controller::resumeMutators() noexcept {
@@ -201,34 +314,56 @@ void Controller::resumeMutators() noexcept {
   ResumeCV.notify_all();
 }
 
+void Controller::takeTokenLocked(ExclusiveState S) noexcept {
+  Token = S;
+  TokenOwner = std::this_thread::get_id();
+  ++ServedTicket;
+  if (S == ExclusiveState::Collect) {
+    ++ActiveCoordinators;
+  }
+  raiseLongLock(getThreadRecord());
+}
+
 Expect<void> Controller::takeToken(ExclusiveState S) noexcept {
-  const auto Self = std::this_thread::get_id();
+  uint64_t Ticket;
   const auto TryTake = [&]() noexcept {
-    if (ShutDown || Token) {
+    if (ShutDown || Token || ServedTicket != Ticket) {
       return false;
     }
-    Token = S;
-    TokenOwner = Self;
+    takeTokenLocked(S);
     return true;
   };
   {
     std::unique_lock Lock(ControllerMtx);
+    Ticket = NextTicket++;
     if (TryTake()) {
       return {};
     }
-    assuming(TokenOwner != Self);
     if (ShutDown) {
       return Unexpect(ErrCode::Value::RuntimeInitFailed);
     }
+    assuming(TokenOwner != std::this_thread::get_id());
   }
   // The lock ends before the scope does.
   const NativeScope Native(*this);
   std::unique_lock Lock(ControllerMtx);
-  TokenCV.wait(Lock, [&]() noexcept { return ShutDown || !Token; });
+  TokenCV.wait(Lock, [&]() noexcept {
+    return ShutDown || (!Token && ServedTicket == Ticket);
+  });
   if (!TryTake()) {
     return Unexpect(ErrCode::Value::RuntimeInitFailed);
   }
   return {};
+}
+
+bool Controller::tryTakeToken(ExclusiveState S) noexcept {
+  std::unique_lock Lock(ControllerMtx);
+  if (ShutDown || Token || ServedTicket != NextTicket) {
+    return false;
+  }
+  ++NextTicket;
+  takeTokenLocked(S);
+  return true;
 }
 
 void Controller::releaseToken(ExclusiveState S) noexcept {
@@ -240,7 +375,12 @@ void Controller::releaseToken(ExclusiveState S) noexcept {
   assuming(TokenOwner == std::this_thread::get_id());
   Token.reset();
   TokenOwner = {};
+  if (S == ExclusiveState::Collect) {
+    --ActiveCoordinators;
+  }
+  lowerLongLock(getThreadRecord());
   TokenCV.notify_all();
+  ShutdownCV.notify_all();
 }
 
 bool Controller::ownsToken() noexcept {
@@ -281,10 +421,30 @@ bool Controller::driveCycle() noexcept {
   if (!Window) {
     return false;
   }
-  if (CycleRequested.exchange(false, std::memory_order_relaxed)) {
-    Alloc.runCycle();
+  return !CycleRequested.exchange(false, std::memory_order_relaxed) ||
+         runCycle();
+}
+
+bool Controller::runCycle() noexcept {
+  NextAutoCycle.store(getNextAutoCycle(), std::memory_order_relaxed);
+  return Alloc.runCycle();
+}
+
+bool Controller::commitCycle() noexcept {
+  std::unique_lock Lock(ControllerMtx);
+  return !ShutDown;
+}
+
+void Controller::runAutoCycle() noexcept {
+  if (!canDriveCycle() || !tryTakeToken(ExclusiveState::Collect)) {
+    return;
   }
-  return true;
+  const ExclusiveWindow Window(*this, ExclusiveState::Collect);
+  // Another thread can run a cycle before this one has the token.
+  if (isAutoCycleDue()) {
+    CycleRequested.store(false, std::memory_order_relaxed);
+    runCycle();
+  }
 }
 
 void Controller::handleRequest(bool Here) noexcept {
@@ -293,11 +453,11 @@ void Controller::handleRequest(bool Here) noexcept {
   }
   {
     std::unique_lock Lock(ControllerMtx);
-    if (isInDriverScopeLocked()) {
+    if (ShutDown || isInDriverScopeLocked()) {
       return;
     }
   }
-  if (Here) {
+  if (Here && getLockDepth() == 0) {
     runRequestedCycles();
   }
   if (isCycleRequested() && getWorkerState() == WorkerState::Running) {
@@ -313,8 +473,7 @@ bool Controller::collect() noexcept {
   if (!Window) {
     return false;
   }
-  Alloc.runCycle();
-  return true;
+  return runCycle();
 }
 
 bool Controller::makeRoom() noexcept {
@@ -325,13 +484,13 @@ bool Controller::makeRoom() noexcept {
   return collect();
 }
 
-Expect<void> Controller::tryStartWorkers(bool WaitForAttempt) noexcept {
+Expect<void> Controller::tryStartWorkers(bool IsExplicit) noexcept {
   if (getWorkerState() == WorkerState::Running) {
     return {};
   }
   const NativeScope Native(*this);
   std::unique_lock Lock(WorkerStartMtx, std::defer_lock);
-  if (WaitForAttempt) {
+  if (IsExplicit) {
     Lock.lock();
   } else if (!Lock.try_lock()) {
     return {};
@@ -341,13 +500,19 @@ Expect<void> Controller::tryStartWorkers(bool WaitForAttempt) noexcept {
     return {};
   case WorkerState::ShutDown:
     return Unexpect(ErrCode::Value::RuntimeInitFailed);
+  case WorkerState::Failed:
+    if (!IsExplicit) {
+      return {};
+    }
+    break;
   default:
     break;
   }
   Workers.store(WorkerState::Starting, std::memory_order_release);
   try {
     auto Started = std::make_unique<WorkerPool>(Alloc);
-    const uint32_t Count = std::max(1U, std::thread::hardware_concurrency());
+    const uint32_t Count =
+        std::clamp(std::thread::hardware_concurrency(), 1U, kMaxWorkers);
     Started->Threads.reserve(Count);
     for (uint32_t I = 0; I < Count; ++I) {
       Started->Threads.emplace_back([this, &S = Started->Signals] {
@@ -366,32 +531,70 @@ Expect<void> Controller::tryStartWorkers(bool WaitForAttempt) noexcept {
   return {};
 }
 
-bool Controller::isShutDown() noexcept {
-  std::unique_lock Lock(ControllerMtx);
-  return ShutDown;
+void Controller::startWorkersAtEntry() noexcept {
+  auto *const Heap = Runtime::RefHeap::getGlobal();
+  if (unlikely(Heap == nullptr)) {
+    return;
+  }
+  auto &Ctrl = *Heap->getController();
+  if (likely(Ctrl.getWorkerState() != WorkerState::NotStarted) ||
+      isNestedCall()) {
+    return;
+  }
+  // A shutdown also gives an error.
+  if (!Ctrl.tryStartWorkers(false) &&
+      Ctrl.getWorkerState() == WorkerState::Failed) {
+    spdlog::warn("The threads of the garbage collector cannot start. The "
+                 "threads that run Wasm collect without them. Call "
+                 "WasmEdge_RuntimeStartCollector to try again."sv);
+  }
 }
 
 void Controller::shutdown() noexcept {
   const NativeScope Native(*this);
-  std::unique_ptr<WorkerPool> Last;
   {
+    // An attempt in progress holds the mutex until its end.
     std::unique_lock Lock(WorkerStartMtx);
     Workers.store(WorkerState::ShutDown, std::memory_order_release);
-    Last = std::move(Pool);
   }
   {
     std::unique_lock Lock(ControllerMtx);
     ShutDown = true;
     TokenCV.notify_all();
   }
+  {
+    std::unique_lock Lock(RegistryMtx);
+    StoppedCV.notify_all();
+  }
+  Alloc.wakeCoordinator();
+  {
+    const auto Self = std::this_thread::get_id();
+    std::unique_lock Lock(ControllerMtx);
+    ShutdownCV.wait(Lock, [&]() noexcept {
+      return ActiveCoordinators == 0 || TokenOwner == Self;
+    });
+    ShutdownCV.wait(Lock,
+                    [&]() noexcept { return !Token || TokenOwner == Self; });
+  }
+  std::unique_lock Lock(WorkerStartMtx);
+  if (Pool) {
+    Pool->stop();
+  }
 }
 
-Controller::WorkerPool::~WorkerPool() noexcept {
+void Controller::WorkerPool::stop() noexcept {
   Alloc.stopWorkers(Signals);
   for (auto &Thread : Threads) {
-    Thread.join();
+    if (Thread.joinable() && Thread.get_id() != std::this_thread::get_id()) {
+      Thread.join();
+    }
   }
 }
 
 } // namespace GC
+
+uint32_t &Runtime::ContainerRecord::ReadLock::getDepth() noexcept {
+  return GC::getThreadRecord().ReadLocks;
+}
+
 } // namespace WasmEdge

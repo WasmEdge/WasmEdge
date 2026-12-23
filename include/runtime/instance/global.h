@@ -56,11 +56,18 @@ public:
   /// Getter for global type.
   const AST::GlobalType &getGlobalType() const noexcept { return GlobType; }
 
-  /// Getter for value.
-  const ValVariant &getValue() const noexcept { return Value; }
-  /// Same, for compiled code. Only a registered container takes a heap
-  /// reference through it.
-  ValVariant &getValue() noexcept { return Value; }
+  /// Get a copy of the value. Nothing keeps the object of a reference alive.
+  /// `Executor::getValueRetained` makes a root for it.
+  ValVariant getValue() const noexcept {
+    if (GlobType.getValType().isRefType()) {
+      return RefSlot::loadRef(Value.get<RefVariant>());
+    }
+    return Value;
+  }
+
+  /// Internal: get the address of the value for compiled code. Only a
+  /// registered container takes a heap reference through it.
+  ValVariant *getValueAddr() noexcept { return &Value; }
 
   /// Setter for value.
   void setValue(const ValVariant &Val) noexcept {
@@ -82,6 +89,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of global instance.
   /// @{
   ContainerRecord Record{ContainerRecord::Kind::Global, this};

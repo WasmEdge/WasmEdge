@@ -106,6 +106,9 @@ static WasmEdge_ModuleDescriptor ModuleDesc[] = {{
     .Description = "This is for the plugin tests in WasmEdge C API.",
     .Create = CreateTestModule,
 }};
+#if defined(_MSC_VER)
+#pragma warning(disable : 4232) /* address of a function of a DLL */
+#endif
 static WasmEdge_PluginDescriptor Desc = {
     .Name = "wasmedge_plugintest_c",
     .Description = "",
@@ -121,6 +124,7 @@ static WasmEdge_PluginDescriptor Desc = {
     .ProgramOptionCount = 1,
     .ModuleDescriptions = ModuleDesc,
     .ProgramOptions = PODesc,
+    WasmEdge_Plugin_RuntimeFields,
 };
 
 WASMEDGE_CAPI_PLUGIN_EXPORT const WasmEdge_PluginDescriptor *

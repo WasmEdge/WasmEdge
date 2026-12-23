@@ -23,7 +23,8 @@ namespace Executor {
 Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
 ComponentExecutor::instantiate(Runtime::Component::StoreManager &StoreMgr,
                                const AST::Component::Component &Comp,
-                               std::optional<std::string_view> Name) {
+                               std::optional<std::string_view> Name,
+                               StopState *Stop) {
   // Check that the component is validated.
   if (unlikely(!Comp.getIsValidated())) {
     spdlog::error(ErrCode::Value::NotValidated);
@@ -67,10 +68,11 @@ ComponentExecutor::instantiate(Runtime::Component::StoreManager &StoreMgr,
 
   // The instantiation is one embedder entry: a start function runs as a
   // task under it.
-  EXPECTED_TRY(runEntry(
-      *CompInst, /*IsInstantiate=*/true, [this, &CompInst, &Comp, &StoreMgr]() {
-        return instantiate(*CompInst, Comp, &StoreMgr, nullptr);
-      }));
+  EXPECTED_TRY(runEntry(*CompInst, /*IsInstantiate=*/true, Stop,
+                        [this, &CompInst, &Comp, &StoreMgr]() {
+                          return instantiate(*CompInst, Comp, &StoreMgr,
+                                             nullptr);
+                        }));
 
   if (Name.has_value()) {
     EXPECTED_TRY(registerComponent(StoreMgr, *CompInst));
@@ -205,15 +207,21 @@ ComponentExecutor::instantiateModule(
     }
     return nullptr;
   };
+  auto Instantiate = [this, &CompInst, &ModuleFinder, &ModInst,
+                      &Mod]() -> Expect<void> {
+    auto *const Stop = TaskStack != nullptr
+                           ? TaskStack->getStopState()
+                           : CompInst.getEntryRoot()->EntryStop;
+    return Core.instantiateModule(ModuleFinder, *ModInst, Mod, Stop)
+        .map_error(
+            [this, Stop](ErrCode Err) { return getCoreError(Err, Stop); });
+  };
   // A start function of the module may suspend, so it runs as a task.
   if (Mod.getStartSection().getContent().has_value()) {
-    EXPECTED_TRY(runImplicitTask(
-        &CompInst, getCurrentThread(CompInst),
-        [this, &ModuleFinder, &ModInst, &Mod]() -> Expect<void> {
-          return Core.instantiateModule(ModuleFinder, *ModInst, Mod);
-        }));
+    EXPECTED_TRY(
+        runImplicitTask(&CompInst, getCurrentThread(CompInst), Instantiate));
   } else {
-    EXPECTED_TRY(Core.instantiateModule(ModuleFinder, *ModInst, Mod));
+    EXPECTED_TRY(Instantiate());
   }
   return ModInst;
 }

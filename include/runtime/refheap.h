@@ -16,6 +16,7 @@
 
 #include "common/defines.h"
 #include "common/errcode.h"
+#include "common/types.h"
 #include "runtime/heapmode.h"
 #include "system/allocator.h"
 
@@ -146,8 +147,9 @@ struct NewDataSlot;
 
 /// Box of a host pointer that an externref holds.
 struct ExternBox {
-  explicit ExternBox(const void *H) noexcept : Host(H) {}
+  ExternBox(const void *H, ExternTag T) noexcept : Host(H), Tag(T) {}
   const void *Host;
+  ExternTag Tag;
 };
 template <> struct HeapTraits<ExternBox> {
   static constexpr HeapKind Kind = HeapKind::ExternBox;
@@ -299,24 +301,16 @@ public:
 
   /// The heap shared by the whole process, with its collector. If a flat heap
   /// cannot be created, the global heap uses chunk mode. It is never destroyed.
-  /// Starts no thread. Fails with RefHeapUnsupported if this host supports no
-  /// mode, with RefHeapFull if the heap cannot be allocated, or with
-  /// RuntimeInitFailed if the controller of the collector cannot. A failure
-  /// publishes nothing, and a later call tries again.
+  /// The library with this copy of the runtime then stays until the process
+  /// exits. Starts no thread. Fails with RefHeapUnsupported if this host
+  /// supports no mode, with RefHeapFull if the heap cannot be allocated, or
+  /// with RuntimeInitFailed if the controller of the collector cannot, or if
+  /// the library cannot be kept. A failure publishes nothing, and a later call
+  /// tries again.
   WASMEDGE_EXPORT static Expect<RefHeap *> tryGetGlobal() noexcept;
 
   /// The heap of tryGetGlobal, or null if it cannot be created.
   WASMEDGE_EXPORT static RefHeap *getGlobal() noexcept;
-
-  /// Use `Heap` as the global heap of this runtime copy. Fails if this copy
-  /// already uses a different global heap, or cannot use the mode of `Heap`.
-  WASMEDGE_EXPORT static bool attachGlobal(RefHeap *Heap) noexcept;
-
-  /// Use `Heap` and `Types` as the global heap and the global canonical type
-  /// table of this runtime copy, both or neither. Fails if this copy already
-  /// uses a different heap or table, for example because a plugin used either
-  /// one before the loader attached them.
-  static bool attachGlobal(RefHeap *Heap, CanonicalTypeTable *Types) noexcept;
 
   ~RefHeap() noexcept;
   RefHeap(const RefHeap &) = delete;
@@ -485,17 +479,20 @@ public:
                                uint64_t FieldBytes) noexcept;
 
   /// Word of the box of `Host`, or 0 for a null `Host`. The same host
-  /// pointer gives the same box until `unboxExtern` releases it. Other boxes
-  /// live until the heap is destroyed.
-  WASMEDGE_EXPORT Expect<uint64_t> boxExtern(const void *Host) noexcept;
+  /// pointer and tag give the same box until `unboxExtern` releases it. Other
+  /// boxes live until the heap is destroyed.
+  WASMEDGE_EXPORT Expect<uint64_t>
+  boxExtern(const void *Host, ExternTag Tag = ExternTag::Default) noexcept;
+  /// Release the box of `Host` and `Tag`, if there is one. The words of the box
+  /// then decode to null. Any thread can call this, registered or not, also
+  /// while other threads decode the box or a cycle marks.
+  WASMEDGE_EXPORT void unboxExtern(const void *Host,
+                                   ExternTag Tag = ExternTag::Default) noexcept;
 
-  /// Release the box of `Host`, if it has one. The words of the box then
-  /// decode to null. Any thread can call this, registered or not, also while
-  /// other threads decode the box or a cycle marks.
-  WASMEDGE_EXPORT void unboxExtern(const void *Host) noexcept;
-
-  /// Host pointer of the live box at `Off`, or null.
-  WASMEDGE_EXPORT const void *getExternHost(uint64_t Off) const noexcept;
+  /// Host pointer of the live box with the tag `Tag` at `Off`, or null.
+  WASMEDGE_EXPORT const void *
+  getExternHost(uint64_t Off,
+                ExternTag Tag = ExternTag::Default) const noexcept;
 
   /// Owning handle of an object that `UniqueHeapPtr::release` gave out, or
   /// an empty handle if `Ptr` is not a live object of `T` in this heap.
@@ -505,10 +502,14 @@ public:
   Expect<SharedHeapPtr<T>> makeShared(ArgsT &&...Args) noexcept;
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   template <typename T> friend class UniqueHeapPtr;
   template <typename T> friend class SharedHeapPtr;
   friend struct RefHeapTestAccess;
   friend class GC::Allocator;
+
+  /// Create a heap with its controller, for tryGetGlobal.
+  static Expect<RefHeap *> createGlobal() noexcept;
 
   template <typename T> struct Constructed {
     HeapHeader *Header;
@@ -807,7 +808,8 @@ private:
   /// Guards the boxes and their contents. A thread takes the mutex of the box
   /// partition under it, and no lock of the collector.
   alignas(kCacheLineSize) mutable std::mutex BoxMutex;
-  std::unordered_map<const void *, uint64_t> Boxes;
+  /// Boxes of each tag by their host pointer.
+  std::unordered_map<const void *, uint64_t> Boxes[kExternTagCount];
 };
 
 /// Owning handle of a heap object. It cannot be copied.
@@ -854,6 +856,7 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class RefHeap;
   UniqueHeapPtr(RefHeap *H, T *P, uint64_t O) noexcept
       : Heap(H), Ptr(P), Off(O) {}
@@ -1015,24 +1018,12 @@ Expect<SharedHeapPtr<T>> RefHeap::makeShared(ArgsT &&...Args) noexcept {
 } // namespace Runtime
 } // namespace WasmEdge
 
-/// Give the runtime copy that defines this function the host heap and the
-/// host canonical type table. The plugin loader calls it after it checks the
-/// API version of the plugin descriptor.
+/// Attach hook of the plugin loaders before the shared state existed. Always
+/// returns false and does nothing, because a copy that gets only the heap and
+/// the type table would miss the collector. A runtime copy attaches with
+/// `wasmedge_plugin_runtime_attach_v1`.
 ///
-/// Every runtime copy exports this function, the shared library included. A
-/// C++ plugin also exports `wasmedge_plugin_refheap_attach` from
-/// `EXPORT_GET_DESCRIPTOR`, which calls this function in the runtime copy that
-/// the plugin links. The loader calls that hook first, because on Windows a
-/// symbol lookup in a plugin does not search the libraries that the plugin
-/// imports. A plugin that links the shared library of the host reaches the
-/// host function, and the call does nothing. Without either function, the
-/// loader takes the plugin to have no runtime copy of its own. The call sets
-/// both or neither, and the loader rejects a plugin whose call fails.
-///
-/// The runtime copy of a plugin works on the C++ objects of the host, their
-/// standard library containers and mutexes included. The plugin and the host
-/// must use the same compiler ABI, the same C++ standard library, and on
-/// Windows the same C runtime. The API version of the descriptor does not
-/// check this.
+/// `EXPORT_GET_DESCRIPTOR` still exports `wasmedge_plugin_refheap_attach` from
+/// each C++ plugin, which calls this function.
 extern "C" WASMEDGE_EXPORT bool wasmedge_refheap_attach(void *Heap,
                                                         void *Types) noexcept;

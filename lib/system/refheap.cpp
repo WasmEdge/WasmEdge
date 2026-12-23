@@ -184,19 +184,7 @@ void RefHeap::initDescriptor() noexcept {
   Desc.FuncTop = &P.Top;
 }
 
-namespace {
-std::atomic<RefHeap *> GlobalHeap = nullptr;
-std::mutex GlobalHeapMutex;
-} // namespace
-
-Expect<RefHeap *> RefHeap::tryGetGlobal() noexcept {
-  if (auto *Heap = GlobalHeap.load(std::memory_order_acquire)) {
-    return Heap;
-  }
-  std::unique_lock Lock(GlobalHeapMutex);
-  if (auto *Heap = GlobalHeap.load(std::memory_order_relaxed)) {
-    return Heap;
-  }
+Expect<RefHeap *> RefHeap::createGlobal() noexcept {
   auto Res = create(Limits{});
   if (!Res && getDefaultMode() == HeapMode::Flat &&
       isModeSupported(HeapMode::Chunk)) {
@@ -213,53 +201,17 @@ Expect<RefHeap *> RefHeap::tryGetGlobal() noexcept {
   } catch (const std::bad_alloc &) {
     return Unexpect(ErrCode::Value::RuntimeInitFailed);
   }
-  auto *Heap = Res->release();
 #ifdef WASMEDGE_GC_STAGE1_UNRELEASABLE
   spdlog::warn("This is an unreleasable build of the stage 1 garbage "
                "collector. It has a known memory-safety gap, and it is not "
                "for distribution."sv);
 #endif
-  GlobalHeap.store(Heap, std::memory_order_release);
-  return Heap;
-}
-
-RefHeap *RefHeap::getGlobal() noexcept {
-  if (auto Heap = tryGetGlobal()) {
-    return *Heap;
-  }
-  return nullptr;
+  return Res->release();
 }
 
 Expect<HeapMode> RefHeap::getGlobalMode() noexcept {
   EXPECTED_TRY(const auto *Heap, tryGetGlobal());
   return Heap->getMode();
-}
-
-bool RefHeap::attachGlobal(RefHeap *Heap) noexcept {
-  if (Heap == nullptr || !isModeSupported(Heap->getMode())) {
-    return false;
-  }
-  std::unique_lock Lock(GlobalHeapMutex);
-  auto *Current = GlobalHeap.load(std::memory_order_relaxed);
-  if (Current == nullptr) {
-    GlobalHeap.store(Heap, std::memory_order_release);
-    return true;
-  }
-  return Current == Heap;
-}
-
-bool RefHeap::attachGlobal(RefHeap *Heap, CanonicalTypeTable *Types) noexcept {
-  if (Heap == nullptr || !isModeSupported(Heap->getMode())) {
-    return false;
-  }
-  std::unique_lock Lock(GlobalHeapMutex);
-  auto *Current = GlobalHeap.load(std::memory_order_relaxed);
-  if ((Current != nullptr && Current != Heap) ||
-      !CanonicalTypeTable::attachGlobal(Types)) {
-    return false;
-  }
-  GlobalHeap.store(Heap, std::memory_order_release);
-  return true;
 }
 
 RefHeap::~RefHeap() noexcept {
@@ -836,12 +788,13 @@ const RefHeap::Part *RefHeap::findPart(uint64_t Off) const noexcept {
 
 } // namespace Runtime
 
-Expect<RefVariant> RefVariant::tryMakeExtern(const void *P) noexcept {
+Expect<RefVariant> RefVariant::tryMakeExtern(const void *P,
+                                             ExternTag Tag) noexcept {
   if (P == nullptr) {
     return RefVariant();
   }
   EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal());
-  EXPECTED_TRY(const uint64_t Box, Heap->boxExtern(P));
+  EXPECTED_TRY(const uint64_t Box, Heap->boxExtern(P, Tag));
   return make(Box);
 }
 
@@ -852,9 +805,9 @@ RefVariant RefVariant::makeExtern(const void *P) noexcept {
   return RefVariant();
 }
 
-void RefVariant::releaseExtern(const void *P) noexcept {
+void RefVariant::releaseExtern(const void *P, ExternTag Tag) noexcept {
   if (auto *Heap = Runtime::RefHeap::getGlobal()) {
-    Heap->unboxExtern(P);
+    Heap->unboxExtern(P, Tag);
   }
 }
 
@@ -873,12 +826,12 @@ void *decodeRef(Runtime::HeapKind Kind, uint64_t Off) noexcept {
 
 } // namespace
 
-const void *RefVariant::getExternHost() const noexcept {
+const void *RefVariant::getExternHost(ExternTag Tag) const noexcept {
   if (!Runtime::RefHeap::isObjectOffset(getOffset())) {
     return nullptr;
   }
   const auto *Heap = Runtime::RefHeap::getGlobal();
-  return Heap != nullptr ? Heap->getExternHost(getOffset()) : nullptr;
+  return Heap != nullptr ? Heap->getExternHost(getOffset(), Tag) : nullptr;
 }
 
 uint64_t RefVariant::encode(const void *P) noexcept {
@@ -903,17 +856,18 @@ RefVariant::getExceptionInst() const noexcept {
 
 namespace Runtime {
 
-Expect<uint64_t> RefHeap::boxExtern(const void *Host) noexcept {
+Expect<uint64_t> RefHeap::boxExtern(const void *Host, ExternTag Tag) noexcept {
   if (Host == nullptr) {
     return UINT64_C(0);
   }
   std::unique_lock Lock(BoxMutex);
-  if (auto It = Boxes.find(Host); It != Boxes.end()) {
+  auto &Known = Boxes[static_cast<size_t>(Tag)];
+  if (auto It = Known.find(Host); It != Known.end()) {
     return It->second;
   }
-  EXPECTED_TRY(auto Res, construct<ExternBox>(Host));
+  EXPECTED_TRY(auto Res, construct<ExternBox>(Host, Tag));
   try {
-    Boxes.emplace(Host, Res.Off);
+    Known.emplace(Host, Res.Off);
   } catch (const std::bad_alloc &) {
     destroy(Res.Ptr, Res.Off);
     return Unexpect(ErrCode::Value::RefHeapFull);
@@ -921,17 +875,18 @@ Expect<uint64_t> RefHeap::boxExtern(const void *Host) noexcept {
   return Res.Off;
 }
 
-void RefHeap::unboxExtern(const void *Host) noexcept {
+void RefHeap::unboxExtern(const void *Host, ExternTag Tag) noexcept {
   std::unique_lock Lock(BoxMutex);
-  if (auto It = Boxes.find(Host); It != Boxes.end()) {
+  auto &Known = Boxes[static_cast<size_t>(Tag)];
+  if (auto It = Known.find(Host); It != Known.end()) {
     const uint64_t Off = It->second;
-    Boxes.erase(It);
+    Known.erase(It);
     destroy(static_cast<ExternBox *>(decodeObject(HeapKind::ExternBox, Off)),
             Off);
   }
 }
 
-const void *RefHeap::getExternHost(uint64_t Off) const noexcept {
+const void *RefHeap::getExternHost(uint64_t Off, ExternTag Tag) const noexcept {
   if (decodeObject(HeapKind::ExternBox, Off) == nullptr) {
     return nullptr;
   }
@@ -939,7 +894,7 @@ const void *RefHeap::getExternHost(uint64_t Off) const noexcept {
   std::unique_lock Lock(BoxMutex);
   const auto *Box =
       static_cast<const ExternBox *>(decodeObject(HeapKind::ExternBox, Off));
-  return Box != nullptr ? Box->Host : nullptr;
+  return Box != nullptr && Box->Tag == Tag ? Box->Host : nullptr;
 }
 
 HeapHeader *RefHeap::getHeader(uint64_t Off) const noexcept {
@@ -1151,8 +1106,4 @@ void RefHeap::drainReturned() noexcept {
 } // namespace Runtime
 } // namespace WasmEdge
 
-bool wasmedge_refheap_attach(void *Heap, void *Types) noexcept {
-  using namespace WasmEdge::Runtime;
-  return RefHeap::attachGlobal(static_cast<RefHeap *>(Heap),
-                               static_cast<CanonicalTypeTable *>(Types));
-}
+bool wasmedge_refheap_attach(void *, void *) noexcept { return false; }

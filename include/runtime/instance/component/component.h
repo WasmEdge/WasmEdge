@@ -47,6 +47,7 @@ namespace WasmEdge {
 
 namespace Executor {
 class ComponentExecutor;
+struct StopState;
 } // namespace Executor
 
 namespace Runtime {
@@ -841,6 +842,10 @@ protected:
   /// Abort the tasks of this tree, those sharing a stack with them and their
   /// callers; IsPoisoning poisons the guest trees that lose a task.
   void abortTasks(bool IsPoisoning) noexcept {
+    if (std::all_of(OwnedTasks.begin(), OwnedTasks.end(),
+                    [](const auto &T) { return T->isAborted(); })) {
+      return;
+    }
     // A task found stays while the stacks unwind.
     std::unordered_set<Runtime::Component::Task *> Aborted;
     auto AddAborted = [&Aborted](Runtime::Component::Task &T) {
@@ -1105,33 +1110,49 @@ protected:
     LinkedStores.insert_or_assign(LinkedStoreKey{Store, std::string(Name)},
                                   Callback);
   }
+  /// Unlink one name, without an allocation for the key.
   void unlinkStore(Runtime::Component::StoreManager *Store,
-                   std::string_view Name) {
-    LinkedStores.erase(LinkedStoreKey{Store, std::string(Name)});
-  }
-  void unlinkAllStores() noexcept {
-    std::map<LinkedStoreKey, BeforeStoreUnlinkCallback *> Stores;
-    Stores.swap(LinkedStores);
-    for (auto &&[Key, Callback] : Stores) {
-      Callback(Key, this);
-    }
-  }
-  /// Release the providers; one whose owner already let go is deleted.
-  void releaseProviders() noexcept {
-    std::vector<ComponentInstance *> ToDelete;
-    for (auto *Provider : Providers) {
-      if (Provider->Life.releaseDependent()) {
-        ToDelete.push_back(Provider);
+                   std::string_view Name) noexcept {
+    for (auto It = LinkedStores.begin(); It != LinkedStores.end(); ++It) {
+      if (It->first.first == Store && It->first.second == Name) {
+        LinkedStores.erase(It);
+        return;
       }
     }
-    Providers.clear();
-    for (auto *Provider : ToDelete) {
-      delete Provider;
+  }
+  /// Unlink every name. A temporary container can allocate, even an empty one.
+  void unlinkAllStores() noexcept {
+    while (!LinkedStores.empty()) {
+      const auto Link = LinkedStores.extract(LinkedStores.begin());
+      Link.mapped()(Link.key(), this);
+    }
+  }
+  /// Release the providers, and delete each one that has no pin and no owner
+  /// left. The instance whose destructor started the cascade has the list of
+  /// them. A listed provider hands its own providers to that instance, which
+  /// deletes them after it, so a deep chain does not recurse.
+  void releaseProviders() noexcept {
+    ComponentInstance &First = Cascade != nullptr ? *Cascade : *this;
+    for (auto *Provider : Providers) {
+      if (Provider->Life.releaseDependent()) {
+        Provider->NextEnded = std::exchange(First.NextEnded, Provider);
+      }
+    }
+    if (Cascade != nullptr) {
+      return;
+    }
+    while (NextEnded != nullptr) {
+      auto *const Ended = NextEnded;
+      NextEnded = std::exchange(Ended->NextEnded, nullptr);
+      Ended->Cascade = this;
+      delete Ended;
     }
   }
   /// @}
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// The backpressure counter overflows at this value.
   static inline constexpr const int64_t MaxBackpressure = INT64_C(1) << 16;
   /// The largest index of the handle table.
@@ -1237,6 +1258,11 @@ private:
   std::map<LinkedStoreKey, BeforeStoreUnlinkCallback *> LinkedStores;
   std::unordered_set<ComponentInstance *> Providers;
   RefLifetime Life;
+  /// Links the ended providers of a cascade, which starts at the instance whose
+  /// destructor runs it.
+  ComponentInstance *NextEnded = nullptr;
+  /// The instance that deletes this one in its cascade, if any.
+  ComponentInstance *Cascade = nullptr;
 
   /// The store of a root instance: the waiting threads in park order, the
   /// thread holding the stack, the entry state and the latched trap.
@@ -1249,6 +1275,11 @@ private:
   std::vector<ComponentInstance *> EntryStores;
   /// On the entry root, whether the entry instantiates it.
   bool Instantiating = false;
+  /// On the entry root, the stop state of its entry for the core calls, and the
+  /// one that the scheduler reads. The second is null if the embedder entered
+  /// without a state. Both are null outside an entry.
+  Executor::StopState *EntryStop = nullptr;
+  Executor::StopState *SchedulerStop = nullptr;
   /// Held by an entry over every store it runs. An instance is never
   /// destroyed while it or a store importing from it is entered.
   std::mutex EntryMutex;

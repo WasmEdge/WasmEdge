@@ -135,13 +135,16 @@ public:
 
   /// Release one host root of `Producer` that holds the reference `Ref`. Reads
   /// only the word of `Ref`, which can be stale. Returns false if there is no
-  /// such root, as for a null reference.
+  /// such root, as for a null reference. In a CallbackScope, the object stays
+  /// alive until the innermost callback ends. The caller holds no leaf lock and
+  /// no lock of the collector.
   bool releaseRef(const void *Producer, RefVariant Ref) noexcept;
-  /// Release every host root of `Producer`. The roots of the other producers
-  /// and of the other kinds stay.
+  /// Release every host root of `Producer`, each like `releaseRef`. The roots
+  /// of the other producers and of the other kinds stay. The caller holds no
+  /// leaf lock and no lock of the collector.
   void releaseAllRefs(const void *Producer) noexcept;
-  /// Number of the roots of `Producer`, without those of a reservation that was
-  /// not committed.
+  /// Number of the roots of `Producer`, without the released ones and those of
+  /// a reservation that was not committed.
   size_t getRootCount(RootKind Kind, const void *Producer) noexcept;
 
   /// Add or remove an exception instance, whose payload references are roots
@@ -181,16 +184,65 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class Controller;
   friend class RootReservation;
 
+  /// One host root, or the room for one.
+  struct HostRoot {
+    struct Links {
+      HostRoot *Prev = nullptr;
+      HostRoot *Next = nullptr;
+    };
+    const void *Producer = nullptr;
+    /// Word of the reference.
+    uint64_t Offset = 0;
+    /// Number of the callbacks on the thread that released the root in one.
+    uint32_t Depth = 0;
+    /// Bucket of the producer and the word, or the list of the released
+    /// roots.
+    Links ByRef;
+    /// Bucket of the producer. For a released root, `Next` is the one that the
+    /// same thread released before.
+    Links ByProducer;
+  };
+  /// The committed host roots. The mutex of the registry of their kind guards
+  /// the index. A root leaves the buckets when its producer releases it, and
+  /// stays in the list of the released roots until the callback ends.
+  struct HostRootIndex {
+    /// Buckets by the hash of the producer and the word, and by that of the
+    /// producer alone. Both have the same number of buckets, a power of two, or
+    /// none before the first reservation.
+    std::vector<HostRoot *> ByRef;
+    std::vector<HostRoot *> ByProducer;
+    /// Number of the roots in the buckets.
+    size_t Count = 0;
+    HostRoot *Released = nullptr;
+
+    static HostRoot *&getBucket(std::vector<HostRoot *> &Buckets,
+                                const void *Producer, uint64_t Off) noexcept;
+    void insert(HostRoot &Root) noexcept;
+    void remove(HostRoot &Root) noexcept;
+    HostRoot *find(const void *Producer, uint64_t Off) noexcept;
+    /// Call `F` with each root of `Producer`, which `F` can remove.
+    template <typename Fn> void forEachOf(const void *Producer, Fn &&F);
+    /// Call `F` with the word of each root, the released ones included.
+    template <typename Fn> void forEachOffset(Fn &&F) const;
+  };
   /// The roots of one reservation.
   struct RootBlock {
-    const void *Producer;
+    RootBlock() noexcept = default;
+    ~RootBlock() noexcept { freeRoots(Spare); }
+    RootBlock(const RootBlock &) = delete;
+    RootBlock &operator=(const RootBlock &) = delete;
+
+    const void *Producer = nullptr;
     /// Words of the references, or 0 for no root.
     std::vector<uint64_t> Offsets;
     /// Number of the roots.
     size_t Count = 0;
+    /// Room for the host roots that the commit makes, linked by `ByRef.Next`.
+    HostRoot *Spare = nullptr;
     /// Write the record `Index` and return the word that it had.
     uint64_t replace(uint32_t Index, RefVariant Ref) noexcept;
     RootBlock *Prev = nullptr;
@@ -207,11 +259,30 @@ private:
   /// Add `Node` in front of an intrusive list, or take it out.
   template <typename T> static void linkNode(T *&Head, T &Node) noexcept;
   template <typename T> static void unlinkNode(T *&Head, T &Node) noexcept;
+  template <HostRoot::Links HostRoot::*List>
+  static void linkRoot(HostRoot *&Head, HostRoot &Root) noexcept;
+  template <HostRoot::Links HostRoot::*List>
+  static void unlinkRoot(HostRoot *&Head, HostRoot &Root) noexcept;
+  /// Delete roots that are linked by `ByRef.Next`.
+  static void freeRoots(HostRoot *Root) noexcept;
   /// During the marking phase, call `ForEach` with a function that shades the
   /// object of one word. Takes the phase gate meanwhile. The caller holds the
   /// mutex of the registry that has the references.
   template <typename Fn> void shadeEach(Fn &&ForEach) noexcept;
   void shadeBlock(const RootBlock &Block) noexcept;
+  /// Make the buckets of the host roots enough for `Count` more roots. Throws
+  /// `std::bad_alloc` and then changes nothing. The caller holds no lock.
+  void reserveHostIndex(size_t Count);
+  /// Add a host root for each reference of `Block`.
+  void insertHostRoots(RootBlock &Block) noexcept;
+  /// Keep a root that left the buckets until the end of the innermost callback
+  /// of this thread, which has `Depth` callbacks. `Last` is the last root that
+  /// the thread released in one. The caller holds the mutex of the registry.
+  void deferRoot(HostRoot &Root, HostRoot *&Last, uint32_t Depth) noexcept;
+  /// End the roots that callbacks of this thread after the first `Depth` ones
+  /// released. `Last` is the last root that the thread released in a callback.
+  /// Returns the last one that is left, or null.
+  HostRoot *endDeferredRoots(HostRoot *Last, uint32_t Depth) noexcept;
   void insertRoots(RootKind Kind, RootBlock &Block) noexcept;
   void removeRoots(RootKind Kind, RootBlock &Block) noexcept;
   /// Write one record of an inserted block.
@@ -278,20 +349,29 @@ private:
   void stopWorkers(WorkerSignals &S) noexcept;
   /// Ask one worker to drive the requested cycle.
   void wakeDriver() noexcept;
+  /// Let the thread that drives a cycle see the shutdown.
+  void wakeCoordinator() noexcept;
   /// Body of a worker. Traces for the cycles of other threads. Returns true if
   /// the worker must drive a cycle, and false if it must end.
   bool serveCycles(const WorkerSignals &S) noexcept;
 
   /// Run one cycle. The calling thread owns the exclusive token and holds no
-  /// lock. Needs no worker.
-  void runCycle() noexcept;
+  /// lock. Needs no worker. Returns false if a shutdown aborted the cycle,
+  /// which then freed nothing.
+  bool runCycle() noexcept;
   /// Shade every root. The mutators are stopped, and the phase is marking.
   /// Holds no lock at the start.
   void scanRoots() noexcept;
   /// Trace until no gray object is left, and switch to the sweeping phase.
-  void mark() noexcept;
-  /// Free each unmarked object.
-  void sweep() noexcept;
+  /// Returns false if it saw the shutdown before.
+  bool mark() noexcept;
+  /// Free each unmarked object. Returns false and frees nothing if the shutdown
+  /// came first.
+  bool sweep() noexcept;
+  /// End the present cycle after the shutdown. Waits for the references that
+  /// other threads still shade. The objects keep their colors, which no later
+  /// cycle reads.
+  void abortCycle() noexcept;
   /// Swap the meaning of the parity colors and go back to the idle phase.
   void endCycle() noexcept;
 
@@ -306,6 +386,8 @@ private:
   /// Take one object from the gray list and trace it. Releases the phase gate
   /// meanwhile.
   void traceOne(GateLock &Lock) noexcept;
+  /// Whether a tracer can take an object from the gray list.
+  bool canTraceLocked() const noexcept;
 
   Controller &Ctrl;
   Runtime::RefHeap &Heap;
@@ -333,8 +415,14 @@ private:
   /// Color that the present or the next cycle gives a reached object.
   Color MarkColor = Color::Parity0;
   bool DriverWanted = false;
+  /// Set when the shutdown aborts a cycle. No shade makes an object gray
+  /// afterwards, and `PendingEdges` does not rise. A new object can still be
+  /// gray until the phase ends. The abort then drops the gray list.
+  bool Aborted = false;
 
+  /// The registry of the host roots has only its mutex. They are in the index.
   std::array<RootRegistry, kRootKindCount> Roots;
+  HostRootIndex HostRoots;
   std::mutex ExceptionMtx;
   /// First registered exception, or null.
   Runtime::Instance::ExceptionInstance *Exceptions = nullptr;
@@ -380,6 +468,8 @@ public:
   /// record that was not written, or that holds a null reference, is no root.
   /// After the commit, the calling thread holds no lock of the collector.
   void set(uint32_t Index, RefVariant Ref) noexcept;
+  /// Read the record `Index`. Not for committed `Host` roots.
+  RefVariant get(uint32_t Index) const noexcept;
   /// Make the records roots, all at once. At most one time.
   void commit() noexcept;
 
@@ -392,7 +482,8 @@ private:
   Allocator *Alloc;
   RootKind Kind;
   bool Committed = false;
-  /// Null for no record, after a move, and after the commit of host roots.
+  /// Null for no record, after a move, and after the commit of host roots,
+  /// which the collector owns.
   std::unique_ptr<Allocator::RootBlock> Block;
 };
 

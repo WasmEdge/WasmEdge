@@ -89,10 +89,59 @@ public:
   /// Get a stable pointer to the live size field for compiled code.
   const uint64_t *getSizePtr() const noexcept { return &LiveSize; }
 
-  /// Get the stable reference to the live element buffer for compiled code.
-  /// Only a registered container takes a heap reference through it.
-  RefVariant *const &getDataPtr() const noexcept { return DataPtr; }
-  RefVariant *&getDataPtr() noexcept { return DataPtr; }
+  /// Get the element buffer. The caller keeps it stable as for `getRefs`.
+  const RefVariant *getDataPtr() const noexcept { return DataPtr; }
+
+  /// Internal: get a stable pointer to the live element buffer for compiled
+  /// code. Only a registered container takes a heap reference through it.
+  RefVariant **getDataAddr() noexcept { return &DataPtr; }
+
+  /// Entries of the table, whose buffer and size do not change while the guard
+  /// exists. See `ContainerRecord::ReadLock` for what the thread must not do
+  /// meanwhile.
+  ///
+  /// The guard does not keep the referenced objects alive, because another
+  /// thread can store in an entry at any time. The only uses of a loaded
+  /// reference are a null test, a comparison of words, and the value of an
+  /// i31. A reference that stays in use needs a root, which
+  /// `Executor::getRefRetained` makes.
+  class ReadGuard {
+  public:
+    /// Load the entry `Index`, which is in the table, also while another thread
+    /// stores in it.
+    RefVariant load(uint64_t Index) const noexcept {
+      assuming(Index < Refs.size());
+      return RefSlot::loadRef(Refs[static_cast<size_t>(Index)]);
+    }
+    /// The entries. The caller reads them only while no thread can store in the
+    /// table.
+    Span<const RefVariant> getRefs() const noexcept { return Refs; }
+
+  private:
+    friend class TableInstance;
+    explicit ReadGuard(const TableInstance &Tab)
+        : Lock(Tab.Record),
+          Refs(Tab.DataPtr, static_cast<size_t>(Tab.getSize())) {}
+
+    const ContainerRecord::ReadLock Lock;
+    const Span<const RefVariant> Refs;
+  };
+  ReadGuard readLock() const { return ReadGuard(*this); }
+
+  /// Load the entry `Idx` under a guard. Nothing keeps the object alive.
+  Expect<RefVariant> loadRef(const uint64_t Idx) const {
+    uint64_t Size;
+    {
+      const auto Guard = readLock();
+      Size = Guard.getRefs().size();
+      if (Idx < Size) {
+        return Guard.load(Idx);
+      }
+    }
+    spdlog::error(ErrCode::Value::TableOutOfBounds);
+    spdlog::error(ErrInfo::InfoBoundary(Idx, 1, Size));
+    return Unexpect(ErrCode::Value::TableOutOfBounds);
+  }
 
   /// Get the reference that a grow without a value gives to the new entries.
   const RefVariant &getInitValue() const noexcept { return InitValue; }
@@ -185,7 +234,10 @@ public:
     return true;
   }
 
-  /// Get slice of Refs[Offset : Offset + Length - 1]
+  /// Get slice of Refs[Offset : Offset + Length - 1]. A running mutator can use
+  /// it until its next safepoint. Any other caller holds a guard of `readLock`
+  /// instead, because a grow of the table frees the buffer. To keep the module
+  /// alive is not enough.
   Expect<Span<const RefVariant>> getRefs(const uint64_t Offset,
                                          const uint64_t Length) const noexcept {
     // Check the accessing boundary.
@@ -264,6 +316,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   struct Unpublished {};
   /// Constructor for the others, which publish the record at their end.
   TableInstance(Unpublished, const AST::TableType &TType,

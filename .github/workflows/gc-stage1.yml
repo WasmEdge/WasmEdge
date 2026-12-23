@@ -82,3 +82,42 @@ jobs:
         run: |
           cd build
           LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure
+  legacy-fixtures:
+    permissions:
+      contents: read
+      packages: read
+    name: Artifacts of the baseline compiler
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Build the fixtures with the old compilers
+        run: |
+          export CC=gcc CXX=g++
+          bash test/llvm/fixtures/make-fixtures.sh build/fixtures
+      - name: Build the tests
+        run: |
+          export CC=gcc CXX=g++
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build --target wasmedgeLLVMTests
+      - name: Test
+        run: |
+          export WASMEDGE_LEGACY_FIXTURES=$(pwd)/build/fixtures
+          cd build/test/llvm
+          LD_LIBRARY_PATH=$(pwd)/../../lib/api ./wasmedgeLLVMTests --gtest_filter='*Legacy*' | tee legacy.log
+          if grep -q 'SKIPPED' legacy.log; then
+            echo "FAIL: a legacy test was skipped"; exit 1
+          fi
+          grep -q 'OK.*BaselineArtifactStopEndsOneLoop' legacy.log

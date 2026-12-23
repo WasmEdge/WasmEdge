@@ -128,11 +128,6 @@ Executor::runBrOnCastOp(Runtime::StackManager &StackMgr,
 
 Expect<AST::Instruction>
 Executor::runReturnOp(Runtime::StackManager &StackMgr) noexcept {
-  // Check stop token
-  if (unlikely(StopToken.exchange(0, std::memory_order_relaxed))) {
-    spdlog::error(ErrCode::Value::Interrupted);
-    return Unexpect(ErrCode::Value::Interrupted);
-  }
   return StackMgr.popFrame();
 }
 

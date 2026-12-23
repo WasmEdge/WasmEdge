@@ -92,6 +92,8 @@ public:
   void setMax(uint64_t Val) noexcept { Max = Val; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of Limit.
   /// @{
   LimitType Type;
@@ -146,6 +148,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of FunctionType.
   /// @{
   std::vector<ValType> ParamTypes;
@@ -170,6 +174,8 @@ public:
   void setValMut(ValMut VMut) noexcept { Mut = VMut; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of FieldType.
   /// @{
   ValType Type;
@@ -231,6 +237,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of CompositeType.
   /// @{
   TypeCode Type;
@@ -291,6 +299,8 @@ public:
   void setCanonicalIndex(uint32_t Index) noexcept { CanonicalIndex = Index; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of SubType.
   /// @{
   /// Is final.
@@ -327,6 +337,8 @@ public:
   Limit &getLimit() noexcept { return Lim; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of MemoryType.
   /// @{
   Limit Lim;
@@ -365,6 +377,8 @@ public:
   Limit &getLimit() noexcept { return Lim; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of TableType.
   /// @{
   ValType Type;
@@ -389,6 +403,8 @@ public:
   void setValMut(ValMut VMut) noexcept { Mut = VMut; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of GlobalType.
   /// @{
   ValType Type;
@@ -428,6 +444,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   uint32_t TypeIdx = 0;
   const SubType *Type = nullptr;
 };

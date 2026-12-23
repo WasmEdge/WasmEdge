@@ -814,13 +814,15 @@ TEST(APIExecutorRegressionTest, ExternRef) {
     const WasmEdge_ModuleInstanceContext *ModCxt =
         WasmEdge_VMGetActiveModule(VMCxt);
     FuncName = WasmEdge_StringCreateByCString("glob");
-    R[0] = WasmEdge_GlobalInstanceGetValue(
-        WasmEdge_ModuleInstanceFindGlobal(ModCxt, FuncName));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_GlobalInstanceGetValueRetained(
+        WasmEdge_VMGetExecutorContext(VMCxt),
+        WasmEdge_ModuleInstanceFindGlobal(ModCxt, FuncName), &R[0])));
     WasmEdge_StringDelete(FuncName);
     EXPECT_FALSE(WasmEdge_ValueIsNullRef(R[0]));
     EXPECT_EQ(WasmEdge_ValueGetExternRef(R[0]), nullptr);
     FuncName = WasmEdge_StringCreateByCString("tab");
-    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_TableInstanceGetData(
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_TableInstanceGetDataRetained(
+        WasmEdge_VMGetExecutorContext(VMCxt),
         WasmEdge_ModuleInstanceFindTable(ModCxt, FuncName), &R[0], 0)));
     WasmEdge_StringDelete(FuncName);
     EXPECT_FALSE(WasmEdge_ValueIsNullRef(R[0]));

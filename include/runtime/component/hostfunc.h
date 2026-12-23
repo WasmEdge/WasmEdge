@@ -55,6 +55,8 @@ public:
   }
 
 protected:
+  friend struct WasmEdge::LayoutDigest;
+
   AST::Component::FuncType DeclType;
 };
 

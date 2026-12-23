@@ -94,7 +94,8 @@ GetDescriptor() {
 }
 
 std::shared_mutex WasiCrypto::Context::Mutex;
-std::weak_ptr<WasiCrypto::Context> WasiCrypto::Context::Instance;
+std::map<uint64_t, std::weak_ptr<WasiCrypto::Context>>
+    WasiCrypto::Context::Instances;
 
 } // namespace Host
 } // namespace WasmEdge

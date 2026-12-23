@@ -154,6 +154,10 @@ WasmEdge_VMRegisterModuleFromImportWithAlias(
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
 ///
+/// The VM retains each struct and each array that it writes to `Returns`, until
+/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
+/// value.
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_VMContext.
@@ -181,6 +185,10 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_VMRunWasmFromFile(
 /// discarded.
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
+///
+/// The VM retains each struct and each array that it writes to `Returns`, until
+/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
+/// value.
 ///
 /// This function is thread-safe.
 ///
@@ -212,6 +220,10 @@ WasmEdge_VMRunWasmFromBytes(WasmEdge_VMContext *Cxt, const WasmEdge_Bytes Bytes,
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
 ///
+/// The VM retains each struct and each array that it writes to `Returns`, until
+/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
+/// value.
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_VMContext.
@@ -241,6 +253,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_VMRunWasmFromASTModule(
 /// discarded.
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
+/// This function copies the path and the parameters, so the caller can release
+/// them after it returns.
 ///
 /// The caller owns the object and should call `WasmEdge_AsyncDelete` to destroy
 /// it.
@@ -271,6 +285,8 @@ WasmEdge_VMAsyncRunWasmFromFile(WasmEdge_VMContext *Cxt, const char *Path,
 /// discarded.
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
+/// This function copies the bytes and the parameters, so the caller can release
+/// them after it returns.
 ///
 /// The caller owns the object and should call `WasmEdge_AsyncDelete` to destroy
 /// it.
@@ -300,6 +316,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Async *WasmEdge_VMAsyncRunWasmFromBytes(
 /// be discarded.
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
+/// This function copies the AST module and the parameters, so the caller can
+/// release them after it returns.
 ///
 /// The caller owns the object and should call `WasmEdge_AsyncDelete` to destroy
 /// it.
@@ -405,6 +423,10 @@ WasmEdge_VMValidate(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// included, over all VM and store contexts. An instantiation that needs more
 /// fails with the error "reference heap full".
 ///
+/// See `WasmEdge_ExecutorInstantiate` for the memories that other threads must
+/// not use during the call. The functions of a VM that run or register a WASM
+/// file, buffer, or AST module have the same rule.
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_VMContext.
@@ -425,6 +447,10 @@ WasmEdge_VMInstantiate(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// names, please use `WasmEdge_VMExecuteRegistered` instead. If the `Returns`
 /// buffer length is smaller than the arity of the function, the overflowed
 /// return values will be discarded.
+///
+/// The VM retains each struct and each array that it writes to `Returns`, until
+/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
+/// value.
 ///
 /// This function is thread-safe.
 ///
@@ -450,6 +476,10 @@ WasmEdge_VMExecute(WasmEdge_VMContext *Cxt, const WasmEdge_String FuncName,
 /// function names until the VM context is reset. If the `Returns` buffer length
 /// is smaller than the arity of the function, the overflowed return values will
 /// be discarded.
+///
+/// The VM retains each struct and each array that it writes to `Returns`, until
+/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
+/// value.
 ///
 /// This function is thread-safe.
 ///
@@ -478,6 +508,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_VMExecuteRegistered(
 /// their names until the VM context is reset or a new WASM module is registered
 /// or loaded. For calling the functions in registered WASM modules with module
 /// names, please use `WasmEdge_VMAsyncExecuteRegistered` instead.
+/// The execution finds the function when it starts to run. If another WASM
+/// module was instantiated after the call of this function, it uses that one.
 ///
 /// This function is thread-safe.
 ///
@@ -563,7 +595,19 @@ WasmEdge_VMGetFunctionTypeRegistered(
 ///
 /// After calling this function, the statistics, loaded module, the instantiated
 /// instances, and the registered instances except the WASI and plug-ins will
-/// all be cleared.
+/// all be cleared. The VM still retains the references that the host did not
+/// release.
+///
+/// This function waits for the end of each asynchronous execution of the VM,
+/// and does not stop them. So it does not return if one of them never ends. An
+/// asynchronous execution that another thread starts meanwhile waits for the
+/// end of the reset. It fails with the error `WasmEdge_ErrCode_WrongVMWorkflow`
+/// instead if its caller is the finalizer of a module instance, or a host
+/// function that a VM or the executor of this VM runs.
+///
+/// This function is not supported in the finalizer of a module instance, and in
+/// a host function that this VM or another VM runs. There it logs an error and
+/// changes nothing.
 ///
 /// This function is thread-safe.
 ///
@@ -788,10 +832,67 @@ WasmEdge_VMGetExecutorContext(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 WASMEDGE_CAPI_EXPORT extern WasmEdge_StatisticsContext *
 WasmEdge_VMGetStatisticsContext(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Release one retention of a struct or an array.
+///
+/// This function does the same as `WasmEdge_ExecutorReleaseRef` with the
+/// executor of the VM. See there for the rules.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_VMContext.
+/// \param Ref the WasmEdge_Value with the reference to release.
+///
+/// \returns true if the function released a retention. False if the VM retains
+/// no object with this value, or if the `Cxt` is NULL.
+WASMEDGE_CAPI_EXPORT extern bool
+WasmEdge_VMReleaseRef(WasmEdge_VMContext *Cxt,
+                      const WasmEdge_Value Ref) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Release one retention for each value of an array.
+///
+/// This function does the same as `WasmEdge_VMReleaseRef` for each value.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_VMContext.
+/// \param Refs the WasmEdge_Value buffer with the references to release.
+/// \param Len the buffer length.
+///
+/// \returns the number of the released retentions. 0 if the `Cxt` or the `Refs`
+/// is NULL.
+WASMEDGE_CAPI_EXPORT extern uint32_t
+WasmEdge_VMReleaseRefs(WasmEdge_VMContext *Cxt, const WasmEdge_Value *Refs,
+                       const uint32_t Len) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Release all retentions of a VM.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_VMContext.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_VMReleaseAllRefs(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
 /// Deletion of the WasmEdge_VMContext.
 ///
 /// After calling this function, the context will be destroyed and should
-/// __NOT__ be used.
+/// __NOT__ be used. This function releases all references that the VM retains.
+///
+/// This function asks the executions of the VM to stop and waits for the end of
+/// each asynchronous one. So it also waits for a host function of such an
+/// execution, and for an execution that the host function started in another VM
+/// or executor. It does not wait for a synchronous execution on another thread,
+/// so the caller must make sure that none runs.
+///
+/// The wait has no end if a host function never returns, or if compiled code
+/// without the interruptible option loops forever. If two or more executions
+/// loop in compiled code, only one of them sees the stop, so first call
+/// `WasmEdge_AsyncCancel` and `WasmEdge_AsyncWaitFor` in turns for each handle
+/// until the wait gives true.
+///
+/// This function is not supported in the finalizer of a module instance, and in
+/// a host function that this VM runs. There it logs an error and does not
+/// delete the context, which stays valid. The caller must not delete a VM with
+/// asynchronous executions in a host function that another VM runs.
 ///
 /// \param Cxt the WasmEdge_VMContext to destroy.
 WASMEDGE_CAPI_EXPORT extern void

@@ -13,8 +13,10 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "common/defines.h"
 #include "common/errcode.h"
 #include "common/span.h"
+#include "executor/stopstate.h"
 #include "system/poll.h"
 
 #include <algorithm>
@@ -29,6 +31,7 @@
 #include <vector>
 
 namespace WasmEdge {
+struct LayoutDigest;
 namespace Runtime {
 namespace Component {
 
@@ -73,13 +76,16 @@ public:
   /// A root thread still parked unwinds with an abort before it goes.
   ~Thread() noexcept {
     if (isRoot() && OSThread.joinable()) {
+      Executor::StopState Aborted;
+      Aborted.Flag = 1;
       if (Status != ThreadState::Ended) {
         for (Thread *Entry : StackThreads) {
           Entry->Wake = WakeReason::Aborted;
         }
+        Stop = &Aborted;
         setHolder(StackHolder::Stack);
       }
-      OSThread.join();
+      join();
     }
   }
   Thread(const Thread &) = delete;
@@ -101,6 +107,18 @@ public:
   /// Whether a pump pinned to the stack of this one runs.
   bool isPinned() const noexcept { return Root.Pinned; }
   void setPinned(bool Flag) noexcept { Root.Pinned = Flag; }
+
+  /// The stop state for the code that runs on the stack of this one. The
+  /// resumer sets it before it hands the stack over, and clears it when it has
+  /// the stack again. So the state outlives its use, and a parked thread has
+  /// none.
+  Executor::StopState *getStopState() const noexcept { return Root.Stop; }
+  void setStopState(Executor::StopState *S) noexcept { Root.Stop = S; }
+  /// Whether an abort resumed the stack of this one. Only for code that runs on
+  /// that stack.
+  bool isUnwinding() const noexcept {
+    return Root.Stop != nullptr && Root.Stop->Owner == nullptr;
+  }
 
   /// Whether a cancellation request may resume it (parked between callbacks).
   bool isCancellable() const noexcept { return Cancellable; }
@@ -159,7 +177,8 @@ public:
 
   /// \name The transitions the executor drives.
   /// @{
-  /// Run this thread until it parks or ends; the thread named to run next.
+  /// Run this thread until it parks or ends; the thread named to run next. An
+  /// aborted thread runs with a stop state of its own that shows a stop.
   Thread *onResume(WakeReason NewWake) noexcept {
     if (Root.Status == ThreadState::Ended) {
       return nullptr;
@@ -167,7 +186,17 @@ public:
     clearWait();
     Status = ThreadState::Running;
     Wake = NewWake;
-    return Root.resumeStack();
+    // This thread can be gone when the stack comes back.
+    Thread &Stack = Root;
+    if (NewWake != WakeReason::Aborted) {
+      return Stack.resumeStack();
+    }
+    Executor::StopState Aborted;
+    Aborted.Flag = 1;
+    Stack.Stop = &Aborted;
+    Thread *const Next = Stack.resumeStack();
+    Stack.Stop = nullptr;
+    return Next;
   }
   /// A parked thread becomes ready whatever it waited for
   /// (`thread.resume-later`, a cancellation of a task at its entry gate).
@@ -229,6 +258,8 @@ protected:
   /// @}
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// The states of a thread.
   enum class ThreadState : uint8_t {
     Suspended,
@@ -271,7 +302,7 @@ private:
     waitHolder(StackHolder::Resumer);
     // A stack that ended gives its OS thread back at once.
     if (Status == ThreadState::Ended) {
-      OSThread.join();
+      join();
     }
     return NextThread;
   }
@@ -288,11 +319,12 @@ private:
     Holder = Next;
     CondVar.notify_one();
   }
-  /// Wait until the stack is handed to Mine.
-  void waitHolder(StackHolder Mine) noexcept {
-    std::unique_lock<std::mutex> Lock(Mutex);
-    CondVar.wait(Lock, [this, Mine]() { return Holder == Mine; });
-  }
+  /// Wait until the stack is handed to Mine. The caller holds no short lock. No
+  /// handshake waits for the calling thread.
+  WASMEDGE_EXPORT void waitHolder(StackHolder Mine) noexcept;
+  /// Wait for the end of the OS thread. The caller holds no short lock. No
+  /// handshake waits for the calling thread.
+  WASMEDGE_EXPORT void join() noexcept;
   /// The body of the OS thread.
   void run() noexcept {
     waitHolder(StackHolder::Stack);
@@ -329,6 +361,7 @@ private:
   std::condition_variable CondVar;
   StackHolder Holder = StackHolder::Resumer;
   Thread *NextThread = nullptr;
+  Executor::StopState *Stop = nullptr;
   Body StackBody;
   std::thread OSThread;
   /// @}

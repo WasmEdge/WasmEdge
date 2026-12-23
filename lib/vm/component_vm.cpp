@@ -5,10 +5,14 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "executor/launch.h"
 #include "plugin/plugin.h"
 
 #include <algorithm>
 #include <memory>
+#include <shared_mutex>
+#include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -16,6 +20,32 @@ using namespace std::literals;
 
 namespace WasmEdge {
 namespace VM {
+
+namespace {
+
+using CallResult =
+    Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>;
+
+/// Payload of an async call. `Run` has the inputs and makes the call.
+template <typename RunT> struct CallPayload : Executor::LaunchPayload {
+  explicit CallPayload(RunT &&R) noexcept : Run(std::move(R)) {}
+  CallResult run(Executor::AsyncCall &Call) { return Run(Call); }
+
+  RunT Run;
+};
+
+/// Launch an async call of `Prod`. `MakeRun` copies the inputs into the
+/// function that the worker runs, which takes `Mutex`.
+template <typename MakeRunT>
+Async<CallResult> launchCall(Executor::Producer &Prod,
+                             const std::shared_mutex &Mutex,
+                             MakeRunT &&MakeRun) noexcept {
+  using PayloadT = CallPayload<std::invoke_result_t<MakeRunT &>>;
+  return Executor::launch<CallResult>(
+      Prod, [&]() -> Expect<PayloadT> { return PayloadT(MakeRun()); }, &Mutex);
+}
+
+} // namespace
 
 ComponentVM::ComponentVM(const Configure &Conf)
     : Conf(Conf), Stage(VMStage::Inited), LoaderEngine(Conf),
@@ -34,6 +64,7 @@ ComponentVM::ComponentVM(const Configure &Conf,
 }
 
 ComponentVM::~ComponentVM() {
+  Prod.beginTeardown();
   // The importers go before the hosts they import from.
   if (auto *CompInst = ActiveCompInst.release()) {
     CompInst->terminate();
@@ -43,19 +74,23 @@ ComponentVM::~ComponentVM() {
 }
 
 void ComponentVM::unsafeInitVM() {
-  unsafeLoadPlugInHosts();
+  unsafeLoadPlugInHosts(PlugInCompInsts);
   unsafeRegisterPlugInHosts();
 }
 
-void ComponentVM::unsafeLoadPlugInHosts() {
-  // Load the component instances of the plug-ins.
-  cleanupCompInstContainer(PlugInCompInsts);
-  for (const auto &Plugin : Plugin::Plugin::plugins()) {
-    if (Conf.isForbiddenPlugins(Plugin.name())) {
+void ComponentVM::unsafeLoadPlugInHosts(ComponentList &PlugIn) const {
+  const Plugin::LoadScope Load;
+  for (const auto *Plugin : Plugin::Plugin::getPlugins()) {
+    if (Conf.isForbiddenPlugins(Plugin->name())) {
       continue;
     }
-    for (const auto &Component : Plugin.components()) {
-      PlugInCompInsts.push_back(Component.create());
+    for (const auto &Component : Plugin->components()) {
+      // The list has the room first, so it always takes the component.
+      PlugIn.emplace_back();
+      PlugIn.back() = Component.create();
+      if (!PlugIn.back()) {
+        PlugIn.pop_back();
+      }
     }
   }
 }
@@ -83,8 +118,10 @@ Expect<void>
 ComponentVM::unsafeRegisterComponent(std::string_view Name,
                                      const AST::Component::Component &CompAST) {
   EXPECTED_TRY(ValidatorEngine.validate(CompAST));
-  EXPECTED_TRY(auto CompInst,
-               ExecutorEngine.registerComponent(StoreRef, CompAST, Name));
+  Executor::StopState Stop;
+  Prod.initStopState(Stop);
+  EXPECTED_TRY(auto CompInst, ExecutorEngine.registerComponent(
+                                  StoreRef, CompAST, Name, &Stop));
   RegCompInsts.push_back(std::move(CompInst));
   return {};
 }
@@ -145,8 +182,10 @@ Expect<void> ComponentVM::unsafeInstantiate() {
   }
   // Release the old instance only after the instantiation succeeds, so a
   // failed re-instantiation keeps it active.
+  Executor::StopState Stop;
+  Prod.initStopState(Stop);
   EXPECTED_TRY(auto NewCompInst,
-               ExecutorEngine.instantiateComponent(StoreRef, *Comp));
+               ExecutorEngine.instantiateComponent(StoreRef, *Comp, &Stop));
   if (auto *CompInst = ActiveCompInst.release()) {
     CompInst->terminate();
   }
@@ -158,40 +197,48 @@ Expect<void> ComponentVM::unsafeInstantiate() {
 Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
 ComponentVM::unsafeExecute(std::string_view Func,
                            Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
+                           Span<const ComponentValType> ParamTypes,
+                           Executor::StopState *Stop) {
   if (unlikely(!ActiveCompInst)) {
     spdlog::error(ErrCode::Value::WrongInstanceAddress);
     spdlog::error(ErrInfo::InfoExecuting("When invoking"sv, Func));
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
-  return unsafeExecute(ActiveCompInst.get(), Func, Params, ParamTypes);
+  return unsafeExecute(ActiveCompInst.get(), Func, Params, ParamTypes, Stop);
 }
 
 Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
 ComponentVM::unsafeExecute(std::string_view CompName, std::string_view Func,
                            Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
+                           Span<const ComponentValType> ParamTypes,
+                           Executor::StopState *Stop) {
   const auto *CompInst = StoreRef.findInstance(CompName);
   if (unlikely(CompInst == nullptr)) {
     spdlog::error(ErrCode::Value::WrongInstanceAddress);
     spdlog::error(ErrInfo::InfoExecuting(CompName, Func));
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
-  return unsafeExecute(CompInst, Func, Params, ParamTypes);
+  return unsafeExecute(CompInst, Func, Params, ParamTypes, Stop);
 }
 
 Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
 ComponentVM::unsafeExecute(const Runtime::Instance::ComponentInstance *CompInst,
                            std::string_view Func,
                            Span<const ComponentValVariant> Params,
-                           Span<const ComponentValType> ParamTypes) {
+                           Span<const ComponentValType> ParamTypes,
+                           Executor::StopState *Stop) {
   const auto *FuncInst = CompInst->findExportedFunction(Func);
   if (unlikely(FuncInst == nullptr)) {
     spdlog::error(ErrCode::Value::FuncNotFound);
     spdlog::error(ErrInfo::InfoExecuting(CompInst->getComponentName(), Func));
     return Unexpect(ErrCode::Value::FuncNotFound);
   }
-  return ExecutorEngine.invoke(FuncInst, Params, ParamTypes)
+  Executor::StopState Own;
+  if (Stop == nullptr) {
+    Prod.initStopState(Own);
+    Stop = &Own;
+  }
+  return ExecutorEngine.invoke(FuncInst, Params, ParamTypes, Stop)
       .map_error([CompInst, Func](auto E) {
         if (E != ErrCode::Value::Terminated) {
           spdlog::error(
@@ -201,47 +248,62 @@ ComponentVM::unsafeExecute(const Runtime::Instance::ComponentInstance *CompInst,
       });
 }
 
-Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
+Async<CallResult>
 ComponentVM::asyncExecute(std::string_view Func,
                           Span<const ComponentValVariant> Params,
                           Span<const ComponentValType> ParamTypes) {
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> (
-      ComponentVM::*FPtr)(std::string_view, Span<const ComponentValVariant>,
-                          Span<const ComponentValType>) = &ComponentVM::execute;
-  return {FPtr, *this, std::string(Func),
-          std::vector(Params.begin(), Params.end()),
-          std::vector(ParamTypes.begin(), ParamTypes.end())};
+  return launchCall(Prod, Mutex, [&]() {
+    return [this, Func = std::string(Func),
+            Params = std::vector(Params.begin(), Params.end()),
+            ParamTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
+               Executor::AsyncCall &Call) {
+      const ReadLock Lock(Mutex);
+      return unsafeExecute(Func, Params, ParamTypes, &Call.Stop);
+    };
+  });
 }
 
-Async<Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>>
+Async<CallResult>
 ComponentVM::asyncExecute(std::string_view CompName, std::string_view Func,
                           Span<const ComponentValVariant> Params,
                           Span<const ComponentValType> ParamTypes) {
-  Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>> (
-      ComponentVM::*FPtr)(std::string_view, std::string_view,
-                          Span<const ComponentValVariant>,
-                          Span<const ComponentValType>) = &ComponentVM::execute;
-  return {FPtr,
-          *this,
-          std::string(CompName),
-          std::string(Func),
-          std::vector(Params.begin(), Params.end()),
-          std::vector(ParamTypes.begin(), ParamTypes.end())};
+  return launchCall(Prod, Mutex, [&]() {
+    return [this, CompName = std::string(CompName), Func = std::string(Func),
+            Params = std::vector(Params.begin(), Params.end()),
+            ParamTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
+               Executor::AsyncCall &Call) {
+      const ReadLock Lock(Mutex);
+      return unsafeExecute(CompName, Func, Params, ParamTypes, &Call.Stop);
+    };
+  });
 }
 
-void ComponentVM::unsafeCleanup() {
-  // The store entries naming the instances go first, then the importers.
-  StoreRef.reset();
-  if (auto *CompInst = ActiveCompInst.release()) {
-    CompInst->terminate();
+void ComponentVM::cleanup() {
+  // Its end is the last step, also after an exception. The destructors of the
+  // components can use the VM.
+  RetiredComponents Retired;
+  const auto Gate = Prod.beginCleanup();
+  if (unlikely(!Gate)) {
+    return;
   }
-  cleanupCompInstContainer(RegCompInsts);
+  const WriteLock Lock(Mutex);
+  unsafeCleanup(Retired);
+}
+
+void ComponentVM::unsafeCleanup(RetiredComponents &Retired) {
+  unsafeLoadPlugInHosts(Retired.PlugIn);
+
+  // No step up to the registrations can fail.
+  std::swap(ActiveCompInst, Retired.Active);
+  std::swap(RegCompInsts, Retired.Registered);
+  std::swap(PlugInCompInsts, Retired.PlugIn);
   Comp.reset();
-  Stat.clear();
-  unsafeLoadPlugInHosts();
-  unsafeRegisterPlugInHosts();
-  LoaderEngine.reset();
   Stage = VMStage::Inited;
+  StoreRef.reset();
+  Stat.clear();
+  LoaderEngine.reset();
+
+  unsafeRegisterPlugInHosts();
 }
 
 std::vector<std::pair<std::string, const AST::Component::FuncType &>>

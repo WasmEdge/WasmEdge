@@ -330,6 +330,76 @@ WasmEdge_ResultGetMessage(const WasmEdge_Result Res) WASMEDGE_CAPI_NOEXCEPT;
 
 // <<<<<<<< WasmEdge result functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
+// >>>>>>>> WasmEdge runtime functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+/// Get the attach envelope of this copy of the runtime.
+///
+/// A process can have more than one copy of the runtime, for example this
+/// library and a library that links the static runtime. Copies that exchange
+/// runtime objects must use one state. To share the state of this copy, pass
+/// the envelope to `wasmedge_plugin_runtime_attach_v1` of the other copy before
+/// its first use.
+///
+/// This function creates the reference heap if it does not exist. The envelope
+/// is valid until the process exits. The caller must __NOT__ change or destroy
+/// it.
+///
+/// \param [out] Envelope the output envelope. Not changed if the call fails.
+///
+/// \returns WasmEdge_Result. Call `WasmEdge_ResultGetMessage` for the error
+/// message.
+WASMEDGE_CAPI_EXPORT extern WasmEdge_Result
+WasmEdge_RuntimeGetAttachEnvelope(const void **Envelope) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the address of the state that this copy of the runtime uses.
+///
+/// Two copies that give the same address share their state. This function
+/// creates no state: before the first use of the copy, it gives the address
+/// where the copy will create its own state. Use the address only to compare
+/// it. The address is not an envelope.
+///
+/// \returns the address, which is not null.
+WASMEDGE_CAPI_EXPORT extern const void *
+WasmEdge_RuntimeGetBoundState(void) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Start the threads of the garbage collector.
+///
+/// The threads are optional. The first call that runs WASM tries to start them,
+/// and without them the threads that run WASM do all the work of the collector.
+/// Call this function to start them early, or to find out why they do not run.
+/// After a failure, only a call of this function tries again. It can be the
+/// first call of the runtime.
+///
+/// This function creates the reference heap if it does not exist. From the
+/// first use of the heap, also by another function, the library stays loaded
+/// until the process exits.
+///
+/// A call in a host function, in a finalizer, or while the thread holds the
+/// lock of a VM starts nothing. It only tells whether the threads run.
+///
+/// When the process exits normally, the runtime stops these threads. The exit
+/// can wait for a collection or a table growth in progress, and so for each
+/// other thread that runs WASM to reach a point where it can pause. A thread
+/// that never gets there can block the exit. After the exit began, a growth of
+/// a table and an allocation that needs a collection can fail, and this
+/// function starts nothing. `_exit` and `quick_exit` wait for nothing. On
+/// Windows, the exit of a process that uses the shared library waits for
+/// nothing.
+///
+/// After a `fork` in a process that used the runtime, the child can only call
+/// async-signal-safe functions until it calls `exec` or `_exit`. The runtime
+/// does __NOT__ work in the child.
+///
+/// \returns WasmEdge_Result. It is OK if the threads run. The error is
+/// `RuntimeInitFailed` if the reference heap or a thread cannot start, or after
+/// the exit of the process began, and `WrongVMWorkflow` if the threads do not
+/// run and this call cannot start them. Call `WasmEdge_ResultGetMessage` for
+/// the error message.
+WASMEDGE_CAPI_EXPORT extern WasmEdge_Result
+WasmEdge_RuntimeStartCollector(void) WASMEDGE_CAPI_NOEXCEPT;
+
+// <<<<<<<< WasmEdge runtime functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
 #ifdef __cplusplus
 } /// extern "C"
 #endif

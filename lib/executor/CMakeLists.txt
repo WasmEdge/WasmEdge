@@ -41,7 +41,9 @@ wasmedge_add_library(wasmedgeExecutor
   engine/refInstr.cpp
   engine/engine.cpp
   helper.cpp
+  producer.cpp
   executor.cpp
+  launch.cpp
   coredump.cpp
   restore.cpp
 )

@@ -16,6 +16,7 @@
 #include "common/span.h"
 #include "common/types.h"
 #include "runtime/containerrecord.h"
+#include "runtime/refslot.h"
 
 #include <cstdint>
 #include <utility>
@@ -52,16 +53,37 @@ public:
   /// Get reference type of element instance.
   const ValType &getRefType() const noexcept { return Type; }
 
+  /// References of the segment, which another thread cannot drop while the
+  /// guard exists. The rules are those of `TableInstance::ReadGuard`.
+  class ReadGuard {
+  public:
+    /// Load the reference `Index`, which is in the segment.
+    RefVariant load(uint64_t Index) const noexcept {
+      assuming(Index < Refs.size());
+      return RefSlot::loadRef(Refs[static_cast<size_t>(Index)]);
+    }
+    Span<const RefVariant> getRefs() const noexcept { return Refs; }
+
+  private:
+    friend class ElementInstance;
+    explicit ReadGuard(const ElementInstance &Elem)
+        : Lock(Elem.Record), Refs(Elem.Refs) {}
+
+    const ContainerRecord::ReadLock Lock;
+    const Span<const RefVariant> Refs;
+  };
+  ReadGuard readLock() const { return ReadGuard(*this); }
+
   /// Get reference lists in element instance. The caller holds the entry lock,
-  /// or no other thread uses the segment.
+  /// as with `readLock`, or no other thread uses the segment.
   Span<const RefVariant> getRefs() const noexcept { return Refs; }
 
   /// Return the result of `F` for the references, and hold the entry lock
   /// meanwhile. `F` keeps no span, takes no other entry lock, reaches no
   /// safepoint, and writes no log.
   template <typename Fn> auto withRefs(Fn &&F) const {
-    const auto Lock = Record.lockShared();
-    return std::forward<Fn>(F)(getRefs());
+    const auto Guard = readLock();
+    return std::forward<Fn>(F)(Guard.getRefs());
   }
 
   /// Clear references in element instance.
@@ -77,6 +99,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of element instance.
   /// @{
   ContainerRecord Record{ContainerRecord::Kind::Element, this};

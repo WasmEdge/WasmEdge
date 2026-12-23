@@ -52,6 +52,7 @@ public:
   }
 
 protected:
+  friend struct WasmEdge::LayoutDigest;
   friend class ModuleInstance;
   void linkDefinedType(const ModuleInstance *Mod,
                        const uint32_t Index) noexcept {

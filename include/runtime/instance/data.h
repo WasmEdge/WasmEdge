@@ -91,6 +91,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of data instance.
   /// @{
   mutable std::shared_mutex EntryMtx;

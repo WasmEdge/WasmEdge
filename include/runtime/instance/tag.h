@@ -40,6 +40,8 @@ public:
   const AST::TagType &getTagType() const noexcept { return TgType; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of tag instance.
   /// @{
   const ModuleInstance *ModInst = nullptr;

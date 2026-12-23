@@ -13,9 +13,11 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #if !WASMEDGE_OS_WINDOWS
 #include <netinet/in.h>

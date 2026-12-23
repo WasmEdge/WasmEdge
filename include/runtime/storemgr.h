@@ -129,6 +129,7 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class Executor::Executor;
 
   /// \name Mutex for thread-safe.

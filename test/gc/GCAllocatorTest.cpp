@@ -15,6 +15,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "../common/gcaccess.h"
 #include "gchelpers.h"
 
 #include "common/errcode.h"
@@ -36,6 +37,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1076,12 +1078,15 @@ TEST(GCAllocatorTest, PendingTriggerRunsAfterRelease) {
     std::vector<ValVariant> Stack;
     const auto R = C.registerStack(Stack);
     for (int Run = 0; Run < 20; ++Run) {
-      const auto Dead = newNode(E, 1);
+      RefVariant Dead;
       const int Before = Cycles.load();
       {
+        // The last cycle of the run before can still free objects until the
+        // window starts.
         const auto Window =
             GC::ExclusiveWindow::enter(C, GC::ExclusiveState::HostReader);
         ASSERT_TRUE(Window);
+        Dead = newNode(E, 1);
         Owned.store(true);
         C.requestCycle();
         C.gcSafepoint();
@@ -1589,7 +1594,7 @@ TEST(GCAllocatorTest, UnregisterDuringRootScan) {
   std::thread Driver([&] { EXPECT_TRUE(E.Ctrl->collect()); });
   waitFor([&] { return E.alloc().getPhase().Current == GC::Phase::Marking; });
   letOthersRun();
-  Runtime::RefSlot::exchange(Runtime::RefSlot::word(First.getDataPtr()[0]),
+  Runtime::RefSlot::exchange(Runtime::RefSlot::word((*First.getDataAddr())[0]),
                              Kept.getOffset());
   E.alloc().unregisterContainer(Last.getContainerRecord());
   EXPECT_EQ(E.alloc().getPhase().Current, GC::Phase::Marking);
@@ -1665,7 +1670,7 @@ TEST(GCAllocatorTest, UnregisterRacesSweepSwitch) {
             const GC::NativeScope Native(*E.Ctrl);
             // The entry was null, so the store needs no barrier.
             Runtime::RefSlot::exchange(
-                Runtime::RefSlot::word(Target.getDataPtr()[0]),
+                Runtime::RefSlot::word((*Target.getDataAddr())[0]),
                 Node.getOffset());
             Source.reset();
           }
@@ -1688,6 +1693,119 @@ TEST(GCAllocatorTest, UnregisterRacesSweepSwitch) {
 
 const AST::TableType kGrowTable(kAnyRef, 1, 4096);
 
+TEST(GCAllocatorTest, AutoCollectWaitsForInterval) {
+  // Test the timer of the cycles. No cycle starts before the interval ends, and
+  // one starts after it. Each cycle starts a new interval. On a slow host, an
+  // interval can end before a check that needs it, which then checks nothing.
+  using Clock = std::chrono::steady_clock;
+  auto Start = Clock::now();
+  GC_TEST_ENV(E);
+  Env Closed(GC::CycleAdmission::Closed);
+  if (!Closed.Ctrl) {
+    GTEST_SKIP() << "this host cannot create a reference heap";
+  }
+  uint32_t Cycles = 0, ClosedCycles = 0;
+  GC::Allocator::Hooks H, ClosedH;
+  H.PreCycle = [&] { ++Cycles; };
+  ClosedH.PreCycle = [&] { ++ClosedCycles; };
+  E.alloc().setHooks(std::move(H));
+  Closed.alloc().setHooks(std::move(ClosedH));
+  const auto Wait = [] {
+    std::this_thread::sleep_for(GC::Controller::AutoGCInterval +
+                                std::chrono::milliseconds(1));
+  };
+  // The present interval started after `Start`.
+  const auto CollectEarly = [&] {
+    const uint32_t Before = Cycles;
+    E.Ctrl->autoCollect();
+    if (Clock::now() - Start < GC::Controller::AutoGCInterval) {
+      EXPECT_EQ(Cycles, Before);
+    }
+  };
+  std::vector<ValVariant> Stack;
+  const auto Reg = E.Ctrl->registerStack(Stack);
+  const auto ClosedReg = Closed.Ctrl->registerStack(Stack);
+  const auto Dead = newNode(E, 1);
+
+  CollectEarly();
+  EXPECT_EQ(E.isLive(Dead), Cycles == 0);
+  Wait();
+  uint32_t Before = Cycles;
+  {
+    // The owner of the exclusive token runs no cycle, and another thread does
+    // not wait for it.
+    const auto Window =
+        GC::ExclusiveWindow::enter(*E.Ctrl, GC::ExclusiveState::Collect);
+    ASSERT_TRUE(Window);
+    E.Ctrl->autoCollect();
+    std::thread([&] {
+      std::vector<ValVariant> Other;
+      const auto OtherReg = E.Ctrl->registerStack(Other);
+      E.Ctrl->autoCollect();
+    }).join();
+  }
+  {
+    const GC::NativeScope Native(*E.Ctrl);
+    E.Ctrl->autoCollect();
+  }
+  EXPECT_EQ(Cycles, Before);
+  E.Ctrl->requestCycle();
+  Start = Clock::now();
+  E.Ctrl->autoCollect();
+  EXPECT_EQ(Cycles, Before + 1);
+  EXPECT_FALSE(E.isLive(Dead));
+  EXPECT_FALSE(E.Ctrl->isCycleRequested());
+  CollectEarly();
+
+  Wait();
+  Before = Cycles;
+  Start = Clock::now();
+  EXPECT_TRUE(E.Ctrl->collect());
+  EXPECT_EQ(Cycles, Before + 1);
+  CollectEarly();
+
+  Closed.Ctrl->autoCollect();
+  EXPECT_EQ(ClosedCycles, 0U);
+}
+
+TEST(GCAllocatorTest, GrowTableAmongCollectCalls) {
+  // Test a thread that grows a table while another one calls `collect` in a
+  // loop. The first cycle waits until the grower asked for the exclusive token.
+  // The grower then gets it before the calls that come later.
+  GC_TEST_ENV(E);
+  constexpr uint32_t kMaxCycles = 1000;
+  TableInstance Tab(kGrowTable);
+  moveTo(E, Tab.getContainerRecord());
+  std::atomic<bool> First{false}, Done{false};
+  uint32_t Cycles = 0, Late = 0;
+  GC::Allocator::Hooks H;
+  H.PreCycle = [&] {
+    if (++Cycles == 1) {
+      First.store(true);
+      waitFor([&] { return GCAccess::hasTokenWaiter(*E.Ctrl); });
+    } else if (Tab.getSize() == 1) {
+      ++Late;
+    }
+  };
+  E.alloc().setHooks(std::move(H));
+  std::thread Grower([&] {
+    std::vector<ValVariant> Stack;
+    const auto Reg = E.Ctrl->registerStack(Stack);
+    {
+      const GC::NativeScope Native(*E.Ctrl);
+      waitFor([&] { return First.load(); });
+    }
+    EXPECT_EQ(Tab.growTableExclusive(1, RefVariant::makeI31(1)), 1U);
+    Done.store(true);
+  });
+  while (!Done.load() && Cycles < kMaxCycles) {
+    EXPECT_TRUE(E.Ctrl->collect());
+  }
+  Grower.join();
+  EXPECT_EQ(Tab.getSize(), 2U);
+  EXPECT_EQ(Late, 0U);
+}
+
 TEST(GCAllocatorTest, GrowTableReturnsOldSize) {
   // Test two threads that grow one table. Each grow gets its own entry, which
   // has the value of its thread. Best-effort race.
@@ -1696,7 +1814,7 @@ TEST(GCAllocatorTest, GrowTableReturnsOldSize) {
   constexpr uint32_t kGrows = 1000;
   TableInstance Tab(kGrowTable);
   const auto *const SizePtr = Tab.getSizePtr();
-  auto *const *const DataPtr = &Tab.getDataPtr();
+  auto *const *const DataPtr = Tab.getDataAddr();
   moveTo(E, Tab.getContainerRecord());
   std::array<std::vector<uint64_t>, kThreads> Olds;
   std::vector<std::thread> Threads;
@@ -1717,7 +1835,7 @@ TEST(GCAllocatorTest, GrowTableReturnsOldSize) {
   }
   ASSERT_EQ(Tab.getSize(), 1 + kThreads * kGrows);
   EXPECT_EQ(*SizePtr, Tab.getSize());
-  EXPECT_EQ(&Tab.getDataPtr(), DataPtr);
+  EXPECT_EQ(Tab.getDataAddr(), DataPtr);
   EXPECT_TRUE(Tab.getRefAddr(0)->isNull());
   std::vector<bool> Seen(Tab.getSize(), false);
   for (uint32_t T = 0; T < kThreads; ++T) {
@@ -1880,7 +1998,7 @@ TEST(GCAllocatorTest, ExchangeShadesOldEntry) {
   const auto Old = newNode(E, 1);
   const auto Dead = newNode(E, 2);
   collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, [&] {
-    Runtime::RefSlot::exchange(Runtime::RefSlot::word(Tab.getDataPtr()[0]),
+    Runtime::RefSlot::exchange(Runtime::RefSlot::word((*Tab.getDataAddr())[0]),
                                Old.getOffset());
     EXPECT_TRUE(Tab.exchangeRefAddr(0, {}));
     const auto Res = Tab.exchangeRefAddr(1, {});
@@ -1912,7 +2030,7 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
     constexpr uint32_t kFixed = 4;
     TableInstance Tab(AST::TableType(kAnyRef, kFixed, 4096));
     moveTo(E, Tab.getContainerRecord());
-    std::atomic<uint32_t> Active{2}, Rounds{0};
+    std::atomic<uint32_t> Active{2};
     std::thread Grower([&] {
       const cxx20::scope_exit Leave([&Active]() noexcept { --Active; });
       std::vector<ValVariant> Stack;
@@ -1925,7 +2043,6 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
         ASSERT_TRUE(Old);
         Stack.clear();
         E.Ctrl->gcSafepoint();
-        ++Rounds;
         for (uint64_t J = *Old; J < Tab.getSize(); ++J) {
           ASSERT_TRUE(Tab.getRefAddr(J)->isSameRef(Node));
         }
@@ -1951,7 +2068,6 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
         Stack.assign(1, makeCleanVal(*Old));
         ASSERT_TRUE(Tab.exchangeRefAddr(I % kFixed, Node));
         E.Ctrl->gcSafepoint();
-        ++Rounds;
         ASSERT_TRUE(Tab.getRefAddr(I % kFixed)->isSameRef(Node));
         ASSERT_TRUE(E.isLive(Node));
         ASSERT_EQ(getValue(E, Node), I);
@@ -1966,16 +2082,13 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
         const auto Entries = Tab.getContainerRecord().lockShared();
         for (uint64_t I = 0; I < Tab.getSize(); ++I) {
           const uint64_t Word = Runtime::RefSlot::loadAcquire(
-              Runtime::RefSlot::word(Tab.getDataPtr()[I]));
+              Runtime::RefSlot::word((*Tab.getDataAddr())[I]));
           ASSERT_TRUE(Word == 0 || RefHeap::isDataOffset(Word));
         }
       }
     });
     while (Active.load() > 0) {
-      const uint32_t Seen = Rounds.load();
       EXPECT_TRUE(E.Ctrl->collect());
-      // A thread that always wants the token can keep it from the grower.
-      waitFor([&] { return Rounds.load() != Seen || Active.load() == 0; });
     }
     Grower.join();
     Exchanger.join();

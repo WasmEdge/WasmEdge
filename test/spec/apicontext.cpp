@@ -247,7 +247,14 @@ SpecTestAPIContext::get(const std::string &ModName, const std::string &Field) {
   if (GlobCxt == nullptr) {
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
-  return convToVal(WasmEdge_GlobalInstanceGetValue(GlobCxt));
+  // The executor releases the reference at its end.
+  WasmEdge_Value Value;
+  if (auto Res = convResult(
+          WasmEdge_GlobalInstanceGetValueRetained(ExecCxt, GlobCxt, &Value));
+      !Res) {
+    return Unexpect(Res);
+  }
+  return convToVal(Value);
 }
 
 const WasmEdge_ModuleInstanceContext *

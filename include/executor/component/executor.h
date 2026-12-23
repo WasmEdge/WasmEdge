@@ -31,6 +31,7 @@
 #include "runtime/instance/component/stream.h"
 #include "runtime/instance/module.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -65,7 +66,17 @@ struct WaitableEvent {
 
 } // namespace Component
 
+/// Longest wait of the scheduler for a handle or a deadline before it looks for
+/// a stop of its entry.
+inline constexpr std::chrono::milliseconds kStopSlice{100};
+
 /// The component-model executor.
+///
+/// An entry with a stop state `Stop` fails with Terminated after a stop of that
+/// state, in its core calls and in its scheduler. The state outlives the entry.
+/// Without one, a stop of the core executor ends the core calls of the entry,
+/// and nothing ends a wait of its scheduler. A task that parks and continues in
+/// a later entry follows the state of that entry.
 class ComponentExecutor {
 public:
   explicit ComponentExecutor(Executor &CoreExec) noexcept : Core(CoreExec) {}
@@ -75,13 +86,14 @@ public:
   /// Instantiate a component as an anonymous component instance.
   Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
   instantiateComponent(Runtime::Component::StoreManager &StoreMgr,
-                       const AST::Component::Component &Comp);
+                       const AST::Component::Component &Comp,
+                       StopState *Stop = nullptr);
 
   /// Instantiate and register a component as a named component instance.
   Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
   registerComponent(Runtime::Component::StoreManager &StoreMgr,
                     const AST::Component::Component &Comp,
-                    std::string_view Name);
+                    std::string_view Name, StopState *Stop = nullptr);
 
   /// Register an instantiated component under its own name.
   Expect<void>
@@ -92,7 +104,7 @@ public:
   Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
   invoke(const Runtime::Instance::ComponentFunctionInstance *FuncInst,
          Span<const ComponentValVariant> Params,
-         Span<const ComponentValType> ParamTypes);
+         Span<const ComponentValType> ParamTypes, StopState *Stop = nullptr);
 
   /// Run a canonical built-in; the canonical function calls back here.
   Expect<void> runCanon(const Component::CanonFunction &Canon,
@@ -189,7 +201,7 @@ private:
   Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
   instantiate(Runtime::Component::StoreManager &StoreMgr,
               const AST::Component::Component &Comp,
-              std::optional<std::string_view> Name = std::nullopt);
+              std::optional<std::string_view> Name, StopState *Stop);
 
   /// Instantiation of a nested component instance, importing from Provider.
   Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
@@ -720,9 +732,10 @@ private:
                     Runtime::Component::Thread &Cur,
                     const Runtime::Instance::ComponentInstance &Inst,
                     uint32_t SetIdx, bool BetweenCallbacks);
-  /// Run Body as one embedder entry into the store of Root.
+  /// Run Body as one embedder entry into the store of Root. Stop is the stop
+  /// state of the entry, or null.
   Expect<void> runEntry(Runtime::Instance::ComponentInstance &Root,
-                        bool IsInstantiate,
+                        bool IsInstantiate, StopState *Stop,
                         const std::function<Expect<void>()> &Body);
   /// A new root thread of T in Store, running Body with itself; null when the
   /// host cannot start it.
@@ -730,6 +743,10 @@ private:
   newRootThread(Runtime::Instance::ComponentInstance &Store,
                 Runtime::Component::Task &T,
                 std::function<void(Runtime::Component::Thread &)> Body);
+  /// The error of a core call with the stop state Stop, which can be null. If
+  /// the stop of that state interrupted the call, this is Terminated, or
+  /// ComponentAsyncAborted for a task that unwinds.
+  ErrCode getCoreError(ErrCode Err, const StopState *Stop) const noexcept;
   /// Call the core function Func with Args on the current stack.
   Expect<std::vector<ValVariant>>
   invokeCore(const Runtime::Instance::FunctionInstance *Func,
@@ -801,14 +818,16 @@ private:
   /// guest call a stack parks in takes the rest of the turn over with its loop.
   void resumeThread(Runtime::Component::Thread &Target);
   /// Resume First, then the ready threads of the store of Root and of its
-  /// providers until Done(); a sync call on Pin limits them to its instance.
+  /// providers until Done(); a sync call on Pin limits them to its instance. A
+  /// stop of the stop state of the entry latches Terminated and ends the loop.
   Expect<void> pump(Runtime::Instance::ComponentInstance &Root,
                     const std::function<bool()> &Done,
                     Runtime::Component::Thread *Pin,
                     Runtime::Component::Thread *First);
   /// Mark the waiting threads of Roots that Eligible accepts whose OS handle
-  /// turned ready. Blocking waits for one or for the earliest sleep; false
-  /// when none waits on either.
+  /// turned ready. Blocking waits for one or for the earliest sleep, and at
+  /// most kStopSlice if the entry has a stop state; false when none waits on
+  /// either.
   bool pollWaiting(
       Span<Runtime::Instance::ComponentInstance *const> Roots,
       const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
@@ -830,7 +849,8 @@ private:
   /// The first trap latched in Roots.
   std::optional<ErrCode> getTrap(
       Span<Runtime::Instance::ComponentInstance *const> Roots) const noexcept;
-  /// Latch the first trap in the store of Inst.
+  /// Latch the first trap in the store of Inst. An error from a stack that
+  /// unwinds is no trap.
   void setTrap(ErrCode Err,
                const Runtime::Instance::ComponentInstance &Inst) noexcept;
   /// @}
@@ -840,6 +860,9 @@ private:
   Executor &Core;
   /// Whether the calling OS thread runs an entry.
   static thread_local bool InEntry;
+  /// The root thread whose stack the calling OS thread is; null on the embedder
+  /// thread.
+  static thread_local const Runtime::Component::Thread *TaskStack;
   /// @}
 };
 

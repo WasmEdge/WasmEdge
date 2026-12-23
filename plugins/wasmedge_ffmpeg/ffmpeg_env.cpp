@@ -200,9 +200,8 @@ WasmEdgeFFmpeg::WasmEdgeFFmpegEnv::~WasmEdgeFFmpegEnv() {
   }
 }
 
-std::weak_ptr<WasmEdgeFFmpeg::WasmEdgeFFmpegEnv>
-    WasmEdgeFFmpeg::WasmEdgeFFmpegEnv::Instance =
-        std::make_shared<WasmEdgeFFmpeg::WasmEdgeFFmpegEnv>();
+std::map<uint64_t, std::weak_ptr<WasmEdgeFFmpeg::WasmEdgeFFmpegEnv>>
+    WasmEdgeFFmpeg::WasmEdgeFFmpegEnv::Instances;
 
 std::shared_mutex WasmEdgeFFmpeg::WasmEdgeFFmpegEnv::Mutex;
 

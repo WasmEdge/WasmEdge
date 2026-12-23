@@ -16,6 +16,7 @@
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "executor/executor.h"
+#include "gc/controller.h"
 #include "loader/loader.h"
 #include "runtime/matcher.h"
 #include "runtime/refheap.h"
@@ -26,6 +27,8 @@
 #include "llvm/codegen.h"
 #include "llvm/compiler.h"
 #include "llvm/jit.h"
+
+#include "../common/subprocess.h"
 
 #include <gtest/gtest.h>
 
@@ -2188,6 +2191,91 @@ TEST(LLVMRegressionTest, MultiValueTailCall) {
   }
 }
 
+/// Host function that runs `Body`.
+class CallbackFunc : public Runtime::HostFunction<CallbackFunc> {
+public:
+  explicit CallbackFunc(std::function<void()> F) : Body(std::move(F)) {}
+  Expect<void> body(const Runtime::CallingFrame &) {
+    Body();
+    return {};
+  }
+
+private:
+  std::function<void()> Body;
+};
+
+TEST(LLVMRegressionTest, NestedExceptionInstruction) {
+  // Compiled code throws and catches with the exception record of its own
+  // invocation. A host call in the try_table runs nested invocations: one
+  // catches its exception, and one fails with it. Neither reaches the outer
+  // try_table, which catches the exception that comes later.
+  // (module
+  //   (import "host" "nest" (func $nest))
+  //   (tag $e (param i32))
+  //   (func $throw (param i32) (throw $e (local.get 0)))
+  //   (func (export "catch") (param i32) (result i32)
+  //     (block $h (result i32)
+  //       (try_table (catch $e $h) (call $throw (local.get 0)))
+  //       (i32.const 0)))
+  //   (func (export "run") (param i32) (result i32)
+  //     (block $h (result i32)
+  //       (try_table (catch $e $h)
+  //         (call $nest)
+  //         (call $throw (local.get 0)))
+  //       (i32.const 0)))
+  //   (func (export "escape") (param i32) (call $throw (local.get 0))))
+  std::array<WasmEdge::Byte, 133> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x02,
+      0x0d, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x04, 0x6e, 0x65, 0x73, 0x74,
+      0x00, 0x00, 0x03, 0x05, 0x04, 0x01, 0x02, 0x02, 0x01, 0x0d, 0x03, 0x01,
+      0x00, 0x01, 0x07, 0x18, 0x03, 0x05, 0x63, 0x61, 0x74, 0x63, 0x68, 0x00,
+      0x02, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x03, 0x06, 0x65, 0x73, 0x63, 0x61,
+      0x70, 0x65, 0x00, 0x04, 0x0a, 0x37, 0x04, 0x06, 0x00, 0x20, 0x00, 0x08,
+      0x00, 0x0b, 0x12, 0x00, 0x02, 0x7f, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00,
+      0x20, 0x00, 0x10, 0x01, 0x0b, 0x41, 0x00, 0x0b, 0x0b, 0x14, 0x00, 0x02,
+      0x7f, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x20, 0x00, 0x10,
+      0x01, 0x0b, 0x41, 0x00, 0x0b, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10, 0x01,
+      0x0b};
+
+  Configure Conf;
+  auto Mod = compileToJIT(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+  Executor::Executor ExecEngine(Conf);
+  Runtime::StoreManager Store;
+  const Runtime::Instance::ModuleInstance *Inst = nullptr;
+  const auto Invoke = [&](std::string_view Name, uint32_t Arg) {
+    const std::array<ValVariant, 1> Args{ValVariant(Arg)};
+    const std::array<ValType, 1> ArgTypes{ValType(TypeCode::I32)};
+    const auto *Func = Inst->findFuncExports(Name);
+    EXPECT_TRUE(Func->isCompiledFunction());
+    return ExecEngine.invoke(Func, Args, ArgTypes);
+  };
+  uint32_t Nests = 0;
+  Runtime::Instance::ModuleInstance Host("host");
+  Host.addHostFunc("nest", std::make_unique<CallbackFunc>([&] {
+                     ++Nests;
+                     const auto Caught = Invoke("catch", 7);
+                     ASSERT_TRUE(Caught);
+                     EXPECT_EQ((*Caught)[0].first.get<uint32_t>(), 7U);
+                     const auto Escaped = Invoke("escape", 9);
+                     ASSERT_FALSE(Escaped);
+                     EXPECT_EQ(Escaped.error(),
+                               ErrCode::Value::UncaughtException);
+                   }));
+  ASSERT_TRUE(ExecEngine.registerModule(Store, Host));
+  auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+  ASSERT_TRUE(InstOrErr);
+  Inst = InstOrErr->get();
+
+  for (const uint32_t Arg : {5U, 6U}) {
+    const auto Res = Invoke("run", Arg);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Arg);
+  }
+  EXPECT_EQ(Nests, 2U);
+}
+
 TEST(LLVMRegressionTest, ReferenceInstruction) {
   // Compiled code passes references to the runtime that keep their types: a
   // host reference, an externalized struct, and a function reference.
@@ -2729,6 +2817,62 @@ TEST(LLVMRegressionTest, AtomicInstruction) {
     }
     VM.cleanup();
   }
+#endif
+}
+
+TEST(LLVMRegressionTest, CompileUnderThreadLimit) {
+  // Test a compilation in a process that cannot start a thread. It succeeds and
+  // does not try to start the collector. The code then runs. The linker of a
+  // native output needs threads itself, so the test uses the JIT.
+#if !WASMEDGE_OS_WINDOWS
+  constexpr int kNoLimit = 77;
+  Subprocess::ChildLimits Limits;
+  Limits.Threads = 1;
+  const auto Res = Subprocess::runChild(
+      [] {
+        try {
+          std::thread([] {}).join();
+          return kNoLimit;
+        } catch (const std::system_error &) {
+        }
+        // (module
+        //   (type (func (result i32)))
+        //   (export "f" (func 0))
+        //   (func (type 0) (i32.const 42)))
+        const std::array<Byte, 34> Wasm{
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+            0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+            0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+        Configure Conf;
+        Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+        {
+          auto Module = Loader::Loader(Conf).parseModule(Wasm);
+          EXPECT_TRUE(Module);
+          EXPECT_TRUE(Validator::Validator(Conf).validate(**Module));
+          EXPECT_TRUE(LLVM::Compiler(Conf).compile(
+              **Module, LLVM::Compiler::Consumer::JIT));
+        }
+        auto &Ctrl = *Runtime::RefHeap::getGlobal()->getController();
+        EXPECT_EQ(Ctrl.getWorkerState(), GC::WorkerState::NotStarted);
+
+        VM::VM VM(Conf);
+        const auto Got = VM.runWasmFile(Wasm, "f");
+        EXPECT_TRUE(Got);
+        if (Got) {
+          EXPECT_EQ((*Got)[0].first.get<uint32_t>(), 42U);
+        }
+        EXPECT_EQ(Ctrl.getWorkerState(), GC::WorkerState::Failed);
+        return 0;
+      },
+      60s, Limits);
+  if (Res.ExitCode == kNoLimit) {
+    GTEST_SKIP() << "this host or user has no thread limit for a process";
+  }
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the thread limit needs a POSIX host";
 #endif
 }
 

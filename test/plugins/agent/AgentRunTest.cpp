@@ -132,14 +132,15 @@ struct Driven {
   std::vector<SessionEntry> Entries;
 };
 
-// Write Wasm to a file and run it through runAgent, with default bound to
-// the server at Port and In as the input.
+// Run Wasm through runAgent, with default bound to the server at Port and In
+// as the input. A Sessions directory keeps the session for the next call.
 Driven drive(Span<const Byte> Wasm, AgentOptions Options, uint16_t Port,
              std::string_view In = {},
              std::chrono::milliseconds Grace = std::chrono::seconds(10),
              std::FILE *InFile = nullptr,
              std::chrono::milliseconds DefaultLimit = std::chrono::minutes(30),
-             std::optional<OpenAIApi> Api = OpenAIApi::Chat) {
+             std::optional<OpenAIApi> Api = OpenAIApi::Chat,
+             const std::filesystem::path *Sessions = nullptr) {
   Driven Res;
   AgentTest::TempDir Dir;
   std::filesystem::create_directories(Dir.Path);
@@ -149,8 +150,9 @@ Driven drive(Span<const Byte> Wasm, AgentOptions Options, uint16_t Port,
     File.write(reinterpret_cast<const char *>(Wasm.data()),
                static_cast<std::streamsize>(Wasm.size()));
   }
-  auto Store =
-      SessionStore::open(Dir.Path / "sessions", "main"sv, "fixture", false);
+  auto Store = SessionStore::open(Sessions != nullptr ? *Sessions
+                                                      : Dir.Path / "sessions",
+                                  "main"sv, "fixture", false);
   if (!Store) {
     ADD_FAILURE() << Store.error();
     return Res;
@@ -926,6 +928,134 @@ TEST(AgentRunTest, Chat) {
     auto Res05 = runAgent<Line05>(Rig, "b2", "hello");
     EXPECT_EQ(Res05.Texts, HelloPieces);
     EXPECT_EQ(Server.requests().size(), 2U);
+  }
+}
+
+// Test reasoning across turns with the Responses API, for both fixtures.
+// 1. replay: the second request holds the reasoning item as it was sent,
+//    then the function_call, then the function_call_output.
+// 2. resume in a new run of the session sends the item again.
+// 3. resume with api=chat sends the call and its result, and no encrypted
+//    text.
+TEST(AgentRunTest, Reasoning) {
+  constexpr std::string_view Item =
+      R"({"type":"reasoning","id":"rs_1","summary":[],)"
+      R"("encrypted_content":"sealed-bytes"})";
+  constexpr std::string_view Call =
+      R"({"type":"function_call","id":"fc_1","call_id":"call_1",)"
+      R"("name":"convert","arguments":)"
+      R"("{\"value\":212,\"from\":\"fahrenheit\",\"to\":\"celsius\"}"})";
+
+  AgentTest::TempDir Dir;
+  std::filesystem::create_directories(Dir.Path);
+  ToolSpec Kit;
+  Kit.Path = (Dir.Path / "kit.wasm").string();
+  {
+    std::ofstream File(Kit.Path, std::ios::binary);
+    File.write(reinterpret_cast<const char *>(toolsKit().data()),
+               static_cast<std::streamsize>(toolsKit().size()));
+  }
+
+  for (const auto &[Line, Wasm] :
+       {std::pair{"04", Span<const Byte>(agentFixture04())},
+        std::pair{"05", Span<const Byte>(agentFixture05())}}) {
+    SCOPED_TRACE(Line);
+    TestServer Server;
+    ServerScript Script;
+    Script.Connections = 4;
+    Script.Answer = [&, First = true](const SeenRequest &Request) mutable {
+      if (Request.Head.rfind("POST /v1/responses ", 0) != 0) {
+        return replyScript({"Hi"}).Steps;
+      }
+      std::string Output;
+      if (std::exchange(First, false)) {
+        const std::array<std::string_view, 2> Items{Item, Call};
+        for (size_t I = 0; I < Items.size(); ++I) {
+          Output += R"(data: {"type":"response.output_item.done",)"
+                    R"("output_index":)" +
+                    std::to_string(I) + R"(,"item":)" + std::string(Items[I]) +
+                    "}\n\n";
+        }
+      }
+      Output += R"(data: {"type":"response.completed",)"
+                R"("response":{"output":[]}})"
+                "\n\n";
+      return std::vector<ServerStep>{
+          ServerStep::send(std::string(SseHead) + Output)};
+    };
+    Server.expect(std::move(Script));
+    const auto Sessions = Dir.Path / Line;
+    const auto Run = [&, Agent = Wasm](std::string Message,
+                                       std::optional<OpenAIApi> Api =
+                                           std::nullopt) {
+      auto Options = withMessage(std::move(Message));
+      Options.Tools.push_back(Kit);
+      auto Res = drive(Agent, Options, Server.port(), {}, 10s, nullptr, 30min,
+                       Api, &Sessions);
+      EXPECT_EQ(Res.Status, 0) << Res.Err;
+    };
+
+    // 1. replay: the item, the call and the result.
+    Run("replay");
+    // 2. resume in a new run.
+    Run("resume");
+    // 3. resume with api=chat.
+    Run("resume", OpenAIApi::Chat);
+
+    // Every run has returned, so a missing request does not block here.
+    const auto Seen = Server.arrived();
+    ASSERT_EQ(Seen.size(), 4U);
+    simdjson::dom::parser Parser;
+    const auto Field = [](simdjson::dom::element Element,
+                          std::string_view Name) {
+      std::string_view Value;
+      return Element[Name].get(Value) == simdjson::SUCCESS ? std::string(Value)
+                                                           : std::string();
+    };
+    // The type, or the role of a message, of each element of Name.
+    const auto Kinds = [&](const std::string &Body, std::string_view Name) {
+      std::vector<std::string> Out;
+      simdjson::dom::array Elements;
+      if (Parser.parse(Body)[Name].get(Elements) == simdjson::SUCCESS) {
+        for (const auto Element : Elements) {
+          auto Kind = Field(Element, "type");
+          Out.push_back(Kind.empty() || Kind == "message"
+                            ? Field(Element, "role")
+                            : Kind);
+        }
+      }
+      return Out;
+    };
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(Kinds(Seen[0].Body, "input"), (Names{"user"}));
+    EXPECT_EQ(
+        Kinds(Seen[1].Body, "input"),
+        (Names{"user", "reasoning", "function_call", "function_call_output"}));
+    EXPECT_EQ(Kinds(Seen[2].Body, "input"),
+              (Names{"user", "reasoning", "function_call",
+                     "function_call_output", "user"}));
+    for (const size_t I : {1U, 2U}) {
+      EXPECT_NE(Seen[I].Body.find(Item), std::string::npos) << Seen[I].Body;
+    }
+    for (const size_t I : {1U, 2U, 3U}) {
+      EXPECT_NE(Seen[I].Body.find(R"({\"value\":100})"), std::string::npos)
+          << Seen[I].Body;
+    }
+
+    const auto &Chat = Seen[3];
+    EXPECT_EQ(Chat.Head.rfind("POST /v1/chat/completions ", 0), 0U);
+    EXPECT_EQ(Kinds(Chat.Body, "messages"),
+              (Names{"user", "assistant", "tool", "user"}));
+    simdjson::dom::element Messages;
+    ASSERT_EQ(Parser.parse(Chat.Body)["messages"].get(Messages),
+              simdjson::SUCCESS);
+    simdjson::dom::element ToolCall;
+    ASSERT_EQ(Messages.at(1)["tool_calls"].at(0).get(ToolCall),
+              simdjson::SUCCESS);
+    EXPECT_EQ(Field(ToolCall, "id"), "call_1");
+    EXPECT_EQ(Field(Messages.at(2).value_unsafe(), "tool_call_id"), "call_1");
+    EXPECT_EQ(Chat.Body.find("sealed-bytes"), std::string::npos) << Chat.Body;
+    EXPECT_EQ(Chat.Body.find("encrypted"), std::string::npos) << Chat.Body;
   }
 }
 

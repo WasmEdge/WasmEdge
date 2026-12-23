@@ -5,8 +5,11 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "gc/controller.h"
+#include "runtime/refheap.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace WasmEdge {
@@ -18,8 +21,22 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
                                    const AST::ElementSection &ElemSec) {
   // A frame with the current module has been pushed into the stack outside.
 
+  auto &Alloc = Runtime::RefHeap::getGlobal()->getController()->getAllocator();
+
   // Iterate through the element segments to instantiate element instances.
   for (const auto &ElemSeg : ElemSec.getContent()) {
+    // The results are roots until the element instance has them.
+    EXPECTED_TRY(auto InitRoots,
+                 GC::RootReservation::make(
+                     Alloc, GC::RootKind::Scoped, &ModInst,
+                     static_cast<uint32_t>(ElemSeg.getInitExprs().size()))
+                     .map_error([](auto E) {
+                       spdlog::error(E);
+                       spdlog::error(
+                           ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
+                       return E;
+                     }));
+    InitRoots.commit();
     std::vector<RefVariant> InitVals;
     for (const auto &Expr : ElemSeg.getInitExprs()) {
       // Run init expr of every elements and get the result reference.
@@ -30,7 +47,9 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
             return E;
           }));
       // Pop result from the stack.
-      InitVals.push_back(StackMgr.pop<RefVariant>());
+      const auto Val = StackMgr.pop<RefVariant>();
+      InitRoots.set(static_cast<uint32_t>(InitVals.size()), Val);
+      InitVals.push_back(Val);
     }
 
     uint64_t Offset = 0;
@@ -83,13 +102,12 @@ Expect<void> Executor::initTable(Runtime::StackManager &StackMgr,
       const uint64_t Off = ElemInst->getOffset();
 
       // Replace table[Off : Off + n] with elem[0 : n].
-      EXPECTED_TRY(
-          TabInst
-              ->setRefs(ElemInst->getRefs(), Off, 0, ElemInst->getRefs().size())
-              .map_error([](auto E) {
-                spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
-                return E;
-              }));
+      EXPECTED_TRY(tableInit(*TabInst, *ElemInst, Off, 0, std::nullopt)
+                       .map_error([](auto E) {
+                         spdlog::error(
+                             ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
+                         return E;
+                       }));
 
       // Drop the element instance.
       ElemInst->clear();

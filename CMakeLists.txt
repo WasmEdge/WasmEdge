@@ -90,6 +90,7 @@ option(WASMEDGE_LINK_TOOLS_STATIC "Statically link the wasmedge and wasmedgec to
 option(WASMEDGE_ENABLE_UB_SANITIZER "Enable undefined behavior sanitizer." OFF)
 option(WASMEDGE_DISABLE_LIBTINFO "Disable linking against libtinfo when linking LLVM." OFF)
 option(WASMEDGE_REFHEAP_FORCE_CHUNK_MODE "Use the chunk address mode for the reference heap on every host." OFF)
+option(WASMEDGE_GC_STAGE1_UNRELEASABLE "Acknowledge that this tree has a known memory-safety gap in the garbage collector. Install and package fail in such a tree. Binaries of such a build are not for distribution." OFF)
 
 # Options about plug-ins.
 #   WASI plug-in: WASI-Crypto proposal.
@@ -146,6 +147,22 @@ endif()
 if(WASMEDGE_BUILD_TESTS AND WASMEDGE_BUILD_FUZZING)
   message(FATAL_ERROR "unit tests and fuzzing tool are exclusive options.")
 endif()
+
+# This tree has a known memory-safety gap until stage 2 of the garbage collector.
+if(NOT WASMEDGE_GC_STAGE1_UNRELEASABLE)
+  message(FATAL_ERROR
+    "This tree has a known memory-safety gap in the garbage collector until "
+    "stage 2 lands, so no default build, install, or package of it may exist. "
+    "To build it for development and testing only, configure with "
+    "-DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON. Such binaries are not for "
+    "distribution.")
+endif()
+file(REMOVE "${CMAKE_BINARY_DIR}/CPackConfig.cmake" "${CMAKE_BINARY_DIR}/CPackSourceConfig.cmake")
+set(CPACK_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION}-gc-stage1-unreleasable")
+# An install with no rule exits with success, so one rule fails every component.
+install(CODE "message(FATAL_ERROR \"This tree is unreleasable and cannot be installed.\")" ALL_COMPONENTS)
+function(install)
+endfunction()
 
 # Static library will forcefully turn off the LTO.
 if(WASMEDGE_BUILD_STATIC_LIB)
@@ -246,5 +263,7 @@ if(WASMEDGE_BUILD_EXAMPLE)
   add_subdirectory(examples/plugin/get-string)
 endif()
 
-include(CPack)
-include(CPackComponent)
+if(NOT WASMEDGE_GC_STAGE1_UNRELEASABLE)
+  include(CPack)
+  include(CPackComponent)
+endif()

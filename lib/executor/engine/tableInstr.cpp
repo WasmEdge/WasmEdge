@@ -48,6 +48,35 @@ Expect<void> Executor::runTableSetOp(Runtime::StackManager &StackMgr,
 }
 
 Expect<void>
+Executor::tableInit(Runtime::Instance::TableInstance &TabInst,
+                    const Runtime::Instance::ElementInstance &ElemInst,
+                    const uint64_t Dst, const uint64_t Src,
+                    const std::optional<uint64_t> Len) noexcept {
+  uint64_t Size = 0;
+  uint64_t Count = 0;
+  bool DstFits = false;
+  TabInst.getContainerRecord().prepareImport();
+  const bool Done = ElemInst.withRefs([&](Span<const RefVariant> Seg) noexcept {
+    Size = Seg.size();
+    Count = Len.value_or(Size);
+    DstFits = TabInst.checkAccessBound(Dst, Count);
+    if (!DstFits || Src > Size || Count > Size - Src) {
+      return false;
+    }
+    const auto Res = TabInst.setRefs(Seg, Dst, Src, Count);
+    assuming(Res);
+    return Res.has_value();
+  });
+  if (likely(Done)) {
+    return {};
+  }
+  spdlog::error(ErrCode::Value::TableOutOfBounds);
+  spdlog::error(DstFits ? ErrInfo::InfoBoundary(Src, Count, Size)
+                        : ErrInfo::InfoBoundary(Dst, Count, TabInst.getSize()));
+  return Unexpect(ErrCode::Value::TableOutOfBounds);
+}
+
+Expect<void>
 Executor::runTableInitOp(Runtime::StackManager &StackMgr,
                          Runtime::Instance::TableInstance &TabInst,
                          Runtime::Instance::ElementInstance &ElemInst,
@@ -61,7 +90,7 @@ Executor::runTableInitOp(Runtime::StackManager &StackMgr,
   uint64_t Dst = extractAddr(StackMgr.pop<ValVariant>(), AddrType);
 
   // Replace tab[Dst : Dst + Len] with elem[Src : Src + Len].
-  return TabInst.setRefs(ElemInst.getRefs(), Dst, Src, Len)
+  return tableInit(TabInst, ElemInst, Dst, Src, Len)
       .map_error([&Instr](auto E) {
         spdlog::error(
             ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
@@ -111,9 +140,9 @@ Executor::runTableGrowOp(Runtime::StackManager &StackMgr,
   // Grow size and push result.
   const uint64_t CurrSize = TabInst.getSize();
   if (TabInst.growTable(N, Ref)) {
-    StackMgr.push(emplaceAddr(CurrSize, AddrType));
+    pushAddr(StackMgr, CurrSize, AddrType);
   } else {
-    StackMgr.push(emplaceAddr(static_cast<uint64_t>(-1), AddrType));
+    pushAddr(StackMgr, static_cast<uint64_t>(-1), AddrType);
   }
   return {};
 }
@@ -123,7 +152,7 @@ Executor::runTableSizeOp(Runtime::StackManager &StackMgr,
                          Runtime::Instance::TableInstance &TabInst) {
   // Push SZ = size to the stack.
   const auto AddrType = TabInst.getTableType().getLimit().getAddrType();
-  StackMgr.push(emplaceAddr(TabInst.getSize(), AddrType));
+  pushAddr(StackMgr, TabInst.getSize(), AddrType);
   return {};
 }
 

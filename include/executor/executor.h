@@ -21,6 +21,7 @@
 #include "common/errcode.h"
 #include "common/statistics.h"
 #include "common/types.h"
+#include "gc/controller.h"
 #include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
 #include "runtime/matcher.h"
@@ -321,12 +322,13 @@ private:
                              const AST::Instruction::JumpDescriptor &JumpDesc,
                              AST::InstrView::iterator &PC) noexcept;
 
-  /// Helper function for throwing an exception. Pass `ExnInst` on `throw_ref`
-  /// to reuse the exception instance and preserve exnref identity.
-  Expect<void> throwException(
-      Runtime::StackManager &StackMgr, Runtime::Instance::TagInstance &TagInst,
-      AST::InstrView::iterator &PC,
-      const Runtime::Instance::ExceptionInstance *ExnInst = nullptr) noexcept;
+  /// Helper function for throwing an exception. Pass the heap offset of the
+  /// exception instance on `throw_ref` to reuse it and preserve exnref
+  /// identity.
+  Expect<void> throwException(Runtime::StackManager &StackMgr,
+                              Runtime::Instance::TagInstance &TagInst,
+                              AST::InstrView::iterator &PC,
+                              uint64_t ExnOffset = 0) noexcept;
   /// @}
 
   /// \name Helper Function for checking memory offset boundary.
@@ -465,12 +467,32 @@ private:
   getDataInstByIdx(const Runtime::Instance::ModuleInstance *ModInst,
                    const uint32_t Idx) const;
 
+  /// Copy `Len` entries of a segment, or all if it has no value, to a table or
+  /// a memory. Checks the destination first. Writes nothing on failure.
+  static Expect<void>
+  tableInit(Runtime::Instance::TableInstance &TabInst,
+            const Runtime::Instance::ElementInstance &ElemInst,
+            const uint64_t Dst, const uint64_t Src,
+            const std::optional<uint64_t> Len) noexcept;
+  static Expect<void>
+  memoryInit(Runtime::Instance::MemoryInstance &MemInst,
+             const Runtime::Instance::DataInstance &DataInst,
+             const uint64_t Dst, const uint64_t Src,
+             const std::optional<uint64_t> Len) noexcept;
+
   /// Helper function for converting into bottom abstract heap type.
   TypeCode toBottomType(const Runtime::Instance::ModuleInstance *ModInst,
                         const ValType &Type) const;
 
-  /// Helper function for cleaning unused bits of numeric values in ValVariant.
-  void cleanNumericVal(ValVariant &Val, const ValType &Type) const noexcept;
+  /// Helper function for pushing the values of a buffer to the stack. The
+  /// writer of the buffer can leave the bytes after a value dirty.
+  static void pushValues(Runtime::StackManager &StackMgr,
+                         Span<const ValVariant> Vals,
+                         Span<const ValType> Types) noexcept;
+
+  /// Helper function for pushing an address or a size of the type `AddrType`.
+  static void pushAddr(Runtime::StackManager &StackMgr, const uint64_t Addr,
+                       const AddressType AddrType) noexcept;
 
   /// Helper function for getting the checked data slot of a struct or array
   /// reference of the kind `Kind`.
@@ -1176,37 +1198,17 @@ private:
     ExecutorContext SavedExecutionContext;
   };
 
-  /// Pending exception passing across the compiled and the native-entered
-  /// frames. A non-null tag means pending; the exception instance keeps the
-  /// throw_ref identity.
-  struct PendingExnStruct {
-    /// Tag instance of the pending exception. Null when no exception is
-    /// pending.
-    Runtime::Instance::TagInstance *TagInst = nullptr;
-    /// Exception instance identity. Null for a fresh throw; set on rethrowing
-    /// to keep the exnref identity.
-    const Runtime::Instance::ExceptionInstance *Inst = nullptr;
-
-    /// Getter and setter of the payload values.
-    const std::vector<ValVariant> &getPayload() const noexcept {
-      return Payload;
-    }
-    void setPayload(Span<const ValVariant> Vals) noexcept {
-      Payload.assign(Vals.begin(), Vals.end());
-    }
-
-  private:
-    std::vector<ValVariant> Payload;
-  };
-
   /// Pointer to current object.
   static thread_local Executor *This;
   /// Stack passed into compiled functions
   static thread_local Runtime::StackManager *CurrentStack;
   /// Execution context for compiled functions
   static thread_local ExecutorContext ExecutionContext;
-  /// Pending exception for compiled functions
-  static thread_local PendingExnStruct PendingExn;
+  /// Pending exception passing across the compiled and the native-entered
+  /// frames: the record of the innermost stack registration of the thread, or
+  /// `DefaultPendingExn` while the thread has none. Never null.
+  static thread_local GC::PendingExnRecord *PendingExn;
+  static thread_local GC::PendingExnRecord DefaultPendingExn;
   /// Record stack trace on error
   static thread_local std::array<StackTraceEntry, 256> StackTrace;
   static thread_local size_t StackTraceSize;

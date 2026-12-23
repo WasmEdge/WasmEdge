@@ -8,14 +8,24 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Tests for ModuleInstance teardown order (subclass dtor before finalizer)
-/// and iterative teardown of deep dependency chains.
+/// Tests for ModuleInstance teardown order (subclass dtor before finalizer),
+/// iterative teardown of deep dependency chains, and the registration of the
+/// containers of a module with the collector.
 ///
 //===----------------------------------------------------------------------===//
 
 #include "runtime/instance/module.h"
-#include "runtime/refheap.h"
 
+#include "common/defines.h"
+#include "gc/controller.h"
+#include "runtime/refheap.h"
+#include "vm/vm.h"
+#if WASMEDGE_OS_LINUX
+#include "../common/subprocess.h"
+#endif
+
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <gtest/gtest.h>
@@ -78,14 +88,31 @@ public:
 
 class HeapModule final : public Runtime::Instance::ModuleInstance {
 public:
+  using ModuleInstance::addDefinedType;
+  using ModuleInstance::addElem;
   using ModuleInstance::addFunc;
+  using ModuleInstance::addGlobal;
+  using ModuleInstance::addTable;
   using ModuleInstance::getFunc;
+  using ModuleInstance::importGlobal;
+  using ModuleInstance::importTable;
   using ModuleInstance::ModuleInstance;
   using ModuleInstance::newException;
 };
 
 bool inPart(uint64_t Off, Runtime::HeapKind Kind) {
   return Runtime::RefHeap::getObjectKind(Off) == Kind;
+}
+
+const ValType kAnyRef(TypeCode::RefNull, TypeCode::AnyRef);
+const AST::GlobalType kAnyGlobal(kAnyRef, ValMut::Var);
+
+/// A container as it is when the heap did not exist at its creation.
+template <typename T> void leaveRegistry(T &Inst) {
+  Runtime::RefHeap::getGlobal()
+      ->getController()
+      ->getAllocator()
+      .unregisterContainer(Inst.getContainerRecord());
 }
 
 struct FinalizerContext {
@@ -225,4 +252,205 @@ TEST(ModuleInstanceTest, ExceptionsInHeap) {
     EXPECT_EQ((*Exn)->getTag(), &Tag);
   }
   EXPECT_EQ(Heap->getHeader(Off), nullptr);
+}
+
+TEST(ModuleInstanceTest, LocalTypeIndexPerModule) {
+  // Test that a container resolves a typed reference through its own module.
+  // Two modules use the type index 0, one for a struct and one for a function.
+  AST::SubType Struct;
+  Struct.getCompositeType().setStructType(
+      {{ValType(TypeCode::I32), ValMut::Var}});
+  const AST::SubType Func{AST::FunctionType()};
+  const ValType Typed(TypeCode::RefNull, 0U);
+  for (const bool IsStruct : {true, false}) {
+    HeapModule Mod("m");
+    ASSERT_TRUE(Mod.addDefinedType(IsStruct ? Struct : Func));
+    Mod.addTable(AST::TableType(Typed, 1), RefVariant());
+    Mod.addGlobal(AST::GlobalType(Typed, ValMut::Var),
+                  ValVariant(RefVariant()));
+    Mod.addElem(UINT64_C(0), Typed, Span<const RefVariant>());
+    for (const auto *R : {&Mod.getTableInstances()[0]->getContainerRecord(),
+                          &Mod.getGlobalInstances()[0]->getContainerRecord(),
+                          &Mod.getElemInstances()[0]->getContainerRecord()}) {
+      EXPECT_EQ(R->scansObjects(), IsStruct);
+      EXPECT_EQ(R->isRegistered(), IsStruct);
+      EXPECT_EQ(R->getOwner(), &Mod);
+    }
+  }
+}
+
+TEST(ModuleInstanceTest, TableOfOwnFunctions) {
+  // Test a table whose initial value is a function of the same module, also if
+  // the module ends at once.
+  for (const auto &Type : {ValType(TypeCode::Ref, TypeCode::FuncRef),
+                           ValType(TypeCode::Ref, 0U)}) {
+    auto Mod = std::make_unique<HeapModule>("m");
+    const AST::SubType Func{AST::FunctionType()};
+    ASSERT_TRUE(Mod->addDefinedType(Func));
+    ASSERT_TRUE(Mod->addFunc(UINT32_C(0), Func.getCompositeType().getFuncType(),
+                             Span<const std::pair<uint32_t, ValType>>(),
+                             AST::InstrView()));
+    const auto Init = RefVariant::makeFunc(*Mod->getFunc(0));
+    Mod->addTable(AST::TableType(Type, 2), Init);
+    const auto *Tab = Mod->getTableInstances()[0];
+    EXPECT_EQ(Tab->getModule(), Mod.get());
+    EXPECT_FALSE(Tab->getContainerRecord().isRegistered());
+    EXPECT_TRUE(Tab->getRefAddr(1)->isSameRef(Init));
+    Mod.reset();
+    EXPECT_EQ(Runtime::RefHeap::getGlobal()->getHeader(Init.getOffset()),
+              nullptr);
+  }
+}
+
+TEST(ModuleInstanceTest, FirstStoreRegistersTable) {
+  // Test that each setter registers a container that could not register at its
+  // creation, and that the owner stays.
+  //
+  //   1.  Null and i31 references need no registration.
+  //   2.  Each setter of a table.
+  //   3.  The setter of a global.
+  //   4.  An import.
+  int Host = 0;
+  const auto Ref = RefVariant::makeExtern(&Host);
+  ASSERT_FALSE(Ref.isNull());
+  const ValType Extern(TypeCode::RefNull, TypeCode::ExternRef);
+  HeapModule Mod("m");
+  Mod.addTable(AST::TableType(Extern, 2), RefVariant());
+  Mod.addGlobal(AST::GlobalType(Extern, ValMut::Var), ValVariant(RefVariant()));
+  auto &Tab = *Mod.getTableInstances()[0];
+  auto &Glob = *Mod.getGlobalInstances()[0];
+
+  // Null and i31 references need no registration.
+  leaveRegistry(Tab);
+  leaveRegistry(Glob);
+  EXPECT_TRUE(Tab.setRefAddr(0, {}));
+  EXPECT_TRUE(Tab.setRefAddr(0, RefVariant::makeI31(1)));
+  EXPECT_TRUE(Tab.growTable(1));
+  Glob.setValue(ValVariant(RefVariant::makeI31(1)));
+  EXPECT_FALSE(Tab.getContainerRecord().isRegistered());
+  EXPECT_FALSE(Glob.getContainerRecord().isRegistered());
+
+  // Each setter of a table.
+  const std::array<std::function<bool()>, 4> Setters{
+      [&] { return Tab.setRefAddr(0, Ref).has_value(); },
+      [&] {
+        return Tab.setRefs(Span<const RefVariant>(&Ref, 1), 1, 0, 1)
+            .has_value();
+      },
+      [&] { return Tab.fillRefs(Ref, 0, 2).has_value(); },
+      [&] { return Tab.growTable(1, Ref); }};
+  for (const auto &Set : Setters) {
+    EXPECT_TRUE(Set());
+    EXPECT_TRUE(Tab.getContainerRecord().isRegistered());
+    EXPECT_EQ(Tab.getModule(), &Mod);
+    leaveRegistry(Tab);
+  }
+
+  // The setter of a global.
+  Glob.setValue(ValVariant(Ref));
+  EXPECT_TRUE(Glob.getContainerRecord().isRegistered());
+  EXPECT_EQ(Glob.getModule(), &Mod);
+  leaveRegistry(Glob);
+
+  // An import.
+  HeapModule Importer("importer");
+  Importer.importTable(&Tab);
+  Importer.importGlobal(&Glob);
+  EXPECT_TRUE(Tab.getContainerRecord().isRegistered());
+  EXPECT_TRUE(Glob.getContainerRecord().isRegistered());
+  EXPECT_EQ(Tab.getModule(), &Mod);
+  EXPECT_EQ(Glob.getModule(), &Mod);
+}
+
+TEST(ModuleInstanceTest, AdoptedTableLeavesRegistryOnce) {
+  // Test a container whose host module ends after another module took the
+  // container. The neighbors in the registry change on both sides of it.
+  const AST::TableType Type(kAnyRef, 1);
+  using Runtime::Instance::GlobalInstance;
+  using Runtime::Instance::TableInstance;
+  auto Host = std::make_unique<HeapModule>("host");
+  auto User = std::make_unique<HeapModule>("user");
+  Host->addTable(Type, RefVariant());
+  auto Tab = std::make_unique<TableInstance>(Host.get(), Type, RefVariant());
+  auto Glob = std::make_unique<GlobalInstance>(kAnyGlobal);
+  const auto &TabRecord = Tab->getContainerRecord();
+  const auto &GlobRecord = Glob->getContainerRecord();
+  User->addTable(Type, RefVariant());
+  EXPECT_EQ(Tab->getModule(), Host.get());
+  EXPECT_EQ(Glob->getModule(), nullptr);
+
+  ASSERT_TRUE(User->addHostTable("t", std::move(Tab)));
+  ASSERT_TRUE(User->addHostGlobal("g", std::move(Glob)));
+  Host.reset();
+  for (const auto *R : {&TabRecord, &GlobRecord}) {
+    EXPECT_TRUE(R->isRegistered());
+    EXPECT_EQ(R->getOwner(), User.get());
+  }
+  TableInstance Before(Type);
+  User.reset();
+  // Each registration and each removal reads the links of its neighbors.
+  TableInstance After(Type);
+  EXPECT_TRUE(Before.getContainerRecord().isRegistered());
+  EXPECT_TRUE(After.getContainerRecord().isRegistered());
+}
+
+TEST(ModuleInstanceTest, ModuleWithoutHeapPart) {
+  // Test a module and its containers that exist before the reference heap. A
+  // container registers at its first heap reference, its owner stays, and the
+  // module ends as any other one. An instantiation fails instead.
+  // (module (table 1 externref))
+  static constexpr std::array<Byte, 14> Wasm{0x00, 0x61, 0x73, 0x6d, 0x01,
+                                             0x00, 0x00, 0x00, 0x04, 0x04,
+                                             0x01, 0x6f, 0x00, 0x01};
+#if WASMEDGE_OS_LINUX
+  if (!Subprocess::hasAddressSpaceLimit()) {
+    GTEST_SKIP() << "the address space limit does not work here";
+  }
+  Subprocess::ChildLimits Limits;
+  Limits.AddressSpace = 1 << 20;
+  const auto Res = Subprocess::runChild(
+      [] {
+        auto Mod = std::make_unique<HeapModule>("m");
+        auto *const Ended = new HeapModule("ended");
+        const ValType Extern(TypeCode::RefNull, TypeCode::ExternRef);
+        for (auto *M : {Mod.get(), Ended}) {
+          M->addTable(AST::TableType(Extern, 1), RefVariant());
+          M->addGlobal(AST::GlobalType(Extern, ValMut::Var),
+                       ValVariant(RefVariant()));
+        }
+        EXPECT_FALSE(Runtime::RefHeap::tryGetGlobal());
+        auto &Tab = *Mod->getTableInstances()[0];
+        auto &Glob = *Mod->getGlobalInstances()[0];
+        EXPECT_TRUE(Tab.getContainerRecord().scansObjects());
+        EXPECT_FALSE(Tab.getContainerRecord().isRegistered());
+        EXPECT_FALSE(Glob.getContainerRecord().isRegistered());
+        EXPECT_TRUE(Tab.setRefAddr(0, RefVariant::makeI31(1)));
+        EXPECT_FALSE(Tab.getContainerRecord().isRegistered());
+        Configure Conf;
+        VM::VM TestVM(Conf);
+        EXPECT_TRUE(TestVM.loadWasm(Wasm));
+        EXPECT_TRUE(TestVM.validate());
+        const auto Failed = TestVM.instantiate();
+        EXPECT_TRUE(!Failed && Failed.error() == ErrCode::Value::RefHeapFull);
+
+        EXPECT_TRUE(Subprocess::raiseLimit(RLIMIT_AS));
+        EXPECT_TRUE(TestVM.instantiate());
+        int Host = 0;
+        const auto Ref = RefVariant::makeExtern(&Host);
+        EXPECT_FALSE(Ref.isNull());
+        EXPECT_FALSE(Tab.getContainerRecord().isRegistered());
+        EXPECT_TRUE(Tab.setRefAddr(0, Ref));
+        EXPECT_TRUE(Tab.getContainerRecord().isRegistered());
+        EXPECT_FALSE(Glob.getContainerRecord().isRegistered());
+        EXPECT_EQ(Tab.getModule(), Mod.get());
+        Mod.reset();
+        Ended->terminate();
+        return 0;
+      },
+      std::chrono::seconds(60), Limits);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
 }

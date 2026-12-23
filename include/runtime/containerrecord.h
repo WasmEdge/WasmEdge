@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+//===-- wasmedge/runtime/containerrecord.h - Container record -------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// This file contains the record that makes a table, a global, or an element
+/// segment known to the garbage collector, and the predicate that tells which
+/// of them the collector reads.
+///
+//===----------------------------------------------------------------------===//
+#pragma once
+
+#include "common/defines.h"
+#include "common/errcode.h"
+#include "common/span.h"
+#include "common/types.h"
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <shared_mutex>
+
+namespace WasmEdge {
+
+namespace GC {
+class Allocator;
+class Controller;
+} // namespace GC
+
+namespace Runtime {
+
+class CanonicalTypeTable;
+
+namespace Instance {
+class ModuleInstance;
+} // namespace Instance
+
+/// Whether a value of the static type `Type` can hold a struct or an array. An
+/// external reference can, because `extern.convert_any` gives one. Only a typed
+/// reference reads `CanonicalId`, the id in `Types` of its defined type.
+WASMEDGE_EXPORT bool canHoldObject(const ValType &Type,
+                                   const CanonicalTypeTable &Types,
+                                   uint32_t CanonicalId) noexcept;
+
+/// Registration of one container, which is a table, a global, or an element
+/// segment. The container embeds its record, so a registration allocates
+/// nothing and cannot fail.
+///
+/// The references of a registered container are roots. Only a container that
+/// can hold a struct or an array registers. It does so at the end of its
+/// constructor, or at its first heap reference, import, or adoption if the
+/// reference heap could not start before. So a container that is not registered
+/// holds only null, i31, and numeric values.
+class ContainerRecord {
+public:
+  enum class Kind : uint8_t { Table, Global, Element };
+
+  /// `Container` is the container that embeds this record.
+  ContainerRecord(Kind K, const void *Container) noexcept
+      : ThisContainer(Container), ThisKind(K) {}
+  /// The container called `retire` before.
+  ~ContainerRecord() noexcept { assuming(!isRegistered()); }
+  ContainerRecord(const ContainerRecord &) = delete;
+  ContainerRecord &operator=(const ContainerRecord &) = delete;
+
+  bool isRegistered() const noexcept {
+    return Alloc.load(std::memory_order_acquire) != nullptr;
+  }
+  /// Whether the container can hold a struct or an array.
+  bool scansObjects() const noexcept { return Scans; }
+  /// The module that owns the container, or null.
+  const Instance::ModuleInstance *getOwner() const noexcept { return Owner; }
+
+  /// Entry lock: keeps the storage and the size of the container stable. A
+  /// thread holds at most one entry lock, and takes only the phase gate and the
+  /// locks after it meanwhile.
+  std::shared_lock<std::shared_mutex> lockShared() const {
+    return std::shared_lock(EntryMtx);
+  }
+  std::unique_lock<std::shared_mutex> lockExclusive() const {
+    return std::unique_lock(EntryMtx);
+  }
+
+  /// End of the constructor of the container, which has its initial values.
+  /// Sets the owner, resolves the value type `Type` through it, and registers
+  /// the container if it can hold an object and the reference heap can start.
+  /// With no owner, a typed reference counts as one that can hold an object.
+  WASMEDGE_EXPORT void publish(const ValType &Type,
+                               const Instance::ModuleInstance *Mod) noexcept;
+  /// Start of the destructor of the container. Can wait for the collector, so
+  /// the thread holds no short lock.
+  WASMEDGE_EXPORT void retire() noexcept;
+
+  /// Before a store of `Refs` in the container: register it if this is its
+  /// first heap reference.
+  void prepareStore(Span<const RefVariant> Refs) noexcept {
+    if (unlikely(Scans && !isRegistered())) {
+      registerForStore(Refs);
+    }
+  }
+  /// Store `New` in a reference slot of the container after `prepareStore`, and
+  /// shade the reference that it replaces. The calling thread is a running
+  /// mutator.
+  WASMEDGE_EXPORT void storeRef(uint64_t *Slot, RefVariant New) noexcept;
+  /// Get the controller that collects the references of the container, or that
+  /// of the process if the container is not registered. Fails if the reference
+  /// heap cannot start.
+  WASMEDGE_EXPORT Expect<GC::Controller *> getController() const noexcept;
+  /// Before another module uses the container, or before a store under the
+  /// entry lock of another container: register it. The owner stays.
+  void prepareImport() noexcept {
+    if (unlikely(Scans && !isRegistered())) {
+      registerLate();
+    }
+  }
+  /// Make `Mod` the owner. No other thread uses the container before. If the
+  /// collector can run a cycle, the thread is a running mutator.
+  WASMEDGE_EXPORT void adopt(const Instance::ModuleInstance &Mod) noexcept;
+
+private:
+  friend class GC::Allocator;
+
+  WASMEDGE_EXPORT void registerForStore(Span<const RefVariant> Refs) noexcept;
+  WASMEDGE_EXPORT void registerLate() noexcept;
+
+  const void *const ThisContainer;
+  const Kind ThisKind;
+  bool Scans = false;
+  const Instance::ModuleInstance *Owner = nullptr;
+  mutable std::shared_mutex EntryMtx;
+
+  // The mutex of the container registry guards the fields below.
+
+  /// The registry, or null if the container is not registered or is closed.
+  std::atomic<GC::Allocator *> Alloc{nullptr};
+  /// Visits of the collector in progress.
+  uint32_t Claims = 0;
+  /// Sequence number of the last cycle that visited the container, or 0.
+  uint64_t VisitSeq = 0;
+  ContainerRecord *Prev = nullptr;
+  ContainerRecord *Next = nullptr;
+};
+
+} // namespace Runtime
+} // namespace WasmEdge

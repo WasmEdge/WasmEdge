@@ -15,7 +15,15 @@
 
 #include "runtime/instance/reflifetime.h"
 
+#include "common/configure.h"
+#include "common/types.h"
+#include "gc/controller.h"
+#include "runtime/refheap.h"
+#include "vm/vm.h"
+
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <thread>
 #include <vector>
@@ -127,6 +135,47 @@ TEST(RefLifetimeTest, ConcurrentReleasesDeleteExactlyOnce) {
     }
     EXPECT_EQ(Deletes.load(), 1) << "iteration " << Iter;
   }
+}
+
+/// Word of a struct of a module that is gone, or 0.
+uint64_t makeStructOfDeadModule() {
+  // (module
+  //   (type $S (;0;) (struct (field i32)))
+  //   (type $F (;1;) (func (result (ref $S))))
+  //   (export "f" (func $f))
+  //   (func $f (;0;) (type $F) (result (ref $S))
+  //     struct.new_default $S
+  //   )
+  // )
+  const std::array<WasmEdge::Byte, 40> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a,
+      0x02, 0x5f, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x64, 0x00,
+      0x03, 0x02, 0x01, 0x01, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00,
+      0x00, 0x0a, 0x07, 0x01, 0x05, 0x00, 0xfb, 0x01, 0x00, 0x0b};
+  WasmEdge::Configure Conf;
+  WasmEdge::VM::VM VM(Conf);
+  const auto Res = VM.runWasmFile(Wasm, "f");
+  EXPECT_TRUE(Res);
+  return Res ? (*Res)[0].first.get<WasmEdge::RefVariant>().getOffset() : 0;
+}
+
+TEST(RefLifetimeTest, StructOutlivesModule) {
+  // Test that the end of a module frees no struct that it made.
+  const uint64_t Off = makeStructOfDeadModule();
+  ASSERT_NE(Off, 0U);
+  EXPECT_TRUE(WasmEdge::Runtime::RefHeap::getGlobal()->isLiveObject(Off));
+}
+
+// Plan 4 (commit 4 of stage 1) opens the gate of the process-wide controller
+// and turns this test on.
+TEST(RefLifetimeTest, DISABLED_CycleFreesStructOfDeadModule) {
+  // Test that a cycle frees a struct whose module is gone.
+  const uint64_t Off = makeStructOfDeadModule();
+  ASSERT_NE(Off, 0U);
+  auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
+  EXPECT_TRUE(Heap->isLiveObject(Off));
+  EXPECT_TRUE(Heap->getController()->collect());
+  EXPECT_FALSE(Heap->isLiveObject(Off));
 }
 
 } // namespace

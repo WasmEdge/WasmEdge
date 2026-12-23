@@ -17,6 +17,9 @@
 #include "common/types.h"
 #include "runtime/instance/module.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -103,16 +106,71 @@ public:
   /// Getter for stack size.
   size_t size() const noexcept { return ValueStack.size(); }
 
-  /// Push a new value entry.
-  template <typename T> void push(T &&Val) noexcept {
-    ValueStack.push_back(std::forward<T>(Val));
+  /// \name Writes of a value entry.
+  /// Each write fills all 16 bytes of the entry. The bytes after the value are
+  /// zero, so the collector can tell a reference from a part of a wider value.
+  /// @{
+
+  /// Push a value of the type `T`.
+  template <typename T> void push(T Val) noexcept {
+    ValueStack.push_back(makeCleanVal(Val));
+    recordPush(sizeof(T));
   }
+
+  /// Push a value of the type `Type` that comes from a buffer. The caller
+  /// cleared the bytes after the value, with `makeCleanVal` if the writer of
+  /// the buffer can leave them dirty.
+  void pushTyped(const ValVariant &Val,
+                 [[maybe_unused]] const ValType &Type) noexcept {
+    ValueStack.push_back(Val);
+    recordPush(getValWidth(Type));
+  }
+
+  /// Push a copy of the top N-th value entry.
+  void pushCopy(uint32_t Offset) noexcept {
+    assuming(0 < Offset && Offset <= ValueStack.size());
+    const size_t From = ValueStack.size() - Offset;
+    ValueStack.push_back(Value(ValueStack[From]));
+    recordCopy(From, ValueStack.size() - 1);
+  }
+
+  /// Overwrite the top value entry with a value of the type `T`.
+  template <typename T> void emplaceTop(T Val) noexcept {
+    assuming(!ValueStack.empty());
+    ValueStack.back() = makeCleanVal(Val);
+    recordWrite(ValueStack.size() - 1, sizeof(T));
+  }
+
+  /// Overwrite the top N-th value entry with a copy of the top one.
+  void copyTopTo(uint32_t Offset) noexcept {
+    assuming(0 < Offset && Offset <= ValueStack.size());
+    const size_t To = ValueStack.size() - Offset;
+    ValueStack[To] = ValueStack.back();
+    recordCopy(ValueStack.size() - 1, To);
+  }
+  /// @}
+
+#ifndef NDEBUG
+  /// Check that the entries written since the last call are zero after their
+  /// values. Aborts if one is not. Skips the entries that left the stack, so
+  /// the call comes before the written entries are popped.
+  void checkWrittenSlots() noexcept {
+    for (const size_t Pos : Written) {
+      assuming(Pos >= ValueStack.size() ||
+               isZeroAbove(ValueStack[Pos], Widths[Pos]));
+    }
+    Written.clear();
+  }
+#endif
 
   /// Pop and return the top entry.
   template <typename T> T pop() noexcept {
     assuming(!ValueStack.empty());
     Value V = std::move(ValueStack.back());
     ValueStack.pop_back();
+#ifndef NDEBUG
+    Widths.pop_back();
+#endif
     return get<T>(V);
   }
 
@@ -156,37 +214,21 @@ public:
     return popsPeekTopImpl<T, ArgsT...>(std::index_sequence_for<T, ArgsT...>{});
   }
 
-  /// Setter of top value entry of stack.
-  template <typename T> void emplaceTop(T &&Val) noexcept {
-    assuming(!ValueStack.empty());
-    emplace(ValueStack.back(), std::forward<T>(Val));
-  }
-
-  /// Setter of top N-th value entry of stack.
-  template <typename T> void emplaceTopN(uint32_t Offset, T &&Val) noexcept {
-    assuming(0 < Offset && Offset <= ValueStack.size());
-    emplace(ValueStack[ValueStack.size() - Offset], std::forward<T>(Val));
-  }
-
-  /// Push a span of values to the stack.
-  void pushSpan(Span<const Value> ValSpan) noexcept {
-    ValueStack.insert(ValueStack.end(), ValSpan.begin(), ValSpan.end());
-  }
-
   /// Pop the top ValSpan.size() entries into ValSpan. ValSpan[0] receives the
   /// deepest (earliest-pushed) of the popped entries, ValSpan.back() the top.
   void popSpan(Span<Value> ValSpan) noexcept {
     assuming(ValSpan.size() <= ValueStack.size());
-    const auto VSBegin =
-        ValueStack.end() - static_cast<ptrdiff_t>(ValSpan.size());
-    std::move(VSBegin, ValueStack.end(), ValSpan.begin());
-    ValueStack.erase(VSBegin, ValueStack.end());
+    const size_t Begin = ValueStack.size() - ValSpan.size();
+    std::copy_n(ValueStack.begin() + static_cast<ptrdiff_t>(Begin),
+                ValSpan.size(), ValSpan.begin());
+    eraseSlots(Begin, ValueStack.size());
   }
 
   /// View of the top N entries while they remain on the stack. Used at the
   /// host/compiled-function boundary to pass the arguments in place. The span
-  /// aliases the stack buffer and dangles after any growth (push/pushSpan
-  /// realloc); do not hold it across such operations.
+  /// aliases the stack buffer and dangles after any growth (push realloc); do
+  /// not hold it across such operations. A host function can write to its
+  /// arguments, which leave the stack with its frame.
   Span<Value> getTopSpan(uint32_t N) noexcept {
     assuming(N <= ValueStack.size());
     return Span<Value>(ValueStack.end() - static_cast<ptrdiff_t>(N), N);
@@ -208,9 +250,8 @@ public:
       assuming(FrameStack.back().VPos >= FrameStack.back().Locals);
       assuming(FrameStack.back().VPos - FrameStack.back().Locals <=
                ValueStack.size() - LocalNum);
-      ValueStack.erase(ValueStack.begin() + FrameStack.back().VPos -
-                           FrameStack.back().Locals,
-                       ValueStack.end() - LocalNum);
+      eraseSlots(FrameStack.back().VPos - FrameStack.back().Locals,
+                 ValueStack.size() - LocalNum);
       FrameStack.back().Module = Module;
       FrameStack.back().Locals = LocalNum;
       FrameStack.back().Arity = Arity;
@@ -225,9 +266,8 @@ public:
     assuming(FrameStack.back().VPos >= FrameStack.back().Locals);
     assuming(FrameStack.back().VPos - FrameStack.back().Locals <=
              ValueStack.size() - FrameStack.back().Arity);
-    ValueStack.erase(ValueStack.begin() + FrameStack.back().VPos -
-                         FrameStack.back().Locals,
-                     ValueStack.end() - FrameStack.back().Arity);
+    eraseSlots(FrameStack.back().VPos - FrameStack.back().Locals,
+               ValueStack.size() - FrameStack.back().Arity);
     auto From = FrameStack.back().From;
     FrameStack.pop_back();
     return From;
@@ -259,8 +299,7 @@ public:
         auto TopHandler = std::move(Frame.HandlerStack.back());
         Frame.HandlerStack.pop_back();
         assuming(TopHandler.VPos <= ValueStack.size() - AssocValSize);
-        ValueStack.erase(ValueStack.begin() + TopHandler.VPos,
-                         ValueStack.end() - AssocValSize);
+        eraseSlots(TopHandler.VPos, ValueStack.size() - AssocValSize);
         return TopHandler;
       }
       if (Frame.NativeEntry) {
@@ -293,8 +332,7 @@ public:
   /// Erase value stack.
   void eraseValueStack(uint32_t EraseBegin, uint32_t EraseEnd) noexcept {
     assuming(EraseEnd <= EraseBegin && EraseBegin <= ValueStack.size());
-    ValueStack.erase(ValueStack.end() - EraseBegin,
-                     ValueStack.end() - EraseEnd);
+    eraseSlots(ValueStack.size() - EraseBegin, ValueStack.size() - EraseEnd);
   }
 
   /// Drop the top N entries.
@@ -326,7 +364,7 @@ public:
 
   /// Reset stack.
   void reset() noexcept {
-    ValueStack.clear();
+    eraseSlots(0, ValueStack.size());
     FrameStack.clear();
   }
 
@@ -335,20 +373,56 @@ private:
   /// @{
   std::vector<Value> ValueStack;
   std::vector<Frame> FrameStack;
+#ifndef NDEBUG
+  /// Bytes that the value of each entry uses.
+  std::vector<uint8_t> Widths;
+  /// Entries written since the last check. An entry that left the stack
+  /// meanwhile can stay here.
+  std::vector<size_t> Written;
+#endif
   /// @}
+
+  // The functions below keep the width of each entry in a debug build.
+
+  void recordPush([[maybe_unused]] uint32_t Width) noexcept {
+#ifndef NDEBUG
+    Widths.push_back(static_cast<uint8_t>(Width));
+    Written.push_back(Widths.size() - 1);
+#endif
+  }
+  void recordWrite([[maybe_unused]] size_t Pos,
+                   [[maybe_unused]] uint32_t Width) noexcept {
+#ifndef NDEBUG
+    Widths[Pos] = static_cast<uint8_t>(Width);
+    Written.push_back(Pos);
+#endif
+  }
+  void recordCopy([[maybe_unused]] size_t From,
+                  [[maybe_unused]] size_t To) noexcept {
+#ifndef NDEBUG
+    Widths.resize(ValueStack.size());
+    recordWrite(To, Widths[From]);
+#endif
+  }
+
+  /// Erase the entries from `Begin` to `End`, and move the later ones down.
+  void eraseSlots(size_t Begin, size_t End) noexcept {
+    const auto First = static_cast<ptrdiff_t>(Begin);
+    const auto Last = static_cast<ptrdiff_t>(End);
+    ValueStack.erase(ValueStack.begin() + First, ValueStack.begin() + Last);
+#ifndef NDEBUG
+    Widths.erase(Widths.begin() + First, Widths.begin() + Last);
+    for (size_t Pos = Begin; Pos < Widths.size(); ++Pos) {
+      Written.push_back(Pos);
+    }
+#endif
+  }
+
   template <typename T> static T get(const Value &V) noexcept {
     if constexpr (std::is_same_v<detail::remove_cvref_t<T>, Value>) {
       return V;
     } else {
       return V.get<T>();
-    }
-  }
-  template <typename T> static void emplace(Value &V, T &&Val) noexcept {
-    using U = detail::remove_cvref_t<T>;
-    if constexpr (std::is_same_v<U, Value>) {
-      V = std::forward<T>(Val);
-    } else {
-      V.emplace<U>(std::forward<T>(Val));
     }
   }
 };

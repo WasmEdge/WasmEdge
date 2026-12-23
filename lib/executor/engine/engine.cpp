@@ -37,9 +37,7 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
   StackMgr.pushFrame(nullptr, AST::InstrView::iterator());
 
   // Push arguments.
-  for (uint32_t I = 0; I < Params.size(); I++) {
-    StackMgr.push(Params[I]);
-  }
+  pushValues(StackMgr, Params, Func.getFuncType().getParamTypes());
 
   // Enter and execute function.
   Expect<void> Res =
@@ -51,13 +49,16 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
             // immediately.
             return execute(StackMgr, StartIt, Func.getInstrs().end());
           });
+#ifndef NDEBUG
+  StackMgr.checkWrittenSlots();
+#endif
 
   if (unlikely(!Res && Res.error() == ErrCode::Value::PendingException)) {
     // The pending exception reaching the top level is not caught: consume it
     // and turn it into the uncaught exception error.
-    assuming(PendingExn.TagInst != nullptr);
+    assuming(PendingExn->Tag != nullptr);
     spdlog::error(ErrCode::Value::UncaughtException);
-    PendingExn = {};
+    PendingExn->clear();
     Res = Unexpect(ErrCode::Value::UncaughtException);
   }
 
@@ -253,17 +254,14 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       return {};
     case OpCode::Select:
     case OpCode::Select_t: {
-      // Pop the i32 value and select values from the stack.
+      // Pop the i32 value from the stack. The two values stay on top of it.
       const uint32_t CondVal = StackMgr.pop<uint32_t>();
-      ValVariant Val2 = StackMgr.pop<ValVariant>();
-      ValVariant Val1 = StackMgr.pop<ValVariant>();
 
       // Select the value.
       if (CondVal == 0) {
-        StackMgr.push(Val2);
-      } else {
-        StackMgr.push(Val1);
+        StackMgr.copyTopTo(2);
       }
+      StackMgr.dropTop(1);
       return {};
     }
 
@@ -464,10 +462,12 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // Const Numeric Instructions
     case OpCode::I32__const:
-    case OpCode::I64__const:
     case OpCode::F32__const:
+      StackMgr.push(Instr.getNum().get<uint32_t>());
+      return {};
+    case OpCode::I64__const:
     case OpCode::F64__const:
-      StackMgr.push(Instr.getNum());
+      StackMgr.push(Instr.getNum().get<uint64_t>());
       return {};
 
     // Unary Numeric Instructions
@@ -862,7 +862,7 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // SIMD Const Instructions
     case OpCode::V128__const:
-      StackMgr.push(Instr.getNum());
+      StackMgr.push(Instr.getNum().get<uint128_t>());
       return {};
 
     // SIMD Shuffle Instructions
@@ -1778,6 +1778,9 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       }
       return Unexpect(Res.error());
     }
+#ifndef NDEBUG
+    StackMgr.checkWrittenSlots();
+#endif
     PC++;
   }
   return {};

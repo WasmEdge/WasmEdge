@@ -6,6 +6,7 @@
 #include "experimental/span.hpp"
 #include "runtime/instance/module.h"
 #include "runtime/refheap.h"
+#include "wasm.h"
 #include "wasmedge/wasmedge.h"
 
 #include <algorithm>
@@ -20,6 +21,11 @@
 #include <string_view>
 #include <vector>
 
+#if WASMEDGE_OS_LINUX
+#include "../common/subprocess.h"
+
+#include <chrono>
+#endif
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
 #endif
@@ -6460,6 +6466,159 @@ TEST(APIUnitTest, VMDeleteRegisteredModule) {
     WasmEdge_VMDelete(VMCxt);
     WasmEdge_ConfigureDelete(Conf);
   }
+}
+
+TEST(APIUnitTest, TypedHostContainerIsRefused) {
+  // Test that a host table and a host global take no reference of a defined
+  // type, because its index needs a module. The same calls take the abstract
+  // type.
+  const WasmEdge_Value Null = WasmEdge_ValueGenFuncRef(nullptr);
+  for (const bool Typed : {true, false}) {
+    WasmEdge_ValType Type = WasmEdge_ValTypeGenFuncRef();
+    if (Typed) {
+      Type.Data[3] = WasmEdge_TypeCode_TypeIndex;
+    }
+    WasmEdge_LimitContext *Limit = WasmEdge_LimitCreate(1, false);
+    WasmEdge_TableTypeContext *TabType = WasmEdge_TableTypeCreate(Type, Limit);
+    WasmEdge_GlobalTypeContext *GlobType =
+        WasmEdge_GlobalTypeCreate(Type, WasmEdge_Mutability_Var);
+    WasmEdge_TableInstanceContext *const Tables[] = {
+        WasmEdge_TableInstanceCreateWithInit(TabType, Null),
+        WasmEdge_TableInstanceCreateWithInitAndSizeLimit(TabType, Null, 2)};
+    for (auto *Tab : Tables) {
+      EXPECT_EQ(Tab == nullptr, Typed);
+      WasmEdge_TableInstanceDelete(Tab);
+    }
+    WasmEdge_GlobalInstanceContext *Glob =
+        WasmEdge_GlobalInstanceCreate(GlobType, Null);
+    EXPECT_EQ(Glob == nullptr, Typed);
+    WasmEdge_GlobalInstanceDelete(Glob);
+    WasmEdge_GlobalTypeDelete(GlobType);
+    WasmEdge_TableTypeDelete(TabType);
+    WasmEdge_LimitDelete(Limit);
+  }
+}
+
+/// Call each function that gives a new table, global, memory, function, module,
+/// or executor, and check whether all of them fail.
+void createEachInstance(bool Fails) {
+  const auto Check = [Fails](const char *Name, auto *Cxt, auto &&Delete) {
+    EXPECT_EQ(Cxt == nullptr, Fails) << Name;
+    Delete(Cxt);
+  };
+  WasmEdge_LimitContext *Limit = WasmEdge_LimitCreate(1, false);
+  WasmEdge_TableTypeContext *TabType =
+      WasmEdge_TableTypeCreate(WasmEdge_ValTypeGenFuncRef(), Limit);
+  WasmEdge_MemoryTypeContext *MemType = WasmEdge_MemoryTypeCreate(Limit);
+  WasmEdge_GlobalTypeContext *GlobType = WasmEdge_GlobalTypeCreate(
+      WasmEdge_ValTypeGenI32(), WasmEdge_Mutability_Const);
+  WasmEdge_FunctionTypeContext *FuncType =
+      WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+  const WasmEdge_Value Null = WasmEdge_ValueGenFuncRef(nullptr);
+  const WasmEdge_String Name = WasmEdge_StringWrap("m", 1);
+  const WasmEdge_HostFunc_t HostFunc =
+      [](void *, const WasmEdge_CallingFrameContext *, const WasmEdge_Value *,
+         WasmEdge_Value *) { return WasmEdge_Result_Success; };
+  const WasmEdge_WrapFunc_t WrapFunc =
+      [](void *, void *, const WasmEdge_CallingFrameContext *,
+         const WasmEdge_Value *, const uint32_t, WasmEdge_Value *,
+         const uint32_t) { return WasmEdge_Result_Success; };
+
+  Check("ExecutorCreate", WasmEdge_ExecutorCreate(nullptr, nullptr),
+        WasmEdge_ExecutorDelete);
+  Check("VMCreate", WasmEdge_VMCreate(nullptr, nullptr), WasmEdge_VMDelete);
+  Check("ModuleInstanceCreate", WasmEdge_ModuleInstanceCreate(Name),
+        WasmEdge_ModuleInstanceDelete);
+  int Finalized = 0;
+  Check("ModuleInstanceCreateWithData",
+        WasmEdge_ModuleInstanceCreateWithData(
+            Name, &Finalized, [](void *Data) { ++*static_cast<int *>(Data); }),
+        WasmEdge_ModuleInstanceDelete);
+  EXPECT_EQ(Finalized, Fails ? 0 : 1);
+  Check("ModuleInstanceCreateWASI",
+        WasmEdge_ModuleInstanceCreateWASI(nullptr, 0, nullptr, 0, nullptr, 0),
+        WasmEdge_ModuleInstanceDelete);
+  Check("ModuleInstanceCreateWASIWithFds",
+        WasmEdge_ModuleInstanceCreateWASIWithFds(nullptr, 0, nullptr, 0,
+                                                 nullptr, 0, 0, 1, 2),
+        WasmEdge_ModuleInstanceDelete);
+  Check("FunctionInstanceCreate",
+        WasmEdge_FunctionInstanceCreate(FuncType, HostFunc, nullptr, 0),
+        WasmEdge_FunctionInstanceDelete);
+  Check("FunctionInstanceCreateBinding",
+        WasmEdge_FunctionInstanceCreateBinding(FuncType, WrapFunc, nullptr,
+                                               nullptr, 0),
+        WasmEdge_FunctionInstanceDelete);
+  Check("TableInstanceCreate", WasmEdge_TableInstanceCreate(TabType),
+        WasmEdge_TableInstanceDelete);
+  Check("TableInstanceCreateWithInit",
+        WasmEdge_TableInstanceCreateWithInit(TabType, Null),
+        WasmEdge_TableInstanceDelete);
+  Check("TableInstanceCreateWithSizeLimit",
+        WasmEdge_TableInstanceCreateWithSizeLimit(TabType, 2),
+        WasmEdge_TableInstanceDelete);
+  Check("TableInstanceCreateWithInitAndSizeLimit",
+        WasmEdge_TableInstanceCreateWithInitAndSizeLimit(TabType, Null, 2),
+        WasmEdge_TableInstanceDelete);
+  Check("MemoryInstanceCreate", WasmEdge_MemoryInstanceCreate(MemType),
+        WasmEdge_MemoryInstanceDelete);
+  Check("MemoryInstanceCreateWithPageLimit",
+        WasmEdge_MemoryInstanceCreateWithPageLimit(MemType, 2),
+        WasmEdge_MemoryInstanceDelete);
+  Check("GlobalInstanceCreate",
+        WasmEdge_GlobalInstanceCreate(GlobType, WasmEdge_ValueGenI32(1)),
+        WasmEdge_GlobalInstanceDelete);
+
+  WasmEdge_PluginLoadWithDefaultPaths();
+  const WasmEdge_PluginContext *Plugin =
+      WasmEdge_PluginFind(WasmEdge_StringWrap("wasi_logging", 12));
+  ASSERT_NE(Plugin, nullptr);
+  Check("PluginCreateModule",
+        WasmEdge_PluginCreateModule(
+            Plugin, WasmEdge_StringWrap("wasi:logging/logging", 20)),
+        WasmEdge_ModuleInstanceDelete);
+
+  // An engine of the WebAssembly C API has an executor, and the other instances
+  // need an engine.
+  Check("wasm_engine_new", wasm_engine_new(), wasm_engine_delete);
+  Check("wasm_engine_new_with_config",
+        wasm_engine_new_with_config(wasm_config_new()), wasm_engine_delete);
+
+  WasmEdge_FunctionTypeDelete(FuncType);
+  WasmEdge_GlobalTypeDelete(GlobType);
+  WasmEdge_MemoryTypeDelete(MemType);
+  WasmEdge_TableTypeDelete(TabType);
+  WasmEdge_LimitDelete(Limit);
+}
+
+TEST(APIUnitTest, HeapFailureGivesNull) {
+  // Test the calls that need the reference heap when it cannot be created.
+#if WASMEDGE_OS_LINUX
+  if (!WasmEdge::Subprocess::hasAddressSpaceLimit()) {
+    GTEST_SKIP() << "the address space limit does not work here";
+  }
+  // No heap mode fits.
+  WasmEdge::Subprocess::ChildLimits Limits;
+  Limits.AddressSpace = 64 << 10;
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [] {
+        int Host = 0;
+        EXPECT_TRUE(WasmEdge_ValueIsNullRef(WasmEdge_ValueGenExternRef(&Host)));
+        createEachInstance(true);
+
+        EXPECT_TRUE(WasmEdge::Subprocess::raiseLimit(RLIMIT_AS));
+        const WasmEdge_Value Val = WasmEdge_ValueGenExternRef(&Host);
+        EXPECT_FALSE(WasmEdge_ValueIsNullRef(Val));
+        EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), &Host);
+        createEachInstance(false);
+        return 0;
+      },
+      std::chrono::seconds(60), Limits);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
 }
 
 TEST(APIUnitTest, DriverTool) {

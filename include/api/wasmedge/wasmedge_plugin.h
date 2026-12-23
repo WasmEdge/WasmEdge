@@ -190,6 +190,9 @@ WasmEdge_PluginListModule(const WasmEdge_PluginContext *Cxt,
 /// The caller owns the object and should call `WasmEdge_ModuleInstanceDelete`
 /// to destroy it.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param Cxt the WasmEdge_PluginContext to retrieve and create module.
 /// \param ModuleName the module name to retrieve.
 ///

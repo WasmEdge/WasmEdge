@@ -10,6 +10,9 @@ wasmedge_add_library(wasmedgeSystem
   refheap.cpp
   stacktrace.cpp
   typetable.cpp
+  ${PROJECT_SOURCE_DIR}/lib/gc/gcallocator.cpp
+  ${PROJECT_SOURCE_DIR}/lib/gc/controller.cpp
+  ${PROJECT_SOURCE_DIR}/lib/gc/gctable.cpp
 )
 
 target_include_directories(wasmedgeSystem
@@ -19,6 +22,7 @@ target_include_directories(wasmedgeSystem
 
 target_link_libraries(wasmedgeSystem
   PUBLIC
+  Threads::Threads
   wasmedgeCommon
 )
 
@@ -26,6 +30,13 @@ if(WASMEDGE_REFHEAP_FORCE_CHUNK_MODE)
   target_compile_definitions(wasmedgeSystem
     PRIVATE
     WASMEDGE_REFHEAP_FORCE_CHUNK_MODE
+  )
+endif()
+
+if(WASMEDGE_GC_STAGE1_UNRELEASABLE)
+  target_compile_definitions(wasmedgeSystem
+    PRIVATE
+    WASMEDGE_GC_STAGE1_UNRELEASABLE
   )
 endif()
 

@@ -1,0 +1,84 @@
+name: GC stage 1
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches:
+      - beststeve/gc-ref-heap
+      - feat/ref-heap
+  pull_request:
+    branches:
+      - beststeve/gc-ref-heap
+      - feat/ref-heap
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    permissions:
+      contents: read
+    name: Audit the build guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3-yaml
+      - name: Check the workflow files
+        run: |
+          python3 .github/scripts/check-stage-guard.py --self-test --option WASMEDGE_GC_STAGE1_UNRELEASABLE --workflow gc-stage1.yml
+          python3 .github/scripts/check-stage-guard.py --option WASMEDGE_GC_STAGE1_UNRELEASABLE --workflow gc-stage1.yml
+      - name: Check that a configure without the option fails
+        run: |
+          for A in "-DCMAKE_BUILD_TYPE=Debug" "-DCMAKE_BUILD_TYPE=Release" "-G;Ninja Multi-Config"; do
+            IFS=';' read -ra ARGS <<< "$A"
+            rm -rf build/guard
+            if cmake -S . -B build/guard "${ARGS[@]}" > build/guard.log 2>&1; then
+              echo "FAIL: configured without the option"; exit 1
+            fi
+            grep -q WASMEDGE_GC_STAGE1_UNRELEASABLE build/guard.log || {
+              echo "FAIL: another configure error"; cat build/guard.log; exit 1; }
+          done
+  stage-head-gcc-debug:
+    permissions:
+      contents: read
+      packages: read
+    name: Ubuntu 24.04 x86_64 (g++, Debug)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Build
+        run: |
+          export CC=gcc CXX=g++
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build
+      - name: Check that install fails
+        run: |
+          for A in "" "--component WasmEdge"; do
+            if cmake --install build --prefix "$PWD/build/install-check" $A; then
+              echo "FAIL: install succeeded"; exit 1
+            fi
+          done
+          test ! -e build/install-check
+      - name: Test
+        run: |
+          cd build
+          LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure

@@ -395,6 +395,12 @@ class FunctionInstance;
 class ExceptionInstance;
 } // namespace Runtime::Instance
 
+struct RefVariant;
+namespace Runtime::RefSlot {
+inline uint64_t *word(RefVariant &Ref) noexcept;
+inline const uint64_t *word(const RefVariant &Ref) noexcept;
+} // namespace Runtime::RefSlot
+
 /// RefType variant definition. A reference is one 64-bit word: a heap offset
 /// with the generation of its object in the high half, or a tagged i31 value.
 /// The type of a non-null reference comes from what the offset points to, and
@@ -417,17 +423,19 @@ struct RefVariant {
   makeFunc(const Runtime::Instance::FunctionInstance *P) noexcept {
     return make(P);
   }
-  // Make a function reference to the function slot at the heap offset `Off`.
+  // Make a function reference from its word `Off`.
   static RefVariant makeFunc(uint64_t Off) noexcept { return make(Off); }
-  // Make a struct reference to the data slot at the heap offset `Off`.
+  // Make a struct reference from its word `Off`.
   static RefVariant makeStruct(uint64_t Off) noexcept { return make(Off); }
-  // Make an array reference to the data slot at the heap offset `Off`.
+  // Make an array reference from its word `Off`.
   static RefVariant makeArray(uint64_t Off) noexcept { return make(Off); }
   // Make an exception reference.
   static RefVariant
   makeException(const Runtime::Instance::ExceptionInstance *P) noexcept {
     return make(P);
   }
+  // Make an exception reference from its word `Off`.
+  static RefVariant makeException(uint64_t Off) noexcept { return make(Off); }
   // Make an external reference to a host object. The host pointer goes into
   // a box in the reference heap. A null pointer gives a null reference, and
   // RefHeapFull means that the heap cannot box a non-null pointer.
@@ -474,6 +482,9 @@ struct RefVariant {
   }
 
 private:
+  friend uint64_t *Runtime::RefSlot::word(RefVariant &Ref) noexcept;
+  friend const uint64_t *Runtime::RefSlot::word(const RefVariant &Ref) noexcept;
+
   // Heap offset of the object at `P`, or 0 if `P` is not a live heap object.
   WASMEDGE_EXPORT static uint64_t encode(const void *P) noexcept;
 
@@ -492,7 +503,7 @@ private:
   // Member data.
   uint64_t Word = 0;
 };
-static_assert(sizeof(RefVariant) == sizeof(uint64_t));
+static_assert(sizeof(RefVariant) == 8 && alignof(RefVariant) == 8);
 static_assert(std::is_trivially_copyable_v<RefVariant>);
 
 /// ValVariant for all value types.
@@ -689,18 +700,6 @@ inline uint64_t extractAddr(const ValVariant &Val,
   }
 }
 
-inline ValVariant emplaceAddr(const uint64_t Addr,
-                              const AddressType AT) noexcept {
-  switch (AT) {
-  case AddressType::I32:
-    return static_cast<uint32_t>(Addr);
-  case AddressType::I64:
-    return static_cast<uint64_t>(Addr);
-  default:
-    assumingUnreachable();
-  }
-}
-
 inline uint64_t getMaxAddress(const AddressType AT) noexcept {
   switch (AT) {
   case AddressType::I32:
@@ -724,6 +723,55 @@ inline ValType ValTypeFromAddressType(const AddressType AT) noexcept {
 }
 
 // <<<<<<<< Functions to access address value from ValVariant <<<<<<<<<<<<<<<<<<
+
+// >>>>>>>> Functions to clear the unused bytes of a ValVariant >>>>>>>>>>>>>>>>
+
+/// Bytes that a value of `Type` uses, from the first byte of its ValVariant.
+inline uint32_t getValWidth(const ValType &Type) noexcept {
+  switch (Type.getCode()) {
+  case TypeCode::I8:
+  case TypeCode::I16:
+  case TypeCode::I32:
+  case TypeCode::F32:
+    return 4U;
+  case TypeCode::V128:
+    return 16U;
+  default:
+    return 8U;
+  }
+}
+
+/// Whether the bytes of `Val` after the first `Width` bytes are zero. `Width`
+/// is 4, 8, or 16.
+inline bool isZeroAbove(const ValVariant &Val, uint32_t Width) noexcept {
+  std::array<uint32_t, sizeof(ValVariant) / sizeof(uint32_t)> Words;
+  std::memcpy(Words.data(), &Val, sizeof(Val));
+  uint32_t Above = 0;
+  for (size_t I = Width / sizeof(uint32_t); I < Words.size(); ++I) {
+    Above |= Words[I];
+  }
+  return Above == 0;
+}
+
+/// ValVariant that holds `Val`, with zero in the bytes after it.
+template <typename T> inline ValVariant makeCleanVal(const T &Val) noexcept {
+  static_assert(std::is_constructible_v<ValVariant, std::in_place_type_t<T>, T>,
+                "the value needs the type of a ValVariant member");
+  ValVariant Res(static_cast<uint128_t>(0U));
+  std::memcpy(static_cast<void *>(&Res), &Val, sizeof(T));
+  return Res;
+}
+
+/// Copy of `Val`, which holds a value of `Type`, with zero in the bytes after
+/// the value.
+inline ValVariant makeCleanVal(const ValVariant &Val,
+                               const ValType &Type) noexcept {
+  ValVariant Res(static_cast<uint128_t>(0U));
+  std::memcpy(static_cast<void *>(&Res), &Val, getValWidth(Type));
+  return Res;
+}
+
+// <<<<<<<< Functions to clear the unused bytes of a ValVariant <<<<<<<<<<<<<<<<
 
 /// EndianValue definition.
 template <typename T> class EndianValue {

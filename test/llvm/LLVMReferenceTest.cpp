@@ -12,6 +12,8 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "../executor/segmenthelpers.h"
+
 #include "executor/executor.h"
 #include "loader/loader.h"
 #include "runtime/refheap.h"
@@ -351,9 +353,6 @@ TEST(LLVMReferenceTest, StaleDataReference) {
   ASSERT_NE(InterpMod, nullptr);
   Executor::Executor ExecEngine(Conf);
   Runtime::StoreManager Store;
-  auto OwnerOrErr = ExecEngine.instantiateModule(Store, *Mod);
-  ASSERT_TRUE(OwnerOrErr);
-  auto Owner = std::move(*OwnerOrErr);
   auto UserOrErr = ExecEngine.instantiateModule(Store, *Mod);
   ASSERT_TRUE(UserOrErr);
   auto User = std::move(*UserOrErr);
@@ -361,12 +360,20 @@ TEST(LLVMReferenceTest, StaleDataReference) {
   ASSERT_TRUE(InterpUserOrErr);
   auto InterpUser = std::move(*InterpUserOrErr);
 
-  ASSERT_TRUE(ExecEngine.invoke(Owner->findFuncExports("make"), {}, {}));
-  for (const auto Name : {"s"sv, "a"sv}) {
-    User->findGlobalExports(Name)->getValue() =
-        Owner->findGlobalExports(Name)->getValue();
-    InterpUser->findGlobalExports(Name)->getValue() =
-        Owner->findGlobalExports(Name)->getValue();
+  // The test owns the struct and the array, so it can free them.
+  auto *Heap = Runtime::RefHeap::getGlobal();
+  ASSERT_NE(Heap, nullptr);
+  auto Struct = Heap->makeData(Runtime::HeapKind::Struct,
+                               User->getCanonicalTypeId(0), 0, 4);
+  ASSERT_TRUE(Struct);
+  auto Array = Heap->makeData(Runtime::HeapKind::Array,
+                              User->getCanonicalTypeId(1), 4, 16);
+  ASSERT_TRUE(Array);
+  for (auto *Inst : {User.get(), InterpUser.get()}) {
+    Inst->findGlobalExports("s"sv)->getValue() =
+        RefVariant::makeStruct(Struct->Slot.getOffset());
+    Inst->findGlobalExports("a"sv)->getValue() =
+        RefVariant::makeArray(Array->Slot.getOffset());
   }
   auto Run = [&](Runtime::Instance::ModuleInstance &Inst,
                  std::string_view Name) {
@@ -396,7 +403,8 @@ TEST(LLVMReferenceTest, StaleDataReference) {
     return Runtime::RefHeap::getSlotOffset(
         Inst.findGlobalExports(Name)->getValue().get<RefVariant>().getOffset());
   };
-  Owner.reset();
+  Struct->Slot.reset();
+  Array->Slot.reset();
   CheckTraps();
 
   std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>> Reusers;
@@ -675,6 +683,30 @@ TEST(LLVMReferenceTest, StaleTableElement) {
       }
     }
   }
+}
+
+TEST(LLVMReferenceTest, DroppedSegmentZeroLength) {
+  const auto Mod = compileToJIT(Configure(), SegmentTest::kWasm);
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testDroppedSegmentZeroLength(*Mod);
+}
+
+TEST(LLVMReferenceTest, SegmentTrapBeforeAllocation) {
+  const auto Mod = compileToJIT(Configure(), SegmentTest::kWasm);
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentTrapBeforeAllocation(*Mod);
+}
+
+TEST(LLVMReferenceTest, SegmentReadersRaceDrop) {
+  const auto Mod = compileToJIT(Configure(), SegmentTest::kWasm);
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentReadersRaceDrop(*Mod);
+}
+
+TEST(LLVMReferenceTest, SegmentDropDuringAllocation) {
+  const auto Mod = compileToJIT(Configure(), SegmentTest::kWasm);
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentDropDuringAllocation(*Mod);
 }
 
 } // namespace

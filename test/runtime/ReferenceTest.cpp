@@ -14,15 +14,18 @@
 
 #include "runtime/matcher.h"
 #include "runtime/refheap.h"
+#include "runtime/refslot.h"
 #include "runtime/typetable.h"
 #include "vm/vm.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -435,7 +438,7 @@ TEST(ReferenceTest, FieldAccessChecksType) {
   auto SetGlobal = [&](std::string_view Name, const RefVariant &Ref) {
     auto *Glob = VM.getActiveModule()->findGlobalExports(Name);
     ASSERT_NE(Glob, nullptr);
-    Glob->getValue() = Ref;
+    Glob->setValue(Ref);
   };
   auto Make = [&](std::string_view Name) -> RefVariant {
     auto R = VM.execute(Name);
@@ -459,6 +462,64 @@ TEST(ReferenceTest, FieldAccessChecksType) {
   for (const auto Name :
        {"sget"sv, "sset"sv, "aget"sv, "aset"sv, "afill"sv, "acopy"sv}) {
     EXPECT_TRUE(VM.execute(Name)) << Name;
+  }
+}
+
+TEST(ReferenceTest, SlotExchangeReturnsOldValue) {
+  // Test the reference slot functions.
+  //
+  //   1.  An exchange returns the old word, and a load gives the new one.
+  //   2.  N threads exchange distinct words. Each word is returned once. This
+  //       is a best-effort race.
+
+  {
+    // An exchange returns the old word, and a load gives the new one.
+    constexpr uint64_t Word = UINT64_C(0x8765432100010000);
+    RefVariant Ref = RefVariant::makeI31(5);
+    uint64_t *Slot = Runtime::RefSlot::word(Ref);
+    EXPECT_EQ(Runtime::RefSlot::exchange(Slot, Word), 11U);
+    EXPECT_EQ(Runtime::RefSlot::loadAcquire(Slot), Word);
+    EXPECT_EQ(Runtime::RefSlot::loadRelaxed(Slot), Word);
+    EXPECT_EQ(Ref.getOffset(), Word);
+    EXPECT_EQ(Runtime::RefSlot::exchange(Slot, 0U), Word);
+    EXPECT_EQ(Runtime::RefSlot::loadAcquire(Slot), 0U);
+    EXPECT_EQ(Runtime::RefSlot::loadRelaxed(Slot), 0U);
+    EXPECT_TRUE(Ref.isNull());
+    const RefVariant &ConstRef = Ref;
+    EXPECT_EQ(Runtime::RefSlot::word(ConstRef), Slot);
+  }
+  {
+    // Threads exchange distinct words, and no word is lost, doubled, or torn.
+    constexpr uint32_t Threads = 4;
+    constexpr uint32_t Count = 10000;
+    // Both halves of a word have the same number.
+    constexpr auto MakeWord = [](uint64_t N) { return (N << 32) | N; };
+    RefVariant Ref = RefVariant::makeI31(5);
+    uint64_t *Slot = Runtime::RefSlot::word(Ref);
+    std::vector<std::vector<uint64_t>> Returned(Threads);
+    std::vector<std::thread> Workers;
+    for (uint32_t T = 0; T < Threads; ++T) {
+      Workers.emplace_back([&, T] {
+        for (uint32_t I = 0; I < Count; ++I) {
+          Returned[T].push_back(
+              Runtime::RefSlot::exchange(Slot, MakeWord(T * Count + I + 100U)));
+        }
+      });
+    }
+    for (auto &W : Workers) {
+      W.join();
+    }
+    std::vector<uint64_t> Seen{Runtime::RefSlot::loadAcquire(Slot)};
+    for (const auto &R : Returned) {
+      Seen.insert(Seen.end(), R.begin(), R.end());
+    }
+    std::vector<uint64_t> Expected{11U};
+    for (uint32_t V = 0; V < Threads * Count; ++V) {
+      Expected.push_back(MakeWord(V + 100U));
+    }
+    std::sort(Seen.begin(), Seen.end());
+    std::sort(Expected.begin(), Expected.end());
+    EXPECT_EQ(Seen, Expected);
   }
 }
 

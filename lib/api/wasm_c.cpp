@@ -1736,16 +1736,14 @@ WASMEDGE_CAPI_EXPORT OWN wasm_config_t *wasm_config_new() {
 WASM_DECLARE_OWN_IMPL(engine, wasm::Engine)
 
 WASMEDGE_CAPI_EXPORT OWN wasm_engine_t *wasm_engine_new() {
-  return new (std::nothrow) wasm_engine_t();
+  return static_cast<wasm_engine_t *>(
+      wasm::Engine::make(wasm::own<wasm::Config>()).release());
 }
 
 WASMEDGE_CAPI_EXPORT OWN wasm_engine_t *
 wasm_engine_new_with_config(OWN wasm_config_t *conf) {
-  if (conf) {
-    return new (std::nothrow) wasm_engine_t(wasm::make_own<wasm::Config>(conf));
-  } else {
-    return wasm_engine_new();
-  }
+  return static_cast<wasm_engine_t *>(
+      wasm::Engine::make(wasm::make_own<wasm::Config>(conf)).release());
 }
 
 // <<<<<<<< wasm_engine_t functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -2528,6 +2526,10 @@ void wasm::Config::destroy() { delete static_cast<wasm_config_t *>(this); }
 // >>>>>>>> wasm::Engine functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 wasm::own<wasm::Engine> wasm::Engine::make(wasm::own<wasm::Config> &&config) {
+  if (const auto heap = WasmEdge::Runtime::RefHeap::tryGetGlobal(); !heap) {
+    spdlog::error(heap.error());
+    return nullptr;
+  }
   if (config.get()) {
     return wasm::make_own(new (std::nothrow) wasm_engine_t(std::move(config)));
   }
@@ -3362,7 +3364,7 @@ void wasm::Global::set(const wasm::Val &val) {
     if (!ref) {
       return;
     }
-    global->inst->getValue() = WasmEdge::ValVariant(*ref);
+    global->inst->setValue(WasmEdge::ValVariant(*ref));
     global->keepval = val.copy();
     return;
   }
@@ -3370,7 +3372,7 @@ void wasm::Global::set(const wasm::Val &val) {
   if (!conv) {
     return;
   }
-  global->inst->getValue() = std::move(*conv);
+  global->inst->setValue(*conv);
 }
 
 // <<<<<<<< wasm::Global functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

@@ -14,7 +14,9 @@ namespace Executor {
 thread_local Executor *Executor::This = nullptr;
 thread_local Runtime::StackManager *Executor::CurrentStack = nullptr;
 thread_local Executor::ExecutorContext Executor::ExecutionContext;
-thread_local Executor::PendingExnStruct Executor::PendingExn;
+thread_local GC::PendingExnRecord Executor::DefaultPendingExn;
+thread_local GC::PendingExnRecord *Executor::PendingExn =
+    &Executor::DefaultPendingExn;
 thread_local std::array<StackTraceEntry, 256> Executor::StackTrace;
 thread_local size_t Executor::StackTraceSize = 0;
 
@@ -25,6 +27,9 @@ namespace {
 Expect<void> callFromCompiled(Runtime::StackManager &StackMgr,
                               const Runtime::Instance::FunctionInstance &Func,
                               ValVariant *Rets, Expect<void> Res) noexcept {
+#ifndef NDEBUG
+  StackMgr.checkWrittenSlots();
+#endif
   if (unlikely(!Res)) {
     if (Res.error() == ErrCode::Value::PendingException) {
       return {};
@@ -174,12 +179,9 @@ Executor::proxyCall(Runtime::StackManager &StackMgr,
   assuming(FuncInst);
   EXPECTED_TRY(checkLazyCompilation(FuncInst));
   const auto &FuncType = FuncInst->getFuncType();
-  const uint32_t ParamsSize =
-      static_cast<uint32_t>(FuncType.getParamTypes().size());
-
-  for (uint32_t I = 0; I < ParamsSize; ++I) {
-    StackMgr.push(Args[I]);
-  }
+  const auto &ParamTypes = FuncType.getParamTypes();
+  pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
+             ParamTypes);
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -223,12 +225,9 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
   EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   const auto &FuncType = FuncInst->getFuncType();
-  const uint32_t ParamsSize =
-      static_cast<uint32_t>(FuncType.getParamTypes().size());
-
-  for (uint32_t I = 0; I < ParamsSize; ++I) {
-    StackMgr.push(Args[I]);
-  }
+  const auto &ParamTypes = FuncType.getParamTypes();
+  pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
+             ParamTypes);
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -256,12 +255,9 @@ Executor::proxyCallRef(Runtime::StackManager &StackMgr,
   EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   const auto &FuncType = FuncInst->getFuncType();
-  const uint32_t ParamsSize =
-      static_cast<uint32_t>(FuncType.getParamTypes().size());
-
-  for (uint32_t I = 0; I < ParamsSize; ++I) {
-    StackMgr.push(Args[I]);
-  }
+  const auto &ParamTypes = FuncType.getParamTypes();
+  pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
+             ParamTypes);
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -282,15 +278,22 @@ Executor::proxyRefFunc(Runtime::StackManager &,
 }
 
 Expect<RefVariant>
-Executor::proxyStructNew(Runtime::StackManager &,
+Executor::proxyStructNew(Runtime::StackManager &StackMgr,
                          const Runtime::Instance::ModuleInstance *ModInst,
                          const uint32_t TypeIdx, const ValVariant *Args,
                          const uint32_t ArgSize) noexcept {
-  if (Args == nullptr) {
-    return structNew(ModInst, TypeIdx);
-  } else {
-    return structNew(ModInst, TypeIdx, Span<const ValVariant>(Args, ArgSize));
+  // A cycle inside the allocation finds the arguments on the stack.
+  const uint32_t N = Args == nullptr ? 0 : ArgSize;
+  for (uint32_t I = 0; I < N; ++I) {
+    const auto &Type = getStructStorageTypeByIdx(ModInst, TypeIdx, I);
+    StackMgr.pushTyped(makeCleanVal(Args[I], Type), Type);
   }
+#ifndef NDEBUG
+  StackMgr.checkWrittenSlots();
+#endif
+  auto Res = structNew(ModInst, TypeIdx, StackMgr.getTopSpan(N));
+  StackMgr.dropTop(N);
+  return Res;
 }
 
 Expect<void> Executor::proxyStructGet(
@@ -310,16 +313,28 @@ Executor::proxyStructSet(Runtime::StackManager &,
   return structSet(ModInst, Ref, *Val, TypeIdx, Off);
 }
 
-Expect<RefVariant> Executor::proxyArrayNew(
-    Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
-    const uint32_t TypeIdx, const uint32_t Length, const ValVariant *Args,
-    const uint32_t ArgSize) noexcept {
+Expect<RefVariant>
+Executor::proxyArrayNew(Runtime::StackManager &StackMgr,
+                        const Runtime::Instance::ModuleInstance *ModInst,
+                        const uint32_t TypeIdx, const uint32_t Length,
+                        const ValVariant *Args,
+                        const uint32_t ArgSize) noexcept {
   assuming(ArgSize == 0 || ArgSize == 1 || ArgSize == Length);
   const ArrayInit Init = ArgSize == 0        ? ArrayInit::Default
                          : ArgSize == Length ? ArrayInit::Fixed
                                              : ArrayInit::Repeat;
-  return arrayNew(ModInst, TypeIdx, Length, Init,
-                  Span<const ValVariant>(Args, ArgSize));
+  // A cycle inside the allocation finds the arguments on the stack.
+  const auto &Type = getArrayStorageTypeByIdx(ModInst, TypeIdx);
+  for (uint32_t I = 0; I < ArgSize; ++I) {
+    StackMgr.pushTyped(makeCleanVal(Args[I], Type), Type);
+  }
+#ifndef NDEBUG
+  StackMgr.checkWrittenSlots();
+#endif
+  auto Res =
+      arrayNew(ModInst, TypeIdx, Length, Init, StackMgr.getTopSpan(ArgSize));
+  StackMgr.dropTop(ArgSize);
+  return Res;
 }
 
 Expect<RefVariant> Executor::proxyArrayNewData(
@@ -422,7 +437,7 @@ Expect<void> Executor::proxyTableInit(
   assuming(TabInst);
   auto *ElemInst = getElemInstByIdx(ModInst, ElemIdx);
   assuming(ElemInst);
-  return TabInst->setRefs(ElemInst->getRefs(), DstOff, SrcOff, Len);
+  return tableInit(*TabInst, *ElemInst, DstOff, SrcOff, Len);
 }
 
 Expect<void>
@@ -511,7 +526,7 @@ Expect<void> Executor::proxyMemInit(
   assuming(MemInst);
   auto *DataInst = getDataInstByIdx(ModInst, DataIdx);
   assuming(DataInst);
-  return MemInst->setBytes(DataInst->getData(), DstOff, SrcOff, Len);
+  return memoryInit(*MemInst, *DataInst, DstOff, SrcOff, Len);
 }
 
 Expect<void>
@@ -671,9 +686,7 @@ Executor::proxyThrow(Runtime::StackManager &,
   auto *TagInst = getTagInstByIdx(ModInst, TagIdx);
   assuming(TagInst);
   assuming(TagInst->getTagType().getAssocValSize() == Num);
-  PendingExn.TagInst = TagInst;
-  PendingExn.Inst = nullptr;
-  PendingExn.setPayload(Span<const ValVariant>(Vals, Num));
+  PendingExn->set(*TagInst, 0, Span<const ValVariant>(Vals, Num));
   return {};
 }
 
@@ -683,9 +696,7 @@ Expect<void> Executor::proxyThrowRef(Runtime::StackManager &,
   if (unlikely(ExnInst == nullptr)) {
     return Unexpect(ErrCode::Value::AccessNullException);
   }
-  PendingExn.TagInst = ExnInst->getTag();
-  PendingExn.Inst = ExnInst;
-  PendingExn.setPayload(ExnInst->getPayload());
+  PendingExn->set(*ExnInst->getTag(), Ref.getOffset(), ExnInst->getPayload());
   return {};
 }
 
@@ -694,28 +705,28 @@ Executor::proxyCatchPop(Runtime::StackManager &,
                         const Runtime::Instance::ModuleInstance *ModInst,
                         ValVariant *Out, const uint32_t PopPayload,
                         const uint32_t NeedRef) noexcept {
-  auto *TagInst = PendingExn.TagInst;
+  auto *TagInst = PendingExn->Tag;
   assuming(TagInst);
   uint32_t Idx = 0;
   if (PopPayload != 0) {
     Idx = TagInst->getTagType().getAssocValSize();
-    std::copy_n(PendingExn.getPayload().begin(), Idx, Out);
+    std::copy_n(PendingExn->Payload.begin(), Idx, Out);
   }
   if (NeedRef != 0) {
-    const auto *Inst = PendingExn.Inst;
-    if (Inst == nullptr) {
+    auto Exn = RefVariant::makeException(PendingExn->ExnOffset);
+    if (Exn.isNull()) {
       assuming(ModInst);
       auto Res = const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
-                     ->newException(TagInst, PendingExn.getPayload());
+                     ->newException(TagInst, PendingExn->Payload);
       if (unlikely(!Res)) {
-        PendingExn = {};
+        PendingExn->clear();
         return Unexpect(Res);
       }
-      Inst = *Res;
+      Exn = RefVariant::makeException(*Res);
     }
-    Out[Idx] = RefVariant::makeException(Inst);
+    Out[Idx] = Exn;
   }
-  PendingExn = {};
+  PendingExn->clear();
   return {};
 }
 

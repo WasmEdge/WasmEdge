@@ -10,21 +10,20 @@ namespace Executor {
 
 Expect<void> Executor::runLocalGetOp(Runtime::StackManager &StackMgr,
                                      uint32_t StackOffset) const noexcept {
-  StackMgr.push(StackMgr.peekTopN<ValVariant>(StackOffset));
+  StackMgr.pushCopy(StackOffset);
   return {};
 }
 
 Expect<void> Executor::runLocalSetOp(Runtime::StackManager &StackMgr,
                                      uint32_t StackOffset) const noexcept {
-  const ValVariant Val = StackMgr.pop<ValVariant>();
-  StackMgr.emplaceTopN(StackOffset - 1, Val);
+  StackMgr.copyTopTo(StackOffset);
+  StackMgr.dropTop(1);
   return {};
 }
 
 Expect<void> Executor::runLocalTeeOp(Runtime::StackManager &StackMgr,
                                      uint32_t StackOffset) const noexcept {
-  const ValVariant Val = StackMgr.peekTop<ValVariant>();
-  StackMgr.emplaceTopN(StackOffset, Val);
+  StackMgr.copyTopTo(StackOffset);
   return {};
 }
 
@@ -32,7 +31,8 @@ Expect<void> Executor::runGlobalGetOp(Runtime::StackManager &StackMgr,
                                       uint32_t Idx) const noexcept {
   auto *GlobInst = getGlobInstByIdx(StackMgr.getModule(), Idx);
   assuming(GlobInst);
-  StackMgr.push(GlobInst->getValue());
+  const auto &Type = GlobInst->getGlobalType().getValType();
+  StackMgr.pushTyped(makeCleanVal(GlobInst->getValue(), Type), Type);
   return {};
 }
 

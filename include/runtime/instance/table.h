@@ -18,6 +18,8 @@
 #include "common/errcode.h"
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "runtime/containerrecord.h"
+#include "runtime/refslot.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -30,6 +32,11 @@
 #include <type_traits>
 
 namespace WasmEdge {
+
+namespace GC {
+class ExclusiveWindow;
+} // namespace GC
+
 namespace Runtime {
 namespace Instance {
 
@@ -47,32 +54,28 @@ public:
   /// The table size stays 0 if the allocation of the initial size failed.
   TableInstance(const AST::TableType &TType, const RefVariant &InitVal,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
-      : TabType(TType), InitValue(InitVal), SizeLimit(SizeLim), LiveSize(0) {
-    using namespace std::literals;
-    // If the reference type is not nullable, the initial reference is required.
-    assuming(TType.getRefType().isNullableRefType() || !InitVal.isNull());
-    uint64_t Size = TType.getLimit().getMin();
-    if (Size > SizeLimit) {
-      spdlog::error("Table Instance: Limited {} size in configuration."sv,
-                    SizeLimit);
-      Size = SizeLimit;
-    }
-    TabType.getLimit().setMin(0);
-    growRefs(Size, InitVal);
+      : TableInstance(Unpublished(), TType, InitVal, SizeLim) {
+    Record.publish(TType.getRefType(), nullptr);
   }
   /// Constructor for a table instance defined by a module.
   TableInstance(const ModuleInstance *Mod, const AST::TableType &TType,
                 const RefVariant &InitVal,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
-      : TableInstance(TType, InitVal, SizeLim) {
-    ModInst = Mod;
+      : TableInstance(Unpublished(), TType, InitVal, SizeLim) {
+    Record.publish(TType.getRefType(), Mod);
   }
   TableInstance(const TableInstance &) = delete;
   TableInstance &operator=(const TableInstance &) = delete;
-  ~TableInstance() noexcept { std::free(DataPtr); }
+  ~TableInstance() noexcept {
+    Record.retire();
+    std::free(DataPtr);
+  }
 
   /// Getter for the defining module instance, if any.
-  const ModuleInstance *getModule() const noexcept { return ModInst; }
+  const ModuleInstance *getModule() const noexcept { return Record.getOwner(); }
+
+  ContainerRecord &getContainerRecord() noexcept { return Record; }
+  const ContainerRecord &getContainerRecord() const noexcept { return Record; }
 
   /// Get size of table.refs
   uint64_t getSize() const noexcept {
@@ -87,8 +90,12 @@ public:
   const uint64_t *getSizePtr() const noexcept { return &LiveSize; }
 
   /// Get the stable reference to the live element buffer for compiled code.
+  /// Only a registered container takes a heap reference through it.
   RefVariant *const &getDataPtr() const noexcept { return DataPtr; }
   RefVariant *&getDataPtr() noexcept { return DataPtr; }
+
+  /// Get the reference that a grow without a value gives to the new entries.
+  const RefVariant &getInitValue() const noexcept { return InitValue; }
 
   /// Getter for table type.
   const AST::TableType &getTableType() const noexcept { return TabType; }
@@ -120,23 +127,54 @@ public:
 
   /// Grow table with initialization value.
   bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
-    using namespace std::literals;
     if (Count == 0) {
       return true;
     }
-    if (!canGrow(Count)) {
-      if (Count > SizeLimit - TabType.getLimit().getMin()) {
-        spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
-                      "size in configuration."sv,
-                      SizeLimit);
-      }
+    if (!checkGrow(Count)) {
       return false;
     }
+    Record.prepareStore(Span<const RefVariant>(&Val, 1));
     return growRefs(Count, Val);
   }
   bool growTable(const uint64_t Count) noexcept {
     return growTable(Count, InitValue);
   }
+
+  /// Grow the table while every other mutator is stopped. Returns the old size.
+  /// A grow by zero only reads the size.
+  ///
+  /// The calling thread is a running mutator, or no other thread changes the
+  /// size. It holds no lock that a running thread can wait for, and does not
+  /// own the exclusive token. The call can wait for a cycle and run one, so
+  /// `Val` is in a root outside of this table.
+  ///
+  /// Fails and leaves the table unchanged if a limit does not allow the size
+  /// (TableOutOfBounds), if the allocation of the buffer failed
+  /// (AllocationFailed), and after the shutdown of the collector.
+  WASMEDGE_EXPORT Expect<uint64_t>
+  growTableExclusive(uint64_t Count, const RefVariant &Val) noexcept;
+
+  /// Lower the size to `NewSize` and keep the buffer. `Held` is a window of the
+  /// controller of this table. So no cycle marks, and the references that leave
+  /// the table need no barrier.
+  WASMEDGE_EXPORT void shrinkTableHeld(const GC::ExclusiveWindow &Held,
+                                       uint64_t NewSize) noexcept;
+
+  /// Write the entries from the first one on for a restore, with no barrier.
+  /// `Held` is a window of the controller of this table. A table that can hold
+  /// an object is registered, or no new entry is a heap reference.
+  void setRefRestore([[maybe_unused]] const GC::ExclusiveWindow &Held,
+                     Span<const RefVariant> Refs) noexcept {
+    assuming(Refs.size() <= getSize());
+    for (size_t I = 0; I < Refs.size(); ++I) {
+      RefSlot::exchange(RefSlot::word(DataPtr[I]), Refs[I].getOffset());
+    }
+  }
+
+  /// Set the entry `Addr`, and shade the reference that it replaces. The
+  /// calling thread is a running mutator.
+  WASMEDGE_EXPORT Expect<void> exchangeRefAddr(uint64_t Addr,
+                                               const RefVariant &Val) noexcept;
 
   /// Shrink table.
   bool shrinkTable(const uint64_t Count) noexcept {
@@ -180,6 +218,7 @@ public:
     // Copy the references. The slice may be from the same table instance, so
     // use memmove semantics for the possible overlapping case.
     if (likely(Length > 0)) {
+      Record.prepareStore(Slice.subspan(Src, Length));
       std::memmove(DataPtr + Dst, Slice.data() + Src,
                    Length * sizeof(RefVariant));
     }
@@ -197,6 +236,7 @@ public:
     }
 
     // Fill the references.
+    Record.prepareStore(Span<const RefVariant>(&Val, 1));
     std::fill_n(DataPtr + Offset, Length, Val);
     return {};
   }
@@ -218,25 +258,65 @@ public:
       spdlog::error(ErrInfo::InfoBoundary(Idx, 1, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
+    Record.prepareStore(Span<const RefVariant>(&Val, 1));
     DataPtr[Idx] = Val;
     return {};
   }
 
 private:
+  struct Unpublished {};
+  /// Constructor for the others, which publish the record at their end.
+  TableInstance(Unpublished, const AST::TableType &TType,
+                const RefVariant &InitVal, uint64_t SizeLim) noexcept
+      : TabType(TType), InitValue(InitVal), SizeLimit(SizeLim), LiveSize(0) {
+    using namespace std::literals;
+    // If the reference type is not nullable, the initial reference is required.
+    assuming(TType.getRefType().isNullableRefType() || !InitVal.isNull());
+    uint64_t Size = TType.getLimit().getMin();
+    if (Size > SizeLimit) {
+      spdlog::error("Table Instance: Limited {} size in configuration."sv,
+                    SizeLimit);
+      Size = SizeLimit;
+    }
+    TabType.getLimit().setMin(0);
+    growRefs(Size, InitVal);
+  }
+
+  static constexpr uint64_t kMaxBufferSize =
+      std::numeric_limits<size_t>::max() / sizeof(RefVariant);
+
+  /// Capacity of a new buffer for `NewSize` entries. Grows geometrically, so
+  /// the caller falls back to the exact size if the allocation failed.
+  uint64_t getGrownCapacity(const uint64_t NewSize) const noexcept {
+    return std::max(NewSize, std::min({kMaxBufferSize, SizeLimit,
+                                       Capacity + Capacity / 2}));
+  }
+
+  /// Whether the table can grow by `Count` elements. Logs a configured limit
+  /// that does not allow it.
+  bool checkGrow(const uint64_t Count) const noexcept {
+    using namespace std::literals;
+    if (canGrow(Count)) {
+      return true;
+    }
+    if (Count > SizeLimit - TabType.getLimit().getMin()) {
+      spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
+                    "size in configuration."sv,
+                    SizeLimit);
+    }
+    return false;
+  }
+
   /// Append references. Fail without changes if the allocation failed.
   bool growRefs(const uint64_t Count, const RefVariant &Val) noexcept {
     static_assert(std::is_trivially_copyable_v<RefVariant>);
-    const uint64_t MaxSize =
-        std::numeric_limits<size_t>::max() / sizeof(RefVariant);
     const uint64_t Size = getSize();
-    if (Count > MaxSize - Size) {
+    if (Count > kMaxBufferSize - Size) {
       return false;
     }
     const uint64_t NewSize = Size + Count;
     if (NewSize > Capacity) {
-      // Grow geometrically, and fall back to the exact size.
-      const uint64_t NewCap = std::max(
-          NewSize, std::min({MaxSize, SizeLimit, Capacity + Capacity / 2}));
+      const uint64_t NewCap = getGrownCapacity(NewSize);
       if (!reserveRefs(NewCap) &&
           (NewCap == NewSize || !reserveRefs(NewSize))) {
         return false;
@@ -267,7 +347,7 @@ private:
 
   /// \name Data of table instance.
   /// @{
-  const ModuleInstance *ModInst = nullptr;
+  ContainerRecord Record{ContainerRecord::Kind::Table, this};
   AST::TableType TabType;
   RefVariant InitValue;
   RefVariant *DataPtr = nullptr;

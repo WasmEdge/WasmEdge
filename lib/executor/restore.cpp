@@ -3,18 +3,25 @@
 
 #include "executor/restore.h"
 
+#include "common/spdlog.h"
+#include "gc/controller.h"
 #include "loader/filemgr.h"
 #include "loader/loader.h"
 #include "runtime/matcher.h"
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <iterator>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+using namespace std::literals;
 
 namespace WasmEdge {
 namespace Coredump {
@@ -128,7 +135,9 @@ private:
 
 template <typename T> class Mapping {
 public:
-  explicit Mapping(size_t Count) : Instances(Count), Owners(Count) {}
+  /// With `Alias`, more than one index can name one instance.
+  Mapping(size_t Count, bool Alias)
+      : Instances(Count), Owners(Count), AllowAlias(Alias) {}
 
   Expect<void> read(Reader &R, Span<T *const> Live, ModuleInstance *Owner) {
     EXPECTED_TRY(auto Count, R.count());
@@ -145,7 +154,7 @@ public:
         return Unexpect(Mismatch);
       }
       auto [It, Inserted] = Indices.emplace(Instance, Idx);
-      if (!Inserted && It->second != Idx) {
+      if (!Inserted && It->second != Idx && !AllowAlias) {
         return Unexpect(Mismatch);
       }
       if (Instances[Idx] == nullptr) {
@@ -168,6 +177,7 @@ public:
 
 private:
   std::unordered_map<T *, uint32_t> Indices;
+  bool AllowAlias;
 };
 
 Expect<void> checkRefType(const ValType &Type, const ModuleInstance &Owner) {
@@ -261,17 +271,38 @@ bool validPlaceholder(const ValType &Type) {
          Type == ValType(TypeCode::AnyRef) || Type == ValType(TypeCode::ExnRef);
 }
 
+/// Refuse a dump that omits the bytes of a memory.
+Expect<void> checkOmitted(const AST::CustomSection &Section, size_t Memories) {
+  Reader R(Section);
+  EXPECTED_TRY(R.version(kMemoriesVersion));
+  EXPECTED_TRY(const auto Count, R.count());
+  for (uint32_t I = 0; I < Count; ++I) {
+    EXPECTED_TRY(const auto Idx, R.u32());
+    if (Idx >= Memories) {
+      return Unexpect(Malformed);
+    }
+  }
+  EXPECTED_TRY(R.end());
+  if (Count != 0) {
+    return Unexpect(Unsupported);
+  }
+  return {};
+}
+
+/// A staged restore accepts aliases, which the caller merges, and a shared
+/// memory that does not shrink. It also reads the list of omitted memories.
 Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
-                              const AST::Module &Dump) {
-  const std::array<std::string_view, 5> Names = {
-      "coremodules", "coreinstances", "wasmedge.tables", "wasmedge.instances",
-      "wasmedge.globals"};
-  std::array<const AST::CustomSection *, 5> Sections{};
+                              const AST::Module &Dump, bool Staged) {
+  constexpr size_t kRequired = 5;
+  const std::array<std::string_view, kRequired + 1> Names = {
+      "coremodules",        "coreinstances",    "wasmedge.tables",
+      "wasmedge.instances", "wasmedge.globals", "wasmedge.memories"};
+  std::array<const AST::CustomSection *, kRequired + 1> Sections{};
   for (const auto &Section : Dump.getCustomSections()) {
     const auto Idx = static_cast<size_t>(
         std::distance(Names.begin(), std::find(Names.begin(), Names.end(),
                                                Section.getName())));
-    if (Idx != Names.size()) {
+    if (Idx < (Staged ? Names.size() : kRequired)) {
       auto &Slot = Sections[Idx];
       if (Slot != nullptr) {
         return Unexpect(Malformed);
@@ -279,7 +310,8 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
       Slot = &Section;
     }
   }
-  if (std::find(Sections.begin(), Sections.end(), nullptr) != Sections.end()) {
+  if (std::find(Sections.begin(), Sections.begin() + kRequired, nullptr) !=
+      Sections.begin() + kRequired) {
     return Unexpect(Malformed);
   }
   std::unordered_set<ModuleInstance *> Unique;
@@ -311,9 +343,12 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
   }
   const auto &Globals = Dump.getGlobalSection().getContent();
   const auto &Tables = Dump.getTableSection().getContent();
-  Mapping<MemoryInstance> MemMap(MemTypes.size());
-  Mapping<GlobalInstance> GlobMap(Globals.size());
-  Mapping<TableInstance> TabMap(Tables.size());
+  if (Sections[kRequired] != nullptr) {
+    EXPECTED_TRY(checkOmitted(*Sections[kRequired], MemTypes.size()));
+  }
+  Mapping<MemoryInstance> MemMap(MemTypes.size(), Staged);
+  Mapping<GlobalInstance> GlobMap(Globals.size(), Staged);
+  Mapping<TableInstance> TabMap(Tables.size(), Staged);
   Reader Core(*Sections[1]);
   EXPECTED_TRY(Count, Core.count());
   if (Count != Req.Modules.size()) {
@@ -353,7 +388,8 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     auto *Mem = MemMap.Instances[I];
     const auto &Limit = MemTypes[I].getLimit();
     const auto &Live = Mem->getMemoryType().getLimit();
-    if (Limit.isShared() || Live.isShared()) {
+    if (Limit.isShared() ||
+        (Live.isShared() && (!Staged || Limit.getMin() < Mem->getPageSize()))) {
       return Unexpect(Unsupported);
     }
     if (Limit.hasMax() && Limit.getMin() > Limit.getMax()) {
@@ -369,7 +405,8 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
         Pages > MemoryInstance::kPageLimit64) {
       return Unexpect(Mismatch);
     }
-    Plan.Memories.push_back({Mem, Pages, {}});
+    Plan.Memories.push_back(
+        {Mem, Pages, {}, static_cast<uint32_t>(I), Mem->getPageSize()});
   }
   for (const auto &Segment : Dump.getDataSection().getContent()) {
     if (Segment.getMode() != AST::DataSegment::DataMode::Active ||
@@ -436,6 +473,8 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     }
     TablePlan Table;
     Table.Instance = TabMap.Instances[I];
+    Table.Index = I;
+    Table.Original = Table.Instance->getSize();
     const auto *Owner =
         typeOwner(Table.Instance, TabMap.Owners[I], Req.Modules, Type);
     if (Owner == nullptr) {
@@ -523,22 +562,329 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
   return Plan;
 }
 
-} // namespace
+using Segments = std::vector<std::pair<uint64_t, std::vector<Byte>>>;
 
-Expect<RestorePlan> preflight(const RestoreRequest &Req) noexcept {
+/// Whether each byte in a segment of `A` has the same value in `B`. A byte in
+/// no segment is zero.
+bool isCoveredBy(const Segments &A, const Segments &B) {
+  auto It = B.begin();
+  for (const auto &[Offset, Bytes] : A) {
+    const uint64_t End = Offset + Bytes.size();
+    for (uint64_t Pos = Offset; Pos < End;) {
+      while (It != B.end() && It->first + It->second.size() <= Pos) {
+        ++It;
+      }
+      const auto *const First = Bytes.data() + (Pos - Offset);
+      uint64_t Stop = End;
+      if (It == B.end() || It->first > Pos) {
+        Stop = It == B.end() ? End : std::min(End, It->first);
+        if (std::any_of(First, First + (Stop - Pos),
+                        [](Byte V) { return V != 0; })) {
+          return false;
+        }
+      } else {
+        Stop = std::min<uint64_t>(End, It->first + It->second.size());
+        if (!std::equal(First, First + (Stop - Pos),
+                        It->second.data() + (Pos - It->first))) {
+          return false;
+        }
+      }
+      Pos = Stop;
+    }
+  }
+  return true;
+}
+
+bool isSameEntry(const MemoryPlan &A, const MemoryPlan &B) {
+  return A.Pages == B.Pages && isCoveredBy(A.Segments, B.Segments) &&
+         isCoveredBy(B.Segments, A.Segments);
+}
+
+bool isSameEntry(const TablePlan &A, const TablePlan &B) {
+  return std::equal(
+      A.Refs.begin(), A.Refs.end(), B.Refs.begin(), B.Refs.end(),
+      [](const auto &X, const auto &Y) { return X.isSameRef(Y); });
+}
+
+bool isSameEntry(const std::pair<GlobalInstance *, ValVariant> &A,
+                 const std::pair<GlobalInstance *, ValVariant> &B) {
+  const auto &Type = A.first->getGlobalType().getValType();
+  return makeCleanVal(A.second, Type).get<uint128_t>() ==
+         makeCleanVal(B.second, Type).get<uint128_t>();
+}
+
+const void *getInstance(const MemoryPlan &P) { return P.Instance; }
+const void *getInstance(const TablePlan &P) { return P.Instance; }
+const void *getInstance(const std::pair<GlobalInstance *, ValVariant> &P) {
+  return P.first;
+}
+
+/// Keep the first entry of each instance. Fails if two entries of one instance
+/// differ.
+template <typename T> Expect<void> mergeAliases(std::vector<T> &Entries) {
+  std::unordered_map<const void *, size_t> First;
+  size_t Kept = 0;
+  for (size_t I = 0; I < Entries.size(); ++I) {
+    const auto [It, Inserted] = First.emplace(getInstance(Entries[I]), Kept);
+    if (!Inserted) {
+      if (!isSameEntry(Entries[It->second], Entries[I])) {
+        return Unexpect(Mismatch);
+      }
+      continue;
+    }
+    if (Kept != I) {
+      Entries[Kept] = std::move(Entries[I]);
+    }
+    ++Kept;
+  }
+  Entries.erase(Entries.begin() + static_cast<ptrdiff_t>(Kept), Entries.end());
+  return {};
+}
+
+/// Root each reference of the plan, and register each container that gets its
+/// first heap reference, because a window allows neither.
+Expect<void> rootReferences(RestorePlan &Plan, GC::Controller &Ctrl) {
+  uint64_t Count = Plan.Globals.size();
+  for (const auto &Table : Plan.Tables) {
+    Count += Table.Refs.size();
+  }
+  if (Count > std::numeric_limits<uint32_t>::max()) {
+    return Unexpect(ErrCode::Value::CoredumpAllocationFailed);
+  }
+  EXPECTED_TRY(auto Roots,
+               GC::RootReservation::make(Ctrl.getAllocator(),
+                                         GC::RootKind::Scoped, nullptr,
+                                         static_cast<uint32_t>(Count))
+                   .map_error([](auto) {
+                     return ErrCode(ErrCode::Value::CoredumpAllocationFailed);
+                   }));
+  uint32_t Next = 0;
+  const auto Add = [&](Runtime::ContainerRecord &Record,
+                       Span<const RefVariant> Refs) {
+    assuming(Record.getController() == &Ctrl);
+    for (const auto &Ref : Refs) {
+      Roots.set(Next++, Ref);
+    }
+    Record.prepareStore(Refs);
+  };
+  for (const auto &Table : Plan.Tables) {
+    Add(Table.Instance->getContainerRecord(), Table.Refs);
+  }
+  for (const auto &[Global, Value] : Plan.Globals) {
+    if (Global->getGlobalType().getValType().isRefType()) {
+      Add(Global->getContainerRecord(),
+          Span<const RefVariant>(&Value.get<RefVariant>(), 1));
+    }
+  }
+  Roots.commit();
+  Plan.Roots.emplace(std::move(Roots));
+  return {};
+}
+
+Expect<AST::Module> loadDump(const std::filesystem::path &Path) {
   Configure Conf;
   Conf.addProposal(Proposal::Threads);
   Loader::Loader Loader(Conf);
-  auto Dump = Loader.parseModule(Req.Path);
+  auto Dump = Loader.parseModule(Path);
   if (!Dump) {
     return Unexpect(Dump.error() == ErrCode::Value::IllegalPath
                         ? Dump.error()
                         : ErrCode(Malformed));
   }
-  return buildPlan(Req, **Dump);
+  return std::move(**Dump);
+}
+
+constexpr auto GrowFailed = ErrCode::Value::CoredumpAllocationFailed;
+
+Expect<GC::ExclusiveWindow> enterReader(GC::Controller &Ctrl) noexcept {
+  return GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::HostReader);
+}
+
+/// Fails with `GrowFailed`, or with RuntimeInitFailed after the shutdown.
+Expect<void> growAll(RestorePlan &Plan, GC::Controller &Ctrl) noexcept {
+  for (auto &Memory : Plan.Memories) {
+    if (Memory.Pages > Memory.Original) {
+      EXPECTED_TRY(const auto Window, enterReader(Ctrl));
+      if (!Memory.Instance->growPage(Memory.Pages - Memory.Original)) {
+        return Unexpect(GrowFailed);
+      }
+      Memory.State = SizeState::Grown;
+    }
+  }
+  for (auto &Table : Plan.Tables) {
+    if (Table.Refs.size() > Table.Original) {
+      EXPECTED_TRY(Table.Instance
+                       ->growTableExclusive(Table.Refs.size() - Table.Original,
+                                            Table.Instance->getInitValue())
+                       .map_error([](ErrCode E) {
+                         return E == ErrCode::Value::RuntimeInitFailed
+                                    ? E
+                                    : ErrCode(GrowFailed);
+                       }));
+      Table.State = SizeState::Grown;
+    }
+  }
+  return {};
+}
+
+/// Undo the grows from the last one on. A shared memory never shrinks, so it
+/// stays grown.
+void undoGrows(RestorePlan &Plan, GC::Controller &Ctrl) noexcept {
+  for (auto It = Plan.Tables.rbegin(); It != Plan.Tables.rend(); ++It) {
+    if (It->State == SizeState::Grown) {
+      if (const auto Window =
+              GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::Grow)) {
+        It->Instance->shrinkTableHeld(*Window, It->Original);
+        It->State = SizeState::Unchanged;
+      }
+    }
+  }
+  for (auto It = Plan.Memories.rbegin(); It != Plan.Memories.rend(); ++It) {
+    if (It->State == SizeState::Grown && !It->Instance->isShared()) {
+      if (const auto Window = enterReader(Ctrl)) {
+        It->State = It->Instance->shrinkPage(It->Pages - It->Original)
+                        ? SizeState::Unchanged
+                        : SizeState::Larger;
+      }
+    }
+  }
+}
+
+/// Write all contents of the dump in one window, which is the commit point.
+Expect<void> commitContents(RestorePlan &Plan, GC::Controller &Ctrl) noexcept {
+  EXPECTED_TRY(const auto Window, enterReader(Ctrl));
+  for (auto &Memory : Plan.Memories) {
+    auto &Instance = *Memory.Instance;
+    uint64_t End = 0;
+    for (const auto &[Offset, Bytes] : Memory.Segments) {
+      const auto Cleared = Instance.fillBytes(0, End, Offset - End);
+      assuming(Cleared);
+      const auto Written = Instance.setBytes(Bytes, Offset, 0, Bytes.size());
+      assuming(Written);
+      End = Offset + Bytes.size();
+    }
+    const auto Cleared = Instance.fillBytes(
+        0, End, Memory.Pages * MemoryInstance::kPageSize - End);
+    assuming(Cleared);
+    Memory.State = Memory.Pages < Memory.Original ? SizeState::Larger
+                                                  : SizeState::AtTarget;
+  }
+  for (auto &Table : Plan.Tables) {
+    if (Table.Refs.size() < Table.Original) {
+      Table.Instance->shrinkTableHeld(Window, Table.Refs.size());
+    }
+    Table.Instance->setRefRestore(Window, Table.Refs);
+    Table.State = SizeState::AtTarget;
+  }
+  for (const auto &[Global, Value] : Plan.Globals) {
+    Global->setValueRestore(Window, Value);
+  }
+  for (auto *Data : Plan.DataDrops) {
+    Data->clear();
+  }
+  for (auto *Elem : Plan.ElemDrops) {
+    Elem->clear();
+  }
+  Plan.Committed = true;
+  return {};
+}
+
+void shrinkMemories(RestorePlan &Plan, GC::Controller &Ctrl) noexcept {
+  for (auto &Memory : Plan.Memories) {
+    if (Memory.State == SizeState::Larger) {
+      if (const auto Window = enterReader(Ctrl);
+          Window &&
+          Memory.Instance->shrinkPage(Memory.Original - Memory.Pages)) {
+        Memory.State = SizeState::AtTarget;
+      }
+    }
+  }
+}
+
+bool isTooLarge(SizeState State) noexcept {
+  return State == SizeState::Grown || State == SizeState::Larger;
+}
+
+void logPartial(const RestorePlan &Plan) noexcept {
+  try {
+    spdlog::error("Coredump restored in part. Its contents were {}."sv,
+                  Plan.Committed ? "written"sv : "not written"sv);
+    for (const auto &Memory : Plan.Memories) {
+      if (isTooLarge(Memory.State)) {
+        spdlog::error("    Memory {} has {} pages, and {} in the dump."sv,
+                      Memory.Index, Memory.Instance->getPageSize(),
+                      Memory.Pages);
+      }
+    }
+    for (const auto &Table : Plan.Tables) {
+      if (isTooLarge(Table.State)) {
+        spdlog::error("    Table {} has {} entries, and {} in the dump."sv,
+                      Table.Index, Table.Instance->getSize(),
+                      Table.Refs.size());
+      }
+    }
+  } catch (const std::exception &) {
+    // The log line is best effort.
+  }
+}
+
+} // namespace
+
+Expect<RestorePlan> preflight(const RestoreRequest &Req) noexcept {
+  EXPECTED_TRY(const auto Dump, loadDump(Req.Path));
+  return buildPlan(Req, Dump, false);
+}
+
+Expect<RestorePlan> preflightStaged(const RestoreRequest &Req,
+                                    GC::Controller &Ctrl) {
+  try {
+    EXPECTED_TRY(const auto Dump, loadDump(Req.Path));
+    EXPECTED_TRY(auto Plan, buildPlan(Req, Dump, true));
+    EXPECTED_TRY(mergeAliases(Plan.Memories));
+    EXPECTED_TRY(mergeAliases(Plan.Tables));
+    EXPECTED_TRY(mergeAliases(Plan.Globals));
+    EXPECTED_TRY(rootReferences(Plan, Ctrl));
+    return Plan;
+  } catch (const std::bad_alloc &) {
+    return Unexpect(ErrCode::Value::CoredumpAllocationFailed);
+  } catch (const std::length_error &) {
+    return Unexpect(ErrCode::Value::CoredumpAllocationFailed);
+  }
+}
+
+Expect<void> applyPlan(RestorePlan &Plan, GC::Controller &Ctrl) noexcept {
+  const GC::DriverScope Scope(Ctrl);
+  auto Res = growAll(Plan, Ctrl);
+  if (Res) {
+    Res = commitContents(Plan, Ctrl);
+  } else if (Res.error() == GrowFailed) {
+    undoGrows(Plan, Ctrl);
+  }
+  if (Plan.Committed) {
+    shrinkMemories(Plan, Ctrl);
+  }
+  const auto IsTooLarge = [](const auto &Entry) {
+    return isTooLarge(Entry.State);
+  };
+  if (std::any_of(Plan.Memories.begin(), Plan.Memories.end(), IsTooLarge) ||
+      std::any_of(Plan.Tables.begin(), Plan.Tables.end(), IsTooLarge)) {
+    logPartial(Plan);
+    return Unexpect(ErrCode::Value::RestorePartial);
+  }
+  return Res;
 }
 
 } // namespace Detail
+
+Expect<void> restoreStaged(const RestoreRequest &Req) {
+  EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal());
+  auto &Ctrl = *Heap->getController();
+  if (Ctrl.isShutDown()) {
+    return Unexpect(ErrCode::Value::RuntimeInitFailed);
+  }
+  EXPECTED_TRY(auto Plan, Detail::preflightStaged(Req, Ctrl));
+  return Detail::applyPlan(Plan, Ctrl);
+}
 
 Expect<void> restore(const RestoreRequest &Req) noexcept {
   EXPECTED_TRY(auto Plan, Detail::preflight(Req));

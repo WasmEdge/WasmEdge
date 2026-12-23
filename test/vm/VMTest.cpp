@@ -638,6 +638,118 @@ TEST(VMTest, SnapshotRoundTrip) {
   }
 }
 
+// S2 commit 8, which adds the collection of modules, turns this test on.
+TEST(VMTest, DISABLED_FunctionGap) {
+  // Test a struct field with a function of a deleted module. The function stays
+  // as long as the struct, so a new module does not get its slot.
+  // (module
+  //   (type $f (;0;) (func (result i32)))
+  //   (type $s (;1;) (struct (field funcref)))
+  //   (type (;2;) (func (result anyref)))
+  //   (type (;3;) (func (param anyref)))
+  //   (global $g (mut anyref) (ref.null none))
+  //   (func $old (export "f") (type $f) (i32.const 1))
+  //   (func (export "make") (result anyref)
+  //     (struct.new $s (ref.func $old)))
+  //   (func (export "keep") (param anyref) (global.set $g (local.get 0)))
+  //   (func (export "call") (result i32)
+  //     (call_ref $f (ref.cast (ref $f)
+  //       (struct.get $s 0 (ref.cast (ref $s) (global.get $g)))))))
+  std::array<WasmEdge::Byte, 110> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x11, 0x04,
+      0x60, 0x00, 0x01, 0x7f, 0x5f, 0x01, 0x70, 0x00, 0x60, 0x00, 0x01,
+      0x6e, 0x60, 0x01, 0x6e, 0x00, 0x03, 0x05, 0x04, 0x00, 0x02, 0x03,
+      0x00, 0x06, 0x06, 0x01, 0x6e, 0x01, 0xd0, 0x71, 0x0b, 0x07, 0x1a,
+      0x04, 0x01, 0x66, 0x00, 0x00, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00,
+      0x01, 0x04, 0x6b, 0x65, 0x65, 0x70, 0x00, 0x02, 0x04, 0x63, 0x61,
+      0x6c, 0x6c, 0x00, 0x03, 0x0a, 0x26, 0x04, 0x04, 0x00, 0x41, 0x01,
+      0x0b, 0x07, 0x00, 0xd2, 0x00, 0xfb, 0x00, 0x01, 0x0b, 0x06, 0x00,
+      0x20, 0x00, 0x24, 0x00, 0x0b, 0x10, 0x00, 0x23, 0x00, 0xfb, 0x16,
+      0x01, 0xfb, 0x02, 0x01, 0x00, 0xfb, 0x16, 0x00, 0x14, 0x00, 0x0b};
+  Configure Conf;
+  VM::VM TestVM(Conf);
+  ASSERT_TRUE(TestVM.registerModule("keeper", Wasm));
+  ASSERT_TRUE(TestVM.registerModule("old", Wasm));
+  const auto Struct = TestVM.execute("old", "make");
+  ASSERT_TRUE(Struct);
+  ASSERT_TRUE(TestVM.execute("keeper", "keep",
+                             std::array<ValVariant, 1>{(*Struct)[0].first},
+                             std::array<ValType, 1>{(*Struct)[0].second}));
+  ASSERT_TRUE(TestVM.unregisterModule("old"));
+
+  // The constant of $old.
+  Wasm[76] = 2;
+  ASSERT_TRUE(TestVM.registerModule("new", Wasm));
+  const auto Res = TestVM.execute("keeper", "call");
+  ASSERT_TRUE(Res);
+  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 1U);
+}
+
+// S2 commit 8, which adds the collection of modules, turns this test on.
+TEST(VMTest, DISABLED_ExceptionGap) {
+  // Test a struct field with an exception of a deleted module. The exception
+  // stays as long as the struct, so a new module does not get its slot.
+  // (module
+  //   (type $s (;0;) (struct (field exnref)))
+  //   (type (;1;) (func (param i32)))
+  //   (type (;2;) (func (param anyref)))
+  //   (type (;3;) (func (result i32)))
+  //   (tag $t (export "t") (param i32))
+  //   (global $g (mut anyref) (ref.null none))
+  //   (func (export "keep") (param anyref) (global.set $g (local.get 0)))
+  //   (func (export "call") (result i32)
+  //     (block $caught (result i32)
+  //       (try_table (catch $t $caught)
+  //         (throw_ref (struct.get $s 0 (ref.cast (ref $s) (global.get $g)))))
+  //       (unreachable))))
+  const std::array<WasmEdge::Byte, 100> Keeper{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x11, 0x04, 0x5f,
+      0x01, 0x69, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x6e, 0x00, 0x60,
+      0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x02, 0x03, 0x0d, 0x03, 0x01, 0x00,
+      0x01, 0x06, 0x06, 0x01, 0x6e, 0x01, 0xd0, 0x71, 0x0b, 0x07, 0x13, 0x03,
+      0x01, 0x74, 0x04, 0x00, 0x04, 0x6b, 0x65, 0x65, 0x70, 0x00, 0x00, 0x04,
+      0x63, 0x61, 0x6c, 0x6c, 0x00, 0x01, 0x0a, 0x20, 0x02, 0x06, 0x00, 0x20,
+      0x00, 0x24, 0x00, 0x0b, 0x17, 0x00, 0x02, 0x7f, 0x1f, 0x40, 0x01, 0x00,
+      0x00, 0x00, 0x23, 0x00, 0xfb, 0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0a,
+      0x0b, 0x00, 0x0b, 0x0b};
+  // (module
+  //   (type $s (;0;) (struct (field exnref)))
+  //   (type (;1;) (func (param i32)))
+  //   (type (;2;) (func (result anyref)))
+  //   (import "keeper" "t" (tag $t (param i32)))
+  //   (func (export "make") (result anyref)
+  //     (struct.new $s
+  //       (block $caught (result exnref)
+  //         (try_table (catch_all_ref $caught) (throw $t (i32.const 1)))
+  //         (unreachable)))))
+  std::array<WasmEdge::Byte, 75> Thrower{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03,
+      0x5f, 0x01, 0x69, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01,
+      0x6e, 0x02, 0x0d, 0x01, 0x06, 0x6b, 0x65, 0x65, 0x70, 0x65, 0x72,
+      0x01, 0x74, 0x04, 0x00, 0x01, 0x03, 0x02, 0x01, 0x02, 0x07, 0x08,
+      0x01, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x00, 0x0a, 0x15, 0x01,
+      0x13, 0x00, 0x02, 0x69, 0x1f, 0x40, 0x01, 0x03, 0x00, 0x41, 0x01,
+      0x08, 0x00, 0x0b, 0x00, 0x0b, 0xfb, 0x00, 0x00, 0x0b};
+  Configure Conf;
+  VM::VM TestVM(Conf);
+  ASSERT_TRUE(TestVM.registerModule("keeper", Keeper));
+  ASSERT_TRUE(TestVM.registerModule("old", Thrower));
+  const auto Struct = TestVM.execute("old", "make");
+  ASSERT_TRUE(Struct);
+  ASSERT_TRUE(TestVM.execute("keeper", "keep",
+                             std::array<ValVariant, 1>{(*Struct)[0].first},
+                             std::array<ValType, 1>{(*Struct)[0].second}));
+  ASSERT_TRUE(TestVM.unregisterModule("old"));
+
+  // The payload of the exception.
+  Thrower[65] = 2;
+  ASSERT_TRUE(TestVM.registerModule("new", Thrower));
+  ASSERT_TRUE(TestVM.execute("new", "make"));
+  const auto Res = TestVM.execute("keeper", "call");
+  ASSERT_TRUE(Res);
+  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 1U);
+}
+
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

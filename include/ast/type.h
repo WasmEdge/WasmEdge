@@ -413,14 +413,18 @@ public:
   // Check whether the Defined Type is set.
   bool hasDefType() const noexcept { return Type != nullptr; }
 
-  // Getter for the size of the value associated with the tag.
-  uint32_t getAssocValSize() const noexcept {
+  // Getter for the types of the values associated with the tag.
+  Span<const ValType> getAssocValTypes() const noexcept {
     if (Type && Type->getCompositeType().isFunc()) {
-      return static_cast<uint32_t>(
-          Type->getCompositeType().getFuncType().getParamTypes().size());
+      return Type->getCompositeType().getFuncType().getParamTypes();
     } else {
-      return 0;
+      return {};
     }
+  }
+
+  // Getter for the number of the values associated with the tag.
+  uint32_t getAssocValSize() const noexcept {
+    return static_cast<uint32_t>(getAssocValTypes().size());
   }
 
 private:

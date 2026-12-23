@@ -35,6 +35,7 @@ target_link_libraries(wasmedgeAPITests
 target_include_directories(wasmedgeAPITests
   PRIVATE
   ${PROJECT_SOURCE_DIR}/include
+  ${PROJECT_SOURCE_DIR}/thirdparty/wasm
 )
 
 wasmedge_add_executable(wasmedgeAPIWasmCTests

@@ -141,6 +141,11 @@ TEST(MemInstanceTest, ResetChunkKeepsLockedPages) {
   constexpr uint64_t Size = 65536;
   auto Chunk = allocateFilledChunk(Size, 0xA5);
   ASSERT_TRUE(Chunk);
+  // A sanitizer can replace mlock with a call that does nothing. Such a call
+  // also succeeds on a range without pages.
+  if (mlock(nullptr, Size) == 0) {
+    GTEST_SKIP() << "mlock does nothing";
+  }
   if (mlock(Chunk.get(), Size) != 0) {
     GTEST_SKIP() << "mlock failed";
   }

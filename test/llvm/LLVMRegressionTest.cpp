@@ -894,7 +894,7 @@ TEST(LLVMRegressionTest, CrossModuleCalls) {
   }
 
   // A cross-module struct.new_default must use the callee's type section, where
-  // type 1 differs from the caller's, and be owned by the callee.
+  // type 1 differs from the caller's.
   {
     // (module
     //   (type $T (;0;) (struct (field i32)))
@@ -1000,13 +1000,10 @@ TEST(LLVMRegressionTest, CrossModuleCalls) {
     EXPECT_TRUE(Next.isNull())
         << "the default-initialized concrete reference field is not null";
 
+    // No module owns the struct.
     CallerInst.reset();
-    EXPECT_TRUE(Heap->getDataView(Off, Runtime::HeapKind::Struct))
-        << "the struct is owned by the caller instead of the callee";
     CalleeInst.reset();
-    EXPECT_FALSE(Heap->getDataView(Off, Runtime::HeapKind::Struct))
-        << "the struct created by the callee's struct.new_default is not "
-           "owned by the callee module";
+    EXPECT_TRUE(Heap->getDataView(Off, Runtime::HeapKind::Struct));
   }
 
   // A compiled throw must resolve its tag in the throwing module: tag 1 is $b1

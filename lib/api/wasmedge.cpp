@@ -364,6 +364,15 @@ template <typename T, typename... Args>
 inline bool isContext(T *Cxt, Args *...Cxts) noexcept {
   return isContext(Cxt) && isContext(Cxts...);
 }
+// Helper to make sure that the reference heap exists, or log why it does not.
+inline bool startHeap() noexcept {
+  const auto Heap = WasmEdge::Runtime::RefHeap::tryGetGlobal();
+  if (!Heap) {
+    spdlog::error(Heap.error());
+  }
+  return Heap.has_value();
+}
+
 // Helper to log and convert exceptions at the C API boundary.
 inline WasmEdge_Result handleCAPIError() noexcept {
   try {
@@ -2254,6 +2263,9 @@ WASMEDGE_CAPI_EXPORT WasmEdge_ExecutorContext *
 WasmEdge_ExecutorCreate(const WasmEdge_ConfigureContext *ConfCxt,
                         WasmEdge_StatisticsContext *StatCxt) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     if (ConfCxt) {
       if (StatCxt) {
         return toExecutorCxt(new WasmEdge::Executor::Executor(
@@ -2422,6 +2434,9 @@ WasmEdge_StoreDelete(WasmEdge_StoreContext *Cxt) noexcept {
 WASMEDGE_CAPI_EXPORT WasmEdge_ModuleInstanceContext *
 WasmEdge_ModuleInstanceCreate(const WasmEdge_String ModuleName) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     return toModCxt(new WasmEdge::Runtime::Instance::ModuleInstance(
         genStrView(ModuleName)));
   } catch (...) {
@@ -2437,6 +2452,9 @@ WasmEdge_ModuleInstanceCreateWASIWithFds(
     const uint32_t PreopenLen, const int32_t StdInFd, const int32_t StdOutFd,
     const int32_t StdErrFd) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
     if (const auto Err = WasiMod->getHostAddError()) {
       spdlog::error(*Err);
@@ -2460,6 +2478,9 @@ WasmEdge_ModuleInstanceCreateWASI(const char *const *Args,
                                   const char *const *Preopens,
                                   const uint32_t PreopenLen) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     auto WasiMod = std::make_unique<WasmEdge::Host::WasiModule>();
     if (const auto Err = WasiMod->getHostAddError()) {
       spdlog::error(*Err);
@@ -2479,6 +2500,9 @@ WasmEdge_ModuleInstanceCreateWithData(const WasmEdge_String ModuleName,
                                       void *HostData,
                                       void (*Finalizer)(void *)) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     return toModCxt(new WasmEdge::Runtime::Instance::ModuleInstance(
         genStrView(ModuleName), HostData, Finalizer));
   } catch (...) {
@@ -2866,6 +2890,9 @@ WasmEdge_FunctionInstanceCreate(const WasmEdge_FunctionTypeContext *Type,
                                 const uint64_t Cost) noexcept {
   try {
     if (Type && HostFunc) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       if (auto Inst = WasmEdge::Runtime::Instance::FunctionInstance::create(
               std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), HostFunc,
                                              Data, Cost))) {
@@ -2885,6 +2912,9 @@ WasmEdge_FunctionInstanceCreateBinding(const WasmEdge_FunctionTypeContext *Type,
                                        const uint64_t Cost) noexcept {
   try {
     if (Type && WrapFunc) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       if (auto Inst = WasmEdge::Runtime::Instance::FunctionInstance::create(
               std::make_unique<CAPIHostFunc>(fromFuncTypeCxt(Type), WrapFunc,
                                              Binding, Data, Cost))) {
@@ -2948,6 +2978,9 @@ WasmEdge_TableInstanceCreateWithSizeLimit(
     const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       const AST::TableType &TType = *fromTabTypeCxt(TabType);
       if (!TType.getRefType().isNullableRefType()) {
         spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
@@ -2980,6 +3013,9 @@ WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
     const uint64_t SizeLimit) noexcept {
   try {
     if (TabType) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       // A reference matches by its value. The new table is out of any module.
       const AST::TableType &TType = *fromTabTypeCxt(TabType);
       WasmEdge::ValType GotType = genValType(Value.Type);
@@ -2996,6 +3032,11 @@ WasmEdge_TableInstanceCreateWithInitAndSizeLimit(
       }
       if (!TType.getRefType().isNullableRefType() && Val.isNull()) {
         spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
+        return nullptr;
+      }
+      if (!TType.getRefType().isAbsHeapType()) {
+        // A defined type has no meaning out of a module.
+        spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
         return nullptr;
       }
       auto TabInst =
@@ -3109,6 +3150,9 @@ WasmEdge_MemoryInstanceCreateWithPageLimit(
     const uint64_t PageLimit) noexcept {
   try {
     if (MemType) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       auto MemInst =
           std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
               *fromMemTypeCxt(MemType), PageLimit);
@@ -3227,6 +3271,9 @@ WasmEdge_GlobalInstanceCreate(const WasmEdge_GlobalTypeContext *GlobType,
                               const WasmEdge_Value Value) noexcept {
   try {
     if (GlobType) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       // A reference matches by its value. The new global is out of any module.
       const AST::GlobalType &GType = *fromGlobTypeCxt(GlobType);
       WasmEdge::ValType ExpType = GType.getValType();
@@ -3256,6 +3303,11 @@ WasmEdge_GlobalInstanceCreate(const WasmEdge_GlobalTypeContext *GlobType,
           // If this global is not a nullable ref type, the data should not be
           // null.
           spdlog::error(WasmEdge::ErrCode::Value::NonNullRequired);
+          return nullptr;
+        }
+        if (!ExpType.isAbsHeapType()) {
+          // A defined type has no meaning out of a module.
+          spdlog::error(WasmEdge::ErrCode::Value::RefTypeMismatch);
           return nullptr;
         }
       }
@@ -3428,6 +3480,9 @@ WASMEDGE_CAPI_EXPORT WasmEdge_VMContext *
 WasmEdge_VMCreate(const WasmEdge_ConfigureContext *ConfCxt,
                   WasmEdge_StoreContext *StoreCxt) noexcept {
   try {
+    if (!startHeap()) {
+      return nullptr;
+    }
     if (ConfCxt) {
       if (StoreCxt) {
         return new WasmEdge_VMContext(ConfCxt->Conf, *fromStoreCxt(StoreCxt));
@@ -4148,6 +4203,9 @@ WasmEdge_PluginCreateModule(const WasmEdge_PluginContext *Cxt,
                             const WasmEdge_String ModuleName) noexcept {
   try {
     if (Cxt) {
+      if (!startHeap()) {
+        return nullptr;
+      }
       if (const auto *PMod =
               fromPluginCxt(Cxt)->findModule(genStrView(ModuleName));
           PMod) {

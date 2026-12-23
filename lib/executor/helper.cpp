@@ -42,7 +42,7 @@ Executor::SavedThreadLocal::SavedThreadLocal(
     ExecutionContext.Heap = &Heap->getDescriptor();
   }
   ExecutionContext.PendingExnTagAddr =
-      reinterpret_cast<void *const *>(&PendingExn.TagInst);
+      reinterpret_cast<void *const *>(&PendingExn->Tag);
   if (Ex.Stat) {
     ExecutionContext.InstrCount = &Ex.Stat->getInstrCountRef();
     ExecutionContext.CostTable = Ex.Stat->getCostTable().data();
@@ -224,11 +224,6 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
 
     // Run host function.
     Span<ValVariant> Args = StackMgr.getTopSpan(ArgsN);
-    for (uint32_t I = 0; I < ArgsN; I++) {
-      // For the number type cases of the arguments, the unused bits should be
-      // erased due to the security issue.
-      cleanNumericVal(Args[I], FuncType.getParamTypes()[I]);
-    }
     std::vector<ValVariant> Rets(RetsN);
     auto Ret = HostFunc.run(CallFrame, std::move(Args), Rets);
 
@@ -256,7 +251,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     }
 
     // Push returns back to the stack.
-    StackMgr.pushSpan(Rets);
+    pushValues(StackMgr, Rets, FuncType.getReturnTypes());
 
     // A tail call pops the replaced caller's frame, whose `From` is one before
     // its resume point, so step it forward one instruction for `runCallOp`.
@@ -324,32 +319,31 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       return Unexpect(Err);
     }
 
-    if (unlikely(PendingExn.TagInst != nullptr)) {
+    if (unlikely(PendingExn->Tag != nullptr)) {
       // The exception escapes this frame: discard it, then hand off to the
       // native caller or continue the handler walk in the interpreter caller.
       const bool FromNative = StackMgr.isTopFrameNativeEntry();
       // Push the dummy results for popping the frame, then drop them because
       // the escaping exception produces no results.
       for (uint32_t I = 0; I < RetsN; ++I) {
-        StackMgr.push(Rets[I]);
+        StackMgr.push(RefVariant());
       }
       AST::InstrView::iterator ResumePC = StackMgr.popFrame();
       StackMgr.eraseValueStack(RetsN, 0);
       if (FromNative) {
         return Unexpect(ErrCode::Value::PendingException);
       }
-      auto &TagInst = *PendingExn.TagInst;
-      const auto *ExnInst = PendingExn.Inst;
-      StackMgr.pushSpan(PendingExn.getPayload());
-      PendingExn = {};
-      EXPECTED_TRY(throwException(StackMgr, TagInst, ResumePC, ExnInst));
+      auto &TagInst = *PendingExn->Tag;
+      const uint64_t ExnOffset = PendingExn->ExnOffset;
+      pushValues(StackMgr, PendingExn->Payload,
+                 TagInst.getTagType().getAssocValTypes());
+      PendingExn->clear();
+      EXPECTED_TRY(throwException(StackMgr, TagInst, ResumePC, ExnOffset));
       return ResumePC + 1;
     }
 
     // Push returns back to the stack.
-    for (uint32_t I = 0; I < Rets.size(); ++I) {
-      StackMgr.push(Rets[I]);
-    }
+    pushValues(StackMgr, Rets, FuncType.getReturnTypes());
 
     // As in the host case, step a tail-call continuation forward one
     // instruction for `runCallOp`.
@@ -360,14 +354,8 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
 
     // Push local variables into the stack.
     for (auto &Def : Func.getLocals()) {
-      if (Def.second.isRefType()) {
-        for (uint32_t I = 0; I < Def.first; I++) {
-          StackMgr.push(RefVariant());
-        }
-      } else {
-        for (uint32_t I = 0; I < Def.first; I++) {
-          StackMgr.push(ValueFromType(Def.second));
-        }
+      for (uint32_t I = 0; I < Def.first; I++) {
+        StackMgr.pushTyped(static_cast<uint128_t>(0U), Def.second);
       }
     }
 
@@ -456,10 +444,10 @@ Executor::branchToLabel(Runtime::StackManager &StackMgr,
   return {};
 }
 
-Expect<void> Executor::throwException(
-    Runtime::StackManager &StackMgr, Runtime::Instance::TagInstance &TagInst,
-    AST::InstrView::iterator &PC,
-    const Runtime::Instance::ExceptionInstance *ExnInst) noexcept {
+Expect<void> Executor::throwException(Runtime::StackManager &StackMgr,
+                                      Runtime::Instance::TagInstance &TagInst,
+                                      AST::InstrView::iterator &PC,
+                                      const uint64_t ExnOffset) noexcept {
   StackMgr.removeInactiveHandler(PC);
   auto AssocValSize = TagInst.getTagType().getAssocValSize();
   while (true) {
@@ -479,17 +467,19 @@ Expect<void> Executor::throwException(
       if (C.IsRef) {
         // Allocate the exception instance lazily on the first catch_ref;
         // reuse the one passed in by throw_ref to preserve exnref identity.
-        const Runtime::Instance::ExceptionInstance *Inst = ExnInst;
-        if (Inst == nullptr) {
+        auto Exn = RefVariant::makeException(ExnOffset);
+        if (Exn.isNull()) {
           auto *ModInst = const_cast<Runtime::Instance::ModuleInstance *>(
               StackMgr.getModule());
-          EXPECTED_TRY(Inst, ModInst->newException(
-                                 &TagInst, StackMgr.getTopSpan(AssocValSize)));
+          EXPECTED_TRY(auto *Inst,
+                       ModInst->newException(
+                           &TagInst, StackMgr.getTopSpan(AssocValSize)));
+          Exn = RefVariant::makeException(Inst);
         }
         if (C.IsAll) {
           StackMgr.eraseValueStack(AssocValSize, 0);
         }
-        StackMgr.push(RefVariant::makeException(Inst));
+        StackMgr.push(Exn);
       } else if (C.IsAll) {
         StackMgr.eraseValueStack(AssocValSize, 0);
       }
@@ -503,14 +493,12 @@ Expect<void> Executor::throwException(
   if (StackMgr.isTopFrameNativeEntry()) {
     // Stopped at a frame entered from the native code: record the exception
     // as pending and restore the stack; the native caller continues it.
-    PendingExn.TagInst = &TagInst;
-    PendingExn.Inst = ExnInst;
-    PendingExn.setPayload(StackMgr.getTopSpan(AssocValSize));
+    PendingExn->set(TagInst, ExnOffset, StackMgr.getTopSpan(AssocValSize));
     // Push the dummy results for popping the frame, then drop them because
     // the escaping exception produces no results.
     const uint32_t Arity = StackMgr.getFramesSpan().back().Arity;
     for (uint32_t I = 0; I < Arity; ++I) {
-      StackMgr.push(ValVariant());
+      StackMgr.push(RefVariant());
     }
     StackMgr.popFrame();
     StackMgr.eraseValueStack(Arity, 0);
@@ -663,37 +651,21 @@ Executor::toBottomType(const Runtime::Instance::ModuleInstance *ModInst,
   return AST::TypeMatcher::getBottomHeapType(TypeList, Type);
 }
 
-void Executor::cleanNumericVal(ValVariant &Val,
-                               const ValType &Type) const noexcept {
-  if (Type.isNumType()) {
-    switch (Type.getCode()) {
-    case TypeCode::I32: {
-      uint32_t V = Val.get<uint32_t>();
-      Val.emplace<uint128_t>(static_cast<uint128_t>(0U));
-      Val.emplace<uint32_t>(V);
-      break;
-    }
-    case TypeCode::F32: {
-      float V = Val.get<float>();
-      Val.emplace<uint128_t>(static_cast<uint128_t>(0U));
-      Val.emplace<float>(V);
-      break;
-    }
-    case TypeCode::I64: {
-      uint64_t V = Val.get<uint64_t>();
-      Val.emplace<uint128_t>(static_cast<uint128_t>(0U));
-      Val.emplace<uint64_t>(V);
-      break;
-    }
-    case TypeCode::F64: {
-      double V = Val.get<double>();
-      Val.emplace<uint128_t>(static_cast<uint128_t>(0U));
-      Val.emplace<double>(V);
-      break;
-    }
-    default:
-      break;
-    }
+void Executor::pushValues(Runtime::StackManager &StackMgr,
+                          Span<const ValVariant> Vals,
+                          Span<const ValType> Types) noexcept {
+  assuming(Vals.size() == Types.size());
+  for (size_t I = 0; I < Vals.size(); ++I) {
+    StackMgr.pushTyped(makeCleanVal(Vals[I], Types[I]), Types[I]);
+  }
+}
+
+void Executor::pushAddr(Runtime::StackManager &StackMgr, const uint64_t Addr,
+                        const AddressType AddrType) noexcept {
+  if (AddrType == AddressType::I32) {
+    StackMgr.push(static_cast<uint32_t>(Addr));
+  } else {
+    StackMgr.push(Addr);
   }
 }
 
@@ -728,22 +700,6 @@ Executor::getDataView(const Runtime::Instance::ModuleInstance *ModInst,
 } // namespace Executor
 
 namespace Runtime::Instance {
-
-Expect<RefHeap::DataView> ModuleInstance::newData(HeapKind Kind,
-                                                  uint32_t TypeIdx,
-                                                  uint32_t Length,
-                                                  uint64_t FieldBytes) {
-  EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
-  EXPECTED_TRY(auto Data, Heap->makeData(Kind, getCanonicalTypeId(TypeIdx),
-                                         Length, FieldBytes));
-  std::unique_lock Lock(Mutex);
-  try {
-    OwnedDataSlots.push_back(std::move(Data.Slot));
-  } catch (const std::bad_alloc &) {
-    return Unexpect(ErrCode::Value::RefHeapFull);
-  }
-  return Data.View;
-}
 
 Expect<ExceptionInstance *>
 ModuleInstance::newException(TagInstance *Tag, Span<const ValVariant> Payload) {

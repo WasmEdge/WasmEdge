@@ -12,17 +12,25 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "segmenthelpers.h"
+
 #include "common/nan.h"
 #include "common/spdlog.h"
 #include "common/types.h"
 #include "experimental/bit.hpp"
+#include "gc/allocator.h"
+#include "gc/controller.h"
+#include "runtime/refheap.h"
+#include "runtime/stackmgr.h"
 #include "vm/vm.h"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <initializer_list>
+#include <memory>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -123,6 +131,84 @@ public:
     }
     return {};
   }
+};
+
+// Host function without a result. Records whether its argument has no byte set
+// after the value.
+class CleanArg : public Runtime::HostFunctionBase {
+public:
+  CleanArg(const ValType &Param) : HostFunctionBase(0) {
+    DefType.getCompositeType().getFuncType().getParamTypes() = {Param};
+  }
+  Expect<void> run(const Runtime::CallingFrame &, Span<const ValVariant> Args,
+                   Span<ValVariant>) override {
+    IsClean =
+        isZeroAbove(Args[0], getValWidth(getFuncType().getParamTypes()[0]));
+    return {};
+  }
+  bool IsClean = false;
+};
+
+// Host function that returns its reference argument, and leaves the bytes after
+// the reference dirty.
+class DirtyEcho : public CleanArg {
+public:
+  DirtyEcho() : CleanArg(ValType(TypeCode::RefNull, TypeCode::AnyRef)) {
+    auto &Type = DefType.getCompositeType().getFuncType();
+    Type.getReturnTypes() = Type.getParamTypes();
+  }
+  Expect<void> run(const Runtime::CallingFrame &Frame,
+                   Span<const ValVariant> Args,
+                   Span<ValVariant> Rets) override {
+    const auto Ref = Args[0].get<RefVariant>();
+    std::memset(static_cast<void *>(&Rets[0]), 0xFF, sizeof(ValVariant));
+    Rets[0].emplace<RefVariant>(Ref);
+    return CleanArg::run(Frame, Args, Rets);
+  }
+};
+
+// Module that provides these functions under the "host" namespace.
+class CleanHostModule : public Runtime::Instance::ModuleInstance {
+public:
+  CleanHostModule() : ModuleInstance("host") {
+    auto FP = std::make_unique<DirtyEcho>();
+    Echo = FP.get();
+    addHostFunc("wide", std::make_unique<CleanArg>(ValType(TypeCode::V128)));
+    addHostFunc("echo", std::move(FP));
+  }
+  DirtyEcho *Echo = nullptr;
+};
+
+// Host function that counts the scoped roots of the module that calls it. The
+// second call fails if `Fails` is set.
+class CountInitRoots : public Runtime::HostFunctionBase {
+public:
+  explicit CountInitRoots(bool F) : HostFunctionBase(0), Fails(F) {
+    DefType.getCompositeType().getFuncType().getReturnTypes() = {
+        ValType(TypeCode::RefNull, TypeCode::AnyRef)};
+  }
+  static size_t count(const Runtime::Instance::ModuleInstance *Mod) {
+    return Runtime::RefHeap::getGlobal()
+        ->getController()
+        ->getAllocator()
+        .getRootCount(GC::RootKind::Scoped, Mod);
+  }
+  Expect<void> run(const Runtime::CallingFrame &Frame, Span<const ValVariant>,
+                   Span<ValVariant> Rets) override {
+    Module = Frame.getModule();
+    Counts.push_back(count(Module));
+    if (Fails && Counts.size() == 2) {
+      return Unexpect(ErrCode::Value::HostFuncError);
+    }
+    Rets[0] = RefVariant::makeI31(1);
+    return {};
+  }
+
+  const Runtime::Instance::ModuleInstance *Module = nullptr;
+  std::vector<size_t> Counts;
+
+private:
+  const bool Fails;
 };
 
 // Packs the bit patterns of float lanes into a v128, Wasm lane 0 first.
@@ -507,6 +593,7 @@ TEST(ExecutorRegressionTest, Table) {
   //   2.  Return -1 from table.grow when the new size cannot be allocated.
   //   3.  The table size limit of the configuration bounds the initial size and
   //       the growth of a table.
+  //   4.  table.init registers a table from before the reference heap.
 
   // A table whose initial size cannot be allocated fails instantiation, and a
   // table.grow whose new size cannot be allocated returns -1.
@@ -612,6 +699,37 @@ TEST(ExecutorRegressionTest, Table) {
       EXPECT_EQ(Grow(GrowVM, 1U), UINT32_MAX);
       EXPECT_EQ(Grow(GrowVM, 0U), 8U);
     }
+  }
+
+  // table.init registers a table from before the reference heap, also if it
+  // copies no heap reference.
+  {
+    // (module
+    //   (table 2 anyref)
+    //   (elem $e anyref (ref.null any))
+    //   (func (export "init")
+    //     (table.init $e (i32.const 0) (i32.const 0) (i32.const 1))))
+    std::array<WasmEdge::Byte, 59> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+        0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x6e, 0x00, 0x02,
+        0x07, 0x08, 0x01, 0x04, 0x69, 0x6e, 0x69, 0x74, 0x00, 0x00, 0x09, 0x07,
+        0x01, 0x05, 0x6e, 0x01, 0xd0, 0x6e, 0x0b, 0x0a, 0x0e, 0x01, 0x0c, 0x00,
+        0x41, 0x00, 0x41, 0x00, 0x41, 0x01, 0xfc, 0x0c, 0x00, 0x00, 0x0b};
+    Configure Conf;
+    VM::VM InitVM(Conf);
+    ASSERT_TRUE(InitVM.loadWasm(Wasm));
+    ASSERT_TRUE(InitVM.validate());
+    ASSERT_TRUE(InitVM.instantiate());
+    auto &Record = const_cast<Runtime::Instance::TableInstance *>(
+                       InitVM.getActiveModule()->getTableInstances()[0])
+                       ->getContainerRecord();
+    Runtime::RefHeap::getGlobal()
+        ->getController()
+        ->getAllocator()
+        .unregisterContainer(Record);
+    ASSERT_FALSE(Record.isRegistered());
+    EXPECT_TRUE(InitVM.execute("init"));
+    EXPECT_TRUE(Record.isRegistered());
   }
 }
 
@@ -1182,6 +1300,8 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
   //       instance is retrieved as a function.
   //   7.  extern.convert_any results: only a reference to a host object is
   //       retrieved as an external reference.
+  //   8.  array.copy of references inside one array, with an overlap in both
+  //       directions.
 
   // ref.test on externalized refs, null and non-null, against the nullable and
   // the non-nullable extern targets.
@@ -1891,6 +2011,57 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       EXPECT_EQ(retrieveExternRef<int>(Host), &Object);
     }
   }
+
+  // array.copy of references inside one array.
+  {
+    // (module
+    //   (type $A (;0;) (array (mut i31ref)))
+    //   (type $F (;1;) (func (param i32 i32) (result i32)))
+    //   (func (export "f") (type $F) (local $a (ref null $A))
+    //     ;; The elements are 0 to 4.
+    //     (local.set $a (array.new_fixed $A 5 (ref.i31 (i32.const 0)) ...))
+    //     (array.copy $A $A (local.get $a) (local.get 0)
+    //       (local.get $a) (local.get 1) (i32.const 3))
+    //     ;; The result has the elements as its decimal digits.
+    //     ...))
+    std::array<WasmEdge::Byte, 147> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x5e,
+        0x6c, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x01,
+        0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x72, 0x01, 0x70, 0x01,
+        0x01, 0x63, 0x00, 0x41, 0x00, 0xfb, 0x1c, 0x41, 0x01, 0xfb, 0x1c, 0x41,
+        0x02, 0xfb, 0x1c, 0x41, 0x03, 0xfb, 0x1c, 0x41, 0x04, 0xfb, 0x1c, 0xfb,
+        0x08, 0x00, 0x05, 0x21, 0x02, 0x20, 0x02, 0x20, 0x00, 0x20, 0x02, 0x20,
+        0x01, 0x41, 0x03, 0xfb, 0x11, 0x00, 0x00, 0x41, 0x00, 0x41, 0x0a, 0x6c,
+        0x20, 0x02, 0x41, 0x00, 0xfb, 0x0b, 0x00, 0xfb, 0x1e, 0x6a, 0x41, 0x0a,
+        0x6c, 0x20, 0x02, 0x41, 0x01, 0xfb, 0x0b, 0x00, 0xfb, 0x1e, 0x6a, 0x41,
+        0x0a, 0x6c, 0x20, 0x02, 0x41, 0x02, 0xfb, 0x0b, 0x00, 0xfb, 0x1e, 0x6a,
+        0x41, 0x0a, 0x6c, 0x20, 0x02, 0x41, 0x03, 0xfb, 0x0b, 0x00, 0xfb, 0x1e,
+        0x6a, 0x41, 0x0a, 0x6c, 0x20, 0x02, 0x41, 0x04, 0xfb, 0x0b, 0x00, 0xfb,
+        0x1e, 0x6a, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+      const auto Copy = [&](uint32_t Dst, uint32_t Src) {
+        const std::vector<ValVariant> Params{Dst, Src};
+        const std::vector<ValType> Types(2, ValType(TypeCode::I32));
+        const auto Res = VM.execute("f", Params, Types);
+        EXPECT_TRUE(Res);
+        return Res ? (*Res)[0].first.get<uint32_t>() : 0U;
+      };
+      EXPECT_EQ(Copy(1, 0), 124U);
+      EXPECT_EQ(Copy(0, 1), 12334U);
+      EXPECT_EQ(Copy(2, 2), 1234U);
+    }
+  }
 }
 
 TEST(ExecutorRegressionTest, NumericInstruction) {
@@ -2578,6 +2749,245 @@ TEST(ExecutorRegressionTest, StackOperandOrder) {
     }
   }
 }
+
+// A value stack slot with a reference has zero in the other 12 bytes, so the
+// collector can tell it from a part of a v128.
+TEST(ExecutorRegressionTest, InPlaceReferenceWriteClearsSlot) {
+  // Test references that overwrite a wider value, in the interpreter and in
+  // compiled code.
+  //
+  //   1.  The result of struct.get.
+  //   2.  The argument of a host function, and its result, which comes from a
+  //       buffer with dirty bytes after the reference.
+  //   3.  The same result, if the host function is the entry.
+
+  // (module
+  //   (type $box (struct (field anyref)))
+  //   (import "host" "wide" (func $wide (param v128)))
+  //   (import "host" "echo" (func $echo (param anyref) (result anyref)))
+  //   (func (export "get") (result anyref)
+  //     (drop (v128.const i64x2 -1 -1))
+  //     (struct.get $box 0 (struct.new $box (ref.i31 (i32.const 1)))))
+  //   (func (export "call") (result anyref)
+  //     (call $wide (v128.const i64x2 -1 -1))
+  //     (call $echo (ref.i31 (i32.const 1)))))
+  std::array<WasmEdge::Byte, 141> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5f,
+      0x01, 0x6e, 0x00, 0x60, 0x01, 0x7b, 0x00, 0x60, 0x01, 0x6e, 0x01, 0x6e,
+      0x60, 0x00, 0x01, 0x6e, 0x02, 0x19, 0x02, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x04, 0x77, 0x69, 0x64, 0x65, 0x00, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x04, 0x65, 0x63, 0x68, 0x6f, 0x00, 0x02, 0x03, 0x03, 0x02, 0x03, 0x03,
+      0x07, 0x0e, 0x02, 0x03, 0x67, 0x65, 0x74, 0x00, 0x02, 0x04, 0x63, 0x61,
+      0x6c, 0x6c, 0x00, 0x03, 0x0a, 0x3f, 0x02, 0x20, 0x00, 0xfd, 0x0c, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0x1a, 0x41, 0x01, 0xfb, 0x1c, 0xfb, 0x00, 0x00, 0xfb,
+      0x02, 0x00, 0x00, 0x0b, 0x1c, 0x00, 0xfd, 0x0c, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0x10, 0x00, 0x41, 0x01, 0xfb, 0x1c, 0x10, 0x01, 0x0b};
+  Configure Conf;
+  std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(Mode == RunMode::JIT ? "jit" : "interpreter");
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    CleanHostModule Host;
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.registerModule(Host));
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    const auto Check = [](std::string_view Name, const auto &Res) {
+      SCOPED_TRACE(Name);
+      ASSERT_TRUE(Res);
+      ASSERT_EQ(Res->size(), 1U);
+      EXPECT_EQ((*Res)[0].first.template get<RefVariant>().getOffset(), 3U);
+      EXPECT_TRUE(isZeroAbove((*Res)[0].first, sizeof(RefVariant)));
+    };
+    const ValVariant Arg = RefVariant::makeI31(1);
+    const ValType Type(TypeCode::RefNull, TypeCode::AnyRef);
+    Check("echo", VM.execute("host", "echo", {Arg}, {Type}));
+    Check("get", VM.execute("get"));
+    Check("call", VM.execute("call"));
+    EXPECT_TRUE(Host.Echo->IsClean);
+  }
+}
+
+TEST(ExecutorRegressionTest, StackRewritesKeepReferencesClean) {
+  // Test references that move down over old v128 slots: select, br_table, and a
+  // return of two values.
+
+  // (module
+  //   (func (export "select") (param i32) (result anyref)
+  //     (drop (v128.const i64x2 -1 -1))
+  //     (select (result anyref)
+  //       (ref.i31 (i32.const 1)) (ref.i31 (i32.const 2)) (local.get 0)))
+  //   (func (export "br_table") (param i32) (result anyref)
+  //     (block (result anyref)
+  //       (block (result anyref)
+  //         (v128.const i64x2 -1 -1)
+  //         (ref.i31 (i32.const 1))
+  //         (br_table 0 1 (local.get 0)))))
+  //   (func (export "return") (result anyref anyref)
+  //     (local v128 v128)
+  //     (local.set 0 (v128.const i64x2 -1 -1))
+  //     (local.set 1 (v128.const i64x2 -1 -1))
+  //     (return (ref.i31 (i32.const 1)) (ref.i31 (i32.const 2)))))
+  std::array<WasmEdge::Byte, 188> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+      0x01, 0x7f, 0x01, 0x6e, 0x60, 0x00, 0x02, 0x6e, 0x6e, 0x03, 0x04, 0x03,
+      0x00, 0x00, 0x01, 0x07, 0x1e, 0x03, 0x06, 0x73, 0x65, 0x6c, 0x65, 0x63,
+      0x74, 0x00, 0x00, 0x08, 0x62, 0x72, 0x5f, 0x74, 0x61, 0x62, 0x6c, 0x65,
+      0x00, 0x01, 0x06, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x00, 0x02, 0x0a,
+      0x7f, 0x03, 0x22, 0x00, 0xfd, 0x0c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1a, 0x41,
+      0x01, 0xfb, 0x1c, 0x41, 0x02, 0xfb, 0x1c, 0x20, 0x00, 0x1c, 0x01, 0x6e,
+      0x0b, 0x24, 0x00, 0x02, 0x6e, 0x02, 0x6e, 0xfd, 0x0c, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0x41, 0x01, 0xfb, 0x1c, 0x20, 0x00, 0x0e, 0x01, 0x00, 0x01, 0x0b,
+      0x0b, 0x0b, 0x35, 0x01, 0x02, 0x7b, 0xfd, 0x0c, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0x21, 0x00, 0xfd, 0x0c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x21, 0x01, 0x41, 0x01,
+      0xfb, 0x1c, 0x41, 0x02, 0xfb, 0x1c, 0x0f, 0x0b};
+  Configure Conf;
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  const auto Expect = [&](std::string_view Name, Span<const ValVariant> Args,
+                          std::initializer_list<uint32_t> Want) {
+    SCOPED_TRACE(Name);
+    const std::vector<ValType> Types(Args.size(), ValType(TypeCode::I32));
+    auto Res = VM.execute(Name, Args, Types);
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), Want.size());
+    for (size_t I = 0; I < Want.size(); ++I) {
+      EXPECT_EQ((*Res)[I].first.get<RefVariant>().getOffset(), Want.begin()[I]);
+      EXPECT_TRUE(isZeroAbove((*Res)[I].first, sizeof(RefVariant)));
+    }
+  };
+  for (const uint32_t Arg : {0U, 1U}) {
+    const ValVariant Args[] = {Arg};
+    Expect("select", Args, {Arg == 0 ? 5U : 3U});
+    Expect("br_table", Args, {3U});
+  }
+  Expect("return", {}, {3U, 5U});
+}
+
+std::unique_ptr<AST::Module> loadSegmentModule() {
+  const Configure Conf;
+  auto Mod = Loader::Loader(Conf).parseModule(SegmentTest::kWasm);
+  return Mod && Validator::Validator(Conf).validate(**Mod) ? std::move(*Mod)
+                                                           : nullptr;
+}
+
+TEST(ExecutorRegressionTest, DroppedSegmentZeroLength) {
+  const auto Mod = loadSegmentModule();
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testDroppedSegmentZeroLength(*Mod);
+}
+
+TEST(ExecutorRegressionTest, SegmentTrapBeforeAllocation) {
+  const auto Mod = loadSegmentModule();
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentTrapBeforeAllocation(*Mod);
+}
+
+TEST(ExecutorRegressionTest, SegmentReadersRaceDrop) {
+  const auto Mod = loadSegmentModule();
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentReadersRaceDrop(*Mod);
+}
+
+TEST(ExecutorRegressionTest, SegmentDropDuringAllocation) {
+  const auto Mod = loadSegmentModule();
+  ASSERT_NE(Mod, nullptr);
+  SegmentTest::testSegmentDropDuringAllocation(*Mod);
+}
+
+TEST(ExecutorRegressionTest, InitializerRangeKeepsStructs) {
+  // Test the roots of the results of the element initializers. A later
+  // initializer finds one root for each earlier result, and the end of the
+  // instantiation ends them.
+  //
+  //   1.  The instantiation succeeds.
+  //   2.  The last initializer fails.
+
+  // The test replaces each `ref.null` with a call of the import, which no valid
+  // module can have there.
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (import "host" "count" (func (result anyref)))
+  //   (elem anyref
+  //     (struct.new $s (i32.const 1)) (ref.null any)
+  //     (struct.new_default $s) (ref.null any)))
+  std::array<WasmEdge::Byte, 57> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x6e, 0x02, 0x0e, 0x01, 0x04, 0x68,
+      0x6f, 0x73, 0x74, 0x05, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x01, 0x09,
+      0x14, 0x01, 0x05, 0x6e, 0x04, 0x41, 0x01, 0xfb, 0x00, 0x00, 0x0b, 0xd0,
+      0x6e, 0x0b, 0xfb, 0x01, 0x00, 0x0b, 0xd0, 0x6e, 0x0b};
+
+  for (const bool Fails : {false, true}) {
+    SCOPED_TRACE(Fails ? "the last initializer fails" : "success");
+    const Configure Conf;
+    auto Mod = Loader::Loader(Conf).parseModule(Wasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+    auto &Exprs = (*Mod)->getElementSection().getContent()[0].getInitExprs();
+    ASSERT_EQ(Exprs.size(), 4U);
+    for (const size_t I : {1, 3}) {
+      AST::Instruction Call(OpCode::Call);
+      Call.getTargetIndex() = 0;
+      Exprs[I].getInstrs().front() = Call;
+    }
+
+    auto Func = std::make_unique<CountInitRoots>(Fails);
+    const auto &Count = *Func;
+    Runtime::Instance::ModuleInstance Host("host");
+    Host.addHostFunc("count", std::move(Func));
+    Runtime::StoreManager Store;
+    Executor::Executor Exec(Conf);
+    ASSERT_TRUE(Exec.registerModule(Store, Host));
+    const auto Inst = Exec.instantiateModule(Store, **Mod);
+    EXPECT_EQ(Inst.has_value(), !Fails);
+    EXPECT_EQ(Count.Counts, (std::vector<size_t>{1, 3}));
+    EXPECT_EQ(CountInitRoots::count(Count.Module), 0U);
+  }
+}
+
+#ifndef NDEBUG
+TEST(ExecutorRegressionTest, CopyBackWithDirtyBytesAborts) {
+  // Test the debug check of the value stack on a value from a buffer that has a
+  // byte set after its first 8 bytes. The value is legal as a v128, but not as
+  // a reference.
+  std::array<uint64_t, 2> Words{3, 1};
+  ValVariant Dirty;
+  std::memcpy(static_cast<void *>(&Dirty), Words.data(), sizeof(Dirty));
+  Runtime::StackManager Stack;
+  Stack.pushTyped(Dirty, ValType(TypeCode::V128));
+  Stack.checkWrittenSlots();
+  Stack.pushTyped(makeCleanVal(Dirty, ValType(TypeCode::AnyRef)),
+                  ValType(TypeCode::AnyRef));
+  Stack.checkWrittenSlots();
+#if GTEST_HAS_DEATH_TEST
+  EXPECT_DEATH(
+      {
+        Stack.pushTyped(Dirty, ValType(TypeCode::AnyRef));
+        Stack.checkWrittenSlots();
+      },
+      "");
+  // A copy keeps the width of its source, and a move of the slot too.
+  Stack.reset();
+  Stack.pushTyped(Dirty, ValType(TypeCode::V128));
+  Stack.pushCopy(1);
+  Stack.eraseValueStack(2, 1);
+  Stack.checkWrittenSlots();
+#endif
+}
+#endif
 
 } // namespace
 

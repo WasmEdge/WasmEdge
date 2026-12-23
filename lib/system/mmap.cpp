@@ -132,7 +132,7 @@ struct Implement {
 #endif
 } // namespace
 
-MMap::MMap(const std::filesystem::path &Path) noexcept : Handle(nullptr) {
+MMap::MMap(const std::filesystem::path &Path) : Handle(nullptr) {
   auto NativeHandle = std::make_unique<Implement>(Path);
   if (!NativeHandle->ok()) {
     return;

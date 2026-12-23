@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright The WasmEdge Authors
+
+//===-- wasmedge/gc/allocator.h - Allocator of the collector --------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// This file contains the allocator of the garbage collector: the allocation of
+/// structs and arrays in the reference heap, the marking and the sweep of a
+/// cycle, the barrier of a reference store, and the roots that no thread owns.
+///
+//===----------------------------------------------------------------------===//
+#pragma once
+
+#include "common/defines.h"
+#include "common/errcode.h"
+#include "common/types.h"
+#include "gc/phase.h"
+#include "runtime/containerrecord.h"
+#include "runtime/refheap.h"
+
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace WasmEdge {
+
+namespace Runtime::Instance {
+class ExceptionInstance;
+} // namespace Runtime::Instance
+
+namespace GC {
+
+class Controller;
+class RootReservation;
+
+/// What a root of the process belongs to.
+enum class RootKind : uint8_t {
+  /// A reference that the host owns and releases.
+  Host,
+  /// A reference that native code holds in a scope.
+  Scoped,
+  /// A result of a call in progress.
+  Operation,
+  /// A result that waits in an async handle.
+  AsyncResult,
+};
+inline constexpr size_t kRootKindCount = 4;
+
+/// Owner of the structs and arrays of one reference heap. The controller of the
+/// heap holds it and decides when a cycle runs.
+///
+/// The phase gate is one mutex. It guards the gray list, the count of the
+/// active tracers, the mark color, and every change of the phase word. The
+/// mutex of the object list nests inside it, and the locks of the heap nest
+/// inside both. A function with a `Locked` suffix needs the phase gate held.
+///
+/// Each root registry has its own mutex, which comes before the phase gate. A
+/// thread holds at most one of them. A cycle reads a registry after it left the
+/// idle phase, and the other threads can change the registry meanwhile. So each
+/// insert and each removal shades its references before it drops the mutex.
+///
+/// The registry of the containers differs: the cycle drops its mutex while it
+/// reads a container. It claims the container first, and an unregistration
+/// waits until no claim is left. The entry lock of a container comes between
+/// the mutex of the registry and the phase gate.
+class Allocator {
+public:
+  /// Seams for tests. Each one runs with no lock held.
+  struct Hooks {
+    /// A cycle holds the exclusive token and is about to leave the idle phase.
+    std::function<void()> PreCycle;
+    /// A tracer took an object from the gray list and is about to read its
+    /// references. Runs on a worker or on the thread that drives the cycle.
+    std::function<void()> TracerPause;
+    /// No gray object is left, and the termination check is about to run.
+    std::function<void()> PreTerminationCAS;
+    /// The sweep is about to start. The mutators run.
+    std::function<void()> SweepPause;
+    /// An allocation that found no room is about to try again.
+    std::function<void()> PressureRetry;
+  };
+
+  Allocator(Controller &C, Runtime::RefHeap &H) noexcept : Ctrl(C), Heap(H) {}
+  /// No cycle runs, and every RootReservation, exception, and container is
+  /// gone. The host roots can still exist.
+  ~Allocator() noexcept;
+  Allocator(const Allocator &) = delete;
+  Allocator &operator=(const Allocator &) = delete;
+
+  Controller &getController() const noexcept { return Ctrl; }
+
+  /// Replace the hooks. No cycle runs and no thread allocates meanwhile.
+  void setHooks(Hooks H) noexcept;
+
+  /// Reserve a struct or array slot of the canonical type `TypeId` with `Bytes`
+  /// zero bytes after the header. The reference fields get their values
+  /// through the slot of the reservation, with no barrier, before `publish`.
+  ///
+  /// If the heap has no room, the call runs a cycle on this thread and tries
+  /// again, with two cycles at most. The second one frees what became garbage
+  /// in the first one, and helps if another thread took the freed room. So the
+  /// caller holds no lock that a running thread can wait for, and each
+  /// reference that it still needs is in a root. With a closed gate, the call
+  /// runs no cycle and tries again only once. Fails with RefHeapFull, at once
+  /// if no cycle can help or run.
+  Expect<Runtime::RefHeap::DataReservation> reserve(Runtime::HeapKind Kind,
+                                                    uint32_t TypeId,
+                                                    uint32_t Length,
+                                                    uint64_t Bytes) noexcept;
+  /// Give a filled slot to the collector and return the reference to it. The
+  /// caller reaches no safepoint between `reserve` and `publish`, nor between
+  /// `publish` and the store of the reference in a root.
+  RefVariant publish(Runtime::RefHeap::DataReservation &&Slot) noexcept;
+
+  /// Store a reference in a slot that other threads can read, and shade the one
+  /// that it replaces. The calling thread is a running mutator.
+  void storeRef(uint64_t *Slot, RefVariant New) noexcept;
+
+  /// Keep the object that the word `Off` names alive in the present cycle. Does
+  /// nothing outside the marking phase, or if `Off` does not name a live struct
+  /// or array. Takes the phase gate.
+  void shade(uint64_t Off) noexcept;
+  void shadeLocked(uint64_t Off) noexcept;
+
+  /// Release one host root of `Producer` that holds the reference `Ref`. Reads
+  /// only the word of `Ref`, which can be stale. Returns false if there is no
+  /// such root, as for a null reference.
+  bool releaseRef(const void *Producer, RefVariant Ref) noexcept;
+  /// Release every host root of `Producer`. The roots of the other producers
+  /// and of the other kinds stay.
+  void releaseAllRefs(const void *Producer) noexcept;
+  /// Number of the roots of `Producer`, without those of a reservation that was
+  /// not committed.
+  size_t getRootCount(RootKind Kind, const void *Producer) noexcept;
+
+  /// Add or remove an exception instance, whose payload references are roots
+  /// while it is registered. Allocates nothing.
+  WASMEDGE_EXPORT void
+  addException(Runtime::Instance::ExceptionInstance &Exn) noexcept;
+  WASMEDGE_EXPORT void
+  removeException(Runtime::Instance::ExceptionInstance &Exn) noexcept;
+
+  /// Make the references of a container roots, and shade them. Sets the owner
+  /// if `Owner` is not null. Does nothing for a container that is registered.
+  /// The container can hold an object and has its values. Allocates nothing.
+  WASMEDGE_EXPORT void
+  registerContainer(Runtime::ContainerRecord &R,
+                    const Runtime::Instance::ModuleInstance *Owner) noexcept;
+  /// Make `Owner` the owner of a container that can hold an object, and
+  /// register the container if it is not. No other thread uses the container
+  /// before. With an open gate, the calling thread is a running mutator.
+  WASMEDGE_EXPORT void
+  adoptContainer(Runtime::ContainerRecord &R,
+                 const Runtime::Instance::ModuleInstance &Owner) noexcept;
+  /// Take a registered container out, and shade its references if the present
+  /// cycle did not visit it. Waits for a visit in progress, as in a
+  /// NativeScope, so the caller holds no short lock. No other thread uses the
+  /// container any more. Allocates nothing, and works from any thread and after
+  /// the shutdown.
+  WASMEDGE_EXPORT void
+  unregisterContainer(Runtime::ContainerRecord &R) noexcept;
+
+  /// Bytes of the struct and array slots that are reserved or not yet freed.
+  uint64_t getLiveBytes() const noexcept { return Heap.getDataUsage(); }
+  /// Let `reserve` fail rather than take more than `Bytes` for all slots.
+  void setHeapLimit(uint64_t Bytes) noexcept { Heap.setDataLimit(Bytes); }
+
+  PhaseWord getPhase() const noexcept {
+    return unpackPhase(Word.load(std::memory_order_seq_cst));
+  }
+
+private:
+  friend class Controller;
+  friend class RootReservation;
+
+  /// The roots of one reservation.
+  struct RootBlock {
+    const void *Producer;
+    /// Words of the references, or 0 for no root.
+    std::vector<uint64_t> Offsets;
+    /// Number of the roots.
+    size_t Count = 0;
+    /// Write the record `Index` and return the word that it had.
+    uint64_t replace(uint32_t Index, RefVariant Ref) noexcept;
+    RootBlock *Prev = nullptr;
+    RootBlock *Next = nullptr;
+  };
+  /// The committed roots of one kind.
+  struct RootRegistry {
+    std::mutex Mtx;
+    RootBlock *Head = nullptr;
+  };
+  RootRegistry &getRegistry(RootKind Kind) noexcept {
+    return Roots[static_cast<size_t>(Kind)];
+  }
+  /// Add `Node` in front of an intrusive list, or take it out.
+  template <typename T> static void linkNode(T *&Head, T &Node) noexcept;
+  template <typename T> static void unlinkNode(T *&Head, T &Node) noexcept;
+  /// During the marking phase, call `ForEach` with a function that shades the
+  /// object of one word. Takes the phase gate meanwhile. The caller holds the
+  /// mutex of the registry that has the references.
+  template <typename Fn> void shadeEach(Fn &&ForEach) noexcept;
+  void shadeBlock(const RootBlock &Block) noexcept;
+  void insertRoots(RootKind Kind, RootBlock &Block) noexcept;
+  void removeRoots(RootKind Kind, RootBlock &Block) noexcept;
+  /// Write one record of an inserted block.
+  void replaceRoot(RootKind Kind, RootBlock &Block, uint32_t Index,
+                   RefVariant Ref) noexcept;
+
+  /// Register a container that is not registered. The caller holds the mutex of
+  /// the container registry.
+  void insertContainer(Runtime::ContainerRecord &R) noexcept;
+  /// If the present cycle did not visit the container, keep it from sweeping
+  /// until `finishEdges` and return true. The caller holds the mutex of the
+  /// container registry.
+  bool deferSweep(const Runtime::ContainerRecord &R) noexcept;
+  /// Shade the references of a container for which `deferSweep` gave true.
+  void finishEdges(const Runtime::ContainerRecord &R) noexcept;
+  /// Visit each registered container. Part of `scanRoots`.
+  void scanContainers() noexcept;
+
+  /// Colors of an object, in the bits `RefHeap::kColorMask` of its state word.
+  /// A slot that `publish` did not make has the color `None`, and the collector
+  /// ignores it. The other parity color than the mark color means unmarked.
+  enum class Color : uint16_t { None, Parity0, Parity1, Gray };
+
+  /// Most cycles that one allocation runs.
+  static constexpr int kMaxPressureCycles = 2;
+
+  static constexpr Color getOther(Color C) noexcept {
+    return C == Color::Parity0 ? Color::Parity1 : Color::Parity0;
+  }
+  static Color getColor(const Runtime::HeapHeader &Header) noexcept;
+  /// The functions that write a color keep the other bits of the state word.
+  static void setColor(Runtime::HeapHeader &Header, Color C) noexcept;
+
+  /// RAII owner of the phase gate.
+  class GateLock {
+  public:
+    explicit GateLock(Allocator &A) noexcept;
+    GateLock(Allocator &A, std::defer_lock_t Defer) noexcept
+        : Alloc(A), Lock(A.GateMtx, Defer) {}
+    ~GateLock() noexcept;
+    GateLock(const GateLock &) = delete;
+    GateLock &operator=(const GateLock &) = delete;
+    void lock() noexcept;
+    void unlock() noexcept;
+    template <typename Pred>
+    void wait(std::condition_variable &CV, Pred &&Done) noexcept;
+
+  private:
+    void setOwner(std::thread::id Id) noexcept;
+
+    Allocator &Alloc;
+    std::unique_lock<std::mutex> Lock;
+  };
+  bool ownsGate() const noexcept;
+
+  /// Signals to the workers of one start attempt. The phase gate guards them.
+  struct WorkerSignals {
+    bool Started = false;
+    bool Stop = false;
+  };
+  /// Let the workers of a complete attempt serve cycles.
+  void releaseWorkers(WorkerSignals &S) noexcept;
+  /// Ask the workers of an attempt to end.
+  void stopWorkers(WorkerSignals &S) noexcept;
+  /// Ask one worker to drive the requested cycle.
+  void wakeDriver() noexcept;
+  /// Body of a worker. Traces for the cycles of other threads. Returns true if
+  /// the worker must drive a cycle, and false if it must end.
+  bool serveCycles(const WorkerSignals &S) noexcept;
+
+  /// Run one cycle. The calling thread owns the exclusive token and holds no
+  /// lock. Needs no worker.
+  void runCycle() noexcept;
+  /// Shade every root. The mutators are stopped, and the phase is marking.
+  /// Holds no lock at the start.
+  void scanRoots() noexcept;
+  /// Trace until no gray object is left, and switch to the sweeping phase.
+  void mark() noexcept;
+  /// Free each unmarked object.
+  void sweep() noexcept;
+  /// Swap the meaning of the parity colors and go back to the idle phase.
+  void endCycle() noexcept;
+
+  void setPhaseLocked(Phase P) noexcept;
+  /// Put the object with the slot offset `SlotOff` in the gray list.
+  void pushGrayLocked(uint32_t SlotOff, Runtime::HeapHeader &Header) noexcept;
+  /// Call `ForEach` with a function that takes one word, and shade the objects
+  /// of the words. Takes the phase gate for each batch and returns with it
+  /// held. The caller does not hold it.
+  template <typename Fn>
+  void shadeInBatches(GateLock &Lock, Fn &&ForEach) noexcept;
+  /// Take one object from the gray list and trace it. Releases the phase gate
+  /// meanwhile.
+  void traceOne(GateLock &Lock) noexcept;
+
+  Controller &Ctrl;
+  Runtime::RefHeap &Heap;
+  Hooks TestHooks;
+
+  std::mutex GateMtx;
+  /// Thread that holds the phase gate.
+  std::atomic<std::thread::id> GateOwner{std::thread::id()};
+  /// Workers wait here for a gray object, a request, or their end.
+  std::condition_variable WorkCV;
+  /// The thread that drives a cycle waits here for the active tracers and the
+  /// pending references of containers.
+  std::condition_variable QuietCV;
+  /// Written with the phase gate held.
+  std::atomic<uint64_t> Word{packPhase({0, Phase::Idle, CycleKind::Object})};
+  /// Slot offset of the first gray object, or 0. The objects link through
+  /// `GrayNext`.
+  uint32_t GrayHead = 0;
+  /// Objects that left the gray list, and claimed containers, that still have
+  /// references to shade.
+  uint32_t ActiveTracers = 0;
+  /// Containers that no visit will reach and that still have references to
+  /// shade. The cycle does not sweep before the count is zero.
+  uint32_t PendingEdges = 0;
+  /// Color that the present or the next cycle gives a reached object.
+  Color MarkColor = Color::Parity0;
+  bool DriverWanted = false;
+
+  std::array<RootRegistry, kRootKindCount> Roots;
+  std::mutex ExceptionMtx;
+  /// First registered exception, or null.
+  Runtime::Instance::ExceptionInstance *Exceptions = nullptr;
+
+  std::mutex ContainerMtx;
+  /// An unregistration waits here for the last claim of its container.
+  std::condition_variable ClaimCV;
+  /// Last registered container, or null.
+  Runtime::ContainerRecord *Containers = nullptr;
+
+  std::mutex AllMtx;
+  /// Slot offset of the first published object, or 0. The objects link through
+  /// `AllNext`.
+  uint32_t AllHead = 0;
+};
+
+/// RAII owner of the room for a fixed number of roots.
+///
+/// The records are no roots until `commit`: no cycle and no count sees them,
+/// and no release finds them. So until then something else keeps each reference
+/// alive that the owner set. Neither `set` nor `commit` can fail or allocate.
+///
+/// A committed `Host` root belongs to its producer, and `releaseRef` or
+/// `releaseAllRefs` ends it. A committed root of another kind ends with the
+/// reservation, or when the owner writes its record again.
+///
+/// The producer is only an identity, and nothing reads the object at its
+/// address. If the producer of a `Host` reservation ends before the commit, the
+/// owner can only destroy the reservation. No one would release the roots of a
+/// later commit, or a new producer at the same address would own them.
+class RootReservation {
+public:
+  /// Make room for `Count` roots. Fails with AllocationFailed and leaves
+  /// nothing behind. The calling thread holds no lock of the collector.
+  static Expect<RootReservation> make(Allocator &A, RootKind Kind,
+                                      const void *Producer,
+                                      uint32_t Count) noexcept;
+  RootReservation(RootReservation &&Other) noexcept = default;
+  RootReservation &operator=(RootReservation &&Other) noexcept;
+  ~RootReservation() noexcept { reset(); }
+
+  /// Write the record `Index`. For `Host` roots only before the commit. A
+  /// record that was not written, or that holds a null reference, is no root.
+  /// After the commit, the calling thread holds no lock of the collector.
+  void set(uint32_t Index, RefVariant Ref) noexcept;
+  /// Make the records roots, all at once. At most one time.
+  void commit() noexcept;
+
+private:
+  RootReservation(Allocator &A, RootKind K,
+                  std::unique_ptr<Allocator::RootBlock> B) noexcept
+      : Alloc(&A), Kind(K), Block(std::move(B)) {}
+  void reset() noexcept;
+
+  Allocator *Alloc;
+  RootKind Kind;
+  bool Committed = false;
+  /// Null for no record, after a move, and after the commit of host roots.
+  std::unique_ptr<Allocator::RootBlock> Block;
+};
+
+} // namespace GC
+} // namespace WasmEdge

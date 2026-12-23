@@ -249,6 +249,8 @@ public:
   TryDescriptor &getTryCatch() noexcept { return *Data.TryCatch; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// Release allocated resources.
   void reset() noexcept {
     if (Flags.IsAllocLabelList) {

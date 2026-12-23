@@ -5,9 +5,13 @@
 #include "common/types.h"
 #include "executor/executor.h"
 #include "runtime/instance/memory.h"
+#include "runtime/refheap.h"
 #include <experimental/scope.hpp>
 
+#include <chrono>
 #include <cstdint>
+#include <mutex>
+#include <new>
 
 namespace WasmEdge {
 namespace Executor {
@@ -380,6 +384,16 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
   auto &WaiterMapMtx = MemInst.getWaiterMapMutex();
   auto &WaiterMap = MemInst.getWaiterMap();
 
+  // No lock is held when the scope ends, because the guards below end first.
+  const GC::NativeScope Native(*Runtime::RefHeap::getGlobal()->getController());
+  auto &Stop = *CurrentStop;
+  const auto *const Owner = Stop.Owner;
+  if (unlikely(Owner == nullptr)) {
+    return Unexpect(ErrCode::Value::Interrupted);
+  }
+  EXPECTED_TRY(Owner->enterWait(MemInst));
+  cxx20::scope_exit LeaveWait([&]() noexcept { Owner->leaveWait(MemInst); });
+
   std::remove_reference_t<decltype(WaiterMap)>::iterator WaiterIterator;
   {
     // Compare and enqueue under the lock that atomicNotify() takes.
@@ -387,50 +401,39 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
     if (AtomicObj->load() != Expected.le()) {
       return static_cast<uint64_t>(1); // NotEqual
     }
-    WaiterIterator = WaiterMap.emplace(std::piecewise_construct,
-                                       std::forward_as_tuple(Address),
-                                       std::forward_as_tuple());
+    try {
+      WaiterIterator = WaiterMap.emplace(std::piecewise_construct,
+                                         std::forward_as_tuple(Address),
+                                         std::forward_as_tuple(Stop));
+    } catch (const std::bad_alloc &) {
+      return Unexpect(ErrCode::Value::AllocationFailed);
+    }
   }
-
-  WaitingMemory.store(&MemInst, std::memory_order_release);
-
-  cxx20::scope_exit ScopeExitHolder([&]() noexcept {
-    WaitingMemory.store(nullptr, std::memory_order_release);
+  cxx20::scope_exit RemoveEntry([&]() noexcept {
     std::unique_lock<std::mutex> Locker(WaiterMapMtx);
     WaiterMap.erase(WaiterIterator);
   });
 
-  while (true) {
-    std::unique_lock<decltype(WaiterIterator->second.Mutex)> Locker(
-        WaiterIterator->second.Mutex);
-    // Check StopToken while holding the Waiter mutex, before entering wait.
-    // This pairs with notifyAllWaiters() which acquires+releases this mutex
-    // before calling notify_all(), ensuring we either see StopToken here or
-    // get woken by the subsequent notify_all().
-    if (unlikely(StopToken.load(std::memory_order_acquire) != 0)) {
+  using WaitState = Runtime::Instance::MemoryInstance::WaitState;
+  auto &Waiter = WaiterIterator->second;
+  std::unique_lock<std::mutex> Locker(Waiter.Mutex);
+  while (Waiter.State != WaitState::Notified) {
+    // A stop publishes its state and then notifies under the waiter mutex. So
+    // the thread sees the stop here, or the notify wakes it.
+    if (unlikely(Waiter.Stop.isStopped())) {
+      Waiter.State = WaitState::Left;
       return Unexpect(ErrCode::Value::Interrupted);
     }
-    if (WaiterIterator->second.Notified) {
-      return static_cast<uint64_t>(0); // ok
-    }
-    std::cv_status WaitResult = std::cv_status::no_timeout;
     if (!Until) {
-      WaiterIterator->second.Cond.wait(Locker);
+      Waiter.Cond.wait(Locker);
+    } else if (std::chrono::steady_clock::now() < *Until) {
+      Waiter.Cond.wait_until(Locker, *Until);
     } else {
-      WaitResult = WaiterIterator->second.Cond.wait_until(Locker, *Until);
-    }
-    if (unlikely(StopToken.load(std::memory_order_relaxed) != 0)) {
-      return Unexpect(ErrCode::Value::Interrupted);
-    }
-    if (WaiterIterator->second.Notified) {
-      // Woken by memory.atomic.notify — return "ok" per the spec,
-      // regardless of the current memory value.
-      return static_cast<uint64_t>(0); // ok
-    }
-    if (WaitResult == std::cv_status::timeout) {
+      Waiter.State = WaitState::Left;
       return static_cast<uint64_t>(2); // Timed-out
     }
   }
+  return static_cast<uint64_t>(0); // ok
 }
 
 } // namespace Executor

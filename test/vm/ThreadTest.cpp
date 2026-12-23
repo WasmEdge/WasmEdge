@@ -15,6 +15,8 @@
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "runtime/callingframe.h"
+#include "runtime/refheap.h"
 #include "system/fault.h"
 #include "vm/vm.h"
 
@@ -28,6 +30,7 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -41,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -487,15 +491,17 @@ TEST(ThreadTest, AtomicWaitNotify) {
       }
       auto *MemInst = VM.getActiveModule()->findMemoryExports("memory");
       ASSERT_NE(MemInst, nullptr);
+      WasmEdge::Executor::StopState Stop;
+      VM.getExecutor().getProducer().initStopState(Stop);
       {
         std::unique_lock<std::mutex> Locker(MemInst->getWaiterMapMutex());
         auto &WaiterMap = MemInst->getWaiterMap();
         WaiterMap.emplace(std::piecewise_construct,
                           std::forward_as_tuple(UINT64_C(8)),
-                          std::forward_as_tuple());
+                          std::forward_as_tuple(Stop));
         WaiterMap.emplace(std::piecewise_construct,
                           std::forward_as_tuple(UINT64_C(8)),
-                          std::forward_as_tuple());
+                          std::forward_as_tuple(Stop));
       }
       {
         auto Result =
@@ -814,5 +820,124 @@ TEST(ThreadTest, FaultHandler) {
   EXPECT_EQ(Stack.ss_flags & SS_ONSTACK, 0);
 }
 #endif
+
+TEST(ThreadTest, HandleDeletedBeforeDone) {
+  // Test a handle while its worker is in a host function.
+  //
+  //   1.  The handle is deleted before the end of the call. Nothing holds the
+  //       result then.
+  //   2.  A read of the result races the end of the call. Best-effort race.
+
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (import "host" "run" (func $run))
+  //   (func (export "make") (param i32) (result anyref)
+  //     (struct.new $s (local.get 0)))
+  //   (func (export "id") (param anyref) (result anyref)
+  //     (call $run)
+  //     (local.get 0)))
+  std::array<WasmEdge::Byte, 80> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60,
+      0x01, 0x6e, 0x01, 0x6e, 0x02, 0x0c, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x07,
+      0x0d, 0x02, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x01, 0x02, 0x69, 0x64,
+      0x00, 0x02, 0x0a, 0x10, 0x02, 0x07, 0x00, 0x20, 0x00, 0xfb, 0x00, 0x00,
+      0x0b, 0x06, 0x00, 0x10, 0x00, 0x20, 0x00, 0x0b};
+  struct State {
+    std::mutex Mutex;
+    std::condition_variable Cond;
+    // Number of the calls that started, and of those that can end.
+    uint32_t Started = 0;
+    uint32_t Released = 0;
+  };
+  // Host function that waits until the test releases it.
+  class Wait : public WasmEdge::Runtime::HostFunction<Wait> {
+  public:
+    explicit Wait(std::shared_ptr<State> S) noexcept : S(std::move(S)) {}
+    WasmEdge::Expect<void> body(const WasmEdge::Runtime::CallingFrame &) {
+      std::unique_lock Lock(S->Mutex);
+      const uint32_t Number = ++S->Started;
+      S->Cond.notify_all();
+      EXPECT_TRUE(
+          S->Cond.wait_for(Lock, 10s, [&] { return S->Released >= Number; }));
+      return {};
+    }
+
+  private:
+    std::shared_ptr<State> S;
+  };
+
+  const auto Wake = std::make_shared<State>();
+  const auto WaitUntilStarted = [&] {
+    std::unique_lock Lock(Wake->Mutex);
+    EXPECT_TRUE(Wake->Cond.wait_for(
+        Lock, 10s, [&] { return Wake->Started > Wake->Released; }));
+  };
+  const auto Release = [&] {
+    std::unique_lock Lock(Wake->Mutex);
+    ++Wake->Released;
+    Wake->Cond.notify_all();
+  };
+  WasmEdge::Runtime::Instance::ModuleInstance Host("host");
+  Host.addHostFunc("run", std::make_unique<Wait>(Wake));
+  // The cleanup waits for each worker that is in a call.
+  const auto Cleanup = [](WasmEdge::VM::VM *V) {
+    V->cleanup();
+    delete V;
+  };
+  const std::unique_ptr<WasmEdge::VM::VM, decltype(Cleanup)> Owner(
+      new WasmEdge::VM::VM(WasmEdge::Configure()), Cleanup);
+  auto &VM = *Owner;
+  ASSERT_TRUE(VM.registerModule(Host));
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  const WasmEdge::ValVariant Value(UINT32_C(5));
+  const WasmEdge::ValType Type(WasmEdge::TypeCode::I32);
+  const auto Struct = VM.execute("make", {&Value, 1}, {&Type, 1});
+  ASSERT_TRUE(Struct);
+  const auto &[Param, ParamType] = (*Struct)[0];
+
+  auto &Alloc =
+      WasmEdge::Runtime::RefHeap::getGlobal()->getController()->getAllocator();
+  const auto CountRoots = [&](WasmEdge::GC::RootKind Kind) {
+    return Alloc.getRootCount(Kind, &VM.getExecutor());
+  };
+  const auto ExpectNoRoots = [&] {
+    const auto Deadline = std::chrono::steady_clock::now() + 20s;
+    while (CountRoots(WasmEdge::GC::RootKind::Scoped) != 0 ||
+           CountRoots(WasmEdge::GC::RootKind::AsyncResult) != 0) {
+      ASSERT_LT(std::chrono::steady_clock::now(), Deadline);
+      std::this_thread::yield();
+    }
+  };
+
+  // 1.
+  {
+    auto Call = VM.asyncExecute("id", {&Param, 1}, {&ParamType, 1});
+    WaitUntilStarted();
+    EXPECT_EQ(CountRoots(WasmEdge::GC::RootKind::Scoped), 1U);
+    Call = {};
+    Release();
+    ExpectNoRoots();
+  }
+
+  // 2.
+  for (int I = 0; I < 50 && !HasFailure(); ++I) {
+    // The last worker can hold its result for a moment after `get`.
+    ExpectNoRoots();
+    const auto Call = VM.asyncExecute("id", {&Param, 1}, {&ParamType, 1});
+    WaitUntilStarted();
+    std::thread Releaser(Release);
+    const auto Res = Call.get();
+    Releaser.join();
+    ASSERT_TRUE(Res);
+    EXPECT_TRUE((*Res)[0].first.get<WasmEdge::RefVariant>().isSameRef(
+        Param.get<WasmEdge::RefVariant>()));
+    EXPECT_EQ(CountRoots(WasmEdge::GC::RootKind::AsyncResult), 1U);
+  }
+  ExpectNoRoots();
+}
 
 } // namespace

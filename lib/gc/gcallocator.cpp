@@ -122,14 +122,102 @@ template <typename T> void Allocator::unlinkNode(T *&Head, T &Node) noexcept {
 
 Allocator::~Allocator() noexcept {
   assuming(Exceptions == nullptr && Containers == nullptr);
-  for (size_t I = 0; I < Roots.size(); ++I) {
-    assuming(static_cast<RootKind>(I) == RootKind::Host ||
-             Roots[I].Head == nullptr);
-    while (auto *Block = Roots[I].Head) {
-      Roots[I].Head = Block->Next;
-      delete Block;
+  assuming(std::all_of(Roots.begin(), Roots.end(), [](const RootRegistry &Reg) {
+    return Reg.Head == nullptr;
+  }));
+  freeRoots(HostRoots.Released);
+  for (auto *const Root : HostRoots.ByRef) {
+    freeRoots(Root);
+  }
+}
+
+template <Allocator::HostRoot::Links Allocator::HostRoot::*List>
+void Allocator::linkRoot(HostRoot *&Head, HostRoot &Root) noexcept {
+  auto &Links = Root.*List;
+  Links = {nullptr, std::exchange(Head, &Root)};
+  if (Links.Next != nullptr) {
+    (Links.Next->*List).Prev = &Root;
+  }
+}
+
+template <Allocator::HostRoot::Links Allocator::HostRoot::*List>
+void Allocator::unlinkRoot(HostRoot *&Head, HostRoot &Root) noexcept {
+  const auto &Links = Root.*List;
+  (Links.Prev != nullptr ? (Links.Prev->*List).Next : Head) = Links.Next;
+  if (Links.Next != nullptr) {
+    (Links.Next->*List).Prev = Links.Prev;
+  }
+}
+
+void Allocator::freeRoots(HostRoot *Root) noexcept {
+  while (Root != nullptr) {
+    delete std::exchange(Root, Root->ByRef.Next);
+  }
+}
+
+Allocator::HostRoot *&
+Allocator::HostRootIndex::getBucket(std::vector<HostRoot *> &Buckets,
+                                    const void *Producer,
+                                    uint64_t Off) noexcept {
+  uint64_t Hash = reinterpret_cast<uintptr_t>(Producer) +
+                  Off * UINT64_C(0x9E3779B97F4A7C15);
+  Hash = (Hash ^ (Hash >> 32)) * UINT64_C(0xD6E8FEB86659FD93);
+  return Buckets[static_cast<size_t>(Hash >> 32) & (Buckets.size() - 1)];
+}
+
+void Allocator::HostRootIndex::insert(HostRoot &Root) noexcept {
+  linkRoot<&HostRoot::ByRef>(getBucket(ByRef, Root.Producer, Root.Offset),
+                             Root);
+  linkRoot<&HostRoot::ByProducer>(getBucket(ByProducer, Root.Producer, 0),
+                                  Root);
+  ++Count;
+}
+
+void Allocator::HostRootIndex::remove(HostRoot &Root) noexcept {
+  unlinkRoot<&HostRoot::ByRef>(getBucket(ByRef, Root.Producer, Root.Offset),
+                               Root);
+  unlinkRoot<&HostRoot::ByProducer>(getBucket(ByProducer, Root.Producer, 0),
+                                    Root);
+  --Count;
+}
+
+Allocator::HostRoot *Allocator::HostRootIndex::find(const void *Producer,
+                                                    uint64_t Off) noexcept {
+  if (ByRef.empty()) {
+    return nullptr;
+  }
+  auto *Root = getBucket(ByRef, Producer, Off);
+  while (Root != nullptr &&
+         (Root->Producer != Producer || Root->Offset != Off)) {
+    Root = Root->ByRef.Next;
+  }
+  return Root;
+}
+
+template <typename Fn>
+void Allocator::HostRootIndex::forEachOf(const void *Producer, Fn &&F) {
+  if (ByProducer.empty()) {
+    return;
+  }
+  for (auto *Root = getBucket(ByProducer, Producer, 0); Root != nullptr;) {
+    auto &Current = *std::exchange(Root, Root->ByProducer.Next);
+    if (Current.Producer == Producer) {
+      F(Current);
     }
   }
+}
+
+template <typename Fn>
+void Allocator::HostRootIndex::forEachOffset(Fn &&F) const {
+  const auto Walk = [&F](const HostRoot *Root) {
+    for (; Root != nullptr; Root = Root->ByRef.Next) {
+      F(Root->Offset);
+    }
+  };
+  for (const auto *const Bucket : ByRef) {
+    Walk(Bucket);
+  }
+  Walk(Released);
 }
 
 Allocator::GateLock::GateLock(Allocator &A) noexcept
@@ -243,7 +331,8 @@ void Allocator::shade(uint64_t Off) noexcept {
 
 void Allocator::shadeLocked(uint64_t Off) noexcept {
   assuming(ownsGate());
-  if (!RefHeap::isDataOffset(Off) || getPhase().Current != Phase::Marking) {
+  if (!RefHeap::isDataOffset(Off) || getPhase().Current != Phase::Marking ||
+      Aborted) {
     return;
   }
   if (auto *Header = Heap.getHeader(Off);
@@ -262,8 +351,53 @@ template <typename Fn> void Allocator::shadeEach(Fn &&ForEach) noexcept {
 void Allocator::insertRoots(RootKind Kind, RootBlock &Block) noexcept {
   auto &Registry = getRegistry(Kind);
   const std::unique_lock Lock(Registry.Mtx);
-  linkNode(Registry.Head, Block);
+  if (Kind == RootKind::Host) {
+    insertHostRoots(Block);
+  } else {
+    linkNode(Registry.Head, Block);
+  }
   shadeBlock(Block);
+}
+
+void Allocator::insertHostRoots(RootBlock &Block) noexcept {
+  for (const uint64_t Off : Block.Offsets) {
+    if (Off != 0) {
+      auto &Root = *std::exchange(Block.Spare, Block.Spare->ByRef.Next);
+      Root.Producer = Block.Producer;
+      Root.Offset = Off;
+      HostRoots.insert(Root);
+    }
+  }
+}
+
+void Allocator::reserveHostIndex(size_t Count) {
+  constexpr size_t kMinBuckets = 64;
+  auto &Mtx = getRegistry(RootKind::Host).Mtx;
+  size_t Buckets = kMinBuckets;
+  {
+    const std::unique_lock Lock(Mtx);
+    const size_t Needed = HostRoots.Count + Count;
+    if (Needed <= HostRoots.ByRef.size()) {
+      return;
+    }
+    while (Buckets < Needed) {
+      Buckets *= 2;
+    }
+  }
+  // The old buckets go after the mutex.
+  std::vector<HostRoot *> ByRef(Buckets), ByProducer(Buckets);
+  const std::unique_lock Lock(Mtx);
+  if (Buckets <= HostRoots.ByRef.size()) {
+    return;
+  }
+  ByRef.swap(HostRoots.ByRef);
+  ByProducer.swap(HostRoots.ByProducer);
+  HostRoots.Count = 0;
+  for (auto *Root : ByRef) {
+    while (Root != nullptr) {
+      HostRoots.insert(*std::exchange(Root, Root->ByRef.Next));
+    }
+  }
 }
 
 void Allocator::removeRoots(RootKind Kind, RootBlock &Block) noexcept {
@@ -303,54 +437,85 @@ bool Allocator::releaseRef(const void *Producer, RefVariant Ref) noexcept {
   if (Ref.isNull()) {
     return false;
   }
-  // Freed after the mutex.
-  std::unique_ptr<RootBlock> Empty;
-  auto &Registry = getRegistry(RootKind::Host);
-  const std::unique_lock Lock(Registry.Mtx);
-  for (auto *Block = Registry.Head; Block != nullptr; Block = Block->Next) {
-    if (Block->Producer != Producer) {
-      continue;
+  auto *const Callback = Ctrl.findCallbackRecord();
+  HostRoot *Root;
+  {
+    const std::unique_lock Lock(getRegistry(RootKind::Host).Mtx);
+    Root = HostRoots.find(Producer, Ref.getOffset());
+    if (Root == nullptr) {
+      return false;
     }
-    const auto It = std::find(Block->Offsets.begin(), Block->Offsets.end(),
-                              Ref.getOffset());
-    if (It == Block->Offsets.end()) {
-      continue;
-    }
-    *It = 0;
-    if (--Block->Count == 0) {
-      unlinkNode(Registry.Head, *Block);
-      Empty.reset(Block);
+    HostRoots.remove(*Root);
+    if (Callback != nullptr) {
+      deferRoot(*Root, Callback->LastRelease, Callback->Callbacks);
+      return true;
     }
     shade(Ref.getOffset());
-    return true;
   }
-  return false;
+  delete Root;
+  return true;
 }
 
 void Allocator::releaseAllRefs(const void *Producer) noexcept {
-  RootBlock *Released = nullptr;
+  auto *const Callback = Ctrl.findCallbackRecord();
+  HostRoot *Ended = nullptr;
   {
-    auto &Registry = getRegistry(RootKind::Host);
-    const std::unique_lock Lock(Registry.Mtx);
-    for (auto *Block = Registry.Head; Block != nullptr;) {
-      auto *const Next = Block->Next;
-      if (Block->Producer == Producer) {
-        unlinkNode(Registry.Head, *Block);
-        linkNode(Released, *Block);
-        shadeBlock(*Block);
-      }
-      Block = Next;
+    const std::unique_lock Lock(getRegistry(RootKind::Host).Mtx);
+    if (Callback != nullptr) {
+      HostRoots.forEachOf(Producer, [&](HostRoot &Root) noexcept {
+        HostRoots.remove(Root);
+        deferRoot(Root, Callback->LastRelease, Callback->Callbacks);
+      });
+    } else {
+      shadeEach([&](auto &&Shade) noexcept {
+        HostRoots.forEachOf(
+            Producer, [&](HostRoot &Root) noexcept { Shade(Root.Offset); });
+      });
+      HostRoots.forEachOf(Producer, [&](HostRoot &Root) noexcept {
+        HostRoots.remove(Root);
+        Root.ByRef.Next = std::exchange(Ended, &Root);
+      });
     }
   }
-  while (Released != nullptr) {
-    delete std::exchange(Released, Released->Next);
+  freeRoots(Ended);
+}
+
+void Allocator::deferRoot(HostRoot &Root, HostRoot *&Last,
+                          uint32_t Depth) noexcept {
+  Root.Depth = Depth;
+  linkRoot<&HostRoot::ByRef>(HostRoots.Released, Root);
+  Root.ByProducer = {nullptr, std::exchange(Last, &Root)};
+}
+
+Allocator::HostRoot *Allocator::endDeferredRoots(HostRoot *Last,
+                                                 uint32_t Depth) noexcept {
+  HostRoot *Ended = nullptr;
+  {
+    const std::unique_lock Lock(getRegistry(RootKind::Host).Mtx);
+    shadeEach([&](auto &&Shade) noexcept {
+      for (const auto *Root = Last; Root != nullptr && Root->Depth > Depth;
+           Root = Root->ByProducer.Next) {
+        Shade(Root->Offset);
+      }
+    });
+    while (Last != nullptr && Last->Depth > Depth) {
+      auto &Root = *std::exchange(Last, Last->ByProducer.Next);
+      unlinkRoot<&HostRoot::ByRef>(HostRoots.Released, Root);
+      Root.ByRef.Next = std::exchange(Ended, &Root);
+    }
   }
+  freeRoots(Ended);
+  return Last;
 }
 
 size_t Allocator::getRootCount(RootKind Kind, const void *Producer) noexcept {
   auto &Registry = getRegistry(Kind);
   const std::unique_lock Lock(Registry.Mtx);
   size_t Count = 0;
+  if (Kind == RootKind::Host) {
+    HostRoots.forEachOf(Producer, [&](HostRoot &) noexcept { ++Count; });
+    return Count;
+  }
   for (const auto *Block = Registry.Head; Block != nullptr;
        Block = Block->Next) {
     Count += Block->Producer == Producer ? Block->Count : 0;
@@ -441,7 +606,7 @@ void Allocator::insertContainer(ContainerRecord &R) noexcept {
 bool Allocator::deferSweep(const ContainerRecord &R) noexcept {
   const GateLock Gate(*this);
   const auto Now = getPhase();
-  if (Now.Current != Phase::Marking || R.VisitSeq == Now.Seq) {
+  if (Now.Current != Phase::Marking || R.VisitSeq == Now.Seq || Aborted) {
     return false;
   }
   ++PendingEdges;
@@ -496,16 +661,25 @@ void Allocator::wakeDriver() noexcept {
   WorkCV.notify_one();
 }
 
+void Allocator::wakeCoordinator() noexcept {
+  const GateLock Gate(*this);
+  QuietCV.notify_all();
+}
+
+bool Allocator::canTraceLocked() const noexcept {
+  return GrayHead != 0 && !Ctrl.isShutDown();
+}
+
 bool Allocator::serveCycles(const WorkerSignals &S) noexcept {
   GateLock Gate(*this);
   while (true) {
     Gate.wait(WorkCV, [&]() noexcept {
-      return S.Stop || (S.Started && (GrayHead != 0 || DriverWanted));
+      return S.Stop || (S.Started && (canTraceLocked() || DriverWanted));
     });
     if (S.Stop) {
       return false;
     }
-    if (GrayHead == 0) {
+    if (!canTraceLocked()) {
       DriverWanted = false;
       return true;
     }
@@ -558,20 +732,25 @@ void Allocator::shadeInBatches(GateLock &Lock, Fn &&ForEach) noexcept {
   ShadeBatchLocked();
 }
 
-void Allocator::runCycle() noexcept {
+bool Allocator::runCycle() noexcept {
   if (TestHooks.PreCycle) {
     TestHooks.PreCycle();
   }
-  Ctrl.stopMutators();
-  {
-    const GateLock Gate(*this);
-    setPhaseLocked(Phase::Marking);
+  const bool Stopped = Ctrl.stopMutators(ExclusiveState::Collect);
+  if (Stopped) {
+    {
+      const GateLock Gate(*this);
+      setPhaseLocked(Phase::Marking);
+    }
+    scanRoots();
   }
-  scanRoots();
   Ctrl.resumeMutators();
-  mark();
-  sweep();
+  if (!Stopped || !mark() || !sweep()) {
+    abortCycle();
+    return false;
+  }
   endCycle();
+  return true;
 }
 
 void Allocator::scanRoots() noexcept {
@@ -584,6 +763,13 @@ void Allocator::scanRoots() noexcept {
     });
     Ctrl.forEachAuxRoot([this](const RefVariant &Ref) noexcept {
       shadeLocked(Ref.getOffset());
+    });
+  }
+  {
+    const std::unique_lock Lock(getRegistry(RootKind::Host).Mtx);
+    GateLock Gate(*this, std::defer_lock);
+    shadeInBatches(Gate, [this](auto &&Shade) noexcept {
+      HostRoots.forEachOffset(Shade);
     });
   }
   for (auto &Registry : Roots) {
@@ -638,15 +824,19 @@ void Allocator::scanContainers() noexcept {
   }
 }
 
-void Allocator::mark() noexcept {
+bool Allocator::mark() noexcept {
   GateLock Gate(*this);
   while (true) {
     while (GrayHead != 0 || ActiveTracers != 0 || PendingEdges != 0) {
+      if (Ctrl.isShutDown()) {
+        return false;
+      }
       if (GrayHead != 0) {
         traceOne(Gate);
       } else {
         Gate.wait(QuietCV, [this]() noexcept {
-          return GrayHead != 0 || (ActiveTracers == 0 && PendingEdges == 0);
+          return GrayHead != 0 || Ctrl.isShutDown() ||
+                 (ActiveTracers == 0 && PendingEdges == 0);
         });
       }
     }
@@ -654,7 +844,10 @@ void Allocator::mark() noexcept {
     if (TestHooks.PreTerminationCAS) {
       TestHooks.PreTerminationCAS();
     }
-    Ctrl.stopMutators();
+    if (!Ctrl.stopMutators(ExclusiveState::Collect)) {
+      Ctrl.resumeMutators();
+      return false;
+    }
     Gate.lock();
     const bool Done = GrayHead == 0 && ActiveTracers == 0 && PendingEdges == 0;
     if (Done) {
@@ -663,19 +856,22 @@ void Allocator::mark() noexcept {
     Gate.unlock();
     Ctrl.resumeMutators();
     if (Done) {
-      return;
+      return true;
     }
     Gate.lock();
   }
 }
 
-void Allocator::sweep() noexcept {
+bool Allocator::sweep() noexcept {
   if (TestHooks.SweepPause) {
     TestHooks.SweepPause();
   }
   uint32_t Next;
   {
     const GateLock Gate(*this);
+    if (!Ctrl.commitCycle()) {
+      return false;
+    }
     const std::unique_lock Lock(AllMtx);
     Next = std::exchange(AllHead, 0);
   }
@@ -701,6 +897,17 @@ void Allocator::sweep() noexcept {
     Last->AllNext = std::exchange(AllHead, First);
   }
   Heap.finishSweep();
+  return true;
+}
+
+void Allocator::abortCycle() noexcept {
+  GateLock Gate(*this);
+  Aborted = true;
+  Gate.wait(QuietCV, [this]() noexcept {
+    return ActiveTracers == 0 && PendingEdges == 0;
+  });
+  GrayHead = 0;
+  setPhaseLocked(Phase::Idle);
 }
 
 void Allocator::endCycle() noexcept {
@@ -718,6 +925,13 @@ Expect<RootReservation> RootReservation::make(Allocator &A, RootKind Kind,
     try {
       Block = std::make_unique<Allocator::RootBlock>();
       Block->Offsets.resize(Count);
+      if (Kind == RootKind::Host) {
+        for (uint32_t I = 0; I < Count; ++I) {
+          auto *const Root = new Allocator::HostRoot();
+          Root->ByRef.Next = std::exchange(Block->Spare, Root);
+        }
+        A.reserveHostIndex(Count);
+      }
     } catch (const std::bad_alloc &) {
       return Unexpect(ErrCode::Value::AllocationFailed);
     } catch (const std::length_error &) {
@@ -755,20 +969,24 @@ void RootReservation::set(uint32_t Index, RefVariant Ref) noexcept {
   }
 }
 
+RefVariant RootReservation::get(uint32_t Index) const noexcept {
+  assuming(Block && Index < Block->Offsets.size());
+  RefVariant Ref;
+  *Runtime::RefSlot::word(Ref) = Block->Offsets[Index];
+  return Ref;
+}
+
 void RootReservation::commit() noexcept {
   assuming(!Committed);
   Committed = true;
   if (!Block) {
     return;
   }
-  if (Kind == RootKind::Host && Block->Count == 0) {
-    Block.reset();
-    return;
+  if (Kind != RootKind::Host || Block->Count != 0) {
+    Alloc->insertRoots(Kind, *Block);
   }
-  Alloc->insertRoots(Kind, *Block);
   if (Kind == RootKind::Host) {
-    // The registry owns the block now.
-    static_cast<void>(Block.release());
+    Block.reset();
   }
 }
 

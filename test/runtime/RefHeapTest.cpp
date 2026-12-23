@@ -133,8 +133,13 @@ namespace {
 /// Allocations that the replaced `operator new` allows on this thread before
 /// it throws, or a negative number for no limit.
 thread_local int AllowedNews = -1;
-thread_local uint64_t NewCount = 0;
 } // namespace
+
+namespace WasmEdge {
+/// Allocations of this thread. `ModuleInstanceTest.cpp` reads it too.
+extern thread_local uint64_t NewCount;
+thread_local uint64_t NewCount = 0;
+} // namespace WasmEdge
 
 #if defined(__SANITIZE_THREAD__)
 #define REFHEAP_TEST_TSAN 1
@@ -157,7 +162,7 @@ thread_local uint64_t NewCount = 0;
 #define REFHEAP_TEST_NOINLINE
 #endif
 REFHEAP_TEST_NOINLINE void *operator new(std::size_t Size) {
-  ++NewCount;
+  ++WasmEdge::NewCount;
   if (AllowedNews == 0) {
     throw std::bad_alloc();
   }
@@ -2745,69 +2750,11 @@ TEST(RefHeapTest, Modes) {
 }
 
 TEST(RefHeapTest, Global) {
-  // Test the global heap.
-  //
-  //   1.  The global heap is made once and keeps its mode.
-  //   2.  The attach accepts only the global heap and type table.
-
-  // The global heap is made once and keeps its mode.
-  {
-    auto *Heap = RefHeap::getGlobal();
-    ASSERT_NE(Heap, nullptr);
-    EXPECT_EQ(RefHeap::getGlobal(), Heap);
-    EXPECT_EQ(RefHeap::getGlobalMode(), Heap->getMode());
-  }
-
-  // The attach accepts only the global heap and type table.
-  {
-    auto *Heap = RefHeap::getGlobal();
-    ASSERT_NE(Heap, nullptr);
-    EXPECT_TRUE(RefHeap::attachGlobal(Heap));
-    EXPECT_EQ(RefHeap::getGlobal(), Heap);
-    RefHeap::Limits L;
-    L.Mode = HeapMode::Chunk;
-    auto Other = RefHeap::create(L);
-    ASSERT_TRUE(Other);
-    EXPECT_FALSE(RefHeap::attachGlobal(Other->get()));
-    EXPECT_FALSE(RefHeap::attachGlobal(nullptr));
-    EXPECT_EQ(RefHeap::getGlobal(), Heap);
-
-    auto &Types = Runtime::CanonicalTypeTable::getGlobal();
-    EXPECT_TRUE(Runtime::CanonicalTypeTable::attachGlobal(&Types));
-    Runtime::CanonicalTypeTable OtherTypes;
-    EXPECT_FALSE(Runtime::CanonicalTypeTable::attachGlobal(&OtherTypes));
-    EXPECT_EQ(&Runtime::CanonicalTypeTable::getGlobal(), &Types);
-
-    EXPECT_TRUE(wasmedge_refheap_attach(Heap, &Types));
-    EXPECT_FALSE(wasmedge_refheap_attach(Other->get(), &Types));
-    EXPECT_FALSE(wasmedge_refheap_attach(Heap, &OtherTypes));
-  }
-}
-
-TEST(RefHeapTest, GlobalPluginAttach) {
-  // Test that the plugin attach sets both globals or neither.
-  GTEST_FLAG_SET(death_test_style, "threadsafe");
-  auto Child = []() {
-    RefHeap::Limits L;
-    L.Mode = HeapMode::Chunk;
-    auto Heap = RefHeap::create(L);
-    if (!Heap) {
-      std::exit(2);
-    }
-    if (wasmedge_refheap_attach(Heap->get(), nullptr)) {
-      std::exit(3);
-    }
-    static_cast<void>(Runtime::CanonicalTypeTable::getGlobal());
-    Runtime::CanonicalTypeTable Other;
-    if (wasmedge_refheap_attach(Heap->get(), &Other)) {
-      std::exit(4);
-    }
-    if (RefHeap::getGlobal() == Heap->get()) {
-      std::exit(5);
-    }
-    std::exit(0);
-  };
-  EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
+  // Test that the global heap is made once and keeps its mode.
+  auto *Heap = RefHeap::getGlobal();
+  ASSERT_NE(Heap, nullptr);
+  EXPECT_EQ(RefHeap::getGlobal(), Heap);
+  EXPECT_EQ(RefHeap::getGlobalMode(), Heap->getMode());
 }
 
 TEST(RefHeapTest, StartupFailureIsRetried) {

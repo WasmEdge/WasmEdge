@@ -20,6 +20,7 @@
 #include "common/types.h"
 
 #include "executor/executor.h"
+#include "gc/controller.h"
 #include "loader/loader.h"
 #include "validator/validator.h"
 
@@ -32,6 +33,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -50,7 +52,22 @@ public:
   VM() = delete;
   VM(const Configure &Conf);
   VM(const Configure &Conf, Runtime::StoreManager &S);
+  /// Stops the calls of the VM and waits for the end of each async call. So it
+  /// also waits for a host function of such a call, and for a call that the
+  /// host function made in another VM or executor, until a stop of that one.
+  /// Each later launch fails with Interrupted. Then it ends the modules of the
+  /// VM.
+  ///
+  /// The process aborts if the calling thread runs the finalizer of a module,
+  /// or a host function that this VM runs, also through another VM. The end of
+  /// a VM with async calls in a host function that another VM runs is not
+  /// supported, and a debug build asserts.
+  ///
+  /// So a host function that this VM runs must not call `exit` if the exit
+  /// destroys the VM, for example a VM with static storage duration. It can
+  /// return an error instead, or call `_exit`.
   ~VM() {
+    Prod.beginTeardown();
     if (ActiveModInst) {
       auto *RawMod = ActiveModInst.release();
       if (RawMod) {
@@ -67,18 +84,21 @@ public:
 
   Expect<void> registerModule(std::string_view Name,
                               const std::filesystem::path &Path) {
-    std::unique_lock Lock(Mutex);
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
     return unsafeRegisterModule(Name, Path);
   }
 
   Expect<void> registerModule(std::string_view Name, Span<const Byte> Code) {
-    std::unique_lock Lock(Mutex);
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
     return unsafeRegisterModule(Name, Code);
   }
 
   Expect<void> registerModule(std::string_view Name,
                               const AST::Module &Module) {
-    std::unique_lock Lock(Mutex);
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
     return unsafeRegisterModule(Name, Module);
   }
   Expect<void>
@@ -88,13 +108,13 @@ public:
   Expect<void>
   registerModule(std::string_view Name,
                  const Runtime::Instance::ModuleInstance &ModInst) {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeRegisterModule(Name, ModInst);
   }
 
   /// Unregister a named module instance.
   Expect<void> unregisterModule(std::string_view Name) {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeUnregisterModule(Name);
   }
 
@@ -106,28 +126,49 @@ public:
   /// describing the previously loaded unit and never advances.
   /// An active module instance stays callable until a new instance replaces
   /// it, so it survives a failed load, validation, or instantiation.
+  /// For `MaxResults` and the references in the results, see
+  /// `Executor::invoke`.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   runWasmFile(const std::filesystem::path &Path, std::string_view Func,
               Span<const ValVariant> Params = {},
-              Span<const ValType> ParamTypes = {}) {
-    std::unique_lock Lock(Mutex);
-    return unsafeRunWasmFile(Path, Func, Params, ParamTypes);
+              Span<const ValType> ParamTypes = {},
+              uint32_t MaxResults = UINT32_MAX) {
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
+    return unsafeRunWasmFile(Path, Func, Params, ParamTypes, nullptr,
+                             MaxResults);
   }
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   runWasmFile(Span<const Byte> Code, std::string_view Func,
               Span<const ValVariant> Params = {},
-              Span<const ValType> ParamTypes = {}) {
-    std::unique_lock Lock(Mutex);
-    return unsafeRunWasmFile(Code, Func, Params, ParamTypes);
+              Span<const ValType> ParamTypes = {},
+              uint32_t MaxResults = UINT32_MAX) {
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
+    return unsafeRunWasmFile(Code, Func, Params, ParamTypes, nullptr,
+                             MaxResults);
   }
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   runWasmFile(const AST::Module &Module, std::string_view Func,
               Span<const ValVariant> Params = {},
-              Span<const ValType> ParamTypes = {}) {
-    std::unique_lock Lock(Mutex);
-    return unsafeRunWasmFile(Module, Func, Params, ParamTypes);
+              Span<const ValType> ParamTypes = {},
+              uint32_t MaxResults = UINT32_MAX) {
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
+    return unsafeRunWasmFile(Module, Func, Params, ParamTypes, nullptr,
+                             MaxResults);
   }
 
+  /// Same on a thread of its own. The launch copies the path, the bytecode, the
+  /// module, and the arguments, so the caller can free them when it returns. A
+  /// launch that fails gives a ready handle with the error. A cancel of the
+  /// handle stops only this run. A stop comes into effect also between the
+  /// phases of the run.
+  ///
+  /// A launch waits for the end of a cleanup in progress. The handle has the
+  /// error WrongVMWorkflow instead if the calling thread runs the finalizer of
+  /// a module, or a host function that a VM runs. See `Async` for the waits
+  /// that are not supported.
   Async<Expect<std::vector<std::pair<ValVariant, ValType>>>>
   asyncRunWasmFile(const std::filesystem::path &Path, std::string_view Func,
                    Span<const ValVariant> Params = {},
@@ -143,57 +184,69 @@ public:
 
   /// Let runtimeTool check which arguments should be prepared.
   bool holdsModule() const {
-    std::shared_lock Lock(Mutex);
+    const ReadLock Lock(Mutex);
     return static_cast<bool>(ActiveModInst);
   }
 
   /// Load given wasm file, wasm bytecode, or wasm module.
   Expect<void> loadWasm(const std::filesystem::path &Path) {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeLoadWasm(Path);
   }
   Expect<void> loadWasm(Span<const Byte> Code) {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeLoadWasm(Code);
   }
   Expect<void> loadWasm(const AST::Module &Module) {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeLoadWasm(Module);
   }
 
   /// ======= Functions can be called after the loaded stage. =======
   /// Validate loaded wasm module.
   Expect<void> validate() {
-    std::unique_lock Lock(Mutex);
+    const WriteLock Lock(Mutex);
     return unsafeValidate();
   }
 
   /// ======= Functions can be called after the validated stage. =======
   /// Instantiate validated wasm module.
   Expect<void> instantiate() {
-    std::unique_lock Lock(Mutex);
+    GC::Controller::startWorkersAtEntry();
+    const WriteLock Lock(Mutex);
     return unsafeInstantiate();
   }
 
   /// ======= Functions can be called after the instantiated stage. =======
-  /// Execute wasm with given input.
+  /// Execute wasm with given input. For `MaxResults` and the references in the
+  /// results, see `Executor::invoke`.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   execute(std::string_view Func, Span<const ValVariant> Params = {},
-          Span<const ValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
-    return unsafeExecute(Func, Params, ParamTypes);
+          Span<const ValType> ParamTypes = {},
+          uint32_t MaxResults = UINT32_MAX) {
+    GC::Controller::startWorkersAtEntry();
+    const ReadLock Lock(Mutex);
+    return unsafeExecute(Func, Params, ParamTypes, nullptr, MaxResults);
   }
 
   /// Execute a function of a registered module with the given input.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   execute(std::string_view ModName, std::string_view Func,
           Span<const ValVariant> Params = {},
-          Span<const ValType> ParamTypes = {}) {
-    std::shared_lock Lock(Mutex);
-    return unsafeExecute(ModName, Func, Params, ParamTypes);
+          Span<const ValType> ParamTypes = {},
+          uint32_t MaxResults = UINT32_MAX) {
+    GC::Controller::startWorkersAtEntry();
+    const ReadLock Lock(Mutex);
+    return unsafeExecute(ModName, Func, Params, ParamTypes, nullptr,
+                         MaxResults);
   }
 
-  /// Asynchronously execute Wasm with the given input.
+  /// Asynchronously execute Wasm with the given input. The worker finds the
+  /// function, so it uses the module that is active when it starts the call. A
+  /// launch that fails gives a ready handle with the error. A cancel of the
+  /// handle stops only this call, and not a call that a host function in it
+  /// makes, also on this VM. `stop` reaches a nested call on this VM. For a
+  /// launch during a cleanup, see `asyncRunWasmFile`.
   Async<Expect<std::vector<std::pair<ValVariant, ValType>>>>
   asyncExecute(std::string_view Func, Span<const ValVariant> Params = {},
                Span<const ValType> ParamTypes = {});
@@ -205,42 +258,50 @@ public:
                Span<const ValVariant> Params = {},
                Span<const ValType> ParamTypes = {});
 
-  /// Stop execution
-  void stop() noexcept { ExecutorEngine.stop(); }
+  /// Stop each call that started before this one, and no later one. For nested
+  /// calls and for compiled code, see `Executor::stop`.
+  void stop() noexcept { Prod.raiseStop(); }
 
   /// Snapshot VM-owned core modules at an invocation boundary. An empty path
   /// selects the default coredump filename. Externally registered modules are
-  /// included only through state imported by a VM-owned module.
+  /// included only through state imported by a VM-owned module. Before the
+  /// call, the caller stops each thread that runs or changes these modules or
+  /// something that they import.
   Expect<std::filesystem::path>
   snapshot(const std::filesystem::path &Path = {});
   /// Restore the same ordered VM-owned module set. Restoring dropped segments
-  /// to live segments is unsupported.
+  /// to live segments is unsupported. Before the call, the caller stops each
+  /// thread that runs or changes these modules or something that they import.
+  /// After it, an earlier pointer into a memory or a table is not valid.
   Expect<void> restore(const std::filesystem::path &Path);
 
   /// ======= Functions which are stageless. =======
-  /// Clean up VM status
-  void cleanup() {
-    std::unique_lock Lock(Mutex);
-    return unsafeCleanup();
-  }
+  /// Clean up VM status. Waits for the end of each async call and does not stop
+  /// them. A launch on another thread waits meanwhile. Then it ends the modules
+  /// of the VM, whose finalizers can use the VM.
+  ///
+  /// Not supported in the finalizer of a module, in a host function that this
+  /// VM runs, also through another VM, and in a host function that another VM
+  /// runs. There it logs an error and changes nothing. A debug build asserts.
+  void cleanup();
 
   /// Get list of callable functions and corresponding function types.
   std::vector<std::pair<std::string, const AST::FunctionType &>>
   getFunctionList() const {
-    std::shared_lock Lock(Mutex);
+    const ReadLock Lock(Mutex);
     return unsafeGetFunctionList();
   }
 
   /// Get pre-registered module instance by configuration.
   Runtime::Instance::ModuleInstance *
   getImportModule(const HostRegistration Type) const {
-    std::shared_lock Lock(Mutex);
+    const ReadLock Lock(Mutex);
     return unsafeGetImportModule(Type);
   }
 
   /// Get current instantiated module instance.
   const Runtime::Instance::ModuleInstance *getActiveModule() const {
-    std::shared_lock Lock(Mutex);
+    const ReadLock Lock(Mutex);
     return unsafeGetActiveModule();
   }
 
@@ -260,6 +321,22 @@ public:
   /// Getter for the executor in the VM.
   Executor::Executor &getExecutor() noexcept { return ExecutorEngine; }
 
+  // The VM and its executor have the same retained references. The calls below
+  // take no lock of the VM, and the reset by `cleanup` releases nothing. See
+  // the functions of `Executor` for the rules.
+
+  /// Release one retention of the struct or the array of `Ref`. Returns whether
+  /// there was one.
+  bool releaseRef(const RefVariant &Ref) noexcept {
+    return ExecutorEngine.releaseRef(Ref);
+  }
+  /// Release each reference, and return the number of the released retentions.
+  uint32_t releaseRefs(Span<const RefVariant> Refs) noexcept {
+    return ExecutorEngine.releaseRefs(Refs);
+  }
+  /// Release all retained references.
+  void releaseAllRefs() noexcept { ExecutorEngine.releaseAllRefs(); }
+
   /// Getter for statistics.
   Statistics::Statistics &getStatistics() noexcept { return Stat; }
 
@@ -271,12 +348,43 @@ public:
 #endif
 
 private:
+  /// Locks of `Mutex`, which a thread can hold while host code runs.
+  using WriteLock = GC::LongLock<std::unique_lock<std::shared_mutex>>;
+  using ReadLock = GC::LongLock<std::shared_lock<std::shared_mutex>>;
+
+  using BuiltInModules =
+      std::unordered_map<HostRegistration,
+                         std::unique_ptr<Runtime::Instance::ModuleInstance>>;
+  using ModuleList =
+      std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>>;
+
+  /// Modules that a cleanup took out of the VM, or did not put into it. The end
+  /// of the object terminates them, so the caller holds no lock of the VM then.
+  struct RetiredModules {
+    RetiredModules() = default;
+    RetiredModules(const RetiredModules &) = delete;
+    RetiredModules &operator=(const RetiredModules &) = delete;
+    ~RetiredModules() noexcept {
+      if (Active) {
+        Active.release()->terminate();
+      }
+      cleanupModInstContainer(Registered);
+      cleanupModInstContainer(BuiltIn);
+      cleanupModInstContainer(PlugIn);
+    }
+
+    std::unique_ptr<Runtime::Instance::ModuleInstance> Active;
+    ModuleList Registered;
+    BuiltInModules BuiltIn;
+    ModuleList PlugIn;
+  };
+
   std::vector<Runtime::Instance::ModuleInstance *> collectModuleInstances();
 
   /// Release and terminate all module instances in a sequence or map
   /// container, then clear the container.
   template <typename ContainerT>
-  void cleanupModInstContainer(ContainerT &Container) {
+  static void cleanupModInstContainer(ContainerT &Container) {
     for (auto &Item : Container) {
       Runtime::Instance::ModuleInstance *ModInst;
       if constexpr (std::is_same_v<
@@ -307,28 +415,31 @@ private:
 
   Expect<void> unsafeUnregisterModule(std::string_view Name);
 
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeRunWasmFile(const std::filesystem::path &Path, std::string_view Func,
-                    Span<const ValVariant> Params = {},
-                    Span<const ValType> ParamTypes = {});
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeRunWasmFile(Span<const Byte> Code, std::string_view Func,
-                    Span<const ValVariant> Params = {},
-                    Span<const ValType> ParamTypes = {});
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeRunWasmFile(const AST::Module &Module, std::string_view Func,
-                    Span<const ValVariant> Params = {},
-                    Span<const ValType> ParamTypes = {});
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeRunWasmFile(std::shared_ptr<AST::Module> Module, std::string_view Func,
-                    Span<const ValVariant> Params = {},
-                    Span<const ValType> ParamTypes = {});
+  /// `Call` is the async call that runs the function, or null. For
+  /// `MaxResults`, see `Executor::invoke`.
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeRunWasmFile(
+      const std::filesystem::path &Path, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeRunWasmFile(
+      Span<const Byte> Code, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeRunWasmFile(
+      const AST::Module &Module, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeRunWasmFile(
+      std::shared_ptr<AST::Module> Module, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
 
   /// Instantiate the validated module as the active one and execute.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   unsafeInstantiateAndExecute(const AST::Module &Module, std::string_view Func,
                               Span<const ValVariant> Params,
-                              Span<const ValType> ParamTypes);
+                              Span<const ValType> ParamTypes,
+                              Executor::AsyncCall *Call, uint32_t MaxResults);
 
   Expect<void> unsafeLoadWasm(const std::filesystem::path &Path);
   Expect<void> unsafeLoadWasm(Span<const Byte> Code);
@@ -338,6 +449,11 @@ private:
 
   Expect<void> unsafeInstantiate();
 
+  /// Make `NewModInst` the active module. The old one goes when no importer and
+  /// no async call holds it.
+  void unsafeReplaceActiveModule(
+      std::unique_ptr<Runtime::Instance::ModuleInstance> NewModInst) noexcept;
+
   /// In JIT or lazy JIT mode, compile and attach an executable to the module
   /// if it does not carry one yet. Eager JIT compilation failures fall back
   /// to the interpreter; without LLVM support this only logs a warning.
@@ -346,13 +462,18 @@ private:
 
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   unsafeExecute(std::string_view Func, Span<const ValVariant> Params = {},
-                Span<const ValType> ParamTypes = {});
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeExecute(std::string_view Mod, std::string_view Func,
-                Span<const ValVariant> Params = {},
-                Span<const ValType> ParamTypes = {});
+                Span<const ValType> ParamTypes = {},
+                Executor::AsyncCall *Call = nullptr,
+                uint32_t MaxResults = UINT32_MAX);
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeExecute(
+      std::string_view Mod, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
 
-  void unsafeCleanup();
+  /// Reset the VM, and give its old modules to `Retired`, which is empty. An
+  /// exception before the end of the old modules leaves the VM as it was. A
+  /// later one leaves a clean VM that lacks registrations of its host modules.
+  void unsafeCleanup(RetiredModules &Retired);
 
   std::vector<std::pair<std::string, const AST::FunctionType &>>
   unsafeGetFunctionList() const;
@@ -382,16 +503,17 @@ private:
 
   void unsafeInitVM();
 
-  void unsafeLoadBuiltInHosts();
-  void unsafeLoadPlugInHosts();
+  /// Make the host modules in the empty containers `BuiltIn` and `PlugIn`.
+  void unsafeLoadBuiltInHosts(BuiltInModules &BuiltIn) const;
+  void unsafeLoadPlugInHosts(ModuleList &PlugIn) const;
   void unsafeRegisterBuiltInHosts();
   void unsafeRegisterPlugInHosts();
 
   /// Helper function for execution.
-  Expect<std::vector<std::pair<ValVariant, ValType>>>
-  unsafeExecute(const Runtime::Instance::ModuleInstance *ModInst,
-                std::string_view Func, Span<const ValVariant> Params = {},
-                Span<const ValType> ParamTypes = {});
+  Expect<std::vector<std::pair<ValVariant, ValType>>> unsafeExecute(
+      const Runtime::Instance::ModuleInstance *ModInst, std::string_view Func,
+      Span<const ValVariant> Params = {}, Span<const ValType> ParamTypes = {},
+      Executor::AsyncCall *Call = nullptr, uint32_t MaxResults = UINT32_MAX);
 
   /// \name VM environment.
   /// @{
@@ -412,6 +534,8 @@ private:
   std::unique_ptr<LLVM::LazyJITEngine> LazyEngine;
 #endif
   Executor::Executor ExecutorEngine;
+  /// Producer of the calls of this VM, which run on its executor.
+  Executor::Producer Prod{ExecutorEngine.getProducer()};
   /// @}
 
   /// \name VM Storage.
@@ -421,14 +545,11 @@ private:
   /// Active module instance.
   std::unique_ptr<Runtime::Instance::ModuleInstance> ActiveModInst;
   /// Registered module instances by user.
-  std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>> RegModInsts;
+  ModuleList RegModInsts;
   /// Built-in module instances mapped to the configurations. For WASI.
-  std::unordered_map<HostRegistration,
-                     std::unique_ptr<Runtime::Instance::ModuleInstance>>
-      BuiltInModInsts;
+  BuiltInModules BuiltInModInsts;
   /// Loaded module instances from plug-ins.
-  std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>>
-      PlugInModInsts;
+  ModuleList PlugInModInsts;
   /// Self-owned store (nullptr if an outside store is assigned in constructor).
   std::unique_ptr<Runtime::StoreManager> Store;
   /// Reference to the store.

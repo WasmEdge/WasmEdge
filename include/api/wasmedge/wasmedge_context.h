@@ -86,6 +86,14 @@ typedef struct WasmEdge_GlobalInstanceContext WasmEdge_GlobalInstanceContext;
 typedef struct WasmEdge_CallingFrameContext WasmEdge_CallingFrameContext;
 
 /// Opaque struct of WasmEdge asynchronous result.
+///
+/// Each function that starts an asynchronous execution gives a new object. If
+/// the execution cannot start, the object is ready at once, and
+/// `WasmEdge_AsyncGet` gives the error. The function returns NULL if an
+/// argument that it needs is NULL, or if there is no memory for the object.
+///
+/// The object owns the return values and can outlive the VM or the executor
+/// that runs the execution.
 typedef struct WasmEdge_Async WasmEdge_Async;
 
 /// Opaque struct of WasmEdge VM.

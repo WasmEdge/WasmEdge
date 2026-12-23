@@ -3,6 +3,7 @@
 
 #include "avutil/avFrame.h"
 #include "ffmpeg_env.h"
+#include "plugin/plugin.h"
 
 #include "utils.h"
 
@@ -11,7 +12,11 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
 
 namespace WasmEdge {
 namespace Host {
@@ -43,6 +48,109 @@ TEST_F(FFmpegEnvTest, TakeFreeHandleSkipsNullAndLiveIds) {
   Next = 0;
   EXPECT_EQ(detail::takeFreeHandle(Next, Live), UINT32_C(1));
   EXPECT_EQ(detail::takeFreeHandle(Next, Live), UINT32_C(5));
+}
+
+// The modules that a VM makes in one load share their handles, and so do all
+// modules that the host makes by hand. No other two modules share them.
+TEST_F(FFmpegEnvTest, EnvPerModuleSet) {
+  using namespace std::literals::string_view_literals;
+  ASSERT_TRUE(AVFormatMod != nullptr);
+  ASSERT_TRUE(AVUtilMod != nullptr);
+  const auto *Plugin = WasmEdge::Plugin::Plugin::find("wasmedge_ffmpeg"sv);
+  ASSERT_NE(Plugin, nullptr);
+
+  int32_t const Ok = static_cast<int32_t>(ErrNo::Success);
+  int32_t const Unknown = static_cast<int32_t>(ErrNo::InternalError);
+  uint32_t const CtxPtr = UINT32_C(4);
+  uint32_t const DictPtr = UINT32_C(8);
+  std::string const Muxer("matroska");
+  std::string const File("set.mkv");
+  fillMemContent(MemInst, UINT32_C(100), Muxer);
+  fillMemContent(MemInst, UINT32_C(120), File);
+  fillMemContent(MemInst, UINT32_C(140), "KEYVALUE"sv);
+
+  auto Run = [&](WasmEdge::Runtime::Instance::ModuleInstance *TargetMod,
+                 const char *Name,
+                 std::initializer_list<WasmEdge::ValVariant> Args) {
+    auto *Inst = TargetMod->findFuncExports(Name);
+    EXPECT_NE(Inst, nullptr);
+    EXPECT_TRUE(Inst->getHostFunc().run(CallFrame, Args, Result));
+    return Result[0].get<int32_t>();
+  };
+  // A muxer of one module and a dictionary of another one.
+  auto Open = [&](auto *FormatMod, auto *UtilMod) {
+    fillMemContent(MemInst, CtxPtr, UINT32_C(8));
+    EXPECT_GE(Run(FormatMod,
+                  "wasmedge_ffmpeg_avformat_avformat_alloc_output_context2",
+                  {CtxPtr, UINT32_C(0), UINT32_C(100),
+                   static_cast<uint32_t>(Muxer.length()), UINT32_C(120),
+                   static_cast<uint32_t>(File.length())}),
+              0);
+    EXPECT_GE(Run(UtilMod, "wasmedge_ffmpeg_avutil_av_dict_set",
+                  {DictPtr, UINT32_C(140), UINT32_C(3), UINT32_C(143),
+                   UINT32_C(5), INT32_C(0)}),
+              0);
+    uint32_t CtxAt = CtxPtr;
+    uint32_t DictAt = DictPtr;
+    return std::pair(readUInt32(MemInst, CtxAt), readUInt32(MemInst, DictAt));
+  };
+  // Needs both handles, and takes the dictionary.
+  auto Use = [&](auto *FormatMod, std::pair<uint32_t, uint32_t> Ids) {
+    return Run(FormatMod,
+               "wasmedge_ffmpeg_avformat_avformatContext_set_metadata",
+               {Ids.first, Ids.second});
+  };
+
+  using ModuleSet =
+      std::map<std::string_view,
+               std::unique_ptr<WasmEdge::Runtime::Instance::ModuleInstance>>;
+  auto Make = [&](ModuleSet &Set, std::string_view Name) {
+    Set[Name] = Plugin->findModule(Name)->create();
+    ASSERT_NE(Set[Name], nullptr);
+  };
+  constexpr std::string_view Format = "wasmedge_ffmpeg_avformat"sv;
+  constexpr std::string_view Util = "wasmedge_ffmpeg_avutil"sv;
+  auto Load = [&](ModuleSet &Set) {
+    const WasmEdge::Plugin::LoadScope Scope;
+    for (const auto &Module : Plugin->modules()) {
+      Make(Set, Module.name());
+    }
+  };
+  auto OpenWith = [&](ModuleSet &Set) {
+    return Open(Set[Format].get(), Set[Util].get());
+  };
+
+  // Two loads, while the modules of the fixture exist, which the host made.
+  auto const HostMade = Open(AVFormatMod.get(), AVUtilMod.get());
+  ModuleSet First;
+  Load(First);
+  EXPECT_EQ(Use(First[Format].get(), HostMade), Unknown);
+  auto const FirstIds = OpenWith(First);
+  ModuleSet Second;
+  Load(Second);
+  EXPECT_EQ(Use(Second[Format].get(), FirstIds), Unknown);
+  EXPECT_EQ(Use(Second[Format].get(), OpenWith(Second)), Ok);
+  EXPECT_EQ(Use(First[Format].get(), FirstIds), Ok);
+
+  // Modules that the host makes on two threads.
+  ModuleSet ByHand;
+  std::thread([&] { Make(ByHand, Util); }).join();
+  EXPECT_EQ(Use(AVFormatMod.get(), Open(AVFormatMod.get(), ByHand[Util].get())),
+            Ok);
+  EXPECT_EQ(Use(AVFormatMod.get(), HostMade), Ok);
+
+  // A load of another thread in the middle of a load.
+  ModuleSet Outer;
+  {
+    const WasmEdge::Plugin::LoadScope Scope;
+    Make(Outer, Format);
+    std::thread([&] { Load(Second); }).join();
+    Make(Outer, Util);
+  }
+  EXPECT_EQ(Use(Outer[Format].get(), OpenWith(Outer)), Ok);
+  auto const OuterIds = OpenWith(Outer);
+  EXPECT_EQ(Use(Second[Format].get(), OuterIds), Unknown);
+  EXPECT_EQ(Use(Second[Format].get(), OpenWith(Second)), Ok);
 }
 
 // Strands an owned object of each kind (device lists aside), then drops the

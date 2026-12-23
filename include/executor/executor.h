@@ -21,6 +21,8 @@
 #include "common/errcode.h"
 #include "common/statistics.h"
 #include "common/types.h"
+#include "executor/producer.h"
+#include "executor/stopstate.h"
 #include "gc/controller.h"
 #include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
@@ -45,6 +47,10 @@
 
 namespace WasmEdge {
 namespace Executor {
+
+namespace Component {
+class CanonFunction;
+} // namespace Component
 
 namespace {
 
@@ -97,48 +103,63 @@ using TypeNN =
 /// Helper class for handling the pre- and post-host functions.
 class HostFuncHandler {
 public:
+  using Hook = std::shared_ptr<const std::function<void(void *)>>;
+
   void setPreHost(void *HostData, std::function<void(void *)> HostFunc) {
-    std::unique_lock Lock(Mutex);
-    PreHostData = HostData;
-    PreHostFunc = HostFunc;
+    set(PreHost, HostData, std::move(HostFunc));
   }
   void setPostHost(void *HostData, std::function<void(void *)> HostFunc) {
+    set(PostHost, HostData, std::move(HostFunc));
+  }
+  void invokePreHostFunc() const { invoke(PreHost); }
+  void invokePostHostFunc() const { invoke(PostHost); }
+
+private:
+  struct Entry {
+    Hook Func;
+    void *Data = nullptr;
+  };
+  struct Slot {
+    Entry Current;
+    /// Whether `Current` has a hook, so that a call without one takes no lock.
+    std::atomic<bool> IsSet = false;
+  };
+
+  // No code of a hook runs with the mutex held, its copy constructor and its
+  // destructor included.
+  void set(Slot &S, void *HostData, std::function<void(void *)> HostFunc) {
+    Entry Other;
+    if (HostFunc) {
+      Other.Func =
+          std::make_shared<std::function<void(void *)>>(std::move(HostFunc));
+    }
+    Other.Data = HostData;
     std::unique_lock Lock(Mutex);
-    PostHostData = HostData;
-    PostHostFunc = HostFunc;
+    S.IsSet.store(Other.Func != nullptr, std::memory_order_relaxed);
+    std::swap(S.Current, Other);
+    Lock.unlock();
   }
-  void invokePreHostFunc() {
-    std::function<void(void *)> FuncSnapshot;
-    void *DataSnapshot = nullptr;
+  void invoke(const Slot &S) const {
+    if (!S.IsSet.load(std::memory_order_relaxed)) {
+      return;
+    }
+    Entry Snapshot;
     {
       std::shared_lock Lock(Mutex);
-      FuncSnapshot = PreHostFunc;
-      DataSnapshot = PreHostData;
+      Snapshot = S.Current;
     }
-    if (FuncSnapshot.operator bool()) {
-      FuncSnapshot(DataSnapshot);
-    }
-  }
-  void invokePostHostFunc() {
-    std::function<void(void *)> FuncSnapshot;
-    void *DataSnapshot = nullptr;
-    {
-      std::shared_lock Lock(Mutex);
-      FuncSnapshot = PostHostFunc;
-      DataSnapshot = PostHostData;
-    }
-    if (FuncSnapshot.operator bool()) {
-      FuncSnapshot(DataSnapshot);
+    if (Snapshot.Func) {
+      auto Func = *Snapshot.Func;
+      Func(Snapshot.Data);
     }
   }
 
-private:
-  void *PreHostData = nullptr;
-  void *PostHostData = nullptr;
-  std::function<void(void *)> PreHostFunc = {};
-  std::function<void(void *)> PostHostFunc = {};
+  Slot PreHost;
+  Slot PostHost;
   mutable std::shared_mutex Mutex;
 };
+
+struct AsyncCall;
 
 /// Executor flow control class.
 class Executor {
@@ -156,6 +177,21 @@ public:
       Stat->setCostLimit(Conf.getStatisticsConfigure().getCostLimit());
     }
   }
+  /// Stops the calls of the executor and waits for the end of each async call.
+  /// So it also waits for a host function of such a call, and for a call that
+  /// the host function made in another executor, until a stop of that one. Each
+  /// later launch fails with Interrupted.
+  ///
+  /// The process aborts if the calling thread runs the finalizer of a module,
+  /// or a host function that this executor runs, also through another executor.
+  /// The end of an executor with async calls in a host function that a VM runs
+  /// is not supported, and a debug build asserts.
+  ///
+  /// Then it releases the references that the host retained.
+  ~Executor() noexcept {
+    Prod.beginTeardown();
+    releaseAllRefs();
+  }
 
   /// Getter for configuration.
   const Configure &getConfigure() const { return Conf; }
@@ -165,14 +201,19 @@ public:
       std::function<const Runtime::Instance::ModuleInstance *(
           std::string_view)>;
 
-  /// Instantiate a WASM Module as an anonymous module instance.
+  /// Instantiate a WASM Module as an anonymous module instance. `Stop` is the
+  /// stop state of the async call that instantiates the module, or null.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
-  instantiateModule(Runtime::StoreManager &StoreMgr, const AST::Module &Mod);
+  instantiateModule(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
+                    StopState *Stop = nullptr);
 
   /// Instantiate the sections of a core module into a caller-owned instance.
+  /// `Stop` is the stop state of the call that instantiates the module, or
+  /// null.
   Expect<void> instantiateModule(const CoreModuleFinder &ModuleFinder,
                                  Runtime::Instance::ModuleInstance &ModInst,
-                                 const AST::Module &Mod);
+                                 const AST::Module &Mod,
+                                 StopState *Stop = nullptr);
 
   /// Instantiate and register a WASM module as a named module instance.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
@@ -189,12 +230,15 @@ public:
                               std::string_view Name);
 
   /// Register a host function which will be invoked before calling a
-  /// host function.
+  /// host function. Each call runs its own copy of `HostFunc`. The last copy
+  /// can end on any thread that runs Wasm, so each such thread can destroy the
+  /// captured state. That destructor can set a hook again.
   Expect<void> registerPreHostFunction(void *HostData,
                                        std::function<void(void *)> HostFunc);
 
   /// Register a host function which will be invoked after calling a
-  /// host function.
+  /// host function, also after one that failed. The rules of `HostFunc` are
+  /// those of registerPreHostFunction.
   Expect<void> registerPostHostFunction(void *HostData,
                                         std::function<void(void *)> HostFunc);
 
@@ -205,10 +249,50 @@ public:
     LazyCompilationHandler = std::move(Callback);
   }
 
-  /// Invoke a WASM function by function instance.
+  /// Invoke a WASM function by function instance. `Call` is the async call that
+  /// invokes the function, or null. It reserved the roots of the results. With
+  /// no async call, the executor retains each struct and each array in the
+  /// returned vector, also one of the type externref, until the caller releases
+  /// it. The vector has only the first `MaxResults` results. The call discards
+  /// the others and never retains them, so the caller gets no struct or array
+  /// without a root. If `Task` is not null, the call runs on this component
+  /// thread and stops with the stop state that the thread has at the time.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   invoke(const Runtime::Instance::FunctionInstance *FuncInst,
-         Span<const ValVariant> Params, Span<const ValType> ParamTypes);
+         Span<const ValVariant> Params, Span<const ValType> ParamTypes,
+         AsyncCall *Call = nullptr,
+         const Runtime::Component::Thread *Task = nullptr,
+         uint32_t MaxResults = UINT32_MAX);
+
+  // The executor retains a struct or an array with a host root, which it owns
+  // until a release. Each retention makes one root. A null reference, an i31, a
+  // function, and the box of a host pointer get no root. The callers of the
+  // functions below hold no leaf lock and no lock of the collector.
+
+  /// End one root of this executor on the object of `Ref`. Returns false and
+  /// does nothing if there is none, so a second release or a value that this
+  /// executor did not retain is no error. Compares only the reference word and
+  /// reads no object. So `Ref` can be stale. It has the word of a live object
+  /// only after the generations of its block wrap, and then it can end the root
+  /// of that object. To release a value that this executor did not retain is an
+  /// error of the caller.
+  ///
+  /// In a host function, the object stays alive until the function returns.
+  bool releaseRef(const RefVariant &Ref) noexcept;
+  /// Release each reference, and return the number of the roots that ended.
+  uint32_t releaseRefs(Span<const RefVariant> Refs) noexcept;
+  /// End all roots of this executor, like a release of each.
+  void releaseAllRefs() noexcept;
+
+  /// Read a global or a table entry and retain the reference. No other thread
+  /// can free the object between the two. A failure retains nothing.
+  Expect<ValVariant>
+  getValueRetained(const Runtime::Instance::GlobalInstance &Glob) noexcept;
+  Expect<RefVariant> getRefRetained(const Runtime::Instance::TableInstance &Tab,
+                                    uint64_t Idx) noexcept;
+  /// Retain each reference. The caller keeps the objects alive until the call
+  /// returns. A failure retains nothing.
+  Expect<void> retainRefs(Span<const RefVariant> Refs) noexcept;
 
   /// Module-qualified stack trace of the most recent failed invocation on this
   /// thread. Valid right after an invocation returns an error, else stale.
@@ -216,18 +300,41 @@ public:
     return Span<const StackTraceEntry>{StackTrace}.first(StackTraceSize);
   }
 
-  /// Asynchronous invoke a WASM function by function instance.
+  /// Asynchronous invoke a WASM function by function instance. A launch that
+  /// fails gives a ready handle with the error. A cancel of the handle stops
+  /// only this call, and not a nested invocation that a host function in it
+  /// makes, also on this executor. `stop` reaches a nested one on this
+  /// executor.
+  ///
+  /// The worker holds the module of the function until it ended, so `terminate`
+  /// can release the module at any time after the launch. A module that is
+  /// destroyed in another way must outlive the worker, which can end later than
+  /// the handle gets ready. The destructor of the executor waits for the
+  /// worker.
+  ///
+  /// The launch waits for the end of a cleanup in progress of the VM that has
+  /// this executor. The handle has the error WrongVMWorkflow instead if the
+  /// calling thread runs the finalizer of a module, holds the lock of a VM, or
+  /// is in a call of the same executor.
   Async<Expect<std::vector<std::pair<ValVariant, ValType>>>>
   asyncInvoke(const Runtime::Instance::FunctionInstance *FuncInst,
               Span<const ValVariant> Params, Span<const ValType> ParamTypes);
 
-  /// Stop execution
-  void stop() noexcept {
-    StopToken.store(1, std::memory_order_relaxed);
-    atomicNotifyAll();
-  }
+  /// Stop each invocation that started before the call, and no later one. A
+  /// nested invocation of another executor in one of them runs until it
+  /// returns, and then the outer one stops.
+  ///
+  /// Compiled code is less exact. It sees a stop only if it was compiled with
+  /// the interruptible option. All compiled code of an executor shares one stop
+  /// signal, and only the first code that reads the signal stops.
+  void stop() noexcept { Prod.raiseStop(); }
+
+  Producer &getProducer() noexcept { return Prod; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+  friend class Component::CanonFunction;
+
   /// Run Wasm bytecode expression for initialization.
   Expect<void> runExpression(Runtime::StackManager &StackMgr,
                              AST::InstrView Instrs);
@@ -247,7 +354,8 @@ private:
   /// Instantiation of Module Instance.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
   instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
-              std::optional<std::string_view> Name = std::nullopt);
+              std::optional<std::string_view> Name = std::nullopt,
+              StopState *Stop = nullptr);
 
   /// Instantiation of Imports.
   Expect<void> instantiate(const CoreModuleFinder &ModuleFinder,
@@ -310,6 +418,15 @@ private:
       const AST::InstrView::iterator RetIt, bool IsTailCall = false,
       bool IsNativeEntry = false,
       const Runtime::Instance::ModuleInstance *CallerModInst = nullptr);
+
+  /// Run the host function of the top frame with its hooks in a NativeScope,
+  /// and push its results. `Caller` is the module of the calling frame, and
+  /// `Rets` is the buffer for the results. Pushes nothing on an error.
+  Expect<void>
+  runHostFunctionNative(Runtime::StackManager &StackMgr,
+                        const Runtime::Instance::FunctionInstance &Func,
+                        const Runtime::Instance::ModuleInstance *Caller,
+                        Span<ValVariant> Args, Span<ValVariant> Rets);
 
   /// Live module instances whose compiled code may be on the native stack at
   /// fault time: the current frame-stack modules plus every instance in a store
@@ -406,7 +523,6 @@ private:
                               int64_t Timeout) noexcept;
   Expect<uint64_t> atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
                                 uint64_t Address, uint64_t Count) noexcept;
-  void atomicNotifyAll() noexcept;
   /// @}
 
   /// \name Helper Functions for getting instances or types.
@@ -1198,6 +1314,40 @@ private:
     ExecutorContext SavedExecutionContext;
   };
 
+  /// RAII span of an invocation or an instantiation on the thread.
+  class InvocationScope {
+  public:
+    InvocationScope() noexcept
+        : Thread(GC::getThreadRecord()), Outer(Thread.Invocations) {}
+    ~InvocationScope() noexcept { endInvocations(Thread, Outer); }
+    InvocationScope(const InvocationScope &) = delete;
+    InvocationScope &operator=(const InvocationScope &) = delete;
+
+    /// Make an invocation of `P` the innermost one of the thread. Call this
+    /// once, before guest code runs. See `Invocation` for the others.
+    Expect<void>
+    start(const Producer &P, StopState *Launched,
+          const Runtime::Component::Thread *Task = nullptr) noexcept;
+
+  private:
+    GC::ThreadRecord &Thread;
+    Invocation *const Outer;
+  };
+
+  /// End the invocations of the calling thread inside of `Outer`, which is then
+  /// the innermost one, or all of them for null. `Thread` is its record. Also
+  /// ends those of other runtime copies, and makes the copy of `Outer` use its
+  /// stop state again.
+  static void endInvocations(GC::ThreadRecord &Thread,
+                             Invocation *Outer) noexcept;
+
+  /// Use the stop state that the innermost invocation has now. A component
+  /// thread calls this before guest code continues after a park.
+  static void reloadStop() noexcept;
+
+  /// Stop state for the guest code that this runtime copy runs on the thread.
+  /// `Invocation` sets and clears it, so it is never null while that code runs.
+  static thread_local StopState *CurrentStop;
   /// Pointer to current object.
   static thread_local Executor *This;
   /// Stack passed into compiled functions
@@ -1205,10 +1355,11 @@ private:
   /// Execution context for compiled functions
   static thread_local ExecutorContext ExecutionContext;
   /// Pending exception passing across the compiled and the native-entered
-  /// frames: the record of the innermost stack registration of the thread, or
-  /// `DefaultPendingExn` while the thread has none. Never null.
-  static thread_local GC::PendingExnRecord *PendingExn;
-  static thread_local GC::PendingExnRecord DefaultPendingExn;
+  /// frames: the record of the innermost stack registration of the thread. Only
+  /// for a thread in an invocation or an instantiation.
+  static GC::PendingExnRecord &getPendingExn() noexcept {
+    return *GC::getThreadRecord().PendingExn;
+  }
   /// Record stack trace on error
   static thread_local std::array<StackTraceEntry, 256> StackTrace;
   static thread_local size_t StackTraceSize;
@@ -1217,10 +1368,8 @@ private:
   const Configure Conf;
   /// Executor statistics
   Statistics::Statistics *Stat;
-  /// Stop execution
-  std::atomic_uint32_t StopToken = 0;
-  /// Memory instance this Executor is currently waiting on (for stop()).
-  std::atomic<Runtime::Instance::MemoryInstance *> WaitingMemory = nullptr;
+  /// Producer of the invocations of this executor
+  Producer Prod;
   /// Executor Host Function Handler
   HostFuncHandler HostFuncHelper = {};
   /// Callback for lazy function compilation

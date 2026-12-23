@@ -37,6 +37,8 @@ namespace WasmEdge {
 
 // >>>>>>>> Type definitions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
+struct LayoutDigest;
+
 using Byte = uint8_t;
 
 /// Round Value up to the next multiple of Alignment, a non-zero power of two.
@@ -322,6 +324,8 @@ public:
   }
 
 private:
+  friend struct LayoutDigest;
+
   union {
     // Compiled code passes a ValType to the runtime as an i64, so both need the
     // same alignment.
@@ -370,6 +374,8 @@ public:
   uint32_t getTypeIndex() const noexcept { return Inner.Data.Idx; }
 
 private:
+  friend struct LayoutDigest;
+
   // The ValType has reserved the padding 2 bytes.
   // Therefore, use the first byte to store the flag.
   union {
@@ -400,6 +406,11 @@ namespace Runtime::RefSlot {
 inline uint64_t *word(RefVariant &Ref) noexcept;
 inline const uint64_t *word(const RefVariant &Ref) noexcept;
 } // namespace Runtime::RefSlot
+
+// API that put a host pointer in the box of an external reference. Only the
+// same API gets the pointer back, because the other one cannot know its type.
+enum class ExternTag : uint8_t { Default, WasmCAPI };
+inline constexpr size_t kExternTagCount = 2;
 
 /// RefType variant definition. A reference is one 64-bit word: a heap offset
 /// with the generation of its object in the high half, or a tagged i31 value.
@@ -438,14 +449,16 @@ struct RefVariant {
   static RefVariant makeException(uint64_t Off) noexcept { return make(Off); }
   // Make an external reference to a host object. The host pointer goes into
   // a box in the reference heap. A null pointer gives a null reference, and
-  // RefHeapFull means that the heap cannot box a non-null pointer.
+  // RefHeapFull means that the heap cannot box a non-null pointer. Two tags
+  // give two boxes of one pointer.
   WASMEDGE_EXPORT static Expect<RefVariant>
-  tryMakeExtern(const void *P) noexcept;
+  tryMakeExtern(const void *P, ExternTag Tag = ExternTag::Default) noexcept;
   // Same as tryMakeExtern, but a full heap gives a null reference.
   WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
-  // Release the box of the host pointer. Every external reference to it then
-  // decodes to null.
-  WASMEDGE_EXPORT static void releaseExtern(const void *P) noexcept;
+  // Release the box of the host pointer with the tag `Tag`. Every external
+  // reference to this box then decodes to null.
+  WASMEDGE_EXPORT static void
+  releaseExtern(const void *P, ExternTag Tag = ExternTag::Default) noexcept;
 
   // Getter for the heap offset with its generation, or the tagged i31 value.
   uint64_t getOffset() const noexcept { return Word; }
@@ -457,10 +470,12 @@ struct RefVariant {
   WASMEDGE_EXPORT const Runtime::Instance::ExceptionInstance *
   getExceptionInst() const noexcept;
   // Getter for the host object of an external reference, or null if the
-  // reference does not hold a box.
-  WASMEDGE_EXPORT const void *getExternHost() const noexcept;
-  template <typename T> T *getExternPtr() const noexcept {
-    return static_cast<T *>(const_cast<void *>(getExternHost()));
+  // reference does not hold a box with the tag `Tag`.
+  WASMEDGE_EXPORT const void *
+  getExternHost(ExternTag Tag = ExternTag::Default) const noexcept;
+  template <typename T>
+  T *getExternPtr(ExternTag Tag = ExternTag::Default) const noexcept {
+    return static_cast<T *>(const_cast<void *>(getExternHost(Tag)));
   }
 
   // Tag bit of an i31 value in the pointer word.
@@ -482,6 +497,7 @@ struct RefVariant {
   }
 
 private:
+  friend struct LayoutDigest;
   friend uint64_t *Runtime::RefSlot::word(RefVariant &Ref) noexcept;
   friend const uint64_t *Runtime::RefSlot::word(const RefVariant &Ref) noexcept;
 

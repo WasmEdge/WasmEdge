@@ -175,6 +175,21 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_ExecutorContext *WasmEdge_ExecutorCreate(
 /// included, over all VM and store contexts. An instantiation that needs more
 /// fails with the error "reference heap full".
 ///
+/// This function copies the active data segments to their memories with no
+/// synchronization. So these rules apply to each memory that an active data
+/// segment of the module writes, also to an imported one, from the call until
+/// this function returns:
+///
+/// - No other thread grows a shared memory, or accesses the bytes of a segment
+///   in it. This includes atomic accesses.
+/// - No other thread uses a memory that is not shared.
+///
+/// The rules apply to WASM code and to native code, and also if this function
+/// fails, because it can write some segments before the error. A thread that
+/// uses the bytes later must synchronize with the return of this function, for
+/// example with a mutex. A function of the module that appears in a table does
+/// not tell that the data is ready.
+///
 /// \param Cxt the WasmEdge_ExecutorContext to instantiate the module.
 /// \param [out] ModuleCxt the output WasmEdge_ModuleInstanceContext if
 /// succeeded.
@@ -208,6 +223,9 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ExecutorInstantiate(
 /// output module instance even if the store is destroyed. When the
 /// module instance is deleted, it will be unregistered from the store
 /// automatically.
+///
+/// See `WasmEdge_ExecutorInstantiate` for the memories that other threads must
+/// not use during the call.
 ///
 /// \param Cxt the WasmEdge_ExecutorContext to instantiate the module.
 /// \param [out] ModuleCxt the output WasmEdge_ModuleInstanceContext if
@@ -271,6 +289,13 @@ WasmEdge_ExecutorRegisterImportWithAlias(
 /// context from the module instance. Then developers can invoke the function
 /// through this API.
 ///
+/// If the `Returns` buffer length is smaller than the arity of the function,
+/// the overflowed return values will be discarded.
+///
+/// The executor retains each struct and each array that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_ExecutorReleaseRef`.
+/// It retains no discarded value.
+///
 /// \param Cxt the WasmEdge_ExecutorContext.
 /// \param FuncCxt the function instance context to invoke.
 /// \param Params the WasmEdge_Value buffer with the parameter values.
@@ -293,6 +318,9 @@ WasmEdge_ExecutorInvoke(WasmEdge_ExecutorContext *Cxt,
 /// context from the module instance. Then developers can invoke the function
 /// asynchronously through this API.
 ///
+/// The execution keeps the module instance of the function, so the caller can
+/// delete the module instance after this function returns.
+///
 /// \param Cxt the WasmEdge_ExecutorContext.
 /// \param FuncCxt the function instance context to invoke.
 /// \param Params the WasmEdge_Value buffer with the parameter values.
@@ -306,10 +334,98 @@ WasmEdge_ExecutorAsyncInvoke(WasmEdge_ExecutorContext *Cxt,
                              const WasmEdge_Value *Params,
                              const uint32_t ParamLen) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Release one retention of a struct or an array.
+///
+/// An object that the runtime gives to the host stays valid in one of three
+/// ways:
+///
+/// - Retained: the executor keeps the object alive until a release or until the
+///   deletion of the executor. The functions that invoke a WASM function and
+///   wait for it, and the functions with the suffix `Retained`, give retained
+///   references.
+/// - Owned by the handle: a WasmEdge_Async keeps the results of its execution
+///   alive until its deletion. `WasmEdge_AsyncGet` gives these.
+/// - Borrowed: nothing keeps the object alive for the host. The parameters of a
+///   host function are valid until it returns. The getters without the suffix
+///   give a null reference instead of a struct or an array.
+///
+/// The runtime retains a struct or an array whatever its value type is, so also
+/// one that the WASM code converted to an externref. It retains no other value,
+/// such as a function, an i31, a null reference, or an external reference of
+/// the host.
+///
+/// Each retention is independent. If the host got the same object three times,
+/// it releases it three times. A VM and its executor share their retentions.
+/// Two other executors do not.
+///
+/// This function compares only the bits of the reference, not its value type.
+/// So the value can also be one that was released before, also if its object is
+/// already freed. The bits of a freed object come back for a new one only after
+/// about four billion allocations, and then this function can release the new
+/// one. Release only what this executor retained. The runtime cannot always
+/// detect another value.
+///
+/// A host function can release a reference that it returns or still uses. The
+/// object stays valid until the host function returns.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ExecutorContext.
+/// \param Ref the WasmEdge_Value with the reference to release.
+///
+/// \returns true if the function released a retention. False if the executor
+/// retains no object with this value, or if the `Cxt` is NULL.
+WASMEDGE_CAPI_EXPORT extern bool
+WasmEdge_ExecutorReleaseRef(WasmEdge_ExecutorContext *Cxt,
+                            const WasmEdge_Value Ref) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Release one retention for each value of an array.
+///
+/// This function does the same as `WasmEdge_ExecutorReleaseRef` for each value.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ExecutorContext.
+/// \param Refs the WasmEdge_Value buffer with the references to release.
+/// \param Len the buffer length.
+///
+/// \returns the number of the released retentions. 0 if the `Cxt` or the `Refs`
+/// is NULL.
+WASMEDGE_CAPI_EXPORT extern uint32_t
+WasmEdge_ExecutorReleaseRefs(WasmEdge_ExecutorContext *Cxt,
+                             const WasmEdge_Value *Refs,
+                             const uint32_t Len) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Release all retentions of an executor.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ExecutorContext.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ExecutorReleaseAllRefs(
+    WasmEdge_ExecutorContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
 /// Deletion of the WasmEdge_ExecutorContext.
 ///
 /// After calling this function, the context will be destroyed and should
-/// __NOT__ be used.
+/// __NOT__ be used. This function releases all references that the executor
+/// retains.
+///
+/// This function asks the executions of the executor to stop and waits for the
+/// end of each asynchronous one. So it also waits for a host function of such
+/// an execution, and for an execution that the host function started in another
+/// executor or VM. It does not wait for a synchronous execution on another
+/// thread, so the caller must make sure that none runs.
+///
+/// The wait has no end if a host function never returns, or if compiled code
+/// without the interruptible option loops forever. If two or more executions
+/// loop in compiled code, only one of them sees the stop, so first call
+/// `WasmEdge_AsyncCancel` and `WasmEdge_AsyncWaitFor` in turns for each handle
+/// until the wait gives true.
+///
+/// This function is not supported in the finalizer of a module instance, and in
+/// a host function that this executor runs. There it logs an error and does not
+/// delete the context, which stays valid. The caller must not delete an
+/// executor with asynchronous executions in a host function that a VM runs.
 ///
 /// \param Cxt the WasmEdge_ExecutorContext to destroy.
 WASMEDGE_CAPI_EXPORT extern void
@@ -444,6 +560,17 @@ WasmEdge_CallingFrameGetMemoryInstance(const WasmEdge_CallingFrameContext *Cxt,
 
 /// Wait for a WasmEdge_Async execution.
 ///
+/// When this function returns, the result is ready. The thread of the execution
+/// can still run for a short time. The caller must not wait in a host function
+/// that a VM runs for an execution of the same VM, because both can need the
+/// lock of the VM. This rule applies to each function that waits.
+///
+/// In the finalizer of a module instance, each function that waits returns at
+/// once. `WasmEdge_AsyncWaitFor` gives false there, `WasmEdge_AsyncGet` and
+/// `WasmEdge_AsyncGetRetained` give the error
+/// `WasmEdge_ErrCode_WrongVMWorkflow`, and `WasmEdge_AsyncGetReturnsLength`
+/// gives 0.
+///
 /// \param Cxt the WasmEdge_Async.
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_AsyncWait(const WasmEdge_Async *Cxt) WASMEDGE_CAPI_NOEXCEPT;
@@ -460,6 +587,20 @@ WasmEdge_AsyncWaitFor(const WasmEdge_Async *Cxt,
                       uint64_t Milliseconds) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Cancel a WasmEdge_Async execution.
+///
+/// This function stops only this execution. It does not stop a host function,
+/// or an execution that a host function started, also one of the same VM or
+/// executor. This execution stops after the host function returns. A stop of
+/// the whole VM or executor also reaches the executions that host functions
+/// started on it, but only the C++ API has such a stop. This function does
+/// nothing if the result is ready.
+///
+/// This is not exact for compiled code. A loop of compiled code sees a stop
+/// only if it was compiled with the option of
+/// `WasmEdge_ConfigureCompilerSetInterruptible`, and all compiled code of a VM
+/// or an executor shares one stop signal. The first code that reads the signal
+/// stops, so this function can stop another execution of the same VM or
+/// executor instead.
 ///
 /// \param Cxt the WasmEdge_Async.
 WASMEDGE_CAPI_EXPORT void
@@ -485,6 +626,12 @@ WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_AsyncGetReturnsLength(
 /// execution status and the return values.
 /// If the `Returns` buffer length is smaller than the arity of the function,
 /// the overflowed return values will be discarded.
+/// Each call gives the same result. This function returns an error if the `Cxt`
+/// is NULL.
+///
+/// The WasmEdge_Async owns the references in the return values. They are valid
+/// until its deletion, and the caller does not release them. To keep one
+/// longer, use `WasmEdge_AsyncGetRetained`.
 ///
 /// \param Cxt the WasmEdge_Async.
 /// \param [out] Returns the WasmEdge_Value buffer to fill the return values.
@@ -496,10 +643,37 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result
 WasmEdge_AsyncGet(const WasmEdge_Async *Cxt, WasmEdge_Value *Returns,
                   const uint32_t ReturnLen) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Wait and get the result of WasmEdge_Async execution, and retain the
+/// references.
+///
+/// This function does the same as `WasmEdge_AsyncGet`. In addition, `Producer`
+/// retains each struct and each array that this function writes to `Returns`,
+/// until the caller releases it. See `WasmEdge_ExecutorReleaseRef`. So the
+/// values stay valid after the deletion of the WasmEdge_Async. Each call adds
+/// one retention for each of them, and a discarded value gets none.
+///
+/// `Producer` can be another executor than the one of the execution. For the
+/// executor of a VM, use `WasmEdge_VMGetExecutorContext`.
+///
+/// This function returns an error if the `Producer` or the `Cxt` is NULL, or if
+/// the execution failed. Then it retains nothing.
+///
+/// \param Producer the WasmEdge_ExecutorContext that retains the references.
+/// \param Cxt the WasmEdge_Async.
+/// \param [out] Returns the WasmEdge_Value buffer to fill the return values.
+/// \param ReturnLen the return buffer length.
+///
+/// \returns WasmEdge_Result. Call `WasmEdge_ResultGetMessage` for the error
+/// message.
+WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_AsyncGetRetained(
+    WasmEdge_ExecutorContext *Producer, const WasmEdge_Async *Cxt,
+    WasmEdge_Value *Returns, const uint32_t ReturnLen) WASMEDGE_CAPI_NOEXCEPT;
+
 /// Deletion of the WasmEdge_Async.
 ///
 /// After calling this function, the context will be destroyed and should
-/// __NOT__ be used.
+/// __NOT__ be used. An execution that did not end continues to run. A reference
+/// that `WasmEdge_AsyncGet` gave is not valid any more.
 ///
 /// \param Cxt the WasmEdge_Async to destroy.
 WASMEDGE_CAPI_EXPORT void

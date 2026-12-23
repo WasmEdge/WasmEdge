@@ -5,6 +5,7 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "gc/controller.h"
 #include "system/stacktrace.h"
 
 #include <algorithm>
@@ -29,21 +30,25 @@ namespace WasmEdge {
 namespace Executor {
 
 thread_local bool ComponentExecutor::InEntry = false;
+thread_local const Runtime::Component::Thread *ComponentExecutor::TaskStack =
+    nullptr;
 
 // Instantiate a component. See "include/executor/component/executor.h".
 Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
 ComponentExecutor::instantiateComponent(
     Runtime::Component::StoreManager &StoreMgr,
-    const AST::Component::Component &Comp) {
-  return instantiate(StoreMgr, Comp);
+    const AST::Component::Component &Comp, StopState *Stop) {
+  GC::Controller::startWorkersAtEntry();
+  return instantiate(StoreMgr, Comp, std::nullopt, Stop);
 }
 
 // Register a named component. See "include/executor/component/executor.h".
 Expect<std::unique_ptr<Runtime::Instance::ComponentInstance>>
 ComponentExecutor::registerComponent(Runtime::Component::StoreManager &StoreMgr,
                                      const AST::Component::Component &Comp,
-                                     std::string_view Name) {
-  return instantiate(StoreMgr, Comp, Name);
+                                     std::string_view Name, StopState *Stop) {
+  GC::Controller::startWorkersAtEntry();
+  return instantiate(StoreMgr, Comp, Name, Stop);
 }
 
 // Register an instantiated component. See
@@ -63,11 +68,12 @@ Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>
 ComponentExecutor::invoke(
     const Runtime::Instance::ComponentFunctionInstance *FuncInst,
     Span<const ComponentValVariant> Params,
-    Span<const ComponentValType> ParamTypes) {
+    Span<const ComponentValType> ParamTypes, StopState *Stop) {
   if (unlikely(FuncInst == nullptr)) {
     spdlog::error(ErrCode::Value::FuncNotFound);
     return Unexpect(ErrCode::Value::FuncNotFound);
   }
+  GC::Controller::startWorkersAtEntry();
   const auto &FuncType = FuncInst->getFuncType();
   auto *Inst = FuncInst->getComponentInstance();
   const auto &TypeInst = *FuncInst->getTypeInstance();
@@ -98,7 +104,7 @@ ComponentExecutor::invoke(
   std::vector<ComponentValVariant> Results;
   bool Cancelled = false;
   auto &Root = *Inst->getRoot();
-  EXPECTED_TRY(runEntry(Root, /*IsInstantiate=*/false, [&]() -> Expect<void> {
+  auto Body = [&]() -> Expect<void> {
     // A trapped instance tree rejects every further entry.
     if (Inst->getRoot()->isPoisoned()) {
       spdlog::error(ErrCode::Value::ComponentCannotEnter);
@@ -133,7 +139,8 @@ ComponentExecutor::invoke(
     return pump(
         Root, [T]() { return T->isResolved() || T->isAborted(); },
         T->isFuncTypeAsync() ? nullptr : T->getImplicitThread(), nullptr);
-  }));
+  };
+  EXPECTED_TRY(runEntry(Root, /*IsInstantiate=*/false, Stop, Body));
 
   std::vector<std::pair<ComponentValVariant, ComponentValType>> Returns;
   if (!Cancelled) {
@@ -155,7 +162,7 @@ ComponentExecutor::invoke(
 // Run one embedder entry. See "include/executor/component/executor.h".
 Expect<void>
 ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
-                            bool IsInstantiate,
+                            bool IsInstantiate, StopState *Stop,
                             const std::function<Expect<void>()> &Body) {
   // An OS thread runs one entry at a time.
   if (InEntry) {
@@ -170,32 +177,54 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
   for (auto *Store : Stores) {
     Locks.emplace_back(Store->EntryMutex);
   }
+  const GC::LockDepthScope Locked;
   for (auto *Store : Stores) {
     Store->EntryRoot = &Root;
   }
   Root.EntryStores = std::move(Stores);
   Root.Instantiating = IsInstantiate;
+  StopState Own;
+  Core.getProducer().initStopState(Own);
+  Root.EntryStop = Stop != nullptr ? Stop : &Own;
+  Root.SchedulerStop = Stop;
   InEntry = true;
   auto Res = Body();
   Root.Instantiating = false;
   const auto Roots = Root.EntryStores;
   // The host tasks the entry left ready take their turn, but for those a
   // guest call nests.
+  auto IsLeft = [this](const Runtime::Component::Thread &Parked) {
+    return getGuestThread(Parked) == nullptr;
+  };
   if (!getTrap(Roots).has_value()) {
-    while (Runtime::Component::Thread *Next = findReadyThread(
-               Roots, [this](const Runtime::Component::Thread &Parked) {
-                 return getGuestThread(Parked) == nullptr;
-               })) {
+    while (Runtime::Component::Thread *Next = findReadyThread(Roots, IsLeft)) {
+      if (Stop != nullptr && Stop->isStopped()) {
+        // The stop ends the stores of these tasks as well.
+        setTrap(ErrCode::Value::Terminated, Root);
+        for (auto *Store : Roots) {
+          if (findReadyThread({&Store, 1}, IsLeft) != nullptr) {
+            setTrap(ErrCode::Value::Terminated, *Store);
+          }
+        }
+        break;
+      }
       resumeThread(*Next);
     }
   }
-  // A store that trapped is torn down; an orderly termination poisons none.
+  // A store that trapped is torn down; an orderly termination poisons none. It
+  // goes last, because it would hide the tasks that a trap poisons.
   const std::optional<ErrCode> Trap = getTrap(Roots);
-  for (auto *Store : Roots) {
-    if (Store->Trap.has_value()) {
-      Store->abortTasks(Store->Trap->getEnum() != ErrCode::Value::Terminated);
-      Store->Trap.reset();
+  for (const bool IsPoisoning : {true, false}) {
+    for (auto *Store : Roots) {
+      if (Store->Trap.has_value() &&
+          (Store->Trap->getEnum() != ErrCode::Value::Terminated) ==
+              IsPoisoning) {
+        Store->abortTasks(IsPoisoning);
+      }
     }
+  }
+  for (auto *Store : Roots) {
+    Store->Trap.reset();
   }
   for (auto *Store : Roots) {
     Store->drainEndedTasks();
@@ -203,6 +232,8 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
     Store->EntryRoot = nullptr;
   }
   InEntry = false;
+  Root.EntryStop = nullptr;
+  Root.SchedulerStop = nullptr;
   Root.EntryStores.clear();
   if (Trap.has_value() && Res) {
     return Unexpect(*Trap);
@@ -216,9 +247,12 @@ Runtime::Component::Thread *ComponentExecutor::newRootThread(
     std::function<void(Runtime::Component::Thread &)> Body) {
   Runtime::Component::Thread *Stack =
       Store.newThread(T, [this, &Store, Run = std::move(Body)]() {
+        // The thread that resumes this one holds the locks of the entry.
+        const GC::LockDepthScope Locked;
         InEntry = true;
         Runtime::Component::Thread *Cur = getCurrentThread(Store);
         assuming(Cur != nullptr);
+        TaskStack = &Cur->getRoot();
         Run(*Cur);
       });
   // A thread that is ended at birth got no stack from the host.
@@ -251,7 +285,13 @@ ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
     return Unexpect(ErrCode::Value::CallStackExhausted);
   }
   EXPECTED_TRY(auto Rets,
-               Core.invoke(Func, Args, Func->getFuncType().getParamTypes()));
+               Core.invoke(Func, Args, Func->getFuncType().getParamTypes(),
+                           nullptr, TaskStack)
+                   .map_error([this](ErrCode Err) {
+                     return getCoreError(Err, TaskStack != nullptr
+                                                  ? TaskStack->getStopState()
+                                                  : nullptr);
+                   }));
   std::vector<ValVariant> Vals;
   Vals.reserve(Rets.size());
   for (auto &[Val, Type] : Rets) {
@@ -260,10 +300,25 @@ ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
   return Vals;
 }
 
+// The error of a core call. See "include/executor/component/executor.h".
+ErrCode ComponentExecutor::getCoreError(ErrCode Err,
+                                        const StopState *Stop) const noexcept {
+  if (Err != ErrCode::Value::Interrupted || Stop == nullptr ||
+      !Stop->isStopped()) {
+    return Err;
+  }
+  return Stop->Owner != nullptr ? ErrCode::Value::Terminated
+                                : ErrCode::Value::ComponentAsyncAborted;
+}
+
 // Latch a trap. See "include/executor/component/executor.h".
 void ComponentExecutor::setTrap(
     ErrCode Err, const Runtime::Instance::ComponentInstance &Inst) noexcept {
   if (Err.getEnum() == ErrCode::Value::ComponentAsyncAborted) {
+    return;
+  }
+  // A stack that unwinds ends with its tasks, whatever error its code returns.
+  if (TaskStack != nullptr && TaskStack->isUnwinding()) {
     return;
   }
   auto *Root = Inst.getRoot();

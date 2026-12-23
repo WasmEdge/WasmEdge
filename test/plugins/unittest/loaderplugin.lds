@@ -1,0 +1,9 @@
+{
+  global:
+    getLoaderPluginControl;
+    GetDescriptor;
+    WasmEdge_Plugin_GetDescriptor;
+    wasmedge_plugin_refheap_attach;
+  local:
+    *;
+};

@@ -35,6 +35,9 @@
 #include "common/span.h"
 #include "plugin/plugin.h"
 
+#include <cstdint>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -45,15 +48,20 @@ namespace WasiCrypto {
 
 class Context {
 public:
-  // Singleton
+  /// The state for a new module. The modules of one load of a VM share a state,
+  /// and so do all modules that a host makes by hand.
   static std::shared_ptr<Context> getInstance() noexcept {
     std::unique_lock Lock(Mutex);
-    std::shared_ptr<Context> CtxPtr = Instance.lock();
-    if (!CtxPtr) {
-      CtxPtr.reset(new Context());
-      Instance = CtxPtr;
+    for (auto It = Instances.begin(); It != Instances.end();) {
+      It = It->second.expired() ? Instances.erase(It) : std::next(It);
     }
-    return CtxPtr;
+    auto &Instance = Instances[Plugin::LoadScope::getId()];
+    std::shared_ptr<Context> Ptr = Instance.lock();
+    if (!Ptr) {
+      Ptr.reset(new Context());
+      Instance = Ptr;
+    }
+    return Ptr;
   }
 
   Context(const Context &) = delete;
@@ -360,7 +368,8 @@ private:
       SecretsManagerManager{0x0b};
 
   static std::shared_mutex Mutex;
-  static std::weak_ptr<Context> Instance;
+  /// The states by the id of the load.
+  static std::map<uint64_t, std::weak_ptr<Context>> Instances;
 };
 
 } // namespace WasiCrypto

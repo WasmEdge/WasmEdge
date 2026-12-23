@@ -290,6 +290,9 @@ WasmEdge_ValueIsNullRef(const WasmEdge_Value Val) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Retrieve the function instance context from the WASM value.
 ///
+/// The function instance is borrowed. It is valid while the caller keeps its
+/// module instance alive.
+///
 /// \param Val the WasmEdge_Value struct.
 ///
 /// \returns pointer to function instance context in the input struct. NULL if
@@ -299,9 +302,10 @@ WasmEdge_ValueGetFuncRef(const WasmEdge_Value Val) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Retrieve the external reference from the WASM value.
 ///
-/// An external reference that a module made from a reference of its own, with
-/// `extern.convert_any`, holds no object of the host: this function returns
-/// NULL for it, while `WasmEdge_ValueIsNullRef` returns false.
+/// Only a pointer from `WasmEdge_ValueGenExternRef` comes back. A struct or an
+/// array that the WASM code converted with `extern.convert_any` gives NULL,
+/// and so does a reference that the Wasm C API (`wasm.h`) made. For these,
+/// `WasmEdge_ValueIsNullRef` returns false.
 ///
 /// \param Val the WasmEdge_Value struct.
 ///

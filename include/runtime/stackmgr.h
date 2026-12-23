@@ -15,6 +15,7 @@
 
 #include "ast/instruction.h"
 #include "common/types.h"
+#include "gc/controller.h"
 #include "runtime/instance/module.h"
 
 #include <algorithm>
@@ -101,7 +102,25 @@ public:
     ValueStack.reserve(2048U);
     FrameStack.reserve(16U);
   }
+  /// A stack that runs code on the calling thread. It is registered with the
+  /// collector until it ends, as by `GC::Controller::registerStack`.
+  StackManager(GC::Controller &Ctrl, GC::PendingExnRecord **Current) noexcept
+      : StackManager() {
+    Reg.emplace(Ctrl, ValueStack, Current);
+  }
   ~StackManager() = default;
+
+  /// Getter for the registration of a stack that runs code.
+  GC::Registration &getRegistration() noexcept {
+    assuming(Reg);
+    return *Reg;
+  }
+
+  /// Safepoint of the thread that runs code on this stack. Each reference that
+  /// the thread still needs is in a root.
+  void pollSafepoint() noexcept {
+    getRegistration().getController().gcSafepoint();
+  }
 
   /// Getter for stack size.
   size_t size() const noexcept { return ValueStack.size(); }
@@ -380,6 +399,8 @@ private:
   /// meanwhile can stay here.
   std::vector<size_t> Written;
 #endif
+  /// Ends before the value stack.
+  std::optional<GC::Registration> Reg;
   /// @}
 
   // The functions below keep the width of each entry in a debug build.

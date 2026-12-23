@@ -85,6 +85,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// An abort unwinds the body; a pending cancellation is delivered here and
   /// resolves the task.
   Expect<void> checkWake(Thread::WakeReason Wake) noexcept {

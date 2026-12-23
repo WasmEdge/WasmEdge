@@ -10,6 +10,8 @@
 #include "experimental/scope.hpp"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
+#include "runtime/refheap.h"
+#include "runtime/sharedstate.h"
 #include "system/winapi.h"
 #include "vm/vm.h"
 #include "llvm/codegen.h"
@@ -28,6 +30,7 @@
 #endif
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -120,9 +123,6 @@ struct WasmEdge_CallingFrameContext {};
 
 // WasmEdge_Async implementation.
 struct WasmEdge_Async {
-  template <typename... Args>
-  WasmEdge_Async(Args &&...Vals) noexcept
-      : Async(std::forward<Args>(Vals)...) {}
   WasmEdge::Async<WasmEdge::Expect<
       std::vector<std::pair<WasmEdge::ValVariant, WasmEdge::ValType>>>>
       Async;
@@ -355,6 +355,44 @@ fillWasmEdge_ValueArr(Span<const std::pair<ValVariant, ValType>> Vec,
   }
 }
 
+// Helper function for the number of the results that a call copies to `Val`.
+inline constexpr uint32_t getTakenCount(const WasmEdge_Value *Val,
+                                        const uint32_t Len) noexcept {
+  return Val != nullptr ? Len : 0;
+}
+
+// Helper function for the value of a getter that retains nothing. The host
+// would not know when an object goes, so it gets a null reference instead.
+inline WasmEdge_Value genBorrowedValue(const ValVariant &Val,
+                                       const ValType &T) noexcept {
+  if (T.isRefType() &&
+      Runtime::RefHeap::isDataOffset(Val.get<RefVariant>().getOffset())) {
+    return genWasmEdge_Value(RefVariant(), T.getNullableRef());
+  }
+  return genWasmEdge_Value(Val, T);
+}
+
+// Helper functions for the release of retained references.
+inline RefVariant genRefVariant(const WasmEdge_Value &Val) noexcept {
+  return ValVariant::wrap<RefVariant>(
+             to_WasmEdge_128_t<WasmEdge::uint128_t>(Val.Value))
+      .get<RefVariant>();
+}
+template <typename T>
+inline bool releaseValue(T &Owner, const WasmEdge_Value &Val) noexcept {
+  return genValType(Val.Type).isRefType() &&
+         Owner.releaseRef(genRefVariant(Val));
+}
+template <typename T>
+inline uint32_t releaseValues(T &Owner, const WasmEdge_Value *Vals,
+                              const uint32_t Len) noexcept {
+  const auto Refs = genSpan(Vals, Len);
+  return static_cast<uint32_t>(
+      std::count_if(Refs.begin(), Refs.end(), [&Owner](const auto &Val) {
+        return releaseValue(Owner, Val);
+      }));
+}
+
 // Helper template to run and return result.
 auto EmptyThen = [](auto &&) noexcept {};
 template <typename T> inline bool isContext(T *Cxt) noexcept {
@@ -371,6 +409,20 @@ inline bool startHeap() noexcept {
     spdlog::error(Heap.error());
   }
   return Heap.has_value();
+}
+
+// Helper to make sure that the calling thread can end a VM or an executor with
+// the producer, or log why it cannot.
+inline bool canDelete(const Executor::Producer &Prod) noexcept {
+  if (likely(!Prod.isReentrant())) {
+    return true;
+  }
+  spdlog::error(ErrCode::Value::WrongVMWorkflow);
+  spdlog::error(
+      "    The deletion of a VM or an executor in one of its calls or "
+      "in the finalizer of a module does nothing."sv);
+  assert(false && "deletion on a thread that cannot wait for the async calls");
+  return false;
 }
 
 // Helper to log and convert exceptions at the C API boundary.
@@ -403,6 +455,19 @@ inline WasmEdge_Result wrap(T &&Proc, U &&Then, CxtT *...Cxts) noexcept {
   } else {
     return genWasmEdge_Result(ErrCode::Value::WrongVMWorkflow);
   }
+}
+
+// Helper to make the handle of an async launch. Gives null if there is no
+// memory for the handle or for the control block of the call.
+template <typename T> inline WasmEdge_Async *genAsync(T &&Launch) noexcept {
+  try {
+    auto Cxt = std::make_unique<WasmEdge_Async>();
+    Cxt->Async = Launch();
+    return Cxt->Async.hasInlineError() ? nullptr : Cxt.release();
+  } catch (...) {
+    handleCAPIError();
+  }
+  return nullptr;
 }
 
 // Helper function for retrieving exported maps.
@@ -1004,6 +1069,50 @@ WasmEdge_ResultGetMessage(const WasmEdge_Result Res) noexcept {
 }
 
 // <<<<<<<< WasmEdge result functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>> WasmEdge runtime functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+WASMEDGE_CAPI_EXPORT WasmEdge_Result
+WasmEdge_RuntimeGetAttachEnvelope(const void **Envelope) noexcept {
+  if (Envelope == nullptr) {
+    return genWasmEdge_Result(ErrCode::Value::WrongVMWorkflow);
+  }
+  if (const auto Heap = WasmEdge::Runtime::RefHeap::tryGetGlobal(); !Heap) {
+    return genWasmEdge_Result(Heap.error());
+  }
+  *Envelope = WasmEdge::Runtime::getBoundState();
+  return genWasmEdge_Result(ErrCode::Value::Success);
+}
+
+WASMEDGE_CAPI_EXPORT const void *WasmEdge_RuntimeGetBoundState(void) noexcept {
+  return WasmEdge::Runtime::getBoundState();
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_Result
+WasmEdge_RuntimeStartCollector(void) noexcept {
+  using WasmEdge::GC::WorkerState;
+  const auto Heap = WasmEdge::Runtime::RefHeap::tryGetGlobal();
+  if (!Heap) {
+    return genWasmEdge_Result(ErrCode::Value::RuntimeInitFailed);
+  }
+  auto &Ctrl = *(*Heap)->getController();
+  if (WasmEdge::GC::Controller::isNestedCall()) {
+    switch (Ctrl.getWorkerState()) {
+    case WorkerState::Running:
+      return genWasmEdge_Result(ErrCode::Value::Success);
+    case WorkerState::ShutDown:
+      return genWasmEdge_Result(ErrCode::Value::RuntimeInitFailed);
+    default:
+      return genWasmEdge_Result(ErrCode::Value::WrongVMWorkflow);
+    }
+  }
+  if (const auto Res = Ctrl.tryStartWorkers(true); !Res) {
+    return genWasmEdge_Result(Res.error());
+  }
+  return genWasmEdge_Result(ErrCode::Value::Success);
+}
+
+// <<<<<<<< WasmEdge runtime functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
 // >>>>>>>> WasmEdge configure functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
@@ -2350,7 +2459,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_ExecutorInvoke(
         [&]() -> WasmEdge::Expect<std::vector<
                   std::pair<WasmEdge::ValVariant, WasmEdge::ValType>>> {
           return fromExecutorCxt(Cxt)->invoke(
-              fromFuncCxt(FuncCxt), ParamPair.first, ParamPair.second);
+              fromFuncCxt(FuncCxt), ParamPair.first, ParamPair.second, nullptr,
+              nullptr, getTakenCount(Returns, ReturnLen));
         },
         [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt, FuncCxt);
@@ -2364,21 +2474,41 @@ WasmEdge_ExecutorAsyncInvoke(WasmEdge_ExecutorContext *Cxt,
                              const WasmEdge_FunctionInstanceContext *FuncCxt,
                              const WasmEdge_Value *Params,
                              const uint32_t ParamLen) noexcept {
-  try {
-    if (Cxt && FuncCxt) {
-      auto ParamPair = genParamPair(Params, ParamLen);
-      return new WasmEdge_Async(fromExecutorCxt(Cxt)->asyncInvoke(
-          fromFuncCxt(FuncCxt), ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt || !FuncCxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return fromExecutorCxt(Cxt)->asyncInvoke(fromFuncCxt(FuncCxt),
+                                             ParamPair.first, ParamPair.second);
+  });
+}
+
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_ExecutorReleaseRef(WasmEdge_ExecutorContext *Cxt,
+                            const WasmEdge_Value Ref) noexcept {
+  return Cxt && releaseValue(*fromExecutorCxt(Cxt), Ref);
+}
+
+WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_ExecutorReleaseRefs(
+    WasmEdge_ExecutorContext *Cxt, const WasmEdge_Value *Refs,
+    const uint32_t Len) noexcept {
+  return Cxt ? releaseValues(*fromExecutorCxt(Cxt), Refs, Len) : 0;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ExecutorReleaseAllRefs(WasmEdge_ExecutorContext *Cxt) noexcept {
+  if (Cxt) {
+    fromExecutorCxt(Cxt)->releaseAllRefs();
+  }
 }
 
 WASMEDGE_CAPI_EXPORT void
 WasmEdge_ExecutorDelete(WasmEdge_ExecutorContext *Cxt) noexcept {
-  delete fromExecutorCxt(Cxt);
+  auto *const Ex = fromExecutorCxt(Cxt);
+  if (Ex && canDelete(Ex->getProducer())) {
+    delete Ex;
+  }
 }
 
 // <<<<<<<< WasmEdge executor functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -3067,12 +3197,27 @@ WasmEdge_TableInstanceGetTableType(
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceGetData(
     const WasmEdge_TableInstanceContext *Cxt, WasmEdge_Value *Data,
     const uint64_t Offset) noexcept {
-  return wrap([&]() { return fromTabCxt(Cxt)->getRefAddr(Offset); },
+  return wrap([&]() { return fromTabCxt(Cxt)->loadRef(Offset); },
               [&Data, &Cxt](auto &&Res) {
-                *Data = genWasmEdge_Value(
+                *Data = genBorrowedValue(
                     *Res, fromTabCxt(Cxt)->getTableType().getRefType());
               },
               Cxt, Data);
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceGetDataRetained(
+    WasmEdge_ExecutorContext *ExecCxt, const WasmEdge_TableInstanceContext *Cxt,
+    WasmEdge_Value *Data, const uint64_t Offset) noexcept {
+  return wrap(
+      [&]() {
+        return fromExecutorCxt(ExecCxt)->getRefRetained(*fromTabCxt(Cxt),
+                                                        Offset);
+      },
+      [&](auto &&Res) {
+        *Data = genWasmEdge_Value(*Res,
+                                  fromTabCxt(Cxt)->getTableType().getRefType());
+      },
+      ExecCxt, Cxt, Data);
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceSetData(
@@ -3109,7 +3254,7 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceSetData(
 WASMEDGE_CAPI_EXPORT uint64_t WasmEdge_TableInstanceGetSize(
     const WasmEdge_TableInstanceContext *Cxt) noexcept {
   if (Cxt) {
-    return fromTabCxt(Cxt)->getSize();
+    return fromTabCxt(Cxt)->readLock().getRefs().size();
   }
   return 0;
 }
@@ -3332,12 +3477,26 @@ WasmEdge_GlobalInstanceGetGlobalType(
 WASMEDGE_CAPI_EXPORT WasmEdge_Value WasmEdge_GlobalInstanceGetValue(
     const WasmEdge_GlobalInstanceContext *Cxt) noexcept {
   if (Cxt) {
-    return genWasmEdge_Value(fromGlobCxt(Cxt)->getValue(),
-                             fromGlobCxt(Cxt)->getGlobalType().getValType());
+    return genBorrowedValue(fromGlobCxt(Cxt)->getValue(),
+                            fromGlobCxt(Cxt)->getGlobalType().getValType());
   }
   return genWasmEdge_Value(
       WasmEdge::ValVariant(static_cast<WasmEdge::uint128_t>(0U)),
       TypeCode::I32);
+}
+
+WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceGetValueRetained(
+    WasmEdge_ExecutorContext *ExecCxt,
+    const WasmEdge_GlobalInstanceContext *Cxt, WasmEdge_Value *Value) noexcept {
+  return wrap(
+      [&]() {
+        return fromExecutorCxt(ExecCxt)->getValueRetained(*fromGlobCxt(Cxt));
+      },
+      [&](auto &&Res) {
+        *Value = genWasmEdge_Value(
+            *Res, fromGlobCxt(Cxt)->getGlobalType().getValType());
+      },
+      ExecCxt, Cxt, Value);
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceSetValue(
@@ -3468,6 +3627,28 @@ WasmEdge_AsyncGet(const WasmEdge_Async *Cxt, WasmEdge_Value *Returns,
       [&](auto Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); }, Cxt);
 }
 
+WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_AsyncGetRetained(
+    WasmEdge_ExecutorContext *Producer, const WasmEdge_Async *Cxt,
+    WasmEdge_Value *Returns, const uint32_t ReturnLen) noexcept {
+  return wrap(
+      [&]()
+          -> WasmEdge::Expect<
+              std::vector<std::pair<WasmEdge::ValVariant, WasmEdge::ValType>>> {
+        EXPECTED_TRY(auto Vals, Cxt->Async.get());
+        // The handle keeps the objects alive meanwhile.
+        std::vector<WasmEdge::RefVariant> Refs;
+        for (uint32_t I = 0; Returns && I < ReturnLen && I < Vals.size(); ++I) {
+          if (Vals[I].second.isRefType()) {
+            Refs.push_back(Vals[I].first.get<WasmEdge::RefVariant>());
+          }
+        }
+        EXPECTED_TRY(fromExecutorCxt(Producer)->retainRefs(Refs));
+        return Vals;
+      },
+      [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
+      Producer, Cxt);
+}
+
 WASMEDGE_CAPI_EXPORT void WasmEdge_AsyncDelete(WasmEdge_Async *Cxt) noexcept {
   delete Cxt;
 }
@@ -3570,9 +3751,10 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMRunWasmFromFile(
     return wrap(
         [&]() {
           return Cxt->VM.runWasmFile(genPath(Path), genStrView(FuncName),
-                                     ParamPair.first, ParamPair.second);
+                                     ParamPair.first, ParamPair.second,
+                                     getTakenCount(Returns, ReturnLen));
         },
-        [&](auto Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
+        [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt);
   } catch (...) {
     return handleCAPIError();
@@ -3600,7 +3782,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMRunWasmFromBytes(
         [&]() {
           return Cxt->VM.runWasmFile(genSpan(Bytes.Buf, Bytes.Length),
                                      genStrView(FuncName), ParamPair.first,
-                                     ParamPair.second);
+                                     ParamPair.second,
+                                     getTakenCount(Returns, ReturnLen));
         },
         [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt);
@@ -3618,9 +3801,9 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMRunWasmFromASTModule(
     auto ParamPair = genParamPair(Params, ParamLen);
     return wrap(
         [&]() {
-          return Cxt->VM.runWasmFile(*fromASTModCxt(ASTCxt),
-                                     genStrView(FuncName), ParamPair.first,
-                                     ParamPair.second);
+          return Cxt->VM.runWasmFile(
+              *fromASTModCxt(ASTCxt), genStrView(FuncName), ParamPair.first,
+              ParamPair.second, getTakenCount(Returns, ReturnLen));
         },
         [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt, ASTCxt);
@@ -3632,17 +3815,14 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMRunWasmFromASTModule(
 WASMEDGE_CAPI_EXPORT WasmEdge_Async *WasmEdge_VMAsyncRunWasmFromFile(
     WasmEdge_VMContext *Cxt, const char *Path, const WasmEdge_String FuncName,
     const WasmEdge_Value *Params, const uint32_t ParamLen) noexcept {
-  try {
-    auto ParamPair = genParamPair(Params, ParamLen);
-    if (Cxt) {
-      return new WasmEdge_Async(
-          Cxt->VM.asyncRunWasmFile(genPath(Path), genStrView(FuncName),
-                                   ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return Cxt->VM.asyncRunWasmFile(genPath(Path), genStrView(FuncName),
+                                    ParamPair.first, ParamPair.second);
+  });
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Async *WasmEdge_VMAsyncRunWasmFromBuffer(
@@ -3657,34 +3837,30 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Async *WasmEdge_VMAsyncRunWasmFromBytes(
     WasmEdge_VMContext *Cxt, const WasmEdge_Bytes Bytes,
     const WasmEdge_String FuncName, const WasmEdge_Value *Params,
     const uint32_t ParamLen) noexcept {
-  try {
-    auto ParamPair = genParamPair(Params, ParamLen);
-    if (Cxt) {
-      return new WasmEdge_Async(Cxt->VM.asyncRunWasmFile(
-          genSpan(Bytes.Buf, Bytes.Length), genStrView(FuncName),
-          ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return Cxt->VM.asyncRunWasmFile(genSpan(Bytes.Buf, Bytes.Length),
+                                    genStrView(FuncName), ParamPair.first,
+                                    ParamPair.second);
+  });
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Async *WasmEdge_VMAsyncRunWasmFromASTModule(
     WasmEdge_VMContext *Cxt, const WasmEdge_ASTModuleContext *ASTCxt,
     const WasmEdge_String FuncName, const WasmEdge_Value *Params,
     const uint32_t ParamLen) noexcept {
-  try {
-    auto ParamPair = genParamPair(Params, ParamLen);
-    if (Cxt && ASTCxt) {
-      return new WasmEdge_Async(
-          Cxt->VM.asyncRunWasmFile(*fromASTModCxt(ASTCxt), genStrView(FuncName),
-                                   ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt || !ASTCxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return Cxt->VM.asyncRunWasmFile(*fromASTModCxt(ASTCxt),
+                                    genStrView(FuncName), ParamPair.first,
+                                    ParamPair.second);
+  });
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMLoadWasmFromFile(
@@ -3732,7 +3908,8 @@ WasmEdge_VMExecute(WasmEdge_VMContext *Cxt, const WasmEdge_String FuncName,
     return wrap(
         [&]() {
           return Cxt->VM.execute(genStrView(FuncName), ParamPair.first,
-                                 ParamPair.second);
+                                 ParamPair.second,
+                                 getTakenCount(Returns, ReturnLen));
         },
         [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt);
@@ -3751,7 +3928,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_VMExecuteRegistered(
     return wrap(
         [&]() {
           return Cxt->VM.execute(genStrView(ModuleName), genStrView(FuncName),
-                                 ParamPair.first, ParamPair.second);
+                                 ParamPair.first, ParamPair.second,
+                                 getTakenCount(Returns, ReturnLen));
         },
         [&](auto &&Res) { fillWasmEdge_ValueArr(*Res, Returns, ReturnLen); },
         Cxt);
@@ -3764,33 +3942,28 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Async *
 WasmEdge_VMAsyncExecute(WasmEdge_VMContext *Cxt, const WasmEdge_String FuncName,
                         const WasmEdge_Value *Params,
                         const uint32_t ParamLen) noexcept {
-  try {
-    auto ParamPair = genParamPair(Params, ParamLen);
-    if (Cxt) {
-      return new WasmEdge_Async(Cxt->VM.asyncExecute(
-          genStrView(FuncName), ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return Cxt->VM.asyncExecute(genStrView(FuncName), ParamPair.first,
+                                ParamPair.second);
+  });
 }
 
 WASMEDGE_CAPI_EXPORT WasmEdge_Async *WasmEdge_VMAsyncExecuteRegistered(
     WasmEdge_VMContext *Cxt, const WasmEdge_String ModuleName,
     const WasmEdge_String FuncName, const WasmEdge_Value *Params,
     const uint32_t ParamLen) noexcept {
-  try {
-    auto ParamPair = genParamPair(Params, ParamLen);
-    if (Cxt) {
-      return new WasmEdge_Async(
-          Cxt->VM.asyncExecute(genStrView(ModuleName), genStrView(FuncName),
-                               ParamPair.first, ParamPair.second));
-    }
-  } catch (...) {
-    handleCAPIError();
+  if (!Cxt) {
+    return nullptr;
   }
-  return nullptr;
+  return genAsync([&]() {
+    const auto ParamPair = genParamPair(Params, ParamLen);
+    return Cxt->VM.asyncExecute(genStrView(ModuleName), genStrView(FuncName),
+                                ParamPair.first, ParamPair.second);
+  });
 }
 
 WASMEDGE_CAPI_EXPORT const WasmEdge_FunctionTypeContext *
@@ -3989,8 +4162,29 @@ WasmEdge_VMGetStatisticsContext(WasmEdge_VMContext *Cxt) noexcept {
   return nullptr;
 }
 
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_VMReleaseRef(WasmEdge_VMContext *Cxt,
+                      const WasmEdge_Value Ref) noexcept {
+  return Cxt && releaseValue(Cxt->VM, Ref);
+}
+
+WASMEDGE_CAPI_EXPORT uint32_t
+WasmEdge_VMReleaseRefs(WasmEdge_VMContext *Cxt, const WasmEdge_Value *Refs,
+                       const uint32_t Len) noexcept {
+  return Cxt ? releaseValues(Cxt->VM, Refs, Len) : 0;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_VMReleaseAllRefs(WasmEdge_VMContext *Cxt) noexcept {
+  if (Cxt) {
+    Cxt->VM.releaseAllRefs();
+  }
+}
+
 WASMEDGE_CAPI_EXPORT void WasmEdge_VMDelete(WasmEdge_VMContext *Cxt) noexcept {
-  delete Cxt;
+  if (Cxt && canDelete(Cxt->VM.getExecutor().getProducer())) {
+    delete Cxt;
+  }
 }
 
 // <<<<<<<< WasmEdge VM functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -4141,20 +4335,22 @@ WasmEdge_PluginLoadFromPath(const char *Path) noexcept {
 }
 
 WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_PluginListPluginsLength(void) noexcept {
-  return static_cast<uint32_t>(WasmEdge::Plugin::Plugin::plugins().size());
+  return static_cast<uint32_t>(WasmEdge::Plugin::Plugin::getPluginCount());
 }
 
 WASMEDGE_CAPI_EXPORT uint32_t WasmEdge_PluginListPlugins(
     WasmEdge_String *Names, const uint32_t Len) noexcept {
-  const auto &PList = WasmEdge::Plugin::Plugin::plugins();
+  const auto Count =
+      static_cast<uint32_t>(WasmEdge::Plugin::Plugin::getPluginCount());
   if (Names) {
-    for (uint32_t I = 0; I < Len && I < PList.size(); I++) {
-      Names[I] = WasmEdge_String{
-          /* Length */ static_cast<uint32_t>(std::strlen(PList[I].name())),
-          /* Buf */ PList[I].name()};
+    for (uint32_t I = 0; I < Len && I < Count; I++) {
+      const char *Name = WasmEdge::Plugin::Plugin::getPlugin(I)->name();
+      Names[I] =
+          WasmEdge_String{/* Length */ static_cast<uint32_t>(std::strlen(Name)),
+                          /* Buf */ Name};
     }
   }
-  return static_cast<uint32_t>(PList.size());
+  return Count;
 }
 
 WASMEDGE_CAPI_EXPORT const WasmEdge_PluginContext *

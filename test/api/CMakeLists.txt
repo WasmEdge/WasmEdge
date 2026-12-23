@@ -25,6 +25,12 @@ wasmedge_add_executable(wasmedgeAPITests
 
 add_test(wasmedgeAPITests wasmedgeAPITests)
 
+# The tests load plug-ins from the default paths, where the tests of the C
+# plug-in API install one for a short time.
+set_property(TEST wasmedgeAPITests
+  PROPERTY RESOURCE_LOCK wasmedgePluginTestDirectories
+)
+
 target_link_libraries(wasmedgeAPITests
   PRIVATE
   ${GTEST_BOTH_LIBRARIES}

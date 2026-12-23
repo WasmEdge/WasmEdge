@@ -3,10 +3,14 @@
 
 #include "vm/component_vm.h"
 
+#include "../common/allocfail.h"
+#include "../common/gcaccess.h"
+#include "../common/subprocess.h"
 #include "common/component_valtype.h"
 #include "common/component_variant.h"
 #include "executor/component/executor.h"
 #include "executor/executor.h"
+#include "gc/controller.h"
 #include "loader/loader.h"
 #include "plugin/plugin.h"
 #include "runtime/component/storemgr.h"
@@ -16,6 +20,24 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <cstdint>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -4438,7 +4460,8 @@ TEST(ComponentRegressionTest, StoreDefinitionInstanceRunsBuiltin) {
 constexpr const char *PluginCompName = "wasmedge:test/plugin-component";
 uint32_t CreatedPluginComps = 0;
 uint32_t DestroyedPluginComps = 0;
-const Runtime::Instance::ComponentInstance *LastPluginComp = nullptr;
+Runtime::Instance::ComponentInstance *LastPluginComp = nullptr;
+uint64_t LastPluginLoad = 0;
 
 class PluginComp : public Runtime::Instance::ComponentInstance {
 public:
@@ -4448,10 +4471,14 @@ public:
 
 Runtime::Instance::ComponentInstance *createPluginComp(
     const Plugin::PluginComponent::ComponentDescriptor *) noexcept {
-  auto *CompInst = new PluginComp();
+  try {
+    LastPluginComp = new PluginComp();
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
   ++CreatedPluginComps;
-  LastPluginComp = CompInst;
-  return CompInst;
+  LastPluginLoad = Plugin::LoadScope::getId();
+  return LastPluginComp;
 }
 
 Plugin::PluginComponent::ComponentDescriptor PluginCompDesc[]{
@@ -4488,9 +4515,13 @@ TEST(ComponentRegressionTest, PluginComponentLifetime) {
     VM::ComponentVM VM(Conf, Store);
     EXPECT_EQ(CreatedPluginComps, Created + 1);
     EXPECT_EQ(Store.findInstance(PluginCompName), LastPluginComp);
+    const uint64_t Load = LastPluginLoad;
+    EXPECT_NE(Load, 0U);
 
     // A cleanup destroys the old instance and registers a new one.
     VM.cleanup();
+    EXPECT_GT(LastPluginLoad, Load);
+    EXPECT_EQ(Plugin::LoadScope::getId(), 0U);
     EXPECT_EQ(CreatedPluginComps, Created + 2);
     EXPECT_EQ(DestroyedPluginComps, Destroyed + 1);
     EXPECT_EQ(Store.findInstance(PluginCompName), LastPluginComp);
@@ -4505,6 +4536,1212 @@ TEST(ComponentRegressionTest, PluginComponentLifetime) {
   VM::ComponentVM VM(Conf, *ShortStore);
   EXPECT_NE(ShortStore->findInstance(PluginCompName), nullptr);
   ShortStore.reset();
+}
+
+TEST(ComponentRegressionTest, InstanceEndAllocatesNothing) {
+  // Test that the end of an instance allocates no memory.
+  //
+  //   1.  An importer of two instances, and one of them imports the other.
+  //       Each has a name in two stores. An importer ends before its providers.
+  //   2.  A store that ends before an instance that it names.
+#if WASMEDGE_TEST_HAS_ALLOC_FAIL
+  using Instance = Runtime::Instance::ComponentInstance;
+  constexpr int64_t Limit = 1000;
+  class Counted : public Instance {
+  public:
+    Counted(std::string_view Name, std::vector<std::string_view> &E)
+        : Instance(Name), Id(Name), Ended(E) {}
+    ~Counted() noexcept override { Ended.push_back(Id); }
+
+  private:
+    std::string_view Id;
+    std::vector<std::string_view> &Ended;
+  };
+
+  // 1.
+  {
+    std::vector<std::string_view> Ended;
+    Ended.reserve(3);
+    Runtime::Component::StoreManager Stores[2];
+    const auto Make = [&](std::string_view Name) {
+      auto *const Inst = new Counted(Name, Ended);
+      for (auto &Store : Stores) {
+        EXPECT_TRUE(Store.registerInstance(Inst));
+      }
+      return Inst;
+    };
+    auto *const Importer = Make("importer with a long name"sv);
+    auto *const Middle = Make("middle one with a long name"sv);
+    auto *const Provider = Make("provider with a long name"sv);
+    Importer->addDependency(*Provider);
+    Importer->addDependency(*Middle);
+    Middle->addDependency(*Provider);
+
+    AllocFail::Allowed = Limit;
+    Provider->terminate();
+    Middle->terminate();
+    const std::size_t EndedEarly = Ended.size();
+    Importer->terminate();
+    const int64_t Left = std::exchange(AllocFail::Allowed, -1);
+    EXPECT_EQ(Left, Limit);
+    EXPECT_EQ(EndedEarly, 0U);
+    EXPECT_EQ(Ended, (std::vector{"importer with a long name"sv,
+                                  "middle one with a long name"sv,
+                                  "provider with a long name"sv}));
+    EXPECT_EQ(Stores[0].findInstance("provider with a long name"), nullptr);
+  }
+
+  // 2.
+  {
+    Instance Inst("an instance with a long name");
+    auto Store = std::make_unique<Runtime::Component::StoreManager>();
+    ASSERT_TRUE(Store->registerInstance(&Inst));
+    AllocFail::Allowed = Limit;
+    Store.reset();
+    EXPECT_EQ(std::exchange(AllocFail::Allowed, -1), Limit);
+  }
+#else
+  GTEST_SKIP() << "the test binary cannot count the allocations";
+#endif
+}
+
+TEST(ComponentRegressionTest, RegisterInstanceWithoutMemory) {
+  // Test each allocation of a registration that fails. The store keeps no name
+  // of the instance, and the instance keeps no link to the store.
+#if WASMEDGE_TEST_HAS_ALLOC_FAIL
+  constexpr auto Name = "an instance with a long name"sv;
+  for (int64_t I = 0; I < 100; ++I) {
+    SCOPED_TRACE(I);
+    Runtime::Instance::ComponentInstance Inst(Name);
+    Runtime::Component::StoreManager Store;
+    bool IsThrown = false;
+    AllocFail::Allowed = I;
+    try {
+      EXPECT_TRUE(Store.registerInstance(&Inst));
+    } catch (const std::bad_alloc &) {
+      IsThrown = true;
+    }
+    AllocFail::Allowed = -1;
+    EXPECT_EQ(Store.findInstance(Name), IsThrown ? nullptr : &Inst);
+    if (!IsThrown) {
+      EXPECT_GE(I, 3);
+      return;
+    }
+    // A second registration succeeds, and its end takes the name away.
+    ASSERT_TRUE(Store.registerInstance(&Inst));
+    ASSERT_TRUE(Store.unregisterInstance(Name));
+  }
+  ADD_FAILURE() << "each registration fails";
+#else
+  GTEST_SKIP() << "the test binary cannot make an allocation fail";
+#endif
+}
+
+// (component
+//   (core module $M
+//     (func (export "f") (loop (br 0))))
+//   (core instance $m (instantiate $M))
+//   (func (export "loop") (canon lift (core func $m "f"))))
+const std::array<WasmEdge::Byte, 88> LoopWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x24, 0x00,
+    0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+    0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66,
+    0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00,
+    0x0b, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x05, 0x01,
+    0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01, 0x00,
+    0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
+    0x0a, 0x01, 0x00, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x00, 0x00};
+
+TEST(ComponentRegressionTest, EarlyCancelStopsLiftedCall) {
+  // Test a cancel right after the launch of a lifted call, which can precede
+  // the start of the core call on the thread of its task. The call ends with
+  // Interrupted if its worker did not start it. Best-effort race.
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  for (int I = 0; I < 50; ++I) {
+    auto VM = std::make_unique<VM::ComponentVM>(Conf);
+    ASSERT_TRUE(VM->loadWasm(LoopWasm));
+    ASSERT_TRUE(VM->validate());
+    ASSERT_TRUE(VM->instantiate());
+    auto Call = VM->asyncExecute("loop");
+    Call.cancel();
+    if (!Call.waitFor(10s)) {
+      VM->stop();
+      if (!Call.waitFor(10s)) {
+        // The worker uses the VM for the rest of the process.
+        static auto &Kept = *new std::vector<std::unique_ptr<VM::ComponentVM>>;
+        Kept.push_back(std::move(VM));
+      }
+      FAIL() << "the cancel of round " << I << " is lost";
+    }
+    const auto Res = Call.get();
+    ASSERT_FALSE(Res);
+    if (Res.error() != ErrCode::Value::Interrupted) {
+      EXPECT_EQ(Res.error(), ErrCode::Value::Terminated);
+    }
+  }
+}
+
+TEST(ComponentRegressionTest, LateCancelSparesParkedTask) {
+  // Test cancels with tasks that park between their core calls.
+  //
+  //   1.  A cancel of a completed call whose task is still parked. A later call
+  //       resumes the task. The task and each later call run to their end.
+  //   2.  A cancel of a running call that resumes its own parked task stops the
+  //       call. Best-effort race with the core calls of the task.
+
+  // (component
+  //   (core func $ret (canon task.return))
+  //   (core module $M
+  //     (import "" "ret" (func $ret))
+  //     (global $n (mut i32) (i32.const 0))
+  //     ;; Resolve, yield, and then count the end of the task.
+  //     (func (export "f") (result i32) (call $ret) (i32.const 1))
+  //     (func (export "f-cb") (param i32 i32 i32) (result i32)
+  //       (global.set $n (i32.add (global.get $n) (i32.const 1)))
+  //       (i32.const 0))
+  //     ;; Yield and then resolve.
+  //     (func (export "g") (result i32) (i32.const 1))
+  //     (func (export "g-cb") (param i32 i32 i32) (result i32)
+  //       (call $ret) (i32.const 0))
+  //     ;; Yield forever.
+  //     (func (export "spin") (result i32) (i32.const 1))
+  //     (func (export "spin-cb") (param i32 i32 i32) (result i32)
+  //       (i32.const 1))
+  //     (func (export "n") (result i32) (global.get $n)))
+  //   (core instance $m (instantiate $M
+  //     (with "" (instance (export "ret" (func $ret))))))
+  //   (func (export "f") async
+  //     (canon lift (core func $m "f") async (callback (func $m "f-cb"))))
+  //   (func (export "g") async
+  //     (canon lift (core func $m "g") async (callback (func $m "g-cb"))))
+  //   (func (export "spin") async
+  //     (canon lift (core func $m "spin") async
+  //       (callback (func $m "spin-cb"))))
+  //   (func (export "n") (result u32) (canon lift (core func $m "n"))))
+  std::array<WasmEdge::Byte, 316> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x94, 0x01, 0x00,
+      0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x03, 0x60, 0x00,
+      0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+      0x02, 0x08, 0x01, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00, 0x00, 0x03, 0x08,
+      0x07, 0x01, 0x02, 0x01, 0x02, 0x01, 0x02, 0x01, 0x06, 0x06, 0x01, 0x7f,
+      0x01, 0x41, 0x00, 0x0b, 0x07, 0x2c, 0x07, 0x01, 0x66, 0x00, 0x01, 0x04,
+      0x66, 0x2d, 0x63, 0x62, 0x00, 0x02, 0x01, 0x67, 0x00, 0x03, 0x04, 0x67,
+      0x2d, 0x63, 0x62, 0x00, 0x04, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00, 0x05,
+      0x07, 0x73, 0x70, 0x69, 0x6e, 0x2d, 0x63, 0x62, 0x00, 0x06, 0x01, 0x6e,
+      0x00, 0x07, 0x0a, 0x2f, 0x07, 0x06, 0x00, 0x10, 0x00, 0x41, 0x01, 0x0b,
+      0x0b, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00, 0x41, 0x00, 0x0b,
+      0x04, 0x00, 0x41, 0x01, 0x0b, 0x06, 0x00, 0x10, 0x00, 0x41, 0x00, 0x0b,
+      0x04, 0x00, 0x41, 0x01, 0x0b, 0x04, 0x00, 0x41, 0x01, 0x0b, 0x04, 0x00,
+      0x23, 0x00, 0x0b, 0x08, 0x05, 0x01, 0x09, 0x01, 0x00, 0x00, 0x02, 0x0f,
+      0x02, 0x01, 0x01, 0x03, 0x72, 0x65, 0x74, 0x00, 0x00, 0x00, 0x00, 0x01,
+      0x00, 0x12, 0x00, 0x07, 0x09, 0x02, 0x43, 0x00, 0x01, 0x00, 0x40, 0x00,
+      0x00, 0x79, 0x06, 0x3a, 0x07, 0x00, 0x00, 0x01, 0x01, 0x01, 0x66, 0x00,
+      0x00, 0x01, 0x01, 0x04, 0x66, 0x2d, 0x63, 0x62, 0x00, 0x00, 0x01, 0x01,
+      0x01, 0x67, 0x00, 0x00, 0x01, 0x01, 0x04, 0x67, 0x2d, 0x63, 0x62, 0x00,
+      0x00, 0x01, 0x01, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00, 0x00, 0x01, 0x01,
+      0x07, 0x73, 0x70, 0x69, 0x6e, 0x2d, 0x63, 0x62, 0x00, 0x00, 0x01, 0x01,
+      0x01, 0x6e, 0x08, 0x1e, 0x04, 0x00, 0x00, 0x01, 0x02, 0x06, 0x07, 0x02,
+      0x00, 0x00, 0x00, 0x03, 0x02, 0x06, 0x07, 0x04, 0x00, 0x00, 0x00, 0x05,
+      0x02, 0x06, 0x07, 0x06, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01, 0x0b, 0x1c,
+      0x04, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00, 0x00, 0x01, 0x67, 0x01, 0x01,
+      0x00, 0x00, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x01, 0x02, 0x00, 0x00, 0x01,
+      0x6e, 0x01, 0x03, 0x00};
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  const auto VM = std::make_shared<VM::ComponentVM>(Conf);
+  ASSERT_TRUE(VM->loadWasm(Wasm));
+  ASSERT_TRUE(VM->validate());
+  ASSERT_TRUE(VM->instantiate());
+  const auto ExpectEnd = [&VM](const auto &Wait) {
+    if (Wait()) {
+      return true;
+    }
+    ADD_FAILURE() << "the call still runs";
+    VM->stop();
+    if (!Wait()) {
+      // The worker uses the VM for the rest of the process.
+      static auto &Kept = *new std::vector<std::shared_ptr<VM::ComponentVM>>;
+      Kept.push_back(VM);
+    }
+    return false;
+  };
+  using Result = decltype(VM->execute(""));
+  const auto ExecuteAsync = [&](std::string_view Name) -> Result {
+    const auto Call = VM->asyncExecute(Name);
+    if (!ExpectEnd([&] { return Call.waitFor(10s); })) {
+      return Unexpect(ErrCode::Value::RuntimeError);
+    }
+    return Call.get();
+  };
+  // A synchronous call on a thread of its own, which limits its time.
+  const auto Execute = [&](std::string_view Name) -> Result {
+    std::packaged_task<Result()> Task(
+        [&VM = *VM, Name] { return VM.execute(Name); });
+    auto Res = Task.get_future();
+    std::thread(std::move(Task)).detach();
+    if (!ExpectEnd(
+            [&] { return Res.wait_for(10s) == std::future_status::ready; })) {
+      return Unexpect(ErrCode::Value::RuntimeError);
+    }
+    return Res.get();
+  };
+
+  // 1.
+  for (const bool IsAsync : {false, true}) {
+    SCOPED_TRACE(IsAsync ? "asynchronous resumer" : "synchronous resumer");
+    auto Parked = VM->asyncExecute("f");
+    ASSERT_TRUE(ExpectEnd([&] { return Parked.waitFor(10s); }));
+    ASSERT_TRUE(Parked.get());
+    Parked.cancel();
+    ASSERT_TRUE(IsAsync ? ExecuteAsync("g") : Execute("g"));
+    ASSERT_TRUE(IsAsync ? ExecuteAsync("g") : Execute("g"));
+    const auto Count = Execute("n");
+    ASSERT_TRUE(Count);
+    EXPECT_EQ(std::get<uint32_t>((*Count)[0].first), IsAsync ? 2U : 1U);
+  }
+
+  // 2.
+  {
+    auto Spinning = VM->asyncExecute("spin");
+    EXPECT_FALSE(Spinning.waitFor(std::chrono::milliseconds(5)));
+    Spinning.cancel();
+    ASSERT_TRUE(ExpectEnd([&] { return Spinning.waitFor(10s); }));
+    const auto Res = Spinning.get();
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::Terminated);
+  }
+}
+
+// (component
+//   (import "host" (instance $h
+//     (export "enter" (func))
+//     (export "wait" (func async))))
+//   (core func $enter (canon lower (func $h "enter")))
+//   (core func $ret (canon task.return))
+//   (core func $yield (canon thread.yield))
+//   (core func $wait (canon lower (func $h "wait") async))
+//   (core func $new (canon waitable-set.new))
+//   (core func $join (canon waitable.join))
+//   (core module $M
+//     (import "" "enter" (func $enter))
+//     (import "" "ret" (func $ret))
+//     (import "" "yield" (func $yield (result i32)))
+//     (import "" "wait" (func $wait (result i32)))
+//     (import "" "new" (func $new (result i32)))
+//     (import "" "join" (func $join (param i32 i32)))
+//     (memory (export "mem") 1 1 shared)
+//     (global $n (mut i32) (i32.const 0))
+//     (func $next (global.set $n (i32.add (global.get $n) (i32.const 1))))
+//     (func $enter-loop (loop (call $enter) (br 0)))
+//     (func (export "n") (result i32) (global.get $n))
+//     (func (export "once") (call $enter))
+//     (func (export "loop") (call $enter-loop))
+//     (func (export "late-loop")
+//       (call $ret) (drop (call $yield)) (call $enter-loop))
+//     (func (export "late-wait")
+//       (call $ret) (drop (call $yield)) (call $enter)
+//       (drop (memory.atomic.wait32
+//         (i32.const 0) (i32.const 0) (i64.const -1))))
+//     (func (export "late-count")
+//       (call $ret) (drop (call $yield)) (call $next))
+//     (func (export "slow") (drop (call $yield)) (call $next) (call $ret))
+//     (func (export "pass")
+//       (drop (call $yield)) (drop (call $yield)) (call $ret))
+//     (func (export "spin") (loop (drop (call $yield)) (br 0)))
+//     ;; Wait for the host function, and resolve in the callback.
+//     (func (export "steps") (result i32) (local $set i32)
+//       (local.set $set (call $new))
+//       (call $join (i32.shr_u (call $wait) (i32.const 4)) (local.get $set))
+//       (i32.or (i32.shl (local.get $set) (i32.const 4)) (i32.const 2)))
+//     (func (export "steps-cb") (param i32 i32 i32) (result i32)
+//       (call $ret) (i32.const 0)))
+//   (core instance $m (instantiate $M (with "" (instance
+//     (export "enter" (func $enter))
+//     (export "ret" (func $ret))
+//     (export "yield" (func $yield))
+//     (export "wait" (func $wait))
+//     (export "new" (func $new))
+//     (export "join" (func $join))))))
+//   (alias core export $m "mem" (core memory))
+//   (func (export "n") (result u32) (canon lift (core func $m "n")))
+//   (func (export "once") (canon lift (core func $m "once")))
+//   (func (export "loop") (canon lift (core func $m "loop")))
+//   (func (export "late-loop") async
+//     (canon lift (core func $m "late-loop") async))
+//   ... The same for "late-wait", "late-count", "slow", "pass", and "spin".
+//   (func (export "steps") async
+//     (canon lift (core func $m "steps") async
+//       (callback (func $m "steps-cb")))))
+const std::array<WasmEdge::Byte, 821> GuestWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x20, 0x01, 0x42,
+    0x04, 0x01, 0x40, 0x00, 0x01, 0x00, 0x04, 0x00, 0x05, 0x65, 0x6e, 0x74,
+    0x65, 0x72, 0x01, 0x00, 0x01, 0x43, 0x00, 0x01, 0x00, 0x04, 0x00, 0x04,
+    0x77, 0x61, 0x69, 0x74, 0x01, 0x01, 0x0a, 0x09, 0x01, 0x00, 0x04, 0x68,
+    0x6f, 0x73, 0x74, 0x05, 0x00, 0x06, 0x12, 0x02, 0x01, 0x00, 0x00, 0x05,
+    0x65, 0x6e, 0x74, 0x65, 0x72, 0x01, 0x00, 0x00, 0x04, 0x77, 0x61, 0x69,
+    0x74, 0x08, 0x12, 0x06, 0x01, 0x00, 0x00, 0x00, 0x09, 0x01, 0x00, 0x00,
+    0x0c, 0x00, 0x01, 0x00, 0x01, 0x01, 0x06, 0x1f, 0x23, 0x01, 0xe8, 0x02,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x14, 0x04, 0x60,
+    0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60,
+    0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x02, 0x31, 0x06, 0x00, 0x05, 0x65,
+    0x6e, 0x74, 0x65, 0x72, 0x00, 0x00, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00,
+    0x00, 0x00, 0x05, 0x79, 0x69, 0x65, 0x6c, 0x64, 0x00, 0x01, 0x00, 0x04,
+    0x77, 0x61, 0x69, 0x74, 0x00, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00,
+    0x01, 0x00, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x02, 0x03, 0x0e, 0x0d,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x03, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01,
+    0x41, 0x00, 0x0b, 0x07, 0x66, 0x0c, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
+    0x01, 0x6e, 0x00, 0x08, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x00, 0x09, 0x04,
+    0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x0a, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d,
+    0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x0b, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d,
+    0x77, 0x61, 0x69, 0x74, 0x00, 0x0c, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d,
+    0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x0d, 0x04, 0x73, 0x6c, 0x6f, 0x77,
+    0x00, 0x0e, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x0f, 0x04, 0x73, 0x70,
+    0x69, 0x6e, 0x00, 0x10, 0x05, 0x73, 0x74, 0x65, 0x70, 0x73, 0x00, 0x11,
+    0x08, 0x73, 0x74, 0x65, 0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x12, 0x0a,
+    0x8e, 0x01, 0x0d, 0x09, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00,
+    0x0b, 0x09, 0x00, 0x03, 0x40, 0x10, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x04,
+    0x00, 0x23, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b, 0x04, 0x00, 0x10,
+    0x07, 0x0b, 0x09, 0x00, 0x10, 0x01, 0x10, 0x02, 0x1a, 0x10, 0x07, 0x0b,
+    0x14, 0x00, 0x10, 0x01, 0x10, 0x02, 0x1a, 0x10, 0x00, 0x41, 0x00, 0x41,
+    0x00, 0x42, 0x7f, 0xfe, 0x01, 0x02, 0x00, 0x1a, 0x0b, 0x09, 0x00, 0x10,
+    0x01, 0x10, 0x02, 0x1a, 0x10, 0x06, 0x0b, 0x09, 0x00, 0x10, 0x02, 0x1a,
+    0x10, 0x06, 0x10, 0x01, 0x0b, 0x0a, 0x00, 0x10, 0x02, 0x1a, 0x10, 0x02,
+    0x1a, 0x10, 0x01, 0x0b, 0x0a, 0x00, 0x03, 0x40, 0x10, 0x02, 0x1a, 0x0c,
+    0x00, 0x0b, 0x0b, 0x19, 0x01, 0x01, 0x7f, 0x10, 0x04, 0x21, 0x00, 0x10,
+    0x03, 0x41, 0x04, 0x76, 0x20, 0x00, 0x10, 0x05, 0x20, 0x00, 0x41, 0x04,
+    0x74, 0x41, 0x02, 0x72, 0x0b, 0x06, 0x00, 0x10, 0x01, 0x41, 0x00, 0x0b,
+    0x02, 0x33, 0x02, 0x01, 0x06, 0x05, 0x65, 0x6e, 0x74, 0x65, 0x72, 0x00,
+    0x00, 0x03, 0x72, 0x65, 0x74, 0x00, 0x01, 0x05, 0x79, 0x69, 0x65, 0x6c,
+    0x64, 0x00, 0x02, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x03, 0x03, 0x6e,
+    0x65, 0x77, 0x00, 0x04, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x05, 0x00,
+    0x00, 0x01, 0x00, 0x12, 0x00, 0x06, 0x7e, 0x0c, 0x00, 0x00, 0x01, 0x01,
+    0x01, 0x6e, 0x00, 0x00, 0x01, 0x01, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x00,
+    0x00, 0x01, 0x01, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00, 0x01, 0x01,
+    0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00,
+    0x01, 0x01, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61, 0x69, 0x74,
+    0x00, 0x00, 0x01, 0x01, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63, 0x6f,
+    0x75, 0x6e, 0x74, 0x00, 0x00, 0x01, 0x01, 0x04, 0x73, 0x6c, 0x6f, 0x77,
+    0x00, 0x00, 0x01, 0x01, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x00, 0x01,
+    0x01, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00, 0x00, 0x01, 0x01, 0x05, 0x73,
+    0x74, 0x65, 0x70, 0x73, 0x00, 0x00, 0x01, 0x01, 0x08, 0x73, 0x74, 0x65,
+    0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x02, 0x01, 0x01, 0x03, 0x6d, 0x65,
+    0x6d, 0x07, 0x0d, 0x03, 0x43, 0x00, 0x01, 0x00, 0x40, 0x00, 0x01, 0x00,
+    0x40, 0x00, 0x00, 0x79, 0x08, 0x3c, 0x0a, 0x00, 0x00, 0x06, 0x00, 0x03,
+    0x00, 0x00, 0x07, 0x00, 0x02, 0x00, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00,
+    0x09, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0a, 0x01, 0x06, 0x01, 0x00, 0x00,
+    0x0b, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0c, 0x01, 0x06, 0x01, 0x00, 0x00,
+    0x0d, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0e, 0x01, 0x06, 0x01, 0x00, 0x00,
+    0x0f, 0x02, 0x06, 0x07, 0x10, 0x01, 0x0b, 0x69, 0x0a, 0x00, 0x01, 0x6e,
+    0x01, 0x02, 0x00, 0x00, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x01, 0x03, 0x00,
+    0x00, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x04, 0x00, 0x00, 0x09, 0x6c,
+    0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x05, 0x00, 0x00,
+    0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61, 0x69, 0x74, 0x01, 0x06,
+    0x00, 0x00, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63, 0x6f, 0x75, 0x6e,
+    0x74, 0x01, 0x07, 0x00, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x01, 0x08,
+    0x00, 0x00, 0x04, 0x70, 0x61, 0x73, 0x73, 0x01, 0x09, 0x00, 0x00, 0x04,
+    0x73, 0x70, 0x69, 0x6e, 0x01, 0x0a, 0x00, 0x00, 0x05, 0x73, 0x74, 0x65,
+    0x70, 0x73, 0x01, 0x0b, 0x00};
+
+// (component
+//   (import "guest" (instance $g (export "slow" (func async))))
+//   (core func $slow (canon lower (func $g "slow") async))
+//   (core func $ret (canon task.return))
+//   (core func $new (canon waitable-set.new))
+//   (core func $join (canon waitable.join))
+//   (core module $M
+//     (import "" "slow" (func $slow (result i32)))
+//     (import "" "ret" (func $ret))
+//     (import "" "new" (func $new (result i32)))
+//     (import "" "join" (func $join (param i32 i32)))
+//     (global $set (mut i32) (i32.const 0))
+//     (func (export "start")
+//       (global.set $set (call $new))
+//       (call $join (i32.shr_u (call $slow) (i32.const 4)) (global.get $set))
+//       (call $ret))
+//     ;; Wait for the subtask that "start" left, and resolve in the callback.
+//     (func (export "pass") (result i32)
+//       (i32.or (i32.shl (global.get $set) (i32.const 4)) (i32.const 2)))
+//     (func (export "pass-cb") (param i32 i32 i32) (result i32)
+//       (call $ret) (i32.const 0)))
+//   (core instance $m (instantiate $M (with "" (instance
+//     (export "slow" (func $slow))
+//     (export "ret" (func $ret))
+//     (export "new" (func $new))
+//     (export "join" (func $join))))))
+//   (func (export "start") async (canon lift (core func $m "start") async))
+//   (func (export "pass") async
+//     (canon lift (core func $m "pass") async
+//       (callback (func $m "pass-cb")))))
+const std::array<WasmEdge::Byte, 328> CallerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x11, 0x01, 0x42,
+    0x02, 0x01, 0x43, 0x00, 0x01, 0x00, 0x04, 0x00, 0x04, 0x73, 0x6c, 0x6f,
+    0x77, 0x01, 0x00, 0x0a, 0x0a, 0x01, 0x00, 0x05, 0x67, 0x75, 0x65, 0x73,
+    0x74, 0x05, 0x00, 0x06, 0x09, 0x01, 0x01, 0x00, 0x00, 0x04, 0x73, 0x6c,
+    0x6f, 0x77, 0x08, 0x0c, 0x04, 0x01, 0x00, 0x00, 0x01, 0x06, 0x09, 0x01,
+    0x00, 0x00, 0x1f, 0x23, 0x01, 0x90, 0x01, 0x00, 0x61, 0x73, 0x6d, 0x01,
+    0x00, 0x00, 0x00, 0x01, 0x14, 0x04, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00,
+    0x00, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01,
+    0x7f, 0x02, 0x1f, 0x04, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x00, 0x00,
+    0x00, 0x03, 0x72, 0x65, 0x74, 0x00, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77,
+    0x00, 0x00, 0x00, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x02, 0x03, 0x04,
+    0x03, 0x01, 0x00, 0x03, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b,
+    0x07, 0x1a, 0x03, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x04, 0x04,
+    0x70, 0x61, 0x73, 0x73, 0x00, 0x05, 0x07, 0x70, 0x61, 0x73, 0x73, 0x2d,
+    0x63, 0x62, 0x00, 0x06, 0x0a, 0x25, 0x03, 0x11, 0x00, 0x10, 0x02, 0x24,
+    0x00, 0x10, 0x00, 0x41, 0x04, 0x76, 0x23, 0x00, 0x10, 0x03, 0x10, 0x01,
+    0x0b, 0x0a, 0x00, 0x23, 0x00, 0x41, 0x04, 0x74, 0x41, 0x02, 0x72, 0x0b,
+    0x06, 0x00, 0x10, 0x01, 0x41, 0x00, 0x0b, 0x02, 0x23, 0x02, 0x01, 0x04,
+    0x04, 0x73, 0x6c, 0x6f, 0x77, 0x00, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00,
+    0x01, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x02, 0x04, 0x6a, 0x6f, 0x69, 0x6e,
+    0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x12, 0x00, 0x06, 0x20, 0x03, 0x00,
+    0x00, 0x01, 0x01, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x01,
+    0x01, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x00, 0x01, 0x01, 0x07, 0x70,
+    0x61, 0x73, 0x73, 0x2d, 0x63, 0x62, 0x07, 0x05, 0x01, 0x43, 0x00, 0x01,
+    0x00, 0x08, 0x0f, 0x02, 0x00, 0x00, 0x04, 0x01, 0x06, 0x01, 0x00, 0x00,
+    0x05, 0x02, 0x06, 0x07, 0x06, 0x01, 0x0b, 0x14, 0x02, 0x00, 0x05, 0x73,
+    0x74, 0x61, 0x72, 0x74, 0x01, 0x01, 0x00, 0x00, 0x04, 0x70, 0x61, 0x73,
+    0x73, 0x01, 0x02, 0x00};
+
+// Time after which a step that does not end fails its test.
+constexpr std::chrono::seconds Limit = 10s;
+
+// Event that a thread waits for, but not forever.
+class Event {
+public:
+  void set() {
+    std::unique_lock Lock(Mutex);
+    IsSet = true;
+    Cond.notify_all();
+  }
+  bool wait(std::chrono::milliseconds Time = Limit) {
+    std::unique_lock Lock(Mutex);
+    return Cond.wait_for(Lock, Time, [this] { return IsSet; });
+  }
+
+private:
+  std::mutex Mutex;
+  std::condition_variable Cond;
+  bool IsSet = false;
+};
+
+// Function that runs on a thread of its own. It owns what it uses, because the
+// thread goes on after a wait that failed.
+class Task {
+public:
+  explicit Task(std::function<void()> F) {
+    std::thread([F = std::move(F), Ended = Ended]() mutable {
+      F();
+      F = nullptr;
+      Ended->set();
+    }).detach();
+  }
+  // Wait for the end of the function and of what it owns.
+  bool waitForEnd() const {
+    const bool Res = Ended->wait();
+    EXPECT_TRUE(Res) << "the thread still runs";
+    return Res;
+  }
+  bool isBlocked() const { return !Ended->wait(50ms); }
+
+private:
+  const std::shared_ptr<Event> Ended = std::make_shared<Event>();
+};
+
+// Poll `Cond` until it holds, but not forever.
+template <typename CondT> bool waitFor(const CondT &Cond) {
+  const auto Deadline = std::chrono::steady_clock::now() + Limit;
+  while (!Cond()) {
+    if (std::chrono::steady_clock::now() > Deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  return true;
+}
+
+// Check that `Body` aborts its process with `Message` in the output.
+[[maybe_unused]] void
+expectAbort([[maybe_unused]] std::string_view Message,
+            [[maybe_unused]] const std::function<void()> &Body) {
+#if !WASMEDGE_OS_WINDOWS
+  const auto Res = Subprocess::runChild(
+      [&Body] {
+        Body();
+        return 0;
+      },
+      2 * Limit);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, -SIGABRT) << Res.Output;
+  EXPECT_NE(Res.Output.find(Message), std::string::npos) << Res.Output;
+#endif
+}
+
+// A host function with the body `*Body`.
+class Hook : public Runtime::Component::HostFunction<Hook> {
+public:
+  using BodyFunc =
+      std::function<Expect<void>(Runtime::Component::CallingFrame &)>;
+  Hook(bool IsAsync, const BodyFunc &B) : HostFunction(IsAsync), Body(B) {}
+  Expect<void> body(Runtime::Component::CallingFrame &Frame) {
+    return Body(Frame);
+  }
+
+private:
+  const BodyFunc &Body;
+};
+
+using CallResult =
+    Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>;
+
+// Two VMs with one store, which has the host instance "host" and an instance
+// "guest" of `GuestWasm` that belongs to the first VM. A call that never ends
+// keeps the rig for the rest of the process.
+struct StopRig : std::enable_shared_from_this<StopRig> {
+  StopRig() {
+    Host.addHostFunc("enter", std::make_unique<Hook>(false, OnEnter));
+    Host.addHostFunc("wait", std::make_unique<Hook>(true, OnWait));
+    EXPECT_TRUE(Store.registerInstance(&Host));
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.addProposal(Proposal::Threads);
+    First = std::make_unique<VM::ComponentVM>(Conf, Store);
+    Second = std::make_unique<VM::ComponentVM>(Conf, Store);
+    EXPECT_TRUE(First->registerComponent("guest", GuestWasm));
+  }
+
+  // Wait for the end of a call. If it does not end, stops it. If that does not
+  // help, keeps the rig and returns false.
+  bool waitForEnd(const Async<CallResult> &Call) {
+    if (Call.waitFor(Limit)) {
+      return true;
+    }
+    ADD_FAILURE() << "the call still runs";
+    First->stop();
+    Second->stop();
+    if (!Call.waitFor(Limit)) {
+      static auto &Kept = *new std::vector<std::shared_ptr<StopRig>>;
+      Kept.push_back(shared_from_this());
+      return false;
+    }
+    return true;
+  }
+  void expectError(const Async<CallResult> &Call, ErrCode::Value Err) {
+    if (waitForEnd(Call)) {
+      const auto Res = Call.get();
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), Err);
+    }
+  }
+  CallResult run(VM::ComponentVM &VM, std::string_view Comp,
+                 std::string_view Func) {
+    const auto Call = VM.asyncExecute(Comp, Func);
+    if (!waitForEnd(Call)) {
+      return Unexpect(ErrCode::Value::RuntimeError);
+    }
+    return Call.get();
+  }
+  // Check how often the late functions of the guest came to their end.
+  void expectCount(uint32_t Count) {
+    const auto Res = run(*First, "guest", "n");
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), Count);
+  }
+
+  Hook::BodyFunc OnEnter = [](auto &) -> Expect<void> { return {}; };
+  Hook::BodyFunc OnWait = OnEnter;
+  Runtime::Instance::ComponentInstance Host{"host"};
+  Runtime::Component::StoreManager Store;
+  std::unique_ptr<VM::ComponentVM> First;
+  std::unique_ptr<VM::ComponentVM> Second;
+};
+
+// A handle cancel, or a stop of the VM.
+void stopCall(VM::ComponentVM &VM, Async<CallResult> &Call, bool IsCancel) {
+  if (IsCancel) {
+    Call.cancel();
+  } else {
+    VM.stop();
+  }
+}
+
+TEST(ComponentRegressionTest, StopReachesTaskLoop) {
+  // Test a guest loop on the thread of a task.
+  //
+  //   1.  A handle cancel and a stop of the VM each end it.
+  //   2.  A handle cancel does not reach a call that a host function of the
+  //       stopped call made on the same VM. A stop of the VM does.
+
+  // 1.
+  for (const bool IsCancel : {true, false}) {
+    SCOPED_TRACE(IsCancel ? "cancel" : "stop");
+    const auto Rig = std::make_shared<StopRig>();
+    const auto Entered = std::make_shared<Event>();
+    Rig->OnEnter = [Entered](auto &) -> Expect<void> {
+      Entered->set();
+      return {};
+    };
+    auto Call = Rig->First->asyncExecute("guest", "loop");
+    EXPECT_TRUE(Entered->wait());
+    stopCall(*Rig->First, Call, IsCancel);
+    Rig->expectError(Call, ErrCode::Value::Terminated);
+    // The component can go on.
+    Rig->expectCount(0);
+  }
+
+  // 2.
+  {
+    const auto Rig = std::make_shared<StopRig>();
+    ASSERT_TRUE(Rig->First->registerComponent("other", LoopWasm));
+    const auto Entered = std::make_shared<Event>();
+    const auto Nested = std::make_shared<Async<CallResult>>();
+    Rig->OnEnter = [Entered, Nested,
+                    &VM = *Rig->First](auto &) -> Expect<void> {
+      if (!Nested->valid()) {
+        *Nested = VM.asyncExecute("other", "loop");
+        Entered->set();
+      }
+      return {};
+    };
+    auto Call = Rig->First->asyncExecute("guest", "loop");
+    ASSERT_TRUE(Entered->wait());
+    Call.cancel();
+    Rig->expectError(Call, ErrCode::Value::Terminated);
+    EXPECT_FALSE(Nested->waitFor(50ms));
+    Rig->First->stop();
+    ASSERT_TRUE(Rig->waitForEnd(*Nested));
+    EXPECT_FALSE(Nested->get());
+  }
+}
+
+TEST(ComponentRegressionTest, ResumedTaskUsesResumerStop) {
+  // Test a task that parks in a call of the first VM. A call of the second VM
+  // resumes it, and then the task loops. A stop of the first VM does not end
+  // it, and a cancel of the second call does.
+  const auto Rig = std::make_shared<StopRig>();
+  const auto Rounds = std::make_shared<std::atomic<uint32_t>>(0);
+  Rig->OnEnter = [Rounds](auto &) -> Expect<void> {
+    ++*Rounds;
+    return {};
+  };
+  // The handle keeps the stop state of the first call.
+  const auto Parked = Rig->First->asyncExecute("guest", "late-loop");
+  ASSERT_TRUE(Rig->waitForEnd(Parked));
+  ASSERT_TRUE(Parked.get());
+  EXPECT_EQ(*Rounds, 0U);
+  auto Call = Rig->Second->asyncExecute("guest", "spin");
+  const auto WaitForRounds = [&] {
+    const uint32_t Before = *Rounds;
+    return waitFor([&] { return *Rounds >= Before + 3; });
+  };
+  EXPECT_TRUE(WaitForRounds());
+  Rig->First->stop();
+  EXPECT_TRUE(WaitForRounds());
+  Call.cancel();
+  Rig->expectError(Call, ErrCode::Value::Terminated);
+}
+
+TEST(ComponentRegressionTest, WaiterFollowsInstalledStop) {
+  // Test a task that parks in a call of the first VM, and then waits on a
+  // shared memory in a call of the second VM. A stop of the first VM leaves it
+  // there, and a stop of the second one wakes it.
+  const auto Rig = std::make_shared<StopRig>();
+  // The handle keeps the stop state of the first call.
+  const auto Parked = Rig->First->asyncExecute("guest", "late-wait");
+  ASSERT_TRUE(Rig->waitForEnd(Parked));
+  ASSERT_TRUE(Parked.get());
+  const auto Mem = Rig->Store.findInstance("guest")->getCoreMemory(0);
+  ASSERT_TRUE(Mem);
+  const auto CountWaiters = [Mem = *Mem] {
+    std::unique_lock Lock(Mem->getWaiterMapMutex());
+    return Mem->getWaiterMap().size();
+  };
+  const auto Call = Rig->Second->asyncExecute("guest", "spin");
+  EXPECT_TRUE(waitFor([&] { return CountWaiters() == 1; }));
+  Rig->First->stop();
+  EXPECT_FALSE(Call.waitFor(50ms));
+  EXPECT_EQ(CountWaiters(), 1U);
+  Rig->Second->stop();
+  Rig->expectError(Call, ErrCode::Value::Terminated);
+  EXPECT_EQ(CountWaiters(), 0U);
+}
+
+TEST(ComponentRegressionTest, LateCancelSparesYieldedTask) {
+  // Test a cancel of a completed call that left a task parked inside of a core
+  // call, and a stop of the VM then. A later call resumes the task, which comes
+  // to its end.
+  //
+  //   1.  The task of the call itself, which resolved.
+  //   2.  A subtask of the call, which did not resolve.
+  for (const bool IsCancel : {true, false}) {
+    SCOPED_TRACE(IsCancel ? "cancel" : "stop");
+    const auto Rig = std::make_shared<StopRig>();
+    ASSERT_TRUE(Rig->First->registerComponent("caller", CallerWasm));
+
+    // 1.
+    {
+      auto Call = Rig->First->asyncExecute("guest", "late-count");
+      ASSERT_TRUE(Rig->waitForEnd(Call));
+      ASSERT_TRUE(Call.get());
+      Rig->expectCount(0);
+      stopCall(*Rig->First, Call, IsCancel);
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "pass"));
+      Rig->expectCount(1);
+    }
+
+    // 2.
+    {
+      auto Call = Rig->First->asyncExecute("caller", "start");
+      ASSERT_TRUE(Rig->waitForEnd(Call));
+      ASSERT_TRUE(Call.get());
+      Rig->expectCount(1);
+      stopCall(*Rig->First, Call, IsCancel);
+      EXPECT_TRUE(Rig->run(*Rig->First, "caller", "pass"));
+      Rig->expectCount(2);
+    }
+  }
+}
+
+TEST(ComponentRegressionTest, StopBetweenCoreCalls) {
+  // Test a stop of the VM between two core calls of a synchronous call. The
+  // subtask that the guest waits for makes the stop.
+  const auto Rig = std::make_shared<StopRig>();
+  const auto Stops = std::make_shared<std::atomic<uint32_t>>(0);
+  Rig->OnWait = [Stops, &VM = *Rig->First](auto &Frame) -> Expect<void> {
+    EXPECTED_TRY(Frame.sleepFor(1ms));
+    VM.stop();
+    ++*Stops;
+    return {};
+  };
+  const auto Res = std::make_shared<CallResult>();
+  Task Run([Rig, Res] { *Res = Rig->First->execute("guest", "steps"); });
+  ASSERT_TRUE(Run.waitForEnd());
+  EXPECT_EQ(*Stops, 1U);
+  ASSERT_FALSE(*Res);
+  EXPECT_EQ(Res->error(), ErrCode::Value::Terminated);
+}
+
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+TEST(ComponentRegressionTest, StopReachesPipeWait) {
+  // Test a call whose host function waits for a pipe that nobody writes to.
+  //
+  //   1.  A cancel of an async call.
+  //   2.  A stop of a synchronous call.
+  for (const bool IsAsync : {true, false}) {
+    SCOPED_TRACE(IsAsync ? "cancel" : "stop");
+    const auto Rig = std::make_shared<StopRig>();
+    const auto Entered = std::make_shared<Event>();
+    int Fds[2];
+    ASSERT_EQ(::pipe(Fds), 0);
+    Rig->OnWait = [Entered, Fd = Fds[0]](auto &Frame) -> Expect<void> {
+      Entered->set();
+      return Frame.waitReadable(static_cast<uint64_t>(Fd));
+    };
+    const auto Res = std::make_shared<CallResult>();
+    Async<CallResult> Call;
+    std::optional<Task> Run;
+    if (IsAsync) {
+      Call = Rig->First->asyncExecute("host", "wait");
+    } else {
+      Run.emplace([Rig, Res] { *Res = Rig->First->execute("host", "wait"); });
+    }
+    EXPECT_TRUE(Entered->wait());
+    // Most likely the scheduler blocks in its poll after this time.
+    EXPECT_TRUE(IsAsync ? !Call.waitFor(50ms) : Run->isBlocked());
+    const auto Start = std::chrono::steady_clock::now();
+    if (IsAsync) {
+      Call.cancel();
+      EXPECT_TRUE(Call.waitFor(Limit));
+    } else {
+      Rig->First->stop();
+      EXPECT_TRUE(Run->waitForEnd());
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - Start, 1s);
+    // This ends a wait that the stop did not reach.
+    const char Byte = 'x';
+    EXPECT_EQ(::write(Fds[1], &Byte, 1), 1);
+    if (IsAsync) {
+      Rig->expectError(Call, ErrCode::Value::Terminated);
+    } else {
+      ASSERT_TRUE(Run->waitForEnd());
+      ASSERT_FALSE(*Res);
+      EXPECT_EQ(Res->error(), ErrCode::Value::Terminated);
+    }
+    ::close(Fds[0]);
+    ::close(Fds[1]);
+  }
+}
+#endif
+
+TEST(ComponentRegressionTest, UnwindLatchesNoTrap) {
+  // Test host functions that turn the abort of their wait into an error of
+  // their own. The error ends no later call. An entry visits its stores in the
+  // order of their addresses. So each case runs with the store of the host in
+  // the static memory, which is usually below the heap that has the guest, and
+  // in a big block, which is usually above it.
+  //
+  //   1.  A cancel of a call in its host function. A host task of the same
+  //       store that another call left goes on.
+  //   2.  A host function that fails while a task of the guest waits in
+  //       another one. The store of the guest stays poisoned.
+  //   3.  The end of a guest while one of its tasks waits in a host function.
+  //   4.  A host function that stops the VM and then fails. The store of the
+  //       guest is poisoned.
+  alignas(StopRig) static std::byte Low[sizeof(StopRig)];
+  const auto Wait = [](auto &Frame) -> Expect<void> {
+    if (!Frame.sleepFor(1h)) {
+      return Unexpect(ErrCode::Value::HostFuncError);
+    }
+    return {};
+  };
+  for (const bool IsLow : {true, false}) {
+    SCOPED_TRACE(IsLow ? "low host" : "high host");
+    const auto MakeRig = [IsLow] {
+      void *const Mem = IsLow ? Low : ::operator new(UINT32_C(1) << 26);
+      const std::shared_ptr<StopRig> Rig(new (Mem) StopRig,
+                                         [IsLow](StopRig *P) {
+                                           P->~StopRig();
+                                           if (!IsLow) {
+                                             ::operator delete(P);
+                                           }
+                                         });
+      return Rig;
+    };
+
+    // 1.
+    {
+      const auto Rig = MakeRig();
+      const auto Ended = std::make_shared<std::atomic<bool>>(false);
+      const auto Leave = std::make_shared<std::atomic<bool>>(false);
+      Rig->OnWait = [Ended, Leave](auto &Frame) -> Expect<void> {
+        Frame.spawn([Ended, Leave](auto &Spawned) -> Expect<void> {
+          EXPECTED_TRY(Spawned.waitUntil([Leave] { return Leave->load(); }));
+          *Ended = true;
+          return {};
+        });
+        return {};
+      };
+      EXPECT_TRUE(Rig->run(*Rig->First, "host", "wait"));
+      const auto Entered = std::make_shared<Event>();
+      Rig->OnEnter = [Entered, Wait](auto &Frame) -> Expect<void> {
+        Entered->set();
+        return Wait(Frame);
+      };
+      auto Call = Rig->First->asyncExecute("guest", "once");
+      EXPECT_TRUE(Entered->wait());
+      Call.cancel();
+      Rig->expectError(Call, ErrCode::Value::Terminated);
+      Rig->expectCount(0);
+      EXPECT_FALSE(*Ended);
+      *Leave = true;
+      Rig->expectCount(0);
+      EXPECT_TRUE(*Ended);
+    }
+
+    // 2.
+    {
+      const auto Rig = MakeRig();
+      const auto Calls = std::make_shared<std::atomic<uint32_t>>(0);
+      Rig->OnEnter = [Calls, Wait](auto &Frame) -> Expect<void> {
+        if (++*Calls == 1) {
+          return Wait(Frame);
+        }
+        return Unexpect(ErrCode::Value::HostFuncError);
+      };
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "late-loop"));
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "pass"));
+      EXPECT_EQ(*Calls, 1U);
+      EXPECT_FALSE(Rig->run(*Rig->First, "guest", "once"));
+      EXPECT_EQ(*Calls, 2U);
+      EXPECT_TRUE(Rig->run(*Rig->First, "host", "wait"));
+      EXPECT_FALSE(Rig->run(*Rig->First, "guest", "n"));
+    }
+
+    // 3.
+    {
+      const auto Rig = MakeRig();
+      const auto Calls = std::make_shared<std::atomic<uint32_t>>(0);
+      Rig->OnEnter = [Calls, Wait](auto &Frame) -> Expect<void> {
+        ++*Calls;
+        return Wait(Frame);
+      };
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "late-loop"));
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "pass"));
+      EXPECT_EQ(*Calls, 1U);
+      Rig->First.reset();
+      EXPECT_EQ(Rig->Store.findInstance("guest"), nullptr);
+      const auto Res = Rig->Second->execute("host", "wait");
+      EXPECT_TRUE(Res);
+    }
+
+    // 4.
+    {
+      const auto Rig = MakeRig();
+      Rig->OnWait = [&VM = *Rig->First](auto &Frame) -> Expect<void> {
+        EXPECTED_TRY(Frame.sleepFor(1ms));
+        VM.stop();
+        return Unexpect(ErrCode::Value::HostFuncError);
+      };
+      EXPECT_FALSE(Rig->run(*Rig->First, "guest", "steps"));
+      EXPECT_FALSE(Rig->run(*Rig->First, "guest", "n"));
+    }
+  }
+}
+
+TEST(ComponentRegressionTest, StopReachesLeftHostTask) {
+  // Test a call that resolved, and left a host task that yields forever. A stop
+  // ends the task and the call.
+  //
+  //   1.  A call of the host function.
+  //   2.  A call of a guest that calls the host function.
+  for (const bool IsGuest : {false, true}) {
+    for (const bool IsCancel : {true, false}) {
+      SCOPED_TRACE(IsGuest ? "guest" : "host");
+      SCOPED_TRACE(IsCancel ? "cancel" : "stop");
+      const auto Rig = std::make_shared<StopRig>();
+      const auto Spinning = std::make_shared<Event>();
+      const auto Quit = std::make_shared<std::atomic<bool>>(false);
+      const auto IsAborted = std::make_shared<std::atomic<bool>>(false);
+      Rig->OnWait = [=](auto &Frame) -> Expect<void> {
+        Frame.spawn([=](auto &Spawned) -> Expect<void> {
+          while (!*Quit) {
+            if (const auto Res = Spawned.sleepFor(0ns); !Res) {
+              *IsAborted = true;
+              return Res;
+            }
+            Spinning->set();
+          }
+          return {};
+        });
+        return {};
+      };
+      // The guest resolves in the turn of the host function.
+      Rig->OnEnter = Rig->OnWait;
+      auto Call = IsGuest ? Rig->First->asyncExecute("guest", "once")
+                          : Rig->First->asyncExecute("host", "wait");
+      EXPECT_TRUE(Spinning->wait());
+      EXPECT_FALSE(Call.waitFor(50ms));
+      stopCall(*Rig->First, Call, IsCancel);
+      EXPECT_TRUE(Call.waitFor(Limit));
+      // This ends a task that the stop did not reach.
+      *Quit = true;
+      Rig->expectError(Call, ErrCode::Value::Terminated);
+      EXPECT_TRUE(*IsAborted);
+      // The components can go on.
+      Rig->expectCount(0);
+    }
+  }
+}
+
+TEST(ComponentRegressionTest, DeadlockIsStillReported) {
+  // Test a wait that has only a predicate, which never holds. The scheduler
+  // reports it at once, with no slice of a wait.
+  const auto Rig = std::make_shared<StopRig>();
+  const auto Polls = std::make_shared<std::atomic<uint32_t>>(0);
+  Rig->OnWait = [Polls](auto &Frame) -> Expect<void> {
+    return Frame.waitUntil([Polls] {
+      ++*Polls;
+      return false;
+    });
+  };
+  Rig->expectError(Rig->First->asyncExecute("host", "wait"),
+                   ErrCode::Value::ComponentAsyncDeadlock);
+  EXPECT_LE(*Polls, 5U);
+}
+
+TEST(ComponentRegressionTest, DestroyComponentVMWithWorker) {
+  // Test the end of a VM that has an async call. The destructor stops the call
+  // and waits for its worker, and only then ends the components.
+  Plugin::Plugin::registerPlugin(&PluginDesc);
+  const auto Rig = std::make_shared<StopRig>();
+  const auto Destroyed = DestroyedPluginComps;
+  const auto Stopped = std::make_shared<Event>();
+  const auto Leave = std::make_shared<Event>();
+  const auto Entered = std::make_shared<Event>();
+  Rig->OnEnter = [Entered, Stopped, Leave](auto &) -> Expect<void> {
+    const auto *const Stop = GCAccess::getCurrentStop();
+    Entered->set();
+    EXPECT_TRUE(waitFor([Stop] { return Stop->isStopped(); }));
+    Stopped->set();
+    EXPECT_TRUE(Leave->wait());
+    return {};
+  };
+  const auto Call = Rig->First->asyncExecute("guest", "loop");
+  EXPECT_TRUE(Entered->wait());
+  Task End([Rig] { Rig->First.reset(); });
+  EXPECT_TRUE(Stopped->wait());
+  EXPECT_TRUE(End.isBlocked());
+  EXPECT_EQ(DestroyedPluginComps, Destroyed);
+  EXPECT_NE(Rig->Store.findInstance("guest"), nullptr);
+  Leave->set();
+  ASSERT_TRUE(End.waitForEnd());
+  EXPECT_EQ(DestroyedPluginComps, Destroyed + 1);
+  EXPECT_EQ(Rig->Store.findInstance("guest"), nullptr);
+  ASSERT_TRUE(Call.waitFor(0s));
+  const auto Res = Call.get();
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::Terminated);
+}
+
+TEST(ComponentRegressionTest, ComponentCleanupWaitsForWorker) {
+  // Test a cleanup of a VM that has an async call.
+  //
+  //   1.  The cleanup waits for the worker and does not hold the lock of the
+  //       VM. A launch waits for the cleanup.
+  //   2.  A cleanup in a call of the same VM does nothing, and the call goes
+  //       on. A debug build asserts.
+
+  // 1.
+  {
+    const auto Rig = std::make_shared<StopRig>();
+    const auto Pending = std::make_shared<Event>();
+    const auto Leave = std::make_shared<Event>();
+    Rig->OnEnter = [Pending, Leave, &VM = *Rig->First](auto &) -> Expect<void> {
+      // A launch here does not wait for the cleanup.
+      EXPECT_TRUE(waitFor([&VM] {
+        const auto Probe = VM.asyncExecute("none", "f");
+        return Probe.waitFor(Limit) &&
+               Probe.get().error() == ErrCode::Value::WrongVMWorkflow;
+      }));
+      Pending->set();
+      EXPECT_TRUE(Leave->wait());
+      return {};
+    };
+    const auto Call = Rig->First->asyncExecute("guest", "once");
+    Task Cleanup([Rig] { Rig->First->cleanup(); });
+    EXPECT_TRUE(Pending->wait());
+    Task Read([Rig] { Rig->First->getFunctionList(); });
+    EXPECT_TRUE(Read.waitForEnd());
+    const auto Later = std::make_shared<Async<CallResult>>();
+    Task Launch(
+        [Rig, Later] { *Later = Rig->First->asyncExecute("guest", "n"); });
+    EXPECT_TRUE(Launch.isBlocked());
+    EXPECT_TRUE(Cleanup.isBlocked());
+    EXPECT_NE(Rig->Store.findInstance("guest"), nullptr);
+    Leave->set();
+    ASSERT_TRUE(Cleanup.waitForEnd());
+    ASSERT_TRUE(Launch.waitForEnd());
+    ASSERT_TRUE(Rig->waitForEnd(Call));
+    EXPECT_TRUE(Call.get());
+    Rig->expectError(*Later, ErrCode::Value::WrongInstanceAddress);
+  }
+
+  // 2.
+  const auto CleanInCall = [](bool OnWorker) {
+    const auto Rig = std::make_shared<StopRig>();
+    Rig->OnEnter = [&VM = *Rig->First](auto &) -> Expect<void> {
+      VM.cleanup();
+      return {};
+    };
+    if (OnWorker) {
+      EXPECT_TRUE(Rig->run(*Rig->First, "guest", "once"));
+    } else {
+      EXPECT_TRUE(Rig->First->execute("guest", "once"));
+    }
+    Rig->expectCount(0);
+  };
+  for (const bool OnWorker : {false, true}) {
+    SCOPED_TRACE(OnWorker ? "worker" : "synchronous call");
+#ifdef NDEBUG
+    Task Run([CleanInCall, OnWorker] { CleanInCall(OnWorker); });
+    ASSERT_TRUE(Run.waitForEnd());
+#else
+    expectAbort("cleanup on a thread",
+                [CleanInCall, OnWorker] { CleanInCall(OnWorker); });
+#endif
+  }
+}
+
+TEST(ComponentRegressionTest, ComponentCleanupWithoutMemory) {
+  // Test a cleanup when one of its allocations fails, for each of them. The old
+  // components end at most once, with no lock of the VM held, and a later
+  // cleanup succeeds.
+#if WASMEDGE_TEST_HAS_ALLOC_FAIL
+  Plugin::Plugin::registerPlugin(&PluginDesc);
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  // Failures that left the VM as it was, and the ones after the swap.
+  uint32_t Early = 0;
+  uint32_t Late = 0;
+  bool Failed = true;
+  for (int64_t I = 0; Failed && !HasFailure(); ++I) {
+    SCOPED_TRACE(I);
+    const uint32_t Alive = CreatedPluginComps - DestroyedPluginComps;
+    Runtime::Component::StoreManager Store;
+    {
+      VM::ComponentVM VM(Conf, Store);
+      ASSERT_TRUE(VM.registerComponent("other", LoopWasm));
+      const auto *const Old = LastPluginComp;
+      const uint32_t Destroyed = DestroyedPluginComps;
+      AllocFail::Allowed = I;
+      try {
+        VM.cleanup();
+      } catch (const std::bad_alloc &) {
+      }
+      Failed = std::exchange(AllocFail::Allowed, -1) < 0;
+      EXPECT_EQ(Plugin::LoadScope::getId(), 0U);
+      if (Store.findInstance("other") != nullptr) {
+        ++Early;
+        EXPECT_TRUE(Failed);
+        EXPECT_EQ(Store.findInstance(PluginCompName), Old);
+        EXPECT_EQ(CreatedPluginComps - DestroyedPluginComps, Alive + 1);
+      } else {
+        Late += Failed ? 1U : 0U;
+        EXPECT_EQ(DestroyedPluginComps, Destroyed + 1);
+      }
+      VM.cleanup();
+      EXPECT_EQ(CreatedPluginComps - DestroyedPluginComps, Alive + 1);
+      EXPECT_EQ(Store.findInstance("other"), nullptr);
+      EXPECT_EQ(Store.findInstance(PluginCompName), LastPluginComp);
+    }
+    EXPECT_EQ(CreatedPluginComps - DestroyedPluginComps, Alive);
+    EXPECT_EQ(Store.findInstance(PluginCompName), nullptr);
+  }
+  EXPECT_GT(Early, 0U);
+  EXPECT_GT(Late, 0U);
+#else
+  GTEST_SKIP() << "the test binary cannot make an allocation fail";
+#endif
+}
+
+TEST(ComponentRegressionTest, WaitUnderComponentVMLock) {
+  // Test a wait for a handle on the thread of a call, which has the lock of its
+  // VM and runs the predicate of a host function.
+  //
+  //   1.  A call of another VM. The wait ends.
+  //   2.  A call of the same VM. A debug build asserts.
+  const auto WaitInPredicate = [](bool OnSame) {
+    const auto Rig = std::make_shared<StopRig>();
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    const auto Other = std::make_shared<VM::ComponentVM>(Conf);
+    auto &Target = OnSame ? *Rig->First : *Other;
+    // The first one needs the store that the caller runs, so it cannot end
+    // before the wait. The other one fails at once.
+    const std::string_view Comp = OnSame ? "guest" : "none";
+    const auto IsDone = std::make_shared<std::atomic<bool>>(false);
+    Rig->OnWait = [&Target, Comp, IsDone,
+                   Caller = std::this_thread::get_id()](auto &Frame) {
+      return Frame.waitUntil([&Target, Comp, IsDone, Caller] {
+        if (!*IsDone && std::this_thread::get_id() == Caller) {
+          *IsDone = Target.asyncExecute(Comp, "once").waitFor(Limit);
+        }
+        return IsDone->load();
+      });
+    };
+    EXPECT_TRUE(Rig->First->execute("host", "wait"));
+    EXPECT_TRUE(*IsDone);
+  };
+
+  // 1.
+  WaitInPredicate(false);
+
+  // 2.
+#ifndef NDEBUG
+  expectAbort("wait for an async call of a VM",
+              [&WaitInPredicate] { WaitInPredicate(true); });
+#endif
 }
 
 } // namespace

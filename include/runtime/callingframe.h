@@ -13,7 +13,12 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "common/defines.h"
+#include "common/errcode.h"
+#include "common/types.h"
 #include "runtime/instance/module.h"
+
+#include <cstdint>
 
 namespace WasmEdge {
 
@@ -23,11 +28,13 @@ class Executor;
 
 namespace Runtime {
 
+class HostResultRoots;
+
 class CallingFrame {
 public:
-  CallingFrame(Executor::Executor *E,
-               const Instance::ModuleInstance *M) noexcept
-      : Exec(E), Module(M) {}
+  CallingFrame(Executor::Executor *E, const Instance::ModuleInstance *M,
+               HostResultRoots *R = nullptr) noexcept
+      : Exec(E), Module(M), Results(R) {}
 
   /// Get the current executor.
   Executor::Executor *getExecutor() const noexcept { return Exec; }
@@ -62,9 +69,23 @@ public:
     return nullptr;
   }
 
+  /// Write the reference result `Index` of the host function that runs on this
+  /// frame. The caller receives `Ref`, and ignores the entry of the result
+  /// span. The result keeps the object of `Ref` alive from now on, so the host
+  /// function needs its own root of it only until this call returns. A later
+  /// call for the same result replaces the reference.
+  ///
+  /// Fails with FuncSigMismatch if the function has no reference result
+  /// `Index`.
+  WASMEDGE_EXPORT Expect<void> writeResultRoot(uint32_t Index,
+                                               RefVariant Ref) const noexcept;
+
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   Executor::Executor *Exec;
   const Instance::ModuleInstance *Module;
+  HostResultRoots *Results;
 };
 
 } // namespace Runtime

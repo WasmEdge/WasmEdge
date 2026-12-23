@@ -340,6 +340,7 @@ Expect<void> Executor::runStructNewOp(Runtime::StackManager &StackMgr,
                                       const uint32_t TypeIdx,
                                       const AST::Instruction &Instr,
                                       const bool IsDefault) const noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   uint32_t N = 0;
   if (!IsDefault) {
     const auto &CompType = getCompositeTypeByIdx(StackMgr.getModule(), TypeIdx);
@@ -382,6 +383,7 @@ Expect<void>
 Executor::runArrayNewOp(Runtime::StackManager &StackMgr, const uint32_t TypeIdx,
                         const ArrayInit Init, uint32_t Length,
                         const AST::Instruction &Instr) const noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   auto Report = [&](auto E) { return logError(E, Instr); };
   if (Init == ArrayInit::Repeat) {
     const auto Val = StackMgr.peekTop<ValVariant>();
@@ -404,6 +406,7 @@ Expect<void>
 Executor::runArrayNewDataOp(Runtime::StackManager &StackMgr,
                             const uint32_t TypeIdx, const uint32_t DataIdx,
                             const AST::Instruction &Instr) const noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   const uint32_t Length = StackMgr.pop<uint32_t>();
   const uint32_t Start = StackMgr.peekTop<uint32_t>();
   EXPECTED_TRY(
@@ -427,6 +430,7 @@ Expect<void>
 Executor::runArrayNewElemOp(Runtime::StackManager &StackMgr,
                             const uint32_t TypeIdx, const uint32_t ElemIdx,
                             const AST::Instruction &Instr) const noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   // Here and below, std::tie with pre-declared locals instead of structured
   // bindings: C++17 lambdas (the map_error callbacks) cannot capture them.
   uint32_t Length, Start;

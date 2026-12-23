@@ -51,6 +51,13 @@ inline uint64_t loadAcquire(const uint64_t *Slot) noexcept {
 #endif
 }
 
+/// Load the reference in a slot with acquire order.
+inline RefVariant loadRef(const RefVariant &Slot) noexcept {
+  RefVariant Ref;
+  *word(Ref) = loadAcquire(word(Slot));
+  return Ref;
+}
+
 /// Load the word of a slot with relaxed order.
 inline uint64_t loadRelaxed(const uint64_t *Slot) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)

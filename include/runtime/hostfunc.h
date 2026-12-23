@@ -35,6 +35,14 @@ public:
   virtual ~HostFunctionBase() = default;
 
   /// Run host function body.
+  ///
+  /// The collector does not see `Rets` before the function returns. Until then,
+  /// a source that the function keeps holds each reference in it: an argument,
+  /// or a root that no other thread can release. The function can release its
+  /// own root of a result, because the object stays alive until it returns. But
+  /// it must not release the only root in a nested call, and it must not write
+  /// a borrowed reference and release the owner.
+  /// `CallingFrame::writeResultRoot` writes a result that needs no source.
   virtual Expect<void> run(const CallingFrame &CallFrame,
                            Span<const ValVariant> Args,
                            Span<ValVariant> Rets) = 0;
@@ -51,6 +59,8 @@ public:
   const AST::SubType &getDefinedType() const noexcept { return DefType; }
 
 protected:
+  friend struct WasmEdge::LayoutDigest;
+
   AST::SubType DefType;
   const uint64_t Cost;
 };

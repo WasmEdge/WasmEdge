@@ -11,20 +11,28 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
 #include <fstream>
+#include <functional>
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <vector>
 
-#if WASMEDGE_OS_LINUX
+#include "../common/allocfail.h"
+#if !WASMEDGE_OS_WINDOWS
 #include "../common/subprocess.h"
 
 #include <chrono>
+#include <unistd.h>
 #endif
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
@@ -710,6 +718,126 @@ bool isErrMatch(WasmEdge_ErrCategory ErrCate, uint32_t Code,
          Code == WasmEdge_ResultGetCode(Res);
 }
 
+// (module
+//   (type $s (struct (field i32)))
+//   (import "host" "call" (func $call (param structref)))
+//   (table (export "t") 2 (ref null $s) (struct.new $s (i32.const 8)))
+//   (global (export "g") (ref $s) (struct.new $s (i32.const 7)))
+//   (func (export "one") (param i32) (result (ref $s))
+//     (struct.new $s (local.get 0)))
+//   (func (export "two") (param i32) (result (ref $s) (ref $s))
+//     (struct.new $s (local.get 0))
+//     (struct.new $s (i32.add (local.get 0) (i32.const 1))))
+//   (func (export "extern") (param i32) (result externref)
+//     (extern.convert_any (struct.new $s (local.get 0))))
+//   (func (export "get") (param structref) (result i32)
+//     (struct.get $s 0 (ref.cast (ref $s) (local.get 0))))
+//   (func (export "pass") (param externref) (result externref) (local.get 0))
+//   (func (export "run") (param structref) (call $call (local.get 0))))
+const std::array<uint8_t, 211> GCRefWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x26, 0x07, 0x5f,
+    0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x64, 0x00, 0x60, 0x01, 0x7f,
+    0x02, 0x64, 0x00, 0x64, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x6f, 0x60, 0x01,
+    0x6b, 0x00, 0x60, 0x01, 0x6b, 0x01, 0x7f, 0x60, 0x01, 0x6f, 0x01, 0x6f,
+    0x02, 0x0d, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x04, 0x63, 0x61, 0x6c,
+    0x6c, 0x00, 0x04, 0x03, 0x07, 0x06, 0x01, 0x02, 0x03, 0x05, 0x06, 0x04,
+    0x04, 0x0d, 0x01, 0x40, 0x00, 0x63, 0x00, 0x00, 0x02, 0x41, 0x08, 0xfb,
+    0x00, 0x00, 0x0b, 0x06, 0x0a, 0x01, 0x64, 0x00, 0x00, 0x41, 0x07, 0xfb,
+    0x00, 0x00, 0x0b, 0x07, 0x31, 0x08, 0x01, 0x67, 0x03, 0x00, 0x01, 0x74,
+    0x01, 0x00, 0x03, 0x6f, 0x6e, 0x65, 0x00, 0x01, 0x03, 0x74, 0x77, 0x6f,
+    0x00, 0x02, 0x06, 0x65, 0x78, 0x74, 0x65, 0x72, 0x6e, 0x00, 0x03, 0x03,
+    0x67, 0x65, 0x74, 0x00, 0x04, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x05,
+    0x03, 0x72, 0x75, 0x6e, 0x00, 0x06, 0x0a, 0x3b, 0x06, 0x07, 0x00, 0x20,
+    0x00, 0xfb, 0x00, 0x00, 0x0b, 0x0f, 0x00, 0x20, 0x00, 0xfb, 0x00, 0x00,
+    0x20, 0x00, 0x41, 0x01, 0x6a, 0xfb, 0x00, 0x00, 0x0b, 0x09, 0x00, 0x20,
+    0x00, 0xfb, 0x00, 0x00, 0xfb, 0x1b, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0xfb,
+    0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b, 0x04, 0x00, 0x20, 0x00, 0x0b,
+    0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b};
+
+/// A VM with an instance of GCRefWasm, and another executor.
+struct GCRefVM {
+  using HostBody = std::function<void()>;
+
+  GCRefVM() {
+    WasmEdge_ValType Param;
+    const auto Raw =
+        WasmEdge::ValType(WasmEdge::TypeCode::StructRef).getRawData();
+    std::copy(Raw.begin(), Raw.end(), Param.Data);
+    WasmEdge_FunctionTypeContext *const Type =
+        WasmEdge_FunctionTypeCreate(&Param, 1, nullptr, 0);
+    const auto Call = [](void *Data, const WasmEdge_CallingFrameContext *,
+                         const WasmEdge_Value *, WasmEdge_Value *) {
+      static_cast<GCRefVM *>(Data)->Body();
+      return WasmEdge_Result_Success;
+    };
+    WasmEdge_ModuleInstanceAddFunction(
+        Host, WasmEdge_StringWrap("call", 4),
+        WasmEdge_FunctionInstanceCreate(Type, Call, this, 0));
+    WasmEdge_FunctionTypeDelete(Type);
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMRegisterModuleFromImport(VM, Host)));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBytes(
+        VM, WasmEdge_BytesWrap(GCRefWasm.data(),
+                               static_cast<uint32_t>(GCRefWasm.size())))));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+    const auto *const Mod = WasmEdge_VMGetActiveModule(VM);
+    Global =
+        WasmEdge_ModuleInstanceFindGlobal(Mod, WasmEdge_StringWrap("g", 1));
+    Table = WasmEdge_ModuleInstanceFindTable(Mod, WasmEdge_StringWrap("t", 1));
+  }
+  ~GCRefVM() {
+    WasmEdge_ExecutorDelete(Other);
+    WasmEdge_VMDelete(VM);
+    WasmEdge_ModuleInstanceDelete(Host);
+  }
+  GCRefVM(const GCRefVM &) = delete;
+  GCRefVM &operator=(const GCRefVM &) = delete;
+
+  static WasmEdge_String wrap(std::string_view Name) {
+    return WasmEdge_StringWrap(Name.data(), static_cast<uint32_t>(Name.size()));
+  }
+  bool execute(std::string_view Name, WasmEdge_Value Param,
+               WasmEdge_Value *Returns, uint32_t Len) const {
+    return WasmEdge_ResultOK(
+        WasmEdge_VMExecute(VM, wrap(Name), &Param, 1, Returns, Len));
+  }
+  /// The field of a struct.
+  int32_t getField(WasmEdge_Value Struct) const {
+    WasmEdge_Value Field = WasmEdge_ValueGenI32(-1);
+    EXPECT_TRUE(execute("get", Struct, &Field, 1));
+    return WasmEdge_ValueGetI32(Field);
+  }
+
+  WasmEdge_VMContext *const VM = WasmEdge_VMCreate(nullptr, nullptr);
+  WasmEdge_ModuleInstanceContext *const Host =
+      WasmEdge_ModuleInstanceCreate(WasmEdge_StringWrap("host", 4));
+  /// The executor of the VM.
+  WasmEdge_ExecutorContext *const Ex = WasmEdge_VMGetExecutorContext(VM);
+  WasmEdge_ExecutorContext *const Other =
+      WasmEdge_ExecutorCreate(nullptr, nullptr);
+  WasmEdge_GlobalInstanceContext *Global = nullptr;
+  WasmEdge_TableInstanceContext *Table = nullptr;
+  /// Body of the host function.
+  HostBody Body = [] {};
+};
+
+/// The word of a reference.
+uint64_t getRefWord(const WasmEdge_Value &Ref) {
+  uint64_t Word;
+  std::memcpy(&Word, &Ref.Value, sizeof(Word));
+  return Word;
+}
+
+/// Number of the roots that `Ex` has on `Ref`. Releases them.
+uint32_t dropRoots(WasmEdge_ExecutorContext *Ex, WasmEdge_Value Ref) {
+  uint32_t Count = 0;
+  while (WasmEdge_ExecutorReleaseRef(Ex, Ref)) {
+    ++Count;
+  }
+  return Count;
+}
+
 TEST(APIUnitTest, Version) {
   EXPECT_EQ(std::string_view(WASMEDGE_VERSION),
             std::string_view(WasmEdge_VersionGet()));
@@ -970,7 +1098,432 @@ TEST(APIUnitTest, ValueGCRefRoundTrip) {
 
   // The array keeps its type, so the cast to the struct type traps.
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_CastFailed, Call("get", Array, R)));
+  EXPECT_TRUE(WasmEdge_VMReleaseRef(VM, Struct));
+  EXPECT_TRUE(WasmEdge_VMReleaseRef(VM, Array));
+  EXPECT_FALSE(WasmEdge_VMReleaseRef(VM, Struct));
   WasmEdge_VMDelete(VM);
+}
+
+TEST(APIUnitTest, PlainGetterGivesNullableNull) {
+  // Test the plain getters on a struct. They give a null reference of the
+  // nullable form of the declared type, and the retained ones the struct.
+  const GCRefVM Env;
+  const WasmEdge_ValType Nullable = WasmEdge_TableTypeGetRefType(
+      WasmEdge_TableInstanceGetTableType(Env.Table));
+  ASSERT_TRUE(WasmEdge_ValTypeIsRefNull(Nullable));
+  const WasmEdge_ValType Declared = WasmEdge_GlobalTypeGetValType(
+      WasmEdge_GlobalInstanceGetGlobalType(Env.Global));
+  ASSERT_FALSE(WasmEdge_ValTypeIsRefNull(Declared));
+
+  const WasmEdge_Value Plain = WasmEdge_GlobalInstanceGetValue(Env.Global);
+  EXPECT_TRUE(WasmEdge_ValueIsNullRef(Plain));
+  EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Plain.Type, Nullable));
+  WasmEdge_Value Data = WasmEdge_ValueGenI32(0);
+  EXPECT_TRUE(
+      WasmEdge_ResultOK(WasmEdge_TableInstanceGetData(Env.Table, &Data, 0)));
+  EXPECT_TRUE(WasmEdge_ValueIsNullRef(Data));
+  EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Data.Type, Nullable));
+
+  WasmEdge_Value Struct = WasmEdge_ValueGenI32(0);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_GlobalInstanceGetValueRetained(Env.Ex, Env.Global, &Struct)));
+  EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Struct.Type, Declared));
+  EXPECT_EQ(Env.getField(Struct), 7);
+  EXPECT_EQ(dropRoots(Env.Ex, Struct), 1U);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_TableInstanceGetDataRetained(Env.Ex, Env.Table, &Struct, 1)));
+  EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Struct.Type, Nullable));
+  EXPECT_EQ(Env.getField(Struct), 8);
+  EXPECT_EQ(dropRoots(Env.Ex, Struct), 1U);
+}
+
+TEST(APIUnitTest, ReleaseInsideCallbackIsMarked) {
+  // Test the releases of a host function. A released root leaves its executor
+  // at once, and the object stays valid until the host function returns.
+  GCRefVM Env;
+  WasmEdge_Value Kept = WasmEdge_ValueGenI32(0);
+  WasmEdge_Value Inner = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(5), &Kept, 1));
+  bool Called = false;
+  Env.Body = [&] {
+    Called = true;
+    EXPECT_TRUE(WasmEdge_ExecutorReleaseRef(Env.Ex, Kept));
+    EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Kept));
+    EXPECT_FALSE(WasmEdge_VMReleaseRef(Env.VM, Kept));
+    WasmEdge_ExecutorReleaseAllRefs(Env.Ex);
+    // A new root of the same object is independent of the released one.
+    EXPECT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(6), &Inner, 1));
+    EXPECT_TRUE(WasmEdge_ExecutorReleaseRef(Env.Ex, Inner));
+    EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Inner));
+    EXPECT_EQ(Env.getField(Kept), 5);
+    EXPECT_EQ(Env.getField(Inner), 6);
+  };
+  EXPECT_TRUE(Env.execute("run", Kept, nullptr, 0));
+  EXPECT_TRUE(Called);
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Kept));
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Inner));
+}
+
+TEST(APIUnitTest, ReleaseRefsCountsMatches) {
+  // Test the number of roots that a release of an array ends, through the
+  // executor and through its VM, which have the same roots.
+  //
+  //   1.  No array, and no context.
+  //   2.  Two retained values and a borrowed one.
+  //   3.  The same value twice, with one root and with two.
+  const GCRefVM Env;
+  WasmEdge_Async *const Call = [&Env] {
+    const WasmEdge_Value Param = WasmEdge_ValueGenI32(9);
+    return WasmEdge_VMAsyncExecute(Env.VM, GCRefVM::wrap("one"), &Param, 1);
+  }();
+  WasmEdge_Value Borrowed = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_AsyncGet(Call, &Borrowed, 1)));
+  for (const bool OnVM : {false, true}) {
+    SCOPED_TRACE(OnVM ? "VM" : "executor");
+    const auto ReleaseRefs = [&](const WasmEdge_Value *Refs, uint32_t Len) {
+      return OnVM ? WasmEdge_VMReleaseRefs(Env.VM, Refs, Len)
+                  : WasmEdge_ExecutorReleaseRefs(Env.Ex, Refs, Len);
+    };
+    const auto ReleaseRef = [&](WasmEdge_Value Ref) {
+      return OnVM ? WasmEdge_VMReleaseRef(Env.VM, Ref)
+                  : WasmEdge_ExecutorReleaseRef(Env.Ex, Ref);
+    };
+    const auto ReleaseAllRefs = [&] {
+      OnVM ? WasmEdge_VMReleaseAllRefs(Env.VM)
+           : WasmEdge_ExecutorReleaseAllRefs(Env.Ex);
+    };
+    WasmEdge_Value First = WasmEdge_ValueGenI32(0);
+    WasmEdge_Value Second = WasmEdge_ValueGenI32(0);
+    ASSERT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(1), &First, 1));
+    ASSERT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(2), &Second, 1));
+
+    // 1.
+    EXPECT_EQ(ReleaseRefs(nullptr, 0), 0U);
+    EXPECT_EQ(ReleaseRefs(nullptr, 2), 0U);
+    EXPECT_EQ(ReleaseRefs(&First, 0), 0U);
+
+    // 2.
+    const WasmEdge_Value Vals[3] = {First, Second, Borrowed};
+    EXPECT_EQ(ReleaseRefs(Vals, 3), 2U);
+    EXPECT_FALSE(ReleaseRef(First));
+    EXPECT_FALSE(ReleaseRef(Second));
+    ReleaseAllRefs();
+    EXPECT_EQ(ReleaseRefs(Vals, 3), 0U);
+
+    // 3.
+    ASSERT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(3), &First, 1));
+    WasmEdge_Value Same[2] = {First, First};
+    EXPECT_EQ(ReleaseRefs(Same, 2), 1U);
+    for (auto &Val : Same) {
+      ASSERT_TRUE(WasmEdge_ResultOK(
+          WasmEdge_GlobalInstanceGetValueRetained(Env.Ex, Env.Global, &Val)));
+    }
+    EXPECT_EQ(ReleaseRefs(Same, 2), 2U);
+    ASSERT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_GlobalInstanceGetValueRetained(Env.Ex, Env.Global, &First)));
+    ReleaseAllRefs();
+    EXPECT_FALSE(ReleaseRef(First));
+  }
+  WasmEdge_AsyncDelete(Call);
+
+  // 1.
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(nullptr, Borrowed));
+  EXPECT_FALSE(WasmEdge_VMReleaseRef(nullptr, Borrowed));
+  EXPECT_EQ(WasmEdge_ExecutorReleaseRefs(nullptr, &Borrowed, 1), 0U);
+  EXPECT_EQ(WasmEdge_VMReleaseRefs(nullptr, &Borrowed, 1), 0U);
+  WasmEdge_ExecutorReleaseAllRefs(nullptr);
+  WasmEdge_VMReleaseAllRefs(nullptr);
+}
+
+TEST(APIUnitTest, ShortBufferRetainsOnlyCopies) {
+  // Test a buffer that is too short for the results. The call keeps only the
+  // references that it copies.
+  const GCRefVM Env;
+  WasmEdge_Value Vals[2] = {WasmEdge_ValueGenI32(0), WasmEdge_ValueGenI32(0)};
+  ASSERT_TRUE(Env.execute("two", WasmEdge_ValueGenI32(1), Vals, 2));
+  EXPECT_EQ(dropRoots(Env.Ex, Vals[0]), 1U);
+  EXPECT_EQ(dropRoots(Env.Ex, Vals[1]), 1U);
+
+  // The objects of one call are next to each other in their slots and in their
+  // generations, so the distance of their words gives the second result of the
+  // next call.
+  const uint64_t Distance = getRefWord(Vals[1]) - getRefWord(Vals[0]);
+  const auto GetSecond = [&](WasmEdge_Value First) {
+    const uint64_t Word = getRefWord(First) + Distance;
+    std::memcpy(&First.Value, &Word, sizeof(Word));
+    return First;
+  };
+  const auto *const Func = WasmEdge_ModuleInstanceFindFunction(
+      WasmEdge_VMGetActiveModule(Env.VM), GCRefVM::wrap("two"));
+  const WasmEdge_Value Param = WasmEdge_ValueGenI32(3);
+  for (const bool OnVM : {false, true}) {
+    SCOPED_TRACE(OnVM ? "VM" : "executor");
+    const auto Call = [&](WasmEdge_Value *Returns, uint32_t Len) {
+      return WasmEdge_ResultOK(
+          OnVM
+              ? WasmEdge_VMExecute(Env.VM, GCRefVM::wrap("two"), &Param, 1,
+                                   Returns, Len)
+              : WasmEdge_ExecutorInvoke(Env.Ex, Func, &Param, 1, Returns, Len));
+    };
+    WasmEdge_Value First = WasmEdge_ValueGenI32(0);
+    ASSERT_TRUE(Call(&First, 1));
+    EXPECT_EQ(Env.getField(GetSecond(First)), 4);
+    EXPECT_TRUE(WasmEdge_ExecutorReleaseRef(Env.Ex, First));
+    EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, GetSecond(First)));
+    EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, First));
+
+    // A buffer of zero length, and no buffer.
+    WasmEdge_Value Next = First;
+    ASSERT_TRUE(Call(&Next, 0));
+    ASSERT_TRUE(Call(nullptr, 2));
+    for (uint32_t I = 1; I <= 4; ++I) {
+      const uint64_t Word = getRefWord(First) + Distance * (I + 1);
+      std::memcpy(&Next.Value, &Word, sizeof(Word));
+      EXPECT_EQ(Env.getField(Next), I % 2 == 1 ? 3 : 4);
+      EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Next));
+    }
+  }
+}
+
+TEST(APIUnitTest, DiscardedResultKeepsOtherRoots) {
+  // Test a call that discards its result while another thread retains the same
+  // struct. Only the other thread releases its root. This is a best-effort
+  // race.
+  const GCRefVM Env;
+  WasmEdge_Value Struct = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_GlobalInstanceGetValueRetained(Env.Ex, Env.Global, &Struct)));
+  WasmEdge_Value Extern = Struct;
+  Extern.Type = WasmEdge_ValTypeGenExternRef();
+  WasmEdge_Value Same = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(Env.execute("pass", Extern, &Same, 1));
+  ASSERT_EQ(getRefWord(Same), getRefWord(Struct));
+  EXPECT_EQ(dropRoots(Env.Ex, Struct), 2U);
+
+  std::atomic<bool> Done = false;
+  std::atomic<uint32_t> Calls = 0;
+  uint32_t Failed = 0;
+  std::thread Caller([&] {
+    while (!Done) {
+      Failed += Env.execute("pass", Extern, nullptr, 0) ? 0 : 1;
+      ++Calls;
+    }
+  });
+  while (Calls == 0) {
+    std::this_thread::yield();
+  }
+  uint32_t Lost = 0;
+  for (uint32_t I = 0; I < 100000; ++I) {
+    WasmEdge_VMReleaseAllRefs(Env.VM);
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_GlobalInstanceGetValueRetained(Env.Ex, Env.Global, &Struct)));
+    Lost += WasmEdge_VMReleaseRef(Env.VM, Struct) ? 0 : 1;
+  }
+  Done = true;
+  Caller.join();
+  EXPECT_EQ(Lost, 0U);
+  EXPECT_EQ(Failed, 0U);
+  EXPECT_FALSE(WasmEdge_VMReleaseRef(Env.VM, Struct));
+}
+
+TEST(APIUnitTest, OneShotRetainsOnlyCopies) {
+  // Test the calls that find a registered module or run a module at once, with
+  // a buffer for one of two results. The second result has no root.
+  const GCRefVM Env;
+  const WasmEdge_String Two = GCRefVM::wrap("two");
+  const WasmEdge_String Name = GCRefVM::wrap("mod");
+  const WasmEdge_Value Param = WasmEdge_ValueGenI32(3);
+  const WasmEdge_Bytes Bytes = WasmEdge_BytesWrap(
+      GCRefWasm.data(), static_cast<uint32_t>(GCRefWasm.size()));
+  const std::string Path = "gcref_one_shot.wasm";
+  std::ofstream(Path, std::ios::binary)
+      .write(reinterpret_cast<const char *>(GCRefWasm.data()),
+             static_cast<std::streamsize>(GCRefWasm.size()));
+  WasmEdge_LoaderContext *const Loader = WasmEdge_LoaderCreate(nullptr);
+  WasmEdge_ASTModuleContext *Mod = nullptr;
+  ASSERT_TRUE(
+      WasmEdge_ResultOK(WasmEdge_LoaderParseFromBytes(Loader, &Mod, Bytes)));
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_VMRegisterModuleFromBytes(Env.VM, Name, Bytes)));
+
+  using Call = std::function<WasmEdge_Result(WasmEdge_Value *, uint32_t)>;
+  const Call Runs[] = {[&](WasmEdge_Value *Rets, uint32_t Len) {
+                         return WasmEdge_VMExecuteRegistered(
+                             Env.VM, Name, Two, &Param, 1, Rets, Len);
+                       },
+                       [&](WasmEdge_Value *Rets, uint32_t Len) {
+                         return WasmEdge_VMRunWasmFromFile(
+                             Env.VM, Path.c_str(), Two, &Param, 1, Rets, Len);
+                       },
+                       [&](WasmEdge_Value *Rets, uint32_t Len) {
+                         return WasmEdge_VMRunWasmFromBytes(
+                             Env.VM, Bytes, Two, &Param, 1, Rets, Len);
+                       },
+                       [&](WasmEdge_Value *Rets, uint32_t Len) {
+                         return WasmEdge_VMRunWasmFromASTModule(
+                             Env.VM, Mod, Two, &Param, 1, Rets, Len);
+                       }};
+  for (const Call &Run : Runs) {
+    SCOPED_TRACE(&Run - Runs);
+    WasmEdge_Value Vals[2] = {WasmEdge_ValueGenI32(0), WasmEdge_ValueGenI32(0)};
+    ASSERT_TRUE(WasmEdge_ResultOK(Run(Vals, 2)));
+    EXPECT_EQ(WasmEdge_VMReleaseRefs(Env.VM, Vals, 2), 2U);
+    const uint64_t Distance = getRefWord(Vals[1]) - getRefWord(Vals[0]);
+
+    // The distance between the two structs of one call is the same.
+    ASSERT_TRUE(WasmEdge_ResultOK(Run(Vals, 1)));
+    const uint64_t Word = getRefWord(Vals[0]) + Distance;
+    std::memcpy(&Vals[1].Value, &Word, sizeof(Word));
+    EXPECT_TRUE(WasmEdge_VMReleaseRef(Env.VM, Vals[0]));
+    EXPECT_EQ(Env.getField(Vals[1]), 4);
+    EXPECT_FALSE(WasmEdge_VMReleaseRef(Env.VM, Vals[1]));
+  }
+  WasmEdge_ASTModuleDelete(Mod);
+  WasmEdge_LoaderDelete(Loader);
+  std::remove(Path.c_str());
+}
+
+TEST(APIUnitTest, ExternalizedStructIsRetained) {
+  // Test results of the type externref. A struct has one root, also if the
+  // caller gives it with another type. The box of a host pointer has none.
+  const GCRefVM Env;
+  WasmEdge_Value Struct = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(Env.execute("extern", WasmEdge_ValueGenI32(5), &Struct, 1));
+  ASSERT_TRUE(WasmEdge_ValTypeIsExternRef(Struct.Type));
+  EXPECT_EQ(WasmEdge_ValueGetExternRef(Struct), nullptr);
+  EXPECT_EQ(dropRoots(Env.Ex, Struct), 1U);
+
+  WasmEdge_Value Again = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(Env.execute("pass", Struct, &Again, 1));
+  EXPECT_EQ(getRefWord(Again), getRefWord(Struct));
+  Again.Type = WasmEdge_TableTypeGetRefType(
+      WasmEdge_TableInstanceGetTableType(Env.Table));
+  EXPECT_EQ(dropRoots(Env.Ex, Again), 1U);
+  ASSERT_TRUE(Env.execute("pass", Struct, nullptr, 0));
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Struct));
+
+  int32_t Object = 0;
+  WasmEdge_Value Box = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(
+      Env.execute("pass", WasmEdge_ValueGenExternRef(&Object), &Box, 1));
+  EXPECT_EQ(WasmEdge_ValueGetExternRef(Box), &Object);
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Box));
+  EXPECT_FALSE(
+      WasmEdge_ExecutorReleaseRef(Env.Ex, WasmEdge_ValueGenExternRef(nullptr)));
+}
+
+TEST(APIUnitTest, RetainedGetterNeedsProducer) {
+  // Test the errors of the retained getters. They add no root and write no
+  // value. A root belongs to the executor of the call.
+  const GCRefVM Env;
+  WasmEdge_Value Struct = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_GlobalInstanceGetValueRetained(Env.Other, Env.Global, &Struct)));
+  WasmEdge_Value Entry = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_TableInstanceGetDataRetained(Env.Other, Env.Table, &Entry, 0)));
+
+  WasmEdge_Value Out = WasmEdge_ValueGenI32(3);
+  const auto Global = [&](WasmEdge_ExecutorContext *Ex,
+                          const WasmEdge_GlobalInstanceContext *Cxt,
+                          WasmEdge_Value *Val) {
+    return WasmEdge_GlobalInstanceGetValueRetained(Ex, Cxt, Val);
+  };
+  const auto Table = [&](WasmEdge_ExecutorContext *Ex,
+                         const WasmEdge_TableInstanceContext *Cxt,
+                         WasmEdge_Value *Val, uint64_t Offset) {
+    return WasmEdge_TableInstanceGetDataRetained(Ex, Cxt, Val, Offset);
+  };
+  for (const auto &Res :
+       {Global(nullptr, Env.Global, &Out), Global(Env.Ex, nullptr, &Out),
+        Global(Env.Ex, Env.Global, nullptr), Table(nullptr, Env.Table, &Out, 0),
+        Table(Env.Ex, nullptr, &Out, 0),
+        Table(Env.Ex, Env.Table, nullptr, 0)}) {
+    EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow, Res));
+  }
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_TableOutOfBounds,
+                         Table(Env.Ex, Env.Table, &Out, 2)));
+  EXPECT_EQ(WasmEdge_ValueGetI32(Out), 3);
+  EXPECT_EQ(dropRoots(Env.Ex, Struct), 0U);
+  EXPECT_EQ(dropRoots(Env.Ex, Entry), 0U);
+  EXPECT_EQ(dropRoots(Env.Other, Struct), 1U);
+  EXPECT_EQ(dropRoots(Env.Other, Entry), 1U);
+
+  // A value that is no object needs no root.
+  WasmEdge_GlobalTypeContext *const Type = WasmEdge_GlobalTypeCreate(
+      WasmEdge_ValTypeGenI32(), WasmEdge_Mutability_Const);
+  WasmEdge_GlobalInstanceContext *const Num =
+      WasmEdge_GlobalInstanceCreate(Type, WasmEdge_ValueGenI32(6));
+  WasmEdge_GlobalTypeDelete(Type);
+  EXPECT_TRUE(WasmEdge_ResultOK(Global(Env.Ex, Num, &Out)));
+  EXPECT_EQ(WasmEdge_ValueGetI32(Out), 6);
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, Out));
+  WasmEdge_GlobalInstanceDelete(Num);
+}
+
+TEST(APIUnitTest, AsyncGetRetainedAddsRoots) {
+  // Test the retained results of an async call.
+  //
+  //   1.  Each call adds one root for each reference that it returns. The roots
+  //       belong to the given executor, and stay after the handle.
+  //   2.  A null executor, a null handle, and a failed call add no root.
+  //   3.  The finalizer of a module instance gets an error.
+  const GCRefVM Env;
+  const auto Launch = [&Env](std::string_view Name) {
+    const WasmEdge_Value Param = WasmEdge_ValueGenI32(1);
+    return WasmEdge_VMAsyncExecute(Env.VM, GCRefVM::wrap(Name), &Param, 1);
+  };
+  WasmEdge_Async *const Call = Launch("two");
+  WasmEdge_Value Vals[2] = {WasmEdge_ValueGenI32(0), WasmEdge_ValueGenI32(0)};
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_AsyncGet(Call, Vals, 2)));
+  const WasmEdge_Value First = Vals[0], Second = Vals[1];
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Ex, First));
+
+  // 2.
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow,
+                         WasmEdge_AsyncGetRetained(nullptr, Call, Vals, 2)));
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow,
+                 WasmEdge_AsyncGetRetained(Env.Other, nullptr, Vals, 2)));
+  WasmEdge_Async *const Failed = Launch("none");
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_FuncNotFound,
+                 WasmEdge_AsyncGetRetained(Env.Other, Failed, Vals, 2)));
+  WasmEdge_AsyncDelete(Failed);
+
+  // 3.
+  struct Finalizer {
+    WasmEdge_ExecutorContext *Ex;
+    WasmEdge_Async *Call;
+    WasmEdge_Result Res = WasmEdge_Result_Success;
+  } Data{Env.Other, Call};
+  WasmEdge_ModuleInstanceDelete(WasmEdge_ModuleInstanceCreateWithData(
+      WasmEdge_StringWrap("m", 1), &Data, [](void *Raw) {
+        auto &On = *static_cast<Finalizer *>(Raw);
+        WasmEdge_Value Val = WasmEdge_ValueGenI32(0);
+        On.Res = WasmEdge_AsyncGetRetained(On.Ex, On.Call, &Val, 1);
+      }));
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_WrongVMWorkflow, Data.Res));
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Other, First));
+  EXPECT_FALSE(WasmEdge_ExecutorReleaseRef(Env.Other, Second));
+
+  // 1.
+  for (const uint32_t Len : {2U, 1U, 0U, 4U}) {
+    WasmEdge_Value Out[4];
+    std::fill_n(Out, 4, WasmEdge_ValueGenI32(3));
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_AsyncGetRetained(Env.Other, Call, Out, Len)));
+    EXPECT_EQ(getRefWord(Out[0]) == getRefWord(First), Len > 0);
+    EXPECT_EQ(getRefWord(Out[1]) == getRefWord(Second), Len > 1);
+    EXPECT_EQ(WasmEdge_ValueGetI32(Out[2]), 3);
+  }
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_AsyncGetRetained(Env.Other, Call, nullptr, 2)));
+  WasmEdge_AsyncDelete(Call);
+  EXPECT_EQ(Env.getField(First), 1);
+  EXPECT_EQ(dropRoots(Env.Ex, First), 0U);
+  EXPECT_EQ(dropRoots(Env.Other, First), 3U);
+  EXPECT_EQ(dropRoots(Env.Other, Second), 2U);
 }
 
 TEST(APIUnitTest, String) {
@@ -3793,8 +4346,9 @@ TEST(APIUnitTest, TableGlobalWriteValueType) {
       WasmEdge_ResultOK(WasmEdge_TableInstanceSetData(TabFunc, One, 0)));
   EXPECT_TRUE(
       WasmEdge_ResultOK(WasmEdge_GlobalInstanceSetValue(GlobStruct, Val)));
-  ASSERT_TRUE(
-      WasmEdge_ResultOK(WasmEdge_TableInstanceGetData(TabStruct, &TmpVal, 0)));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_TableInstanceGetDataRetained(
+      WasmEdge_VMGetExecutorContext(VM), TabStruct, &TmpVal, 0)));
+  EXPECT_EQ(getRefWord(Val), getRefWord(TmpVal));
 
   // A value of another type than the declared one is refused.
   EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_RefTypeMismatch,
@@ -3819,6 +4373,9 @@ TEST(APIUnitTest, TableGlobalWriteValueType) {
   WasmEdge_LimitDelete(TabLim);
   WasmEdge_TableTypeDelete(TabType);
   WasmEdge_GlobalTypeDelete(GlobType);
+  EXPECT_TRUE(WasmEdge_VMReleaseRef(VM, TmpVal));
+  EXPECT_TRUE(WasmEdge_VMReleaseRef(VM, Val));
+  EXPECT_FALSE(WasmEdge_VMReleaseRef(VM, Val));
   WasmEdge_VMDelete(VM);
 }
 
@@ -6591,6 +7148,193 @@ void createEachInstance(bool Fails) {
   WasmEdge_LimitDelete(Limit);
 }
 
+TEST(APIUnitTest, NullHandleGivesError) {
+  // Test the functions of a handle that a failed launch did not give.
+  WasmEdge_Value Val = WasmEdge_ValueGenI32(3);
+  const WasmEdge_Result Res = WasmEdge_AsyncGet(nullptr, &Val, 1);
+  EXPECT_FALSE(WasmEdge_ResultOK(Res));
+  EXPECT_EQ(WasmEdge_ResultGetCode(Res), WasmEdge_ErrCode_WrongVMWorkflow);
+  EXPECT_EQ(WasmEdge_ValueGetI32(Val), 3);
+  EXPECT_FALSE(WasmEdge_ResultOK(WasmEdge_AsyncGet(nullptr, nullptr, 0)));
+  WasmEdge_AsyncDelete(nullptr);
+}
+
+TEST(APIUnitTest, HandleReadsRepeat) {
+  // Test the results of an async call.
+  //
+  //   1.  Each read gives the same reference, also a partial one, and also
+  //   after
+  //       the deletion of the VM.
+  //   2.  The handle is deleted before a read.
+  //   3.  Each allocation of the launch fails. The launch gives no handle, or
+  //       one with the error.
+
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (func (export "make") (param i32) (result anyref i32)
+  //     (struct.new $s (local.get 0))
+  //     (local.get 0)))
+  std::array<WasmEdge::Byte, 48> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x02, 0x6e, 0x7f, 0x03, 0x02, 0x01,
+      0x01, 0x07, 0x08, 0x01, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x00, 0x0a,
+      0x0b, 0x01, 0x09, 0x00, 0x20, 0x00, 0xfb, 0x00, 0x00, 0x20, 0x00, 0x0b};
+  WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBytes(
+      VM,
+      WasmEdge_BytesWrap(Wasm.data(), static_cast<uint32_t>(Wasm.size())))));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+  ASSERT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+  const WasmEdge_String Name = WasmEdge_StringWrap("make", 4);
+  const WasmEdge_Value Param = WasmEdge_ValueGenI32(5);
+
+  // 2.
+  WasmEdge_Async *const Unread = WasmEdge_VMAsyncExecute(VM, Name, &Param, 1);
+  ASSERT_NE(Unread, nullptr);
+  WasmEdge_AsyncWait(Unread);
+  WasmEdge_AsyncDelete(Unread);
+
+  // 3.
+  // On Windows, the library does not use the `operator new` of this binary.
+#if WASMEDGE_TEST_HAS_ALLOC_FAIL && !WASMEDGE_OS_WINDOWS
+  bool Failed = true;
+  for (int64_t I = 0; Failed && I < 100; ++I) {
+    SCOPED_TRACE(I);
+    WasmEdge::AllocFail::Allowed = I;
+    WasmEdge_Async *const Call = WasmEdge_VMAsyncExecute(VM, Name, &Param, 1);
+    Failed = WasmEdge::AllocFail::Allowed < 0;
+    WasmEdge::AllocFail::Allowed = -1;
+    if (I == 0) {
+      EXPECT_EQ(Call, nullptr);
+    }
+    if (Call != nullptr) {
+      const WasmEdge_Result Res = WasmEdge_AsyncGet(Call, nullptr, 0);
+      EXPECT_EQ(WasmEdge_ResultOK(Res), !Failed);
+      if (Failed) {
+        EXPECT_EQ(WasmEdge_ResultGetCode(Res),
+                  WasmEdge_ErrCode_AllocationFailed);
+      }
+    }
+    WasmEdge_AsyncDelete(Call);
+  }
+  EXPECT_FALSE(Failed);
+#endif
+
+  // 1.
+  WasmEdge_Async *Call = WasmEdge_VMAsyncExecute(VM, Name, &Param, 1);
+  ASSERT_NE(Call, nullptr);
+  WasmEdge_Value First[2] = {WasmEdge_ValueGenI32(0), WasmEdge_ValueGenI32(0)};
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_AsyncGet(Call, First, 1)));
+  EXPECT_FALSE(WasmEdge_ValueIsNullRef(First[0]));
+  EXPECT_EQ(WasmEdge_ValueGetI32(First[1]), 0);
+  WasmEdge_VMDelete(VM);
+  for (int I = 0; I < 2; ++I) {
+    EXPECT_EQ(WasmEdge_AsyncGetReturnsLength(Call), 2U);
+    WasmEdge_Value Vals[2] = {WasmEdge_ValueGenI32(0), WasmEdge_ValueGenI32(0)};
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_AsyncGet(Call, Vals, 2)));
+    EXPECT_TRUE(WasmEdge_ValTypeIsEqual(Vals[0].Type, First[0].Type));
+    EXPECT_EQ(getRefWord(Vals[0]), getRefWord(First[0]));
+    EXPECT_EQ(WasmEdge_ValueGetI32(Vals[1]), 5);
+  }
+  WasmEdge_AsyncDelete(Call);
+}
+
+TEST(APIUnitTest, UnsupportedDelete) {
+  // Test the calls that would wait for the calling thread. They do nothing, and
+  // the context stays valid. A debug build asserts.
+  //
+  //   1.  The reset or the deletion of a VM in a host function that it runs.
+  //   2.  The deletion of an executor in a host function that it runs.
+  //   3.  The same calls in the finalizer of a module instance.
+  struct Contexts {
+    WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+    WasmEdge_ExecutorContext *Ex = WasmEdge_ExecutorCreate(nullptr, nullptr);
+    void (*Call)(Contexts &) = nullptr;
+    uint32_t Runs = 0;
+  };
+  const auto Run = [](void (*Call)(Contexts &), bool InFinalizer, bool OnVM) {
+    const WasmEdge_String HostName = WasmEdge_StringWrap("host", 4);
+    const WasmEdge_String FuncName = WasmEdge_StringWrap("run", 3);
+    Contexts Cxts;
+    Cxts.Call = Call;
+    WasmEdge_FunctionTypeContext *const Type =
+        WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+    WasmEdge_FunctionInstanceContext *const Func =
+        WasmEdge_FunctionInstanceCreate(
+            Type,
+            [](void *Data, const WasmEdge_CallingFrameContext *,
+               const WasmEdge_Value *, WasmEdge_Value *) {
+              auto &On = *static_cast<Contexts *>(Data);
+              On.Call(On);
+              ++On.Runs;
+              return WasmEdge_Result_Success;
+            },
+            &Cxts, 0);
+    WasmEdge_FunctionTypeDelete(Type);
+    WasmEdge_ModuleInstanceContext *const Host =
+        WasmEdge_ModuleInstanceCreate(HostName);
+    WasmEdge_ModuleInstanceAddFunction(Host, FuncName, Func);
+    const auto Invoke = [&]() {
+      return WasmEdge_ResultOK(
+          OnVM
+              ? WasmEdge_VMExecuteRegistered(Cxts.VM, HostName, FuncName,
+                                             nullptr, 0, nullptr, 0)
+              : WasmEdge_ExecutorInvoke(Cxts.Ex, Func, nullptr, 0, nullptr, 0));
+    };
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMRegisterModuleFromImport(Cxts.VM, Host)));
+    if (InFinalizer) {
+      WasmEdge_ModuleInstanceDelete(WasmEdge_ModuleInstanceCreateWithData(
+          FuncName, &Cxts, [](void *Data) {
+            auto &On = *static_cast<Contexts *>(Data);
+            On.Call(On);
+          }));
+      Cxts.Call = [](Contexts &) {};
+    }
+    EXPECT_TRUE(Invoke());
+    Cxts.Call = [](Contexts &) {};
+    EXPECT_TRUE(Invoke());
+    EXPECT_EQ(Cxts.Runs, 2U);
+    WasmEdge_VMDelete(Cxts.VM);
+    WasmEdge_ExecutorDelete(Cxts.Ex);
+    WasmEdge_ModuleInstanceDelete(Host);
+  };
+  const auto Expect = [&](void (*Call)(Contexts &), bool InFinalizer,
+                          bool OnVM) {
+#ifdef NDEBUG
+    Run(Call, InFinalizer, OnVM);
+#elif !WASMEDGE_OS_WINDOWS
+    const auto Res = WasmEdge::Subprocess::runChild(
+        [&] {
+          Run(Call, InFinalizer, OnVM);
+          return 0;
+        },
+        std::chrono::seconds(60));
+    EXPECT_FALSE(Res.TimedOut);
+    EXPECT_EQ(Res.ExitCode, -SIGABRT) << Res.Output;
+    const std::string_view Message = "cannot wait for the async calls";
+    EXPECT_NE(Res.Output.find(Message), std::string::npos) << Res.Output;
+#else
+    static_cast<void>(Run);
+#endif
+  };
+  const auto Cleanup = [](Contexts &On) { WasmEdge_VMCleanup(On.VM); };
+  const auto DeleteVM = [](Contexts &On) { WasmEdge_VMDelete(On.VM); };
+  const auto DeleteEx = [](Contexts &On) { WasmEdge_ExecutorDelete(On.Ex); };
+
+  // 1.
+  Expect(Cleanup, false, true);
+  Expect(DeleteVM, false, true);
+
+  // 2.
+  Expect(DeleteEx, false, false);
+
+  // 3.
+  Expect(Cleanup, true, true);
+  Expect(DeleteVM, true, true);
+  Expect(DeleteEx, true, false);
+}
+
 TEST(APIUnitTest, HeapFailureGivesNull) {
   // Test the calls that need the reference heap when it cannot be created.
 #if WASMEDGE_OS_LINUX
@@ -6618,6 +7362,181 @@ TEST(APIUnitTest, HeapFailureGivesNull) {
   EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
 #else
   GTEST_SKIP() << "the address space limit needs Linux";
+#endif
+}
+
+#if !WASMEDGE_OS_WINDOWS
+/// Exit code of a child whose limit does not stop a thread start.
+constexpr int kNoLimit = 77;
+
+/// Run `Body` in a child that cannot start a thread. Returns false if the host
+/// has no such limit.
+bool runUnderThreadLimit(const std::function<int()> &Body) {
+  WasmEdge::Subprocess::ChildLimits Limits;
+  Limits.Threads = 1;
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [&Body] {
+        try {
+          std::thread([] {}).join();
+        } catch (const std::system_error &) {
+          return Body();
+        }
+        return kNoLimit;
+      },
+      60s, Limits);
+  if (Res.ExitCode == kNoLimit) {
+    return false;
+  }
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+  return true;
+}
+
+void expectCode(WasmEdge_Result Res, WasmEdge_ErrCode Code) {
+  EXPECT_EQ(WasmEdge_ResultGetCode(Res), static_cast<uint32_t>(Code));
+}
+#endif
+
+TEST(APIUnitTest, StartCollectorIsFirstCall) {
+  // Test a start of the collector before any other call of the runtime.
+  //
+  //   1.  It succeeds, and a second call too.
+  //   2.  After the exit began, it fails.
+#if !WASMEDGE_OS_WINDOWS
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [] {
+        // It exists before the runtime, so it ends after the shutdown.
+        static const struct AtEnd {
+          ~AtEnd() {
+            if (WasmEdge_ResultGetCode(WasmEdge_RuntimeStartCollector()) !=
+                WasmEdge_ErrCode_RuntimeInitFailed) {
+              _exit(3);
+            }
+          }
+        } Last;
+        EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_RuntimeStartCollector()));
+        EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_RuntimeStartCollector()));
+        return 0;
+      },
+      60s);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the child process needs a POSIX host";
+#endif
+}
+
+TEST(APIUnitTest, StartCollectorAfterTypes) {
+  // Test a start of the collector that fails, after the registration of a type
+  // and the first use of the heap.
+  //
+  //   1.  The type and the heap are still valid.
+  //   2.  A start succeeds when the limit is gone.
+#if !WASMEDGE_OS_WINDOWS
+  const bool HasLimit = runUnderThreadLimit([] {
+    auto *Type = WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+    int Calls = 0;
+    auto *Func = WasmEdge_FunctionInstanceCreate(
+        Type,
+        [](void *Data, const WasmEdge_CallingFrameContext *,
+           const WasmEdge_Value *, WasmEdge_Value *) {
+          ++*static_cast<int *>(Data);
+          return WasmEdge_Result_Success;
+        },
+        &Calls, 0);
+    EXPECT_NE(Func, nullptr);
+    int Host = 0;
+    const WasmEdge_Value Ref = WasmEdge_ValueGenExternRef(&Host);
+    EXPECT_FALSE(WasmEdge_ValueIsNullRef(Ref));
+
+    expectCode(WasmEdge_RuntimeStartCollector(),
+               WasmEdge_ErrCode_RuntimeInitFailed);
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(Ref), &Host);
+    auto *Exec = WasmEdge_ExecutorCreate(nullptr, nullptr);
+    expectCode(WasmEdge_ExecutorInvoke(Exec, Func, nullptr, 0, nullptr, 0),
+               WasmEdge_ErrCode_Success);
+    EXPECT_EQ(Calls, 1);
+
+    EXPECT_TRUE(WasmEdge::Subprocess::raiseLimit(RLIMIT_NPROC));
+    expectCode(WasmEdge_RuntimeStartCollector(), WasmEdge_ErrCode_Success);
+    WasmEdge_ExecutorDelete(Exec);
+    WasmEdge_FunctionInstanceDelete(Func);
+    WasmEdge_FunctionTypeDelete(Type);
+    return 0;
+  });
+  if (!HasLimit) {
+    GTEST_SKIP() << "this host or user has no thread limit for a process";
+  }
+#else
+  GTEST_SKIP() << "the child process needs a POSIX host";
+#endif
+}
+
+#if !WASMEDGE_OS_WINDOWS
+/// Start the collector from a host function of a VM, which holds the lock of
+/// the VM. Returns the code that the host function gets.
+uint32_t startCollectorInCallback() {
+  auto *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  const auto HostName = WasmEdge_StringCreateByCString("host");
+  const auto FuncName = WasmEdge_StringCreateByCString("func");
+  auto *Type = WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+  auto *Host = WasmEdge_ModuleInstanceCreate(HostName);
+  uint32_t Code = UINT32_MAX;
+  WasmEdge_ModuleInstanceAddFunction(
+      Host, FuncName,
+      WasmEdge_FunctionInstanceCreate(
+          Type,
+          [](void *Data, const WasmEdge_CallingFrameContext *,
+             const WasmEdge_Value *, WasmEdge_Value *) {
+            EXPECT_TRUE(WasmEdge::Subprocess::raiseLimit(RLIMIT_NPROC));
+            *static_cast<uint32_t *>(Data) =
+                WasmEdge_ResultGetCode(WasmEdge_RuntimeStartCollector());
+            return WasmEdge_Result_Success;
+          },
+          &Code, 0));
+  expectCode(WasmEdge_VMRegisterModuleFromImport(VM, Host),
+             WasmEdge_ErrCode_Success);
+  expectCode(WasmEdge_VMExecuteRegistered(VM, HostName, FuncName, nullptr, 0,
+                                          nullptr, 0),
+             WasmEdge_ErrCode_Success);
+  WasmEdge_VMDelete(VM);
+  WasmEdge_ModuleInstanceDelete(Host);
+  WasmEdge_FunctionTypeDelete(Type);
+  WasmEdge_StringDelete(HostName);
+  WasmEdge_StringDelete(FuncName);
+  return Code;
+}
+#endif
+
+TEST(APIUnitTest, StartCollectorInCallback) {
+  // Test a start of the collector from a host function of a VM.
+  //
+  //   1.  With threads, it succeeds.
+  //   2.  With no threads, it fails, also after the limit is gone. The thread
+  //       start of the VM call failed because of the limit.
+#if !WASMEDGE_OS_WINDOWS
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [] {
+        expectCode(WasmEdge_RuntimeStartCollector(), WasmEdge_ErrCode_Success);
+        EXPECT_EQ(startCollectorInCallback(),
+                  static_cast<uint32_t>(WasmEdge_ErrCode_Success));
+        return 0;
+      },
+      60s);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+
+  const bool HasLimit = runUnderThreadLimit([] {
+    EXPECT_EQ(startCollectorInCallback(),
+              static_cast<uint32_t>(WasmEdge_ErrCode_WrongVMWorkflow));
+    expectCode(WasmEdge_RuntimeStartCollector(), WasmEdge_ErrCode_Success);
+    return 0;
+  });
+  if (!HasLimit) {
+    GTEST_SKIP() << "this host or user has no thread limit for a process";
+  }
+#else
+  GTEST_SKIP() << "the child process needs a POSIX host";
 #endif
 }
 

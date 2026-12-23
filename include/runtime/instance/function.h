@@ -65,6 +65,7 @@ public:
   uint64_t getHeapOffset() const noexcept { return HeapOffset; }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class Runtime::RefHeap;
 
   /// Constructor for native function.

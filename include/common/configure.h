@@ -174,6 +174,25 @@ public:
     return Mode.load(std::memory_order_relaxed);
   }
 
+  /// Write a coredump when Wasm code traps. Only the interpreter does this.
+  ///
+  /// The thread with the trap copies each table, memory, and global of the
+  /// modules on its stack, also an imported one, while the other threads run.
+  /// So these rules apply while a thread runs an invocation of a module, from
+  /// its start until it returns. No other thread does one of these things to an
+  /// instance that the module has:
+  /// - write or shrink a memory that is not shared, or grow a memory
+  /// - grow or shrink a table
+  /// - write a global that is not a reference
+  ///
+  /// The rules apply to Wasm code and to native code, in every VM and store of
+  /// the process that shares the instance. A host function that the invocation
+  /// calls on its own thread has no such limit. A violation can crash the
+  /// process.
+  ///
+  /// Other threads can write the bytes of a shared memory, the entries of a
+  /// table, and a reference global. The dump can then have a mix of old and new
+  /// values.
   void setEnableCoredump(bool IsEnableCoredump) noexcept {
     EnableCoredump.store(IsEnableCoredump, std::memory_order_relaxed);
   }
@@ -182,6 +201,8 @@ public:
     return EnableCoredump.load(std::memory_order_relaxed);
   }
 
+  /// Use the coredump format of the wasmgdb debugger. The rules of
+  /// setEnableCoredump apply.
   void setCoredumpWasmgdb(bool IsCoredumpWasmgdb) noexcept {
     CoredumpWasmgdb.store(IsCoredumpWasmgdb, std::memory_order_relaxed);
   }

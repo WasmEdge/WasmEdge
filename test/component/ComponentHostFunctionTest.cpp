@@ -14,6 +14,7 @@
 #include "common/defines.h"
 #include "executor/component/executor.h"
 #include "executor/executor.h"
+#include "gc/controller.h"
 #include "runtime/component/callingframe.h"
 #include "runtime/component/hostfunc.h"
 #include "runtime/component/storemgr.h"
@@ -935,6 +936,81 @@ TEST(ComponentHostFunctionTest, SyncCallNestsOnCallerStack) {
   ASSERT_TRUE(Run);
   ASSERT_EQ(Run->size(), 1U);
   EXPECT_EQ(std::get<uint32_t>((*Run)[0].first), 2U);
+}
+
+// The thread that a host function ran on, and the number of its long locks.
+struct LockReport {
+  std::thread::id Thread;
+  uint32_t Depth = 0;
+  void fill() {
+    Thread = std::this_thread::get_id();
+    Depth = GC::Controller::getLockDepth();
+  }
+};
+
+// add(a: u32, b: u32) -> u32, reporting the locks of its thread.
+class LockedAdd : public Runtime::Component::HostFunction<LockedAdd> {
+public:
+  static constexpr const char *ParamNames[] = {"a", "b"};
+  explicit LockedAdd(LockReport &R) : Report(R) {}
+  Expect<uint32_t> body(Runtime::Component::CallingFrame &, uint32_t A,
+                        uint32_t B) {
+    Report.fill();
+    return A + B;
+  }
+
+private:
+  LockReport &Report;
+};
+
+// sleep(how-long: u64) async, reporting the locks of its thread.
+class LockedSleep : public Runtime::Component::HostFunction<LockedSleep> {
+public:
+  static constexpr const char *ParamNames[] = {"how-long"};
+  explicit LockedSleep(LockReport &R)
+      : HostFunction(/*Async=*/true), Report(R) {}
+  Expect<void> body(Runtime::Component::CallingFrame &, uint64_t) {
+    Report.fill();
+    return {};
+  }
+
+private:
+  LockReport &Report;
+};
+
+TEST(ComponentHostFunctionTest, EntryLocksCountForHostFunction) {
+  // Test the long locks in a host function, when the embedder calls the
+  // executor and no lock of a VM is in use. The host function runs on the
+  // thread of a task, and the thread of the entry has the locks.
+  //
+  //   1.  In a synchronous export.
+  //   2.  In an async export.
+  LockReport Report;
+  Runtime::Instance::ComponentInstance Host("host");
+  Host.addHostFunc("add", std::make_unique<LockedAdd>(Report));
+  Host.addHostFunc("repeat", std::make_unique<Repeat>());
+  Host.addHostFunc("sleep", std::make_unique<LockedSleep>(Report));
+  const auto Invoke = [&](Span<const uint8_t> Wasm, std::string_view Func,
+                          ComponentValVariant Param, ComponentTypeCode Type) {
+    VM::ComponentVM VM(componentConf());
+    loadWithHost(VM, Host, Wasm);
+    const std::vector<ComponentValVariant> Params{std::move(Param)};
+    const std::vector<ComponentValType> Types{ComponentValType(Type)};
+    EXPECT_TRUE(VM.getExecutor().invoke(
+        VM.getActiveComponent()->findFunction(Func), Params, Types));
+    EXPECT_EQ(GC::Controller::getLockDepth(), 0U);
+  };
+
+  // 1.
+  Invoke(HostSyncWasm, "run-add", uint32_t(5), ComponentTypeCode::U32);
+  EXPECT_NE(Report.Thread, std::this_thread::get_id());
+  EXPECT_EQ(Report.Depth, 1U);
+
+  // 2.
+  Report = {};
+  Invoke(HostAsyncWasm, "run-sync-lower", uint64_t(0), ComponentTypeCode::U64);
+  EXPECT_NE(Report.Thread, std::this_thread::get_id());
+  EXPECT_EQ(Report.Depth, 1U);
 }
 
 // Call an export of the async host component with the time its host sleeps.

@@ -39,6 +39,12 @@ public:
   ~SharedLibrary() noexcept override { unload(); }
   Expect<void> load(const std::filesystem::path &Path) noexcept;
   void unload() noexcept;
+  /// Drop the native handle. The file stays loaded until the process exits, and
+  /// this object finds no symbol any more. Symbols from before stay valid.
+  void detach() noexcept { Handle = NativeHandle{}; }
+  /// An address in the mapped image of the file. Null if no file is loaded, or
+  /// if the host cannot tell it from the native handle.
+  const void *getImageAddress() const noexcept;
 
   Symbol<const IntrinsicsTable *> getIntrinsics() noexcept override {
     return get<const IntrinsicsTable *>("intrinsics");

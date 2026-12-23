@@ -204,6 +204,9 @@ make_tagtype_from_wasmedge(const WasmEdge::AST::SubType &st) {
   return wasm::TagType::make(wasm::FuncType::make());
 }
 
+// Tag of the boxes of this API. Another box does not hold a wasm::Ref.
+constexpr auto kExternTag = WasmEdge::ExternTag::WasmCAPI;
+
 // wasm_allocmgr_t: the allocation manager for the runtime objects.
 struct wasm_allocmgr_t {
   // Entry for each tracked runtime object, storing refcount, destroyer,
@@ -264,7 +267,7 @@ struct wasm_allocmgr_t {
         // An externref that is still in use reads as null from here on, so
         // the finalizer cannot get the object back.
         if (it->second.boxed) {
-          WasmEdge::RefVariant::releaseExtern(target);
+          WasmEdge::RefVariant::releaseExtern(target, kExternTag);
         }
         if (target->finalizer) {
           target->finalizer(target->info);
@@ -586,6 +589,18 @@ private:
   wasm_import_module_t *failedPrev = nullptr;
   wasm_import_module_t *failedNext = nullptr;
 };
+
+// End the roots that the engine made for the results `rets` of a call.
+void release_results(
+    WasmEdge::Executor::Executor &exec,
+    WasmEdge::Span<const std::pair<WasmEdge::ValVariant, WasmEdge::ValType>>
+        rets) noexcept {
+  for (const auto &[val, type] : rets) {
+    if (type.isRefType()) {
+      exec.releaseRef(val.get<WasmEdge::RefVariant>());
+    }
+  }
+}
 
 std::optional<WasmEdge::RefVariant>
 make_table_value(const WasmEdge::Runtime::Instance::TableInstance &inst,
@@ -1415,7 +1430,7 @@ retrieve_funcinst(const wasm::Ref *ref) {
 // box a non-null ref. The externref does not keep the object of `ref` alive,
 // and it reads as null after the object is deleted.
 std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
-  auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
+  auto val = WasmEdge::RefVariant::tryMakeExtern(ref, kExternTag);
   if (!val) {
     return std::nullopt;
   }
@@ -1603,7 +1618,7 @@ wasm::Val conv_cppval_from_wasmedge(wasm::Store *store,
         make_funcref(store, retrieve_funcinst(v.get<WasmEdge::RefVariant>())));
   } else if (vt.isExternRefType()) {
     auto *ref =
-        WasmEdge::retrieveExternRef<wasm_ref_t>(v.get<WasmEdge::RefVariant>());
+        v.get<WasmEdge::RefVariant>().getExternPtr<wasm_ref_t>(kExternTag);
     return wasm::Val::ref(ref ? ref->copy_ref() : wasm::own<wasm_ref_t>());
   }
   // v128 and other types are not supported in wasm C API yet.
@@ -1693,7 +1708,7 @@ wasm_allocmgr_t::~wasm_allocmgr_t() {
   // the objects in any order.
   for (auto &&[ptr, entry] : entries) {
     if (entry.boxed) {
-      WasmEdge::RefVariant::releaseExtern(ptr);
+      WasmEdge::RefVariant::releaseExtern(ptr, kExternTag);
     }
     if (entry.releaser) {
       entry.releaser(ptr);
@@ -2289,6 +2304,7 @@ WASMEDGE_CAPI_EXPORT OWN wasm_trap_t *wasm_func_call(const wasm_func_t *func,
           conv_cval_from_wasmedge(func->store, (*res)[i].first, rtypes[i]);
     }
   }
+  release_results(func->store->engine->exec, *res);
   return nullptr;
 }
 
@@ -3305,6 +3321,7 @@ wasm::own<wasm::Trap> wasm::Func::call(const wasm::vec<wasm::Val> &args,
     results[i] =
         conv_cppval_from_wasmedge(self->store, (*res)[i].first, rtypes[i]);
   }
+  release_results(self->store->engine->exec, *res);
   return nullptr;
 }
 
@@ -3414,13 +3431,13 @@ wasm::own<wasm::TableType> wasm::Table::type() const {
 wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
   auto *self = static_cast<const wasm_table_t *>(this);
   auto *inst = self->inst;
-  if (auto res = inst->getRefAddr(static_cast<uint32_t>(index));
+  if (auto res = inst->loadRef(static_cast<uint32_t>(index));
       res && !(*res).isNull()) {
     if (inst->getTableType().getRefType().isFuncRefType()) {
       // Non-owning wrap; the FunctionInstance lives in the table's module.
       return make_funcref(self->store, retrieve_funcinst(*res));
     } else if (inst->getTableType().getRefType().isExternRefType()) {
-      auto *ref = WasmEdge::retrieveExternRef<wasm_ref_t>(*res);
+      auto *ref = (*res).getExternPtr<wasm_ref_t>(kExternTag);
       return ref ? ref->copy_ref() : nullptr;
     }
   }
@@ -3438,7 +3455,10 @@ bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
 
 wasm::Table::size_t wasm::Table::size() const {
   return static_cast<wasm::Table::size_t>(
-      static_cast<const wasm_table_t *>(this)->inst->getSize());
+      static_cast<const wasm_table_t *>(this)
+          ->inst->readLock()
+          .getRefs()
+          .size());
 }
 
 bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {

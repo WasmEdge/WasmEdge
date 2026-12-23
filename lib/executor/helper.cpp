@@ -12,7 +12,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <new>
+#include <optional>
 #include <shared_mutex>
 #include <unordered_set>
 #include <utility>
@@ -27,7 +29,111 @@
 #endif
 
 namespace WasmEdge {
+namespace Runtime {
+
+/// Operation roots of the reference results of one host call. Uses no memory
+/// and no lock for a call without reference results.
+class HostResultRoots {
+public:
+  explicit HostResultRoots(Span<const ValType> T) noexcept : Types(T) {}
+
+  /// Reserve the roots. Call this once, before the host function runs.
+  Expect<void> reserve(GC::Allocator &Alloc, const void *Producer) noexcept {
+    if (std::none_of(Types.begin(), Types.end(),
+                     [](const ValType &Type) { return Type.isRefType(); })) {
+      return {};
+    }
+    try {
+      Written.resize(Types.size());
+    } catch (const std::bad_alloc &) {
+      return Unexpect(ErrCode::Value::AllocationFailed);
+    }
+    EXPECTED_TRY(auto Reserved, GC::RootReservation::make(
+                                    Alloc, GC::RootKind::Operation, Producer,
+                                    static_cast<uint32_t>(Types.size())));
+    Roots.emplace(std::move(Reserved)).commit();
+    return {};
+  }
+
+  Expect<void> write(uint32_t Index, RefVariant Ref) noexcept {
+    if (Index >= Types.size() || !Types[Index].isRefType()) {
+      return Unexpect(ErrCode::Value::FuncSigMismatch);
+    }
+    Roots->set(Index, Ref);
+    Written[Index] = true;
+    return {};
+  }
+
+  /// Take the references that the host function left in `Rets` for the results
+  /// that it did not write early.
+  void publish(Span<const ValVariant> Rets) noexcept {
+    for (uint32_t I = 0; I < Written.size(); ++I) {
+      if (Types[I].isRefType() && !Written[I]) {
+        Roots->set(I, Rets[I].get<RefVariant>());
+      }
+    }
+  }
+
+  /// Replace each reference in `Rets` with the one of its root.
+  void read(Span<ValVariant> Rets) const noexcept {
+    for (uint32_t I = 0; I < Written.size(); ++I) {
+      if (Types[I].isRefType()) {
+        Rets[I] = Roots->get(I);
+      }
+    }
+  }
+
+private:
+  Span<const ValType> Types;
+  /// Both are empty if no result is a reference. Otherwise `Written` tells
+  /// whether the host function wrote each result early.
+  std::optional<GC::RootReservation> Roots;
+  std::vector<uint8_t> Written;
+};
+
+Expect<void> CallingFrame::writeResultRoot(uint32_t Index,
+                                           RefVariant Ref) const noexcept {
+  if (Results == nullptr) {
+    return Unexpect(ErrCode::Value::FuncSigMismatch);
+  }
+  return Results->write(Index, Ref);
+}
+
+} // namespace Runtime
+
 namespace Executor {
+
+thread_local StopState *Executor::CurrentStop = nullptr;
+
+void Executor::reloadStop() noexcept {
+  if (auto *const Running = GC::getThreadRecord().Invocations) {
+    Running->reloadStop();
+  }
+}
+
+void Executor::endInvocations(GC::ThreadRecord &Thread,
+                              Invocation *Outer) noexcept {
+  while (Thread.Invocations != Outer) {
+    const std::unique_ptr<Invocation> Ended(Thread.Invocations);
+    Thread.Invocations = Ended->Outer;
+  }
+  if (Outer != nullptr) {
+    Outer->reloadStop();
+  }
+}
+
+Expect<void> Executor::InvocationScope::start(
+    const Producer &P, StopState *Launched,
+    const Runtime::Component::Thread *Task) noexcept {
+  auto *const Started =
+      new (std::nothrow) Invocation(P, Outer, Launched, Task, CurrentStop);
+  if (unlikely(Started == nullptr)) {
+    return Unexpect(ErrCode::Value::AllocationFailed);
+  }
+  Thread.Invocations = Started;
+  Started->reloadStop();
+  return {};
+}
 
 Executor::SavedThreadLocal::SavedThreadLocal(
     Executor &Ex, Runtime::StackManager &StackMgr,
@@ -37,12 +143,12 @@ Executor::SavedThreadLocal::SavedThreadLocal(
   This = &Ex;
 
   SavedExecutionContext = ExecutionContext;
-  ExecutionContext.StopToken = &Ex.StopToken;
+  ExecutionContext.StopToken = &Ex.Prod.getStopToken();
   if (auto *Heap = Runtime::RefHeap::getGlobal()) {
     ExecutionContext.Heap = &Heap->getDescriptor();
   }
   ExecutionContext.PendingExnTagAddr =
-      reinterpret_cast<void *const *>(&PendingExn->Tag);
+      reinterpret_cast<void *const *>(&getPendingExn().Tag);
   if (Ex.Stat) {
     ExecutionContext.InstrCount = &Ex.Stat->getInstrCountRef();
     ExecutionContext.CostTable = Ex.Stat->getCostTable().data();
@@ -105,6 +211,43 @@ Executor::SavedThreadLocal::~SavedThreadLocal() noexcept {
   This = SavedThis;
 }
 
+Expect<void>
+Executor::runHostFunctionNative(Runtime::StackManager &StackMgr,
+                                const Runtime::Instance::FunctionInstance &Func,
+                                const Runtime::Instance::ModuleInstance *Caller,
+                                Span<ValVariant> Args, Span<ValVariant> Rets) {
+  auto &Reg = StackMgr.getRegistration();
+  auto &Ctrl = Reg.getController();
+  const auto &Types = Func.getFuncType().getReturnTypes();
+  Runtime::HostResultRoots Results(Types);
+  EXPECTED_TRY(Results.reserve(Ctrl.getAllocator(), this).map_error([](auto E) {
+    spdlog::error(E);
+    return E;
+  }));
+  const Runtime::CallingFrame CallFrame(this, Caller, &Results);
+
+  // The roots that the host function released end after the push.
+  const GC::CallbackScope Callback(Reg);
+  Expect<void> Ret;
+  {
+    const GC::NativeScope Native(Ctrl);
+    HostFuncHelper.invokePreHostFunc();
+    Ret = Func.getHostFunc().run(CallFrame, Args, Rets);
+    if (Ret) {
+      Results.publish(Rets);
+    }
+    HostFuncHelper.invokePostHostFunc();
+  }
+  // A trace that an invocation inside the host function recorded ends with
+  // it: the modules of its entries may be gone.
+  StackTraceSize = 0;
+  if (Ret) {
+    Results.read(Rets);
+    pushValues(StackMgr, Rets, Types);
+  }
+  return Ret;
+}
+
 Expect<AST::InstrView::iterator> Executor::enterFunction(
     Runtime::StackManager &StackMgr,
     const Runtime::Instance::FunctionInstance &Func,
@@ -113,7 +256,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
   // RetIt: the return position when the entered function returns.
 
   // Check whether interruption occurred.
-  if (unlikely(StopToken.exchange(0, std::memory_order_relaxed))) {
+  if (unlikely(CurrentStop->isStopped())) {
     spdlog::error(ErrCode::Value::Interrupted);
     return Unexpect(ErrCode::Value::Interrupted);
   }
@@ -178,7 +321,6 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
 
   if (Func.isHostFunction()) {
     // Host function case: Push args and call function.
-    auto &HostFunc = Func.getHostFunc();
 
     // Finalize the host module on its first host-function invocation, after
     // which adding host instances to it is rejected.
@@ -186,7 +328,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       HostModInst->finalizeInstantiation();
     }
 
-    // Generate CallingFrame from current frame.
+    // Get the module of the calling frame.
     // The module instance will be nullptr if current frame is a dummy frame.
     // For this case, use the module instance of this host function.
     const auto *ModInst = CallerModInst;
@@ -196,7 +338,6 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     if (ModInst == nullptr) {
       ModInst = Func.getModule();
     }
-    Runtime::CallingFrame CallFrame(this, ModInst);
 
     // Push frame.
     StackMgr.pushFrame(Func.getModule(), // Module instance
@@ -207,10 +348,12 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        IsNativeEntry     // For native entry
     );
 
+    StackMgr.pollSafepoint();
+
     // Do the statistics if the statistics turned on.
     if (Stat) {
       // Check host function cost.
-      if (unlikely(!Stat->addCost(HostFunc.getCost()))) {
+      if (unlikely(!Stat->addCost(Func.getHostFunc().getCost()))) {
         spdlog::error(ErrCode::Value::CostLimitExceeded);
         return Unexpect(ErrCode::Value::CostLimitExceeded);
       }
@@ -219,20 +362,10 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       Stat->startRecordHost();
     }
 
-    // Call pre-host-function
-    HostFuncHelper.invokePreHostFunc();
-
-    // Run host function.
-    Span<ValVariant> Args = StackMgr.getTopSpan(ArgsN);
+    // Run host function, and push returns back to the stack.
     std::vector<ValVariant> Rets(RetsN);
-    auto Ret = HostFunc.run(CallFrame, std::move(Args), Rets);
-
-    // A trace that an invocation inside the host function recorded ends with
-    // it: the modules of its entries may be gone.
-    StackTraceSize = 0;
-
-    // Call post-host-function
-    HostFuncHelper.invokePostHostFunc();
+    auto Ret = runHostFunctionNative(StackMgr, Func, ModInst,
+                                     StackMgr.getTopSpan(ArgsN), Rets);
 
     // Do the statistics if the statistics turned on.
     if (Stat) {
@@ -249,9 +382,6 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       }
       return Unexpect(Ret);
     }
-
-    // Push returns back to the stack.
-    pushValues(StackMgr, Rets, FuncType.getReturnTypes());
 
     // A tail call pops the replaced caller's frame, whose `From` is one before
     // its resume point, so step it forward one instruction for `runCallOp`.
@@ -270,10 +400,14 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        IsNativeEntry     // For native entry
     );
 
+    StackMgr.pollSafepoint();
+
     // Prepare arguments.
     Span<ValVariant> Args = StackMgr.getTopSpan(ArgsN);
     std::vector<ValVariant> Rets(RetsN);
     SavedThreadLocal Saved(*this, StackMgr, Func);
+    auto &Thread = GC::getThreadRecord();
+    auto *const Running = Thread.Invocations;
 
     ErrCode Err;
     try {
@@ -281,6 +415,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       Fault FaultHandler;
       uint32_t Code = PREPARE_FAULT(FaultHandler);
       if (Code != 0) {
+        StackMgr.getRegistration().recover();
+        endInvocations(Thread, Running);
+        Running->getScope().recover();
         auto InnerStackTrace = FaultHandler.stacktrace();
         {
           std::array<void *, 256> Buffer;
@@ -319,7 +456,8 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       return Unexpect(Err);
     }
 
-    if (unlikely(PendingExn->Tag != nullptr)) {
+    auto &Pending = getPendingExn();
+    if (unlikely(Pending.Tag != nullptr)) {
       // The exception escapes this frame: discard it, then hand off to the
       // native caller or continue the handler walk in the interpreter caller.
       const bool FromNative = StackMgr.isTopFrameNativeEntry();
@@ -333,11 +471,11 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       if (FromNative) {
         return Unexpect(ErrCode::Value::PendingException);
       }
-      auto &TagInst = *PendingExn->Tag;
-      const uint64_t ExnOffset = PendingExn->ExnOffset;
-      pushValues(StackMgr, PendingExn->Payload,
+      auto &TagInst = *Pending.Tag;
+      const uint64_t ExnOffset = Pending.ExnOffset;
+      pushValues(StackMgr, Pending.Payload,
                  TagInst.getTagType().getAssocValTypes());
-      PendingExn->clear();
+      Pending.clear();
       EXPECTED_TRY(throwException(StackMgr, TagInst, ResumePC, ExnOffset));
       return ResumePC + 1;
     }
@@ -369,6 +507,8 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        IsTailCall,                 // For tail-call
                        IsNativeEntry               // For native entry
     );
+
+    StackMgr.pollSafepoint();
 
     // For the WASM interpreter case, the continuation will be the start of the
     // function body.
@@ -426,8 +566,8 @@ Expect<void>
 Executor::branchToLabel(Runtime::StackManager &StackMgr,
                         const AST::Instruction::JumpDescriptor &JumpDesc,
                         AST::InstrView::iterator &PC) noexcept {
-  // Check the stop token.
-  if (unlikely(StopToken.exchange(0, std::memory_order_relaxed))) {
+  // Check whether interruption occurred.
+  if (unlikely(CurrentStop->isStopped())) {
     spdlog::error(ErrCode::Value::Interrupted);
     return Unexpect(ErrCode::Value::Interrupted);
   }
@@ -441,6 +581,7 @@ Executor::branchToLabel(Runtime::StackManager &StackMgr,
   // from active handlers, and their stale VPos would invert the erase range in
   // popTopHandler. PC + 1 is the instruction being branched to.
   StackMgr.removeInactiveHandler(PC + 1);
+  StackMgr.pollSafepoint();
   return {};
 }
 
@@ -493,7 +634,7 @@ Expect<void> Executor::throwException(Runtime::StackManager &StackMgr,
   if (StackMgr.isTopFrameNativeEntry()) {
     // Stopped at a frame entered from the native code: record the exception
     // as pending and restore the stack; the native caller continues it.
-    PendingExn->set(TagInst, ExnOffset, StackMgr.getTopSpan(AssocValSize));
+    getPendingExn().set(TagInst, ExnOffset, StackMgr.getTopSpan(AssocValSize));
     // Push the dummy results for popping the frame, then drop them because
     // the escaping exception produces no results.
     const uint32_t Arity = StackMgr.getFramesSpan().back().Arity;

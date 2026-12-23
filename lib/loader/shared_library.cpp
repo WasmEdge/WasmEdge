@@ -15,6 +15,9 @@
 #include "system/winapi.h"
 #elif WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
 #include <dlfcn.h>
+#if WASMEDGE_OS_LINUX && !defined(__ANDROID__)
+#include <link.h>
+#endif
 #else
 #error Unsupported os!
 #endif
@@ -65,6 +68,20 @@ void SharedLibrary::unload() noexcept {
 #endif
     Handle = NativeHandle{};
   }
+}
+
+const void *SharedLibrary::getImageAddress() const noexcept {
+#if WASMEDGE_OS_WINDOWS
+  return Handle;
+#elif WASMEDGE_OS_LINUX && !defined(__ANDROID__)
+  link_map *Map = nullptr;
+  if (Handle && ::dlinfo(Handle, RTLD_DI_LINKMAP, &Map) == 0) {
+    return Map->l_ld;
+  }
+  return nullptr;
+#else
+  return nullptr;
+#endif
 }
 
 void *SharedLibrary::getSymbolAddr(const char *Name) const noexcept {

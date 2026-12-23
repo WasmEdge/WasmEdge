@@ -5,6 +5,7 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "gc/controller.h"
 #include "runtime/refheap.h"
 
 #include <cstdint>
@@ -18,10 +19,8 @@ namespace Executor {
 Expect<void>
 Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
                             Runtime::Instance::ModuleInstance &ModInst,
-                            const AST::Module &Mod) {
-  // Create the stack manager.
-  Runtime::StackManager StackMgr;
-
+                            const AST::Module &Mod, StopState *Stop) {
+  GC::Controller::startWorkersAtEntry();
   auto ReportError = [](ASTNodeAttr Attr) {
     return [Attr](auto E) {
       spdlog::error(ErrInfo::InfoAST(Attr));
@@ -35,6 +34,15 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
       return Report(E);
     };
   };
+
+  // Create the stack manager.
+  EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal().map_error(
+                               ReportUnloggedError(ASTNodeAttr::Module)));
+  Runtime::StackManager StackMgr(*Heap->getController(),
+                                 &GC::getThreadRecord().PendingExn);
+  InvocationScope Scope;
+  EXPECTED_TRY(Scope.start(Prod, Stop)
+                   .map_error(ReportUnloggedError(ASTNodeAttr::Module)));
 
   // Instantiate Function Types in Module Instance. (TypeSec)
   for (auto &SubType : Mod.getTypeSection().getContent()) {
@@ -132,7 +140,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
 // Instantiate module instance. See "include/executor/executor.h".
 Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
 Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
-                      std::optional<std::string_view> Name) {
+                      std::optional<std::string_view> Name, StopState *Stop) {
   // Check that the module is validated.
   if (unlikely(!Mod.getIsValidated())) {
     spdlog::error(ErrCode::Value::NotValidated);
@@ -182,7 +190,7 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
 
   // The instances of a failed instantiation remain referenceable once it can
   // publish references to them.
-  EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod)
+  EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod, Stop)
                    .map_error([&StoreMgr, &ModInst](auto E) {
                      if (ModInst->isContextBuilt()) {
                        StoreMgr.recycleModule(std::move(ModInst));

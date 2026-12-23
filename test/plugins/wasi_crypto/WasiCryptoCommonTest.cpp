@@ -6,6 +6,21 @@
 #include "utils/evp_wrapper.h"
 #include "utils/secret_vec.h"
 
+#include "common/configure.h"
+#include "common/defines.h"
+#include "plugin/plugin.h"
+#include "vm/vm.h"
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <future>
+#include <memory>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+#include <utility>
+
 namespace {
 template <typename T, typename M>
 inline T *getHostFunc(const M &Mod, const char *Name) {
@@ -33,6 +48,196 @@ TEST_F(WasiCryptoCommonTest, OpensslOk) {
   EXPECT_TRUE(opensslOk(1));
   EXPECT_TRUE(opensslOk(2));
   EXPECT_FALSE(opensslOk(static_cast<const EVP_PKEY *>(nullptr)));
+}
+
+TEST_F(WasiCryptoCommonTest, StatePerModuleSet) {
+  // Test which modules share their handles.
+  //
+  //   1.  A second load, while the first set exists. Each set has its own
+  //       handles.
+  //   2.  A load, a VM, and its cleanup, while a module exists that the host
+  //       made.
+  //   3.  Modules that the host made on two threads.
+  //   4.  Two loads at the same time on two threads.
+
+  // The handles that each set opens.
+  struct Handles {
+    __wasi_options_t Options;
+    __wasi_symmetric_key_t Key;
+    __wasi_keypair_t SignKp;
+    __wasi_publickey_t KxPk;
+    __wasi_secretkey_t KxSk;
+  };
+  const auto Open = [this] {
+    WASI_CRYPTO_EXPECT_SUCCESS(Options,
+                               optionsOpen(__WASI_ALGORITHM_TYPE_SYMMETRIC));
+    WASI_CRYPTO_EXPECT_SUCCESS(Key, symmetricKeyGenerate("AES-256-GCM"sv, {}));
+    WASI_CRYPTO_EXPECT_SUCCESS(
+        SignKp,
+        keypairGenerate(__WASI_ALGORITHM_TYPE_SIGNATURES, "Ed25519"sv, {}));
+    WASI_CRYPTO_EXPECT_SUCCESS(
+        KxKp,
+        keypairGenerate(__WASI_ALGORITHM_TYPE_KEY_EXCHANGE, "X25519"sv, {}));
+    WASI_CRYPTO_EXPECT_SUCCESS(KxPk, keypairPublickey(KxKp));
+    WASI_CRYPTO_EXPECT_SUCCESS(KxSk, keypairSecretkey(KxKp));
+    return Handles{Options, Key, SignKp, KxPk, KxSk};
+  };
+  // Each module uses a handle of another one, so they share one state.
+  const auto ExpectKnown = [this](const Handles &H) {
+    WASI_CRYPTO_EXPECT_TRUE(symmetricKeyGenerate("AES-256-GCM"sv, H.Options));
+    WASI_CRYPTO_EXPECT_SUCCESS(Raw, symmetricKeyExport(H.Key));
+    WASI_CRYPTO_EXPECT_TRUE(arrayOutputLen(Raw));
+    WASI_CRYPTO_EXPECT_TRUE(signatureStateOpen(H.SignKp));
+    WASI_CRYPTO_EXPECT_SUCCESS(Shared, kxDh(H.KxPk, H.KxSk));
+    WASI_CRYPTO_EXPECT_TRUE(arrayOutputLen(Shared));
+  };
+  const auto ExpectUnknown = [this](const Handles &H) {
+    WASI_CRYPTO_EXPECT_FAILURE(optionsSetU64(H.Options, "ops_limit"sv, 0),
+                               __WASI_CRYPTO_ERRNO_INVALID_HANDLE);
+    WASI_CRYPTO_EXPECT_FAILURE(symmetricKeyExport(H.Key),
+                               __WASI_CRYPTO_ERRNO_INVALID_HANDLE);
+    WASI_CRYPTO_EXPECT_FAILURE(keypairPublickey(H.SignKp),
+                               __WASI_CRYPTO_ERRNO_INVALID_HANDLE);
+    WASI_CRYPTO_EXPECT_FAILURE(signatureStateOpen(H.SignKp),
+                               __WASI_CRYPTO_ERRNO_INVALID_HANDLE);
+    WASI_CRYPTO_EXPECT_FAILURE(kxDh(H.KxPk, H.KxSk),
+                               __WASI_CRYPTO_ERRNO_INVALID_HANDLE);
+  };
+
+  // The fixture calls the modules in its members, so a set moves there.
+  struct ModuleSet {
+    std::unique_ptr<WasiCryptoAsymmetricCommonModule> AsymCommon;
+    std::unique_ptr<WasiCryptoCommonModule> Common;
+    std::unique_ptr<WasiCryptoKxModule> Kx;
+    std::unique_ptr<WasiCryptoSignaturesModule> Sign;
+    std::unique_ptr<WasiCryptoSymmetricModule> Symm;
+  };
+  const auto Swap = [this](ModuleSet &Set) {
+    std::swap(WasiCryptoAsymCommonMod, Set.AsymCommon);
+    std::swap(WasiCryptoCommonMod, Set.Common);
+    std::swap(WasiCryptoKxMod, Set.Kx);
+    std::swap(WasiCryptoSignMod, Set.Sign);
+    std::swap(WasiCryptoSymmMod, Set.Symm);
+  };
+  // Drop the modules that the fixture made.
+  const auto Drop = [&Swap] {
+    ModuleSet Old;
+    Swap(Old);
+  };
+  Drop();
+
+  const auto Load = [this] {
+    const Plugin::LoadScope Scope;
+    createModules();
+  };
+
+  // 1.
+  {
+    Load();
+    const auto First = Open();
+    ExpectKnown(First);
+    ModuleSet Other;
+    Swap(Other);
+    Load();
+    ExpectUnknown(First);
+    ExpectKnown(Open());
+    Swap(Other);
+    ExpectKnown(First);
+    Drop();
+  }
+
+  // 2.
+  {
+    std::unique_ptr<WasiCryptoSymmetricModule> HostMade;
+    createModule(HostMade, "wasi_crypto_symmetric");
+    ASSERT_NE(HostMade, nullptr);
+    Load();
+    ExpectKnown(Open());
+    Drop();
+
+    VM::VM TestVM{Configure()};
+    const auto Borrow = [&TestVM](auto &Target, std::string_view Name) {
+      using T = typename std::decay_t<decltype(Target)>::element_type;
+      Target.reset(
+          dynamic_cast<T *>(const_cast<Runtime::Instance::ModuleInstance *>(
+              TestVM.getStoreManager().findModule(Name))));
+      ASSERT_NE(Target, nullptr);
+    };
+    // Call `Body` with the modules of the VM, which keeps them.
+    const auto WithVM = [&](const auto &Body) {
+      Borrow(WasiCryptoAsymCommonMod,
+             "wasi_ephemeral_crypto_asymmetric_common");
+      Borrow(WasiCryptoCommonMod, "wasi_ephemeral_crypto_common");
+      Borrow(WasiCryptoKxMod, "wasi_ephemeral_crypto_kx");
+      Borrow(WasiCryptoSignMod, "wasi_ephemeral_crypto_signatures");
+      Borrow(WasiCryptoSymmMod, "wasi_ephemeral_crypto_symmetric");
+      Body();
+      static_cast<void>(WasiCryptoAsymCommonMod.release());
+      static_cast<void>(WasiCryptoCommonMod.release());
+      static_cast<void>(WasiCryptoKxMod.release());
+      static_cast<void>(WasiCryptoSignMod.release());
+      static_cast<void>(WasiCryptoSymmMod.release());
+    };
+    Handles First{};
+    WithVM([&] {
+      First = Open();
+      ExpectKnown(First);
+    });
+    TestVM.cleanup();
+    WithVM([&] {
+      ExpectUnknown(First);
+      ExpectKnown(Open());
+    });
+  }
+
+  // 3.
+  createModule(WasiCryptoAsymCommonMod, "wasi_crypto_asymmetric_common");
+  createModule(WasiCryptoKxMod, "wasi_crypto_kx");
+  createModule(WasiCryptoSymmMod, "wasi_crypto_symmetric");
+  std::thread([this] {
+    createModule(WasiCryptoCommonMod, "wasi_crypto_common");
+    createModule(WasiCryptoSignMod, "wasi_crypto_signatures");
+  }).join();
+  ExpectKnown(Open());
+  Drop();
+
+  // 4.
+  {
+    // The threads take turns, one module at a time.
+    constexpr std::chrono::seconds Limit{10};
+    constexpr size_t Count = 5;
+    std::array<std::array<std::promise<void>, Count>, 2> Done;
+    const auto TakeTurns = [&](ModuleSet &Set, size_t Self) {
+      const auto Turn = [&](size_t I, auto &Target, std::string_view Name) {
+        // Thread 0 makes module I first, and waits for module I - 1 of
+        // thread 1.
+        if (Self == 1 || I > 0) {
+          EXPECT_EQ(Done[1 - Self][Self == 1 ? I : I - 1].get_future().wait_for(
+                        Limit),
+                    std::future_status::ready);
+        }
+        createModule(Target, Name);
+        Done[Self][I].set_value();
+      };
+      const Plugin::LoadScope Scope;
+      Turn(0, Set.AsymCommon, "wasi_crypto_asymmetric_common");
+      Turn(1, Set.Common, "wasi_crypto_common");
+      Turn(2, Set.Kx, "wasi_crypto_kx");
+      Turn(3, Set.Sign, "wasi_crypto_signatures");
+      Turn(4, Set.Symm, "wasi_crypto_symmetric");
+    };
+    std::array<ModuleSet, 2> Sets;
+    std::thread Other([&] { TakeTurns(Sets[1], 1); });
+    TakeTurns(Sets[0], 0);
+    Other.join();
+    Swap(Sets[0]);
+    const auto First = Open();
+    ExpectKnown(First);
+    Swap(Sets[0]);
+    Swap(Sets[1]);
+    ExpectUnknown(First);
+    ExpectKnown(Open());
+  }
 }
 
 TEST_F(WasiCryptoCommonTest, Options) {

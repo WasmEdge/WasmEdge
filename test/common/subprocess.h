@@ -35,8 +35,12 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <spawn.h>
+#if WASMEDGE_OS_LINUX
+#include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -50,7 +54,9 @@ namespace WasmEdge::Subprocess {
 struct ChildLimits {
   /// Value of RLIMIT_NPROC. The system counts every thread of the user and not
   /// only those of the child, so only the value 1 has the same effect on each
-  /// host: the child cannot start a thread. A privileged user has no limit.
+  /// host: the child cannot start a thread. The system gives a privileged user
+  /// no limit, so a child of root first becomes an unprivileged user. If that
+  /// is not possible, the limit has no effect.
   std::optional<uint64_t> Threads;
   /// Bytes of address space that the child can map in addition to what it uses
   /// when its body starts. Check `hasAddressSpaceLimit` first.
@@ -112,7 +118,24 @@ inline bool lowerLimit(decltype(RLIMIT_AS) Resource, uint64_t Value) noexcept {
   return setrlimit(Resource, &Limit) == 0;
 }
 
+/// Turn root into a user with no rights, as far as the host permits it.
+inline void dropRoot() noexcept {
+  constexpr unsigned Nobody = 65534;
+  if (geteuid() != 0 || setgroups(0, nullptr) != 0 || setgid(Nobody) != 0 ||
+      setuid(Nobody) != 0) {
+    return;
+  }
+#if WASMEDGE_OS_LINUX
+  // The change takes away the access to some files of the own process in
+  // procfs, which a leak check needs.
+  prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+#endif
+}
+
 inline bool applyLimits(const ChildLimits &Limits) noexcept {
+  if (Limits.Threads) {
+    dropRoot();
+  }
   if (Limits.Threads && !lowerLimit(RLIMIT_NPROC, *Limits.Threads)) {
     return false;
   }

@@ -370,10 +370,10 @@ TEST(LLVMReferenceTest, StaleDataReference) {
                               User->getCanonicalTypeId(1), 4, 16);
   ASSERT_TRUE(Array);
   for (auto *Inst : {User.get(), InterpUser.get()}) {
-    Inst->findGlobalExports("s"sv)->getValue() =
-        RefVariant::makeStruct(Struct->Slot.getOffset());
-    Inst->findGlobalExports("a"sv)->getValue() =
-        RefVariant::makeArray(Array->Slot.getOffset());
+    Inst->findGlobalExports("s"sv)->setValue(
+        RefVariant::makeStruct(Struct->Slot.getOffset()));
+    Inst->findGlobalExports("a"sv)->setValue(
+        RefVariant::makeArray(Array->Slot.getOffset()));
   }
   auto Run = [&](Runtime::Instance::ModuleInstance &Inst,
                  std::string_view Name) {
@@ -432,6 +432,71 @@ TEST(LLVMReferenceTest, StaleDataReference) {
                                   Params, Types));
   }
   CheckTraps();
+}
+
+TEST(LLVMReferenceTest, RethrownExceptionKeepsReference) {
+  // Test an exception that another function throws again. The caller catches it
+  // with a reference that is good for one more throw_ref. Each of the functions
+  // is interpreted or compiled.
+
+  // (module
+  //   (tag (export "t") (param i32))
+  //   (func (export "rethrow") (param exnref) (throw_ref (local.get 0))))
+  const std::array<WasmEdge::Byte, 54> LibWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+      0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x69, 0x00, 0x03, 0x02, 0x01,
+      0x01, 0x0d, 0x03, 0x01, 0x00, 0x00, 0x07, 0x0f, 0x02, 0x01, 0x74,
+      0x04, 0x00, 0x07, 0x72, 0x65, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x00,
+      0x00, 0x0a, 0x07, 0x01, 0x05, 0x00, 0x20, 0x00, 0x0a, 0x0b};
+  // (module
+  //   (import "lib" "t" (tag $t (param i32)))
+  //   (import "lib" "rethrow" (func $rethrow (param exnref)))
+  //   (func (export "run") (result i32) (local $exn exnref)
+  //     (block $value (result i32)
+  //       (local.set $exn
+  //         (block $again (result exnref)
+  //           (try_table (catch_all_ref $again)
+  //             (call $rethrow
+  //               (block $first (result exnref)
+  //                 (try_table (catch_all_ref $first)
+  //                   (throw $t (i32.const 7)))
+  //                 (unreachable))))
+  //           (unreachable)))
+  //       (try_table (catch $t $value) (throw_ref (local.get $exn)))
+  //       (unreachable))))
+  const std::array<WasmEdge::Byte, 112> UserWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x01, 0x7f, 0x00, 0x60, 0x01, 0x69, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02,
+      0x18, 0x02, 0x03, 0x6c, 0x69, 0x62, 0x01, 0x74, 0x04, 0x00, 0x00, 0x03,
+      0x6c, 0x69, 0x62, 0x07, 0x72, 0x65, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x00,
+      0x01, 0x03, 0x02, 0x01, 0x02, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e,
+      0x00, 0x01, 0x0a, 0x30, 0x01, 0x2e, 0x01, 0x01, 0x69, 0x02, 0x7f, 0x02,
+      0x69, 0x1f, 0x40, 0x01, 0x03, 0x00, 0x02, 0x69, 0x1f, 0x40, 0x01, 0x03,
+      0x00, 0x41, 0x07, 0x08, 0x00, 0x0b, 0x00, 0x0b, 0x10, 0x00, 0x0b, 0x00,
+      0x0b, 0x21, 0x00, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x20, 0x00, 0x0a,
+      0x0b, 0x00, 0x0b, 0x0b};
+
+  Configure Conf;
+  for (const bool CompiledUser : {false, true}) {
+    for (const bool CompiledLib : {false, true}) {
+      SCOPED_TRACE(CompiledUser ? "compiled caller" : "interpreted caller");
+      SCOPED_TRACE(CompiledLib ? "compiled callee" : "interpreted callee");
+      const auto Lib =
+          CompiledLib ? compileToJIT(Conf, LibWasm) : loadModule(Conf, LibWasm);
+      const auto User = CompiledUser ? compileToJIT(Conf, UserWasm)
+                                     : loadModule(Conf, UserWasm);
+      ASSERT_TRUE(Lib && User);
+      Executor::Executor Exec(Conf);
+      Runtime::StoreManager Store;
+      const auto LibInst = Exec.registerModule(Store, *Lib, "lib");
+      ASSERT_TRUE(LibInst);
+      const auto UserInst = Exec.instantiateModule(Store, *User);
+      ASSERT_TRUE(UserInst);
+      const auto Res = Exec.invoke((*UserInst)->findFuncExports("run"), {}, {});
+      ASSERT_TRUE(Res);
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+    }
+  }
 }
 
 TEST(LLVMReferenceTest, CallIndirectDecodesOffset) {

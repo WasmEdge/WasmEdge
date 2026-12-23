@@ -25,13 +25,18 @@
 #include "vm/vm.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -131,6 +136,21 @@ public:
     }
     return {};
   }
+};
+
+// State of the calling thread in the collector of the process.
+std::optional<GC::MutatorState> getThreadState() {
+  return Runtime::RefHeap::getGlobal()->getController()->currentMutatorState();
+}
+
+// Host function that records the state of its thread.
+class RecordState : public Runtime::HostFunction<RecordState> {
+public:
+  Expect<void> body(const Runtime::CallingFrame &) {
+    State = getThreadState();
+    return {};
+  }
+  std::optional<GC::MutatorState> State;
 };
 
 // Host function without a result. Records whether its argument has no byte set
@@ -1945,11 +1965,11 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       EXPECT_EQ(FuncInst->isCompiledFunction(), Mode == RunMode::JIT);
       ASSERT_TRUE(VM.execute("run"));
 
-      const auto &Struct =
+      const auto Struct =
           ModInst->findGlobalExports("struct")->getValue().get<RefVariant>();
       EXPECT_FALSE(Struct.isNull());
       EXPECT_EQ(retrieveFuncRef(Struct), nullptr);
-      const auto &Func =
+      const auto Func =
           ModInst->findGlobalExports("func")->getValue().get<RefVariant>();
       EXPECT_EQ(retrieveFuncRef(Func), FuncInst);
     }
@@ -1998,15 +2018,15 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
                              {ValVariant(RefVariant::makeExtern(&Object))},
                              {ValType(TypeCode::ExternRef)}));
 
-      const auto &Struct =
+      const auto Struct =
           ModInst->findGlobalExports("struct")->getValue().get<RefVariant>();
       EXPECT_FALSE(Struct.isNull());
       EXPECT_EQ(retrieveExternRef<int>(Struct), nullptr);
-      const auto &I31 =
+      const auto I31 =
           ModInst->findGlobalExports("i31")->getValue().get<RefVariant>();
       EXPECT_FALSE(I31.isNull());
       EXPECT_EQ(retrieveExternRef<int>(I31), nullptr);
-      const auto &Host =
+      const auto Host =
           ModInst->findGlobalExports("host")->getValue().get<RefVariant>();
       EXPECT_EQ(retrieveExternRef<int>(Host), &Object);
     }
@@ -2955,6 +2975,171 @@ TEST(ExecutorRegressionTest, InitializerRangeKeepsStructs) {
     EXPECT_EQ(Inst.has_value(), !Fails);
     EXPECT_EQ(Count.Counts, (std::vector<size_t>{1, 3}));
     EXPECT_EQ(CountInitRoots::count(Count.Module), 0U);
+  }
+}
+
+TEST(ExecutorRegressionTest, GCModuleRefusedWithProposalOff) {
+  // Test an executor with the GC proposal off. It refuses a module with a
+  // struct type, and it registers its stack during each invocation.
+
+  // (module (type (struct)))
+  std::array<WasmEdge::Byte, 13> Wasm{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+                                      0x00, 0x01, 0x03, 0x01, 0x5f, 0x00};
+  Configure Conf;
+  ASSERT_TRUE(VM::VM(Conf).loadWasm(Wasm));
+  Conf.removeProposal(Proposal::GC);
+  VM::VM VM(Conf);
+  EXPECT_FALSE(VM.loadWasm(Wasm));
+
+  auto Func = std::make_unique<RecordState>();
+  const auto &Record = *Func;
+  Runtime::Instance::ModuleInstance Host("host");
+  Host.addHostFunc("state", std::move(Func));
+  ASSERT_TRUE(VM.registerModule(Host));
+  EXPECT_EQ(getThreadState(), std::nullopt);
+  ASSERT_TRUE(VM.execute("host", "state"));
+  EXPECT_EQ(Record.State, GC::MutatorState::NativeRunning);
+  EXPECT_EQ(getThreadState(), std::nullopt);
+}
+
+TEST(ExecutorRegressionTest, InterpreterPollsSafepoint) {
+  // Test that a thread that stops the world can stop a thread that runs guest
+  // code in the interpreter. Best-effort race: the guest code can start late.
+  //
+  //   1.  A loop, which polls at its branch.
+  //   2.  Calls with no branch, which poll at their entry.
+
+  // (module
+  //   (func (export "loop") (loop (br 0)))
+  //   (func $calls (export "calls") (param i32)
+  //     (if (local.get 0)
+  //       (then
+  //         (call $calls (i32.sub (local.get 0) (i32.const 1)))
+  //         (call $calls (i32.sub (local.get 0) (i32.const 1)))))))
+  std::array<WasmEdge::Byte, 74> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02, 0x00,
+      0x01, 0x07, 0x10, 0x02, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00,
+      0x05, 0x63, 0x61, 0x6c, 0x6c, 0x73, 0x00, 0x01, 0x0a, 0x1f, 0x02,
+      0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x15, 0x00, 0x20,
+      0x00, 0x04, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x10, 0x01, 0x20,
+      0x00, 0x41, 0x01, 0x6b, 0x10, 0x01, 0x0b, 0x0b};
+  const Configure Conf;
+  VM::VM VM(Conf);
+  ASSERT_TRUE(VM.loadWasm(Wasm));
+  ASSERT_TRUE(VM.validate());
+  ASSERT_TRUE(VM.instantiate());
+  auto &Ctrl = *Runtime::RefHeap::getGlobal()->getController();
+  const ValVariant Depth[] = {UINT32_C(60)};
+  const ValType Types[] = {ValType(TypeCode::I32)};
+  for (const bool IsLoop : {true, false}) {
+    SCOPED_TRACE(IsLoop ? "loop" : "calls");
+    std::atomic<bool> Started{false};
+    std::thread Runner([&] {
+      Started.store(true);
+      const auto Res =
+          IsLoop ? VM.execute("loop") : VM.execute("calls", Depth, Types);
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::Interrupted);
+    });
+    while (!Started.load()) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int I = 0; I < 10; ++I) {
+      EXPECT_TRUE(GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::Grow));
+    }
+    VM.stop();
+    Runner.join();
+  }
+}
+
+// Calls a function when it ends.
+struct CallAtEnd {
+  ~CallAtEnd() noexcept { Func(); }
+  std::function<void()> Func;
+};
+
+TEST(ExecutorRegressionTest, HookCaptureDestructorCallsSetter) {
+  // Test a pre-host hook whose capture calls the setter of the hook when it
+  // ends. The last owner of the capture ends it with no lock held.
+  //
+  //   1.  The setter replaces the hook with no invocation.
+  //   2.  The hook replaces itself, so the invocation has the last copy.
+  const Configure Conf;
+  Executor::Executor Exec(Conf);
+  Runtime::Instance::ModuleInstance Host("host");
+  Host.addHostFunc("nop", std::make_unique<Nop>());
+  const auto *const Func = Host.findFuncExports("nop");
+  std::vector<std::string_view> Events;
+  std::optional<GC::MutatorState> State;
+  const auto Last = [&Events](void *) { Events.push_back("last"); };
+  const auto MakeCapture = [&] {
+    return std::shared_ptr<CallAtEnd>(new CallAtEnd{[&] {
+      Events.push_back("end");
+      State = getThreadState();
+      Exec.registerPreHostFunction(nullptr, Last);
+    }});
+  };
+
+  // 1.
+  Exec.registerPreHostFunction(nullptr, [C = MakeCapture()](void *) {});
+  Exec.registerPreHostFunction(nullptr, nullptr);
+  EXPECT_EQ(Events, (std::vector{"end"sv}));
+  ASSERT_TRUE(Exec.invoke(Func, {}, {}));
+  EXPECT_EQ(Events, (std::vector{"end"sv, "last"sv}));
+
+  // 2.
+  Events.clear();
+  Exec.registerPreHostFunction(nullptr, [&, C = MakeCapture()](void *) {
+    Exec.registerPreHostFunction(nullptr, nullptr);
+    Events.push_back("hook");
+  });
+  ASSERT_TRUE(Exec.invoke(Func, {}, {}));
+  EXPECT_EQ(Events, (std::vector{"hook"sv, "end"sv}));
+  EXPECT_EQ(State, GC::MutatorState::NativeRunning);
+  ASSERT_TRUE(Exec.invoke(Func, {}, {}));
+  EXPECT_EQ(Events, (std::vector{"hook"sv, "end"sv, "last"sv}));
+}
+
+TEST(ExecutorRegressionTest, MutableHookRunsOnFreshCopy) {
+  // Test a pre-host hook that changes its capture. Each host call runs its own
+  // copy of the hook.
+  //
+  //   1.  Two calls on one thread.
+  //   2.  Two calls on two threads. Best-effort race.
+  const Configure Conf;
+  Executor::Executor Exec(Conf);
+  Runtime::Instance::ModuleInstance Host("host");
+  Host.addHostFunc("nop", std::make_unique<Nop>());
+  const auto *const Func = Host.findFuncExports("nop");
+  std::atomic<uint32_t> Calls{0}, Sum{0};
+  Exec.registerPreHostFunction(nullptr, [&, Count = 0U](void *) mutable {
+    ++Calls;
+    Sum += ++Count;
+  });
+
+  // 1.
+  ASSERT_TRUE(Exec.invoke(Func, {}, {}));
+  ASSERT_TRUE(Exec.invoke(Func, {}, {}));
+  EXPECT_EQ(Calls.load(), 2U);
+  EXPECT_EQ(Sum.load(), 2U);
+
+  // 2.
+  for (uint32_t Round = 2; Round <= 100; ++Round) {
+    std::atomic<uint32_t> Ready{0};
+    const auto Call = [&] {
+      ++Ready;
+      while (Ready.load() != 2) {
+        std::this_thread::yield();
+      }
+      EXPECT_TRUE(Exec.invoke(Func, {}, {}));
+    };
+    std::thread Other(Call);
+    Call();
+    Other.join();
+    EXPECT_EQ(Calls.load(), 2 * Round);
+    EXPECT_EQ(Sum.load(), 2 * Round);
   }
 }
 

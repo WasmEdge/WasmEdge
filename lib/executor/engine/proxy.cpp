@@ -14,9 +14,6 @@ namespace Executor {
 thread_local Executor *Executor::This = nullptr;
 thread_local Runtime::StackManager *Executor::CurrentStack = nullptr;
 thread_local Executor::ExecutorContext Executor::ExecutionContext;
-thread_local GC::PendingExnRecord Executor::DefaultPendingExn;
-thread_local GC::PendingExnRecord *Executor::PendingExn =
-    &Executor::DefaultPendingExn;
 thread_local std::array<StackTraceEntry, 256> Executor::StackTrace;
 thread_local size_t Executor::StackTraceSize = 0;
 
@@ -686,7 +683,7 @@ Executor::proxyThrow(Runtime::StackManager &,
   auto *TagInst = getTagInstByIdx(ModInst, TagIdx);
   assuming(TagInst);
   assuming(TagInst->getTagType().getAssocValSize() == Num);
-  PendingExn->set(*TagInst, 0, Span<const ValVariant>(Vals, Num));
+  getPendingExn().set(*TagInst, 0, Span<const ValVariant>(Vals, Num));
   return {};
 }
 
@@ -696,7 +693,8 @@ Expect<void> Executor::proxyThrowRef(Runtime::StackManager &,
   if (unlikely(ExnInst == nullptr)) {
     return Unexpect(ErrCode::Value::AccessNullException);
   }
-  PendingExn->set(*ExnInst->getTag(), Ref.getOffset(), ExnInst->getPayload());
+  getPendingExn().set(*ExnInst->getTag(), Ref.getOffset(),
+                      ExnInst->getPayload());
   return {};
 }
 
@@ -705,28 +703,29 @@ Executor::proxyCatchPop(Runtime::StackManager &,
                         const Runtime::Instance::ModuleInstance *ModInst,
                         ValVariant *Out, const uint32_t PopPayload,
                         const uint32_t NeedRef) noexcept {
-  auto *TagInst = PendingExn->Tag;
+  auto &Pending = getPendingExn();
+  auto *TagInst = Pending.Tag;
   assuming(TagInst);
   uint32_t Idx = 0;
   if (PopPayload != 0) {
     Idx = TagInst->getTagType().getAssocValSize();
-    std::copy_n(PendingExn->Payload.begin(), Idx, Out);
+    std::copy_n(Pending.Payload.begin(), Idx, Out);
   }
   if (NeedRef != 0) {
-    auto Exn = RefVariant::makeException(PendingExn->ExnOffset);
+    auto Exn = RefVariant::makeException(Pending.ExnOffset);
     if (Exn.isNull()) {
       assuming(ModInst);
       auto Res = const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
-                     ->newException(TagInst, PendingExn->Payload);
+                     ->newException(TagInst, Pending.Payload);
       if (unlikely(!Res)) {
-        PendingExn->clear();
+        Pending.clear();
         return Unexpect(Res);
       }
       Exn = RefVariant::makeException(*Res);
     }
     Out[Idx] = Exn;
   }
-  PendingExn->clear();
+  Pending.clear();
   return {};
 }
 

@@ -56,9 +56,9 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
   if (unlikely(!Res && Res.error() == ErrCode::Value::PendingException)) {
     // The pending exception reaching the top level is not caught: consume it
     // and turn it into the uncaught exception error.
-    assuming(PendingExn->Tag != nullptr);
+    assuming(getPendingExn().Tag != nullptr);
     spdlog::error(ErrCode::Value::UncaughtException);
-    PendingExn->clear();
+    getPendingExn().clear();
     Res = Unexpect(ErrCode::Value::UncaughtException);
   }
 

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+#include "loadertest.h"
+
 #include "common/defines.h"
 #include "wasmedge/wasmedge.h"
+
+#include "../../common/allocfail.h"
 
 #include <gtest/gtest.h>
 
@@ -10,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 WasmEdge_ModuleInstanceContext *createModuleC() {
@@ -249,6 +255,81 @@ TEST(PluginCTest, Module) {
   EXPECT_TRUE(
       WasmEdge_StringIsEqual(NameBuf[4], WasmEdge_StringWrap("sub", 3U)));
   WasmEdge_ModuleInstanceDelete(ModInstCPP);
+}
+
+TEST(PluginCTest, SharedRuntimePluginsLoad) {
+  // Test ordinary plug-ins in C++ and in C, which link the shared library. The
+  // library accepts them with no attach.
+#if defined(WASMEDGE_TEST_STATIC_PLUGINS)
+  GTEST_SKIP() << "the plug-ins link no shared library";
+#else
+  namespace LoaderPluginTest = WasmEdge::LoaderPluginTest;
+  for (const char *Library :
+       {"wasmedgePluginLoader", "wasmedgePluginLoaderC"}) {
+    SCOPED_TRACE(Library);
+    TEST_PLUGIN(Plug, Library);
+    const auto Name = WasmEdge_StringWrap(
+        Plug.getName(), static_cast<uint32_t>(std::strlen(Plug.getName())));
+    const auto Path = Plug.getPath().string();
+    EXPECT_EQ((*Plug->RuntimeProbe)(), WasmEdge_RuntimeGetBoundState());
+    WasmEdge_PluginLoadFromPath(Path.c_str());
+    WasmEdge_PluginLoadFromPath(Path.c_str());
+    EXPECT_EQ(Plug->Descriptors, 1U);
+    EXPECT_EQ(Plug->Attaches, 0U);
+    const auto *PluginCxt = WasmEdge_PluginFind(Name);
+    ASSERT_NE(PluginCxt, nullptr);
+    auto *ModCxt = WasmEdge_PluginCreateModule(
+        PluginCxt, WasmEdge_StringWrap("loader_module", 13U));
+    EXPECT_NE(ModCxt, nullptr);
+    EXPECT_EQ(Plug->Creates, 1U);
+    WasmEdge_ModuleInstanceDelete(ModCxt);
+
+#if defined(_MSC_VER)
+    // Each image has its own `operator new`, and all of them use one C runtime.
+    EXPECT_NE(Plug->OperatorNew,
+              reinterpret_cast<const void *>(
+                  static_cast<void *(*)(std::size_t)>(&::operator new)));
+    if (Plug->CXX != nullptr) {
+      const auto &Host = *static_cast<const WasmEdge::Runtime::SharedState *>(
+          WasmEdge_RuntimeGetBoundState());
+      const auto Domain = Plug->CXX->Allocation();
+      EXPECT_EQ(Domain, Host.Domain);
+      for (size_t I = 0; I < 4; ++I) {
+        EXPECT_NE(Domain.Address[I], nullptr);
+      }
+    }
+#endif
+  }
+#endif
+}
+
+TEST(PluginCTest, ListWithoutMemory) {
+  // Test that the functions that list the plug-ins allocate nothing.
+  namespace LoaderPluginTest = WasmEdge::LoaderPluginTest;
+  TEST_PLUGIN(Plug, "wasmedgePluginLoaderC");
+  WasmEdge_PluginLoadFromPath(Plug.getPath().string().c_str());
+  if (WasmEdge_PluginListPluginsLength() == 0) {
+    GTEST_SKIP() << "the program and the library have two plug-in registries";
+  }
+  std::vector<WasmEdge_String> Names(WasmEdge_PluginListPluginsLength() + 1);
+  const auto Size = static_cast<uint32_t>(Names.size());
+
+  WasmEdge::AllocFail::Allowed = 0;
+  const uint32_t Length = WasmEdge_PluginListPluginsLength();
+  const uint32_t Listed = WasmEdge_PluginListPlugins(Names.data(), Size);
+  const uint32_t First = WasmEdge_PluginListPlugins(&Names.back(), 1);
+  const bool IsAllocated = WasmEdge::AllocFail::Allowed != 0;
+  WasmEdge::AllocFail::Allowed = -1;
+
+  EXPECT_FALSE(IsAllocated);
+  ASSERT_EQ(Length, Size - 1);
+  EXPECT_EQ(Listed, Length);
+  EXPECT_EQ(First, Length);
+  const auto View = [](const WasmEdge_String &Name) {
+    return std::string_view(Name.Buf, Name.Length);
+  };
+  EXPECT_EQ(View(Names[Length - 1]), Plug.getName());
+  EXPECT_EQ(View(Names.back()), View(Names.front()));
 }
 
 GTEST_API_ int main(int argc, char **argv) {

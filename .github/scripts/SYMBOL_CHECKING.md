@@ -11,12 +11,15 @@ Prevents unintended symbol exposure from `libwasmedge` by validating against a w
 
 ## Scope
 
-The check covers three exported namespaces and one plugin hook:
+The check covers three exported namespaces and two attach functions:
 
 - `WasmEdge_*` - WasmEdge C API, declared with `WASMEDGE_CAPI_EXPORT`.
 - `wasm_*` - wasm-c-api C functions (`thirdparty/wasm/wasm.h`).
 - `wasm::*` - wasm-c-api C++ classes (`thirdparty/wasm/wasm.hh`); demangled and normalized so the whitelist is toolchain-agnostic (libc++ `std::__1::` and libstdc++ `std::__cxx11::` inline namespaces are stripped to plain `std::`).
-- `wasmedge_refheap_attach` - the hook through which a loaded plugin gets the reference heap and the canonical type table of the runtime (`include/plugin/plugin.h`).
+- `wasmedge_plugin_runtime_attach_v1` - the function that makes one copy of the runtime use the state of another one (`include/runtime/sharedstate.h`).
+- `wasmedge_refheap_attach` - the attach hook of earlier releases. It stays exported and always fails (`include/runtime/refheap.h`).
+
+The check also fails if the library exports an `attachGlobal` function, because the checked attach replaces these C++ calls.
 
 ## Usage
 

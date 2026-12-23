@@ -3,6 +3,7 @@
 
 #include "executor/component/executor.h"
 
+#include "gc/controller.h"
 #include "system/poll.h"
 
 #include "common/spdlog.h"
@@ -330,7 +331,9 @@ void ComponentExecutor::resumeThread(Runtime::Component::Thread &Target) {
     // followed by the root thread of the stack.
     Runtime::Component::Thread &Running = Next->getRoot();
     Runtime::Component::Thread *Prev = std::exchange(Entry->Current, &Running);
+    Running.setStopState(Entry->EntryStop);
     Next = Next->onResume(Runtime::Component::Thread::WakeReason::Normal);
+    Running.setStopState(nullptr);
     Entry->Current = Prev;
     // The parked thread joins the waiting list of its store when it can be
     // picked again, and the tasks the activation spawned start.
@@ -416,8 +419,19 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
   if (First != nullptr) {
     resumeThread(*First);
   }
+  // A nested loop ends as well: its caller finds the trap in its own store.
+  auto *Entry = Root.getEntryRoot();
+  auto LatchStop = [this, &Root, Entry]() {
+    if (Entry->SchedulerStop == nullptr || !Entry->SchedulerStop->isStopped()) {
+      return false;
+    }
+    setTrap(ErrCode::Value::Terminated, *Entry);
+    setTrap(ErrCode::Value::Terminated, Root);
+    return true;
+  };
   Expect<void> Res;
   while (!Done()) {
+    LatchStop();
     if (const auto Trap = getTrap(Roots); Trap.has_value()) {
       Res = Unexpect(*Trap);
       break;
@@ -430,6 +444,9 @@ Expect<void> ComponentExecutor::pump(Runtime::Instance::ComponentInstance &Root,
     }
     // Nothing is ready: wait on the OS for a handle or the earliest sleep.
     if (pollWaiting(Roots, Eligible, true)) {
+      continue;
+    }
+    if (LatchStop()) {
       continue;
     }
     // Nothing may run: a synchronous call cannot block before it returns,
@@ -486,6 +503,12 @@ bool ComponentExecutor::pollWaiting(
   } else if (Entries.empty() && !Earliest.has_value()) {
     return false;
   } else {
+    if (Roots[0]->getEntryRoot()->SchedulerStop != nullptr) {
+      const auto Slice = std::chrono::steady_clock::now() + kStopSlice;
+      Earliest = Earliest.has_value() ? std::min(*Earliest, Slice) : Slice;
+    }
+    std::optional<GC::NativeScope> Native;
+    GC::enterNative(Native);
     Poll::wait(Entries, Earliest);
   }
   for (size_t I = 0; I < Entries.size(); ++I) {

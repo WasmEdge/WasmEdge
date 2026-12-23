@@ -8,7 +8,9 @@ wasmedge_add_library(wasmedgeSystem
   path.cpp
   poll.cpp
   refheap.cpp
+  sharedstate.cpp
   stacktrace.cpp
+  thread.cpp
   typetable.cpp
   ${PROJECT_SOURCE_DIR}/lib/gc/gcallocator.cpp
   ${PROJECT_SOURCE_DIR}/lib/gc/controller.cpp
@@ -23,6 +25,7 @@ target_include_directories(wasmedgeSystem
 target_link_libraries(wasmedgeSystem
   PUBLIC
   Threads::Threads
+  ${CMAKE_DL_LIBS}
   wasmedgeCommon
 )
 

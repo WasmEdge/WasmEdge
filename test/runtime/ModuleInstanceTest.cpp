@@ -19,6 +19,7 @@
 #include "common/defines.h"
 #include "gc/controller.h"
 #include "runtime/refheap.h"
+#include "runtime/storemgr.h"
 #include "vm/vm.h"
 #if WASMEDGE_OS_LINUX
 #include "../common/subprocess.h"
@@ -27,12 +28,20 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <gtest/gtest.h>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace WasmEdge {
+// Allocations of this thread, counted in `RefHeapTest.cpp`. It stays 0 in a
+// build with ThreadSanitizer.
+extern thread_local uint64_t NewCount;
+} // namespace WasmEdge
 
 namespace {
 
@@ -89,6 +98,7 @@ public:
 class HeapModule final : public Runtime::Instance::ModuleInstance {
 public:
   using ModuleInstance::addDefinedType;
+  using ModuleInstance::addDependency;
   using ModuleInstance::addElem;
   using ModuleInstance::addFunc;
   using ModuleInstance::addGlobal;
@@ -208,6 +218,48 @@ TEST(ModuleInstanceTest, Cascade) {
     EXPECT_EQ(Events.size(), 2 * N)
         << "every module in the chain must run its dtor and finalizer once";
   }
+}
+
+TEST(ModuleInstanceTest, EndAllocatesNothing) {
+  // Test that the end of a module allocates no memory. The module imports two
+  // others, and one of them imports the other. Each has an instance of most
+  // kinds and two names in a store. An importer ends before its providers.
+  AST::SubType Sub;
+  Runtime::Instance::TagInstance Tag(AST::TagType(0, &Sub), &Sub);
+  Runtime::StoreManager Store;
+  std::vector<int> Ended;
+  Ended.reserve(3);
+  const auto Make = [&](const std::string &Name, int Id) {
+    auto *const Mod = new HeapModule(
+        Name, nullptr, [&Ended, Id](void *) { Ended.push_back(Id); });
+    EXPECT_TRUE(Mod->addHostFunc("f", std::make_unique<NopHost>()));
+    EXPECT_TRUE(Mod->addHostMemory(
+        "m", std::make_unique<Runtime::Instance::MemoryInstance>(
+                 AST::MemoryType(1))));
+    Mod->addTable(AST::TableType(kAnyRef, 1), RefVariant::makeI31(1));
+    Mod->addGlobal(kAnyGlobal, ValVariant(RefVariant::makeI31(1)));
+    EXPECT_TRUE(Mod->newException(&Tag, std::vector<ValVariant>{}));
+    EXPECT_TRUE(Store.registerModule(Mod));
+    EXPECT_TRUE(Store.registerModule(Mod, Name + " with one more long name"));
+    return Mod;
+  };
+  auto *const Importer = Make("importer", 0);
+  auto *const Middle = Make("middle", 1);
+  auto *const Provider = Make("provider", 2);
+  Importer->addDependency(*Provider);
+  Importer->addDependency(*Middle);
+  Middle->addDependency(*Provider);
+
+  const uint64_t Before = NewCount;
+  Provider->terminate();
+  Middle->terminate();
+  const std::size_t EndedEarly = Ended.size();
+  Importer->terminate();
+  const uint64_t After = NewCount;
+  EXPECT_EQ(After - Before, 0U);
+  EXPECT_EQ(EndedEarly, 0U);
+  EXPECT_EQ(Ended, (std::vector<int>{0, 1, 2}));
+  EXPECT_EQ(Store.getModuleListSize(), 0U);
 }
 
 TEST(ModuleInstanceTest, FunctionsInHeap) {

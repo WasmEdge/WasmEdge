@@ -50,6 +50,7 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
     return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
 
+  using WaitState = Runtime::Instance::MemoryInstance::WaitState;
   auto &WaiterMapMtx = MemInst.getWaiterMapMutex();
   auto &WaiterMap = MemInst.getWaiterMap();
   std::unique_lock<std::mutex> Locker(WaiterMapMtx);
@@ -57,20 +58,18 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
   auto Range = WaiterMap.equal_range(Address);
   for (auto Iterator = Range.first; Total < Count && Iterator != Range.second;
        ++Iterator) {
+    auto &Waiter = Iterator->second;
     {
-      std::unique_lock<std::mutex> WaiterLocker(Iterator->second.Mutex);
-      Iterator->second.Notified = true;
+      std::unique_lock<std::mutex> WaiterLocker(Waiter.Mutex);
+      if (Waiter.State != WaitState::Parked || Waiter.Stop.isStopped()) {
+        continue;
+      }
+      Waiter.State = WaitState::Notified;
     }
-    Iterator->second.Cond.notify_all();
+    Waiter.Cond.notify_all();
     ++Total;
   }
   return Total;
-}
-
-void Executor::atomicNotifyAll() noexcept {
-  if (auto *MemInst = WaitingMemory.load(std::memory_order_acquire)) {
-    MemInst->notifyAllWaiters();
-  }
 }
 
 } // namespace Executor

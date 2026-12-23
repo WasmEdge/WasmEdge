@@ -210,7 +210,7 @@ SpecTestVMContext::get(const std::string &ModName, const std::string &Field) {
   if (unlikely(GlobInst == nullptr)) {
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
-  const auto &Value = GlobInst->getValue();
+  const auto Value = GlobInst->getValue();
   const auto &Type = GlobInst->getGlobalType().getValType();
   // A null reference has the bottom type of the declared type, as an invoke
   // reports it.

@@ -9,10 +9,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -53,15 +56,20 @@ inline uint32_t takeFreeHandle(uint32_t &Next, const LiveMap &Live) {
 
 class WasmEdgeFFmpegEnv {
 public:
-  // Singleton
+  /// The state for a new module. The modules of one load of a VM share a state,
+  /// and so do all modules that a host makes by hand.
   static std::shared_ptr<WasmEdgeFFmpegEnv> getInstance() noexcept {
     std::unique_lock Lock(Mutex);
-    std::shared_ptr<WasmEdgeFFmpegEnv> EnvPtr = Instance.lock();
-    if (!EnvPtr) {
-      EnvPtr.reset(new WasmEdgeFFmpegEnv());
-      Instance = EnvPtr;
+    for (auto It = Instances.begin(); It != Instances.end();) {
+      It = It->second.expired() ? Instances.erase(It) : std::next(It);
     }
-    return EnvPtr;
+    auto &Instance = Instances[Plugin::LoadScope::getId()];
+    std::shared_ptr<WasmEdgeFFmpegEnv> Ptr = Instance.lock();
+    if (!Ptr) {
+      Ptr.reset(new WasmEdgeFFmpegEnv());
+      Instance = Ptr;
+    }
+    return Ptr;
   }
 
   // Avoid copy constructor and overloading functions.
@@ -406,8 +414,9 @@ private:
   std::map<SharedKey, uint32_t> SharedIdsByKey;
   std::map<uint32_t, SharedKey> SharedKeysById;
   KeySet KeysByValue;
-  static std::weak_ptr<WasmEdgeFFmpegEnv> Instance;
   static std::shared_mutex Mutex;
+  /// The states by the id of the load.
+  static std::map<uint64_t, std::weak_ptr<WasmEdgeFFmpegEnv>> Instances;
 };
 
 // Utils functions.

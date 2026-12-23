@@ -3,10 +3,13 @@
 
 #include "runtime/refheap.h"
 #include "wasm.h"
+#include "wasmedge/wasmedge.h"
 
 #include "gtest/gtest.h"
 
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -2606,6 +2609,72 @@ TEST(APIWasmCUnitTest, Val) {
   EXPECT_EQ(100, val_dst.of.i32);
   wasm_val_delete(&val_src);
   wasm_val_delete(&val_dst);
+}
+
+TEST(APIWasmCUnitTest, ForeignBoxGivesNull) {
+  // Test an external reference that the other API reads. Neither API gets the
+  // host pointer of a box of the other one.
+  //
+  //   1.  The C API reads the box of a wasm_ref_t, also after the store is
+  //       gone.
+  //   2.  The Wasm C API reads a box with the tag of the C API.
+  using WasmEdge::ExternTag;
+  using WasmEdge::RefVariant;
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  const wasm_limits_t limits = {1, 2};
+  wasm_tabletype_t *type =
+      wasm_tabletype_new(wasm_valtype_new(WASM_EXTERNREF), &limits);
+  wasm_foreign_t *foreign = wasm_foreign_new(store);
+  wasm_ref_t *ref = wasm_foreign_as_ref(foreign);
+  wasm_table_t *table = wasm_table_new(store, type, ref);
+  ASSERT_NE(nullptr, table);
+
+  // The table has the box with the tag of the Wasm C API.
+  const auto Box = RefVariant::tryMakeExtern(ref, ExternTag::WasmCAPI);
+  const auto Other = RefVariant::tryMakeExtern(ref);
+  ASSERT_TRUE(Box && Other);
+  EXPECT_NE(Box->getOffset(), Other->getOffset());
+  auto *const Raw = reinterpret_cast<WasmEdge::Runtime::ExternBox *>(
+      WasmEdge::Runtime::RefHeap::getGlobal()->getHeader(Box->getOffset()) + 1);
+  const auto GetEntry = [table, ref] {
+    wasm_ref_t *const got = wasm_table_get(table, 0);
+    const bool Same = got != nullptr && wasm_ref_same(got, ref);
+    EXPECT_EQ(got != nullptr, Same);
+    wasm_ref_delete(got);
+    return Same;
+  };
+  EXPECT_TRUE(GetEntry());
+
+  // 2.
+  Raw->Tag = ExternTag::Default;
+  EXPECT_FALSE(GetEntry());
+  Raw->Tag = ExternTag::WasmCAPI;
+  EXPECT_TRUE(GetEntry());
+
+  // 1.
+  const auto Read = [](RefVariant Ref) {
+    int Object = 0;
+    WasmEdge_Value Val = WasmEdge_ValueGenExternRef(&Object);
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), &Object);
+    const uint64_t Word = Ref.getOffset();
+    std::memcpy(&Val.Value, &Word, sizeof(Word));
+    return WasmEdge_ValueGetExternRef(Val);
+  };
+  EXPECT_EQ(Read(*Other), ref);
+  EXPECT_EQ(Read(*Box), nullptr);
+  EXPECT_EQ(Box->getExternHost(), nullptr);
+  const void *const Address = ref;
+  wasm_table_delete(table);
+  wasm_foreign_delete(foreign);
+  wasm_tabletype_delete(type);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+  EXPECT_EQ(Read(*Box), nullptr);
+  EXPECT_EQ(Box->getExternHost(ExternTag::WasmCAPI), nullptr);
+  EXPECT_EQ(Read(*Other), Address);
+  RefVariant::releaseExtern(Address);
+  EXPECT_EQ(Read(*Other), nullptr);
 }
 
 } // namespace

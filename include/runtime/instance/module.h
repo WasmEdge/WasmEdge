@@ -16,6 +16,7 @@
 #include "ast/component/component.h"
 #include "ast/module.h"
 #include "common/errcode.h"
+#include "gc/controller.h"
 #include "runtime/hostfunc.h"
 #include "runtime/instance/data.h"
 #include "runtime/instance/elem.h"
@@ -37,11 +38,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <shared_mutex>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -92,12 +93,22 @@ class ComponentInstance;
 /// assuming(!hasDependents()).
 class ModuleInstance {
 public:
+  /// `Finalizer` runs in the destructor, on any thread that drops the last
+  /// owner of the instance. It can call functions of a VM and launch async
+  /// calls. These uses of a VM or an executor are not possible in it: the end
+  /// of one, a cleanup of a VM, and a wait for an async call. It must not wait
+  /// for work of the host that needs the finalizer to return first.
+  ///
+  /// The same limits apply to the destructors of the host functions of the
+  /// instance. So a host function must not own a VM or an executor: the process
+  /// aborts if `terminate` destroys the function.
   ModuleInstance(std::string_view Name, void *Data = nullptr,
                  std::function<void(void *)> Finalizer = nullptr)
       : ModName(Name), HostData(Data), HostDataFinalizer(Finalizer) {}
   virtual ~ModuleInstance() noexcept {
     // Fallback for instances torn down outside terminate() (e.g.
     // stack-allocated).
+    const GC::FinalizerScope Finalizing;
     unlinkAllStores();
     assuming(!Life.hasDependents());
     if (HostDataFinalizer.operator bool()) {
@@ -109,6 +120,7 @@ public:
   void terminate() noexcept {
     unlinkAllStores();
     if (Life.releaseOwner()) {
+      const GC::FinalizerScope Finalizing;
       delete this;
     }
   }
@@ -121,6 +133,7 @@ public:
   /// holder or importer remains.
   void releaseHolder() noexcept {
     if (Life.releaseDependent()) {
+      const GC::FinalizerScope Finalizing;
       delete this;
     }
   }
@@ -380,6 +393,7 @@ public:
   }
 
 protected:
+  friend struct WasmEdge::LayoutDigest;
   friend class Executor::Executor;
   friend class Executor::ComponentExecutor;
   friend class ComponentInstance;
@@ -934,14 +948,17 @@ protected:
   }
 
   void unlinkAllStores() noexcept {
-    decltype(LinkedStore) Snapshot;
-    {
+    // The callback takes the lock of the store, so it runs without the mutex.
+    // A temporary container can allocate, even an empty one.
+    while (true) {
       std::unique_lock Lock(Mutex);
-      Snapshot.swap(LinkedStore);
-    }
-    for (auto &&[Key, Callback] : Snapshot) {
-      assuming(Callback);
-      Callback(Key, this);
+      if (LinkedStore.empty()) {
+        return;
+      }
+      auto Link = LinkedStore.extract(LinkedStore.begin());
+      Lock.unlock();
+      assuming(Link.mapped());
+      Link.mapped()(Link.key(), this);
     }
   }
 
@@ -952,36 +969,28 @@ protected:
     }
   }
 
-  void takeProviders(std::unordered_set<ModuleInstance *> &Snapshot) noexcept {
-    std::unique_lock Lock(Mutex);
-    Snapshot.swap(Providers);
-  }
-
-  static void drainPins(std::unordered_set<ModuleInstance *> &Provs,
-                        std::vector<ModuleInstance *> &ToDelete) noexcept {
-    for (auto *Provider : Provs) {
-      if (Provider->Life.releaseDependent()) {
-        ToDelete.push_back(Provider);
+  /// Release the providers, and delete each one that has no pin and no owner
+  /// left. The instance whose destructor started the cascade has the list of
+  /// them. A listed provider hands its own providers to that instance, which
+  /// deletes them after it, so a deep chain does not recurse.
+  void releaseProviders() noexcept {
+    ModuleInstance &First = Cascade != nullptr ? *Cascade : *this;
+    {
+      std::shared_lock Lock(Mutex);
+      for (auto *Provider : Providers) {
+        if (Provider->Life.releaseDependent()) {
+          Provider->NextEnded = std::exchange(First.NextEnded, Provider);
+        }
       }
     }
-    Provs.clear();
-  }
-
-  void releaseProviders() noexcept {
-    std::unordered_set<ModuleInstance *> ProvidersToRelease;
-    takeProviders(ProvidersToRelease);
-    if (ProvidersToRelease.empty()) {
+    if (Cascade != nullptr) {
       return;
     }
-    std::vector<ModuleInstance *> ToDelete;
-    drainPins(ProvidersToRelease, ToDelete);
-    while (!ToDelete.empty()) {
-      ModuleInstance *Next = ToDelete.back();
-      ToDelete.pop_back();
-      std::unordered_set<ModuleInstance *> NextProviders;
-      Next->takeProviders(NextProviders);
-      delete Next;
-      drainPins(NextProviders, ToDelete);
+    while (NextEnded != nullptr) {
+      auto *const Ended = NextEnded;
+      NextEnded = std::exchange(Ended->NextEnded, nullptr);
+      Ended->Cascade = this;
+      delete Ended;
     }
   }
 
@@ -1056,6 +1065,11 @@ protected:
   /// Provider instances this module imported from; each holds one dependent
   /// pin, released when this module is destroyed.
   std::unordered_set<ModuleInstance *> Providers;
+  /// Links the ended providers of a cascade, which starts at the instance whose
+  /// destructor runs it.
+  ModuleInstance *NextEnded = nullptr;
+  /// The instance that deletes this one in its cascade, if any.
+  ModuleInstance *Cascade = nullptr;
 };
 
 } // namespace Instance

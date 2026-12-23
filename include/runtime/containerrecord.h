@@ -86,6 +86,33 @@ public:
     return std::unique_lock(EntryMtx);
   }
 
+  /// RAII entry lock in shared mode. The thread that made it destroys it. Until
+  /// then, the thread enters no runtime call, waits for nothing, and does not
+  /// return to the running state. A debug build asserts this at each safepoint
+  /// and at both ends of each NativeScope.
+  class ReadLock {
+  public:
+    explicit ReadLock(const ContainerRecord &Record)
+        : Lock(Record.lockShared()) {
+#ifndef NDEBUG
+      ++getDepth();
+#endif
+    }
+    ~ReadLock() noexcept {
+#ifndef NDEBUG
+      --getDepth();
+#endif
+    }
+    ReadLock(const ReadLock &) = delete;
+    ReadLock &operator=(const ReadLock &) = delete;
+
+    /// Number of the locks of the calling thread. Only a debug build counts.
+    WASMEDGE_EXPORT static uint32_t &getDepth() noexcept;
+
+  private:
+    const std::shared_lock<std::shared_mutex> Lock;
+  };
+
   /// End of the constructor of the container, which has its initial values.
   /// Sets the owner, resolves the value type `Type` through it, and registers
   /// the container if it can hold an object and the reference heap can start.
@@ -123,6 +150,7 @@ public:
   WASMEDGE_EXPORT void adopt(const Instance::ModuleInstance &Mod) noexcept;
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class GC::Allocator;
 
   WASMEDGE_EXPORT void registerForStore(Span<const RefVariant> Refs) noexcept;

@@ -57,6 +57,7 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
   friend class Runtime::RefHeap;
   friend class GC::Allocator;
 

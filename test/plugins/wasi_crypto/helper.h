@@ -73,40 +73,31 @@ public:
                       WasmEdge::AST::MemoryType(1)));
     MemInst = Mod.findMemoryExports("memory");
 
-    using namespace std::literals::string_view_literals;
     Plugin::Plugin::load(
         WasmEdge::u8path("../../../plugins/wasi_crypto/" WASMEDGE_LIB_PREFIX
                          "wasmedgePluginWasiCrypto" WASMEDGE_LIB_EXTENSION));
-    if (const auto *Plugin = WasmEdge::Plugin::Plugin::find("wasi_crypto"sv)) {
-      if (const auto *Module =
-              Plugin->findModule("wasi_crypto_asymmetric_common"sv)) {
-        WasiCryptoAsymCommonMod = dynamicPointerCast<
-            WasmEdge::Host::WasiCryptoAsymmetricCommonModule>(Module->create());
-      }
-      if (const auto *Module = Plugin->findModule("wasi_crypto_common"sv)) {
-        WasiCryptoCommonMod =
-            dynamicPointerCast<WasmEdge::Host::WasiCryptoCommonModule>(
-                Module->create());
-      }
-      if (const auto *Module = Plugin->findModule("wasi_crypto_kx"sv)) {
-        WasiCryptoKxMod =
-            dynamicPointerCast<WasmEdge::Host::WasiCryptoKxModule>(
-                Module->create());
-      }
-      if (const auto *Module = Plugin->findModule("wasi_crypto_signatures"sv)) {
-        WasiCryptoSignMod =
-            dynamicPointerCast<WasmEdge::Host::WasiCryptoSignaturesModule>(
-                Module->create());
-      }
-      if (const auto *Module = Plugin->findModule("wasi_crypto_symmetric"sv)) {
-        WasiCryptoSymmMod =
-            dynamicPointerCast<WasmEdge::Host::WasiCryptoSymmetricModule>(
-                Module->create());
+    createModules();
+  }
+
+protected:
+  /// Create a module of the plug-in. The old one in `Target` ends after it.
+  template <typename T>
+  static void createModule(std::unique_ptr<T> &Target, std::string_view Name) {
+    if (const auto *Plugin = Plugin::Plugin::find("wasi_crypto")) {
+      if (const auto *Module = Plugin->findModule(Name)) {
+        Target = dynamicPointerCast<T>(Module->create());
       }
     }
   }
 
-protected:
+  void createModules() {
+    createModule(WasiCryptoAsymCommonMod, "wasi_crypto_asymmetric_common");
+    createModule(WasiCryptoCommonMod, "wasi_crypto_common");
+    createModule(WasiCryptoKxMod, "wasi_crypto_kx");
+    createModule(WasiCryptoSignMod, "wasi_crypto_signatures");
+    createModule(WasiCryptoSymmMod, "wasi_crypto_symmetric");
+  }
+
   void writeDummyMemoryContent();
 
   void writeString(std::string_view String, uint32_t Ptr);

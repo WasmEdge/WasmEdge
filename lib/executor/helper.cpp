@@ -205,6 +205,10 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     std::vector<ValVariant> Rets(RetsN);
     auto Ret = HostFunc.run(CallFrame, std::move(Args), Rets);
 
+    // A trace that an invocation inside the host function recorded ends with
+    // it: the modules of its entries may be gone.
+    StackTraceSize = 0;
+
     // Call post-host-function
     HostFuncHelper.invokePostHostFunc();
 

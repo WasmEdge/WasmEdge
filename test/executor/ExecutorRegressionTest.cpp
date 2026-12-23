@@ -92,6 +92,27 @@ public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
 };
 
+// Host function that runs "trap" of a module of its own and fails after that
+// module is gone.
+class TrapInside : public Runtime::HostFunction<TrapInside> {
+public:
+  TrapInside(Span<const Byte> Code) noexcept : Wasm(Code) {}
+  Expect<void> body(const Runtime::CallingFrame &) {
+    {
+      Configure Conf;
+      VM::VM VM(Conf);
+      if (!VM.loadWasm(Wasm) || !VM.validate() || !VM.instantiate() ||
+          VM.execute("trap")) {
+        return {};
+      }
+    }
+    return Unexpect(ErrCode::Value::HostFuncError);
+  }
+
+private:
+  Span<const Byte> Wasm;
+};
+
 // Packs the bit patterns of float lanes into a v128, Wasm lane 0 first.
 template <typename T>
 uint128_t v128Of(std::initializer_list<FloatBits<T>> Lanes) {
@@ -189,10 +210,12 @@ TEST(ExecutorRegressionTest, Import) {
 }
 
 TEST(ExecutorRegressionTest, Function) {
-  // Test function types at the host boundary.
+  // Test functions at the host boundary.
   //
   //   1.  A host function outside any module has the final type `(func)`.
   //   2.  An argument of an invocation matches the parameter type by its value.
+  //   3.  A host function that fails keeps no stack trace of an invocation of
+  //       its own.
 
   // A host function outside any module has the final type `(func)`, which
   // matches `$f` but not the non-final `$g`.
@@ -397,6 +420,30 @@ TEST(ExecutorRegressionTest, Function) {
       ASSERT_EQ(Res->size(), 1U);
       EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
     }
+  }
+
+  // A host function that fails keeps no stack trace of an invocation of its
+  // own, whose module is gone by then.
+  {
+    // (module
+    //   (func
+    //     unreachable)
+    //   (func (export "trap")
+    //     call 0))
+    std::array<WasmEdge::Byte, 41> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x08, 0x01,
+        0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x01, 0x0a, 0x0a, 0x02, 0x03,
+        0x00, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b};
+
+    Runtime::Instance::FunctionInstance HostFunc(
+        std::make_unique<TrapInside>(Wasm));
+    Configure Conf;
+    Executor::Executor Exec(Conf);
+    auto Res = Exec.invoke(&HostFunc, {}, {});
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::HostFuncError);
+    EXPECT_TRUE(Executor::Executor::getRecordedStackTrace().empty());
   }
 }
 

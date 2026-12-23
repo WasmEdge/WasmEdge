@@ -71,12 +71,13 @@ Both linkers replace an existing output file in the same way:
   also links into a temporary file, so a failed link leaves the old output
   in place.
 - A universal Wasm file that has other hard links is written over the
-  existing file, so all of its names show the new output. The linker
-  encodes the whole output before it opens the file, so a failed link or
-  encoding leaves the file unchanged. It locks the file while it writes, so
-  links that run at the same time do not mix their outputs. Some file
-  systems do not support the lock. If the write itself fails, for example on a
-  full disk, the file is incomplete under all of its names.
+  existing file, so all of its names show the new output. The linker encodes
+  the whole output before it opens the file, so a failed link or encoding
+  leaves the file unchanged. It locks the file while it writes, so links
+  that run at the same time do not mix their outputs. If the lock fails, for
+  example because the file system does not support it, the linker logs a
+  warning and writes without the lock. If the write itself fails, for
+  example on a full disk, the file is incomplete under all of its names.
 - An output that is not a regular file, such as a named pipe, receives the
   output directly. A Mach-O output must be signed, so the native linker
   rejects a Mach-O output that is not a regular file.

@@ -17,6 +17,7 @@
 #include "common/spdlog.h"
 #include "executor/executor.h"
 #include "loader/loader.h"
+#include "system/stacktrace.h"
 #include "validator/validator.h"
 #include "vm/vm.h"
 #include "llvm/codegen.h"
@@ -38,6 +39,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+#include <dlfcn.h>
+#endif
 
 namespace {
 
@@ -1387,6 +1392,73 @@ TEST(LLVMRegressionTest, CrossModuleFramelessTrapAttribution) {
   EXPECT_TRUE(SawCallee)
       << "frameless cross-module trap was not attributed to the callee module";
 }
+
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+TEST(LLVMRegressionTest, StackTraceSkipsForeignFrames) {
+  // Test the frames of a stack trace of compiled code.
+  //
+  //   1.  A return address in a function names the function.
+  //   2.  An address in the C library names no function.
+  //   3.  A trap names no function that did not run.
+
+  // (module
+  //   (type (;0;) (func))
+  //   (export "trap" (func 0))
+  //   (export "idle" (func 1))
+  //   (func (;0;) (type 0)
+  //     unreachable
+  //   )
+  //   (func (;1;) (type 0))
+  // )
+  std::array<WasmEdge::Byte, 46> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x0f, 0x02, 0x04, 0x74,
+      0x72, 0x61, 0x70, 0x00, 0x00, 0x04, 0x69, 0x64, 0x6c, 0x65, 0x00, 0x01,
+      0x0a, 0x08, 0x02, 0x03, 0x00, 0x00, 0x0b, 0x02, 0x00, 0x0b};
+
+  Configure Conf;
+  auto Mod = compileToJIT(Conf, Wasm);
+  ASSERT_NE(Mod, nullptr);
+
+  Executor::Executor ExecEngine(Conf);
+  Runtime::StoreManager Store;
+  auto InstOrErr = ExecEngine.instantiateModule(Store, *Mod);
+  ASSERT_TRUE(InstOrErr);
+  auto Inst = std::move(*InstOrErr);
+  const auto *Trap = Inst->findFuncExports("trap");
+  ASSERT_NE(Trap, nullptr);
+  ASSERT_TRUE(Trap->isCompiledFunction());
+
+  const std::array<const Runtime::Instance::ModuleInstance *, 1> Modules{
+      Inst.get()};
+  std::array<StackTraceEntry, 1> Buffer;
+
+  // Return address in a function.
+  {
+    const std::array<void *, 1> Stack{
+        static_cast<uint8_t *>(Trap->getSymbol().get()) + 2};
+    const auto Trace = compiledStackTrace(Modules, Stack, Buffer);
+    ASSERT_EQ(Trace.size(), 1U);
+    EXPECT_EQ(Trace[0].Module, Inst.get());
+    EXPECT_EQ(Trace[0].FuncIndex, 0U);
+  }
+
+  // Address in the C library.
+  {
+    const std::array<void *, 1> Stack{dlsym(RTLD_DEFAULT, "abort")};
+    ASSERT_NE(Stack[0], nullptr);
+    EXPECT_TRUE(compiledStackTrace(Modules, Stack, Buffer).empty());
+  }
+
+  // Trap in the function "trap".
+  {
+    ASSERT_FALSE(ExecEngine.invoke(Trap, {}, {}));
+    for (const auto &Entry : Executor::Executor::getRecordedStackTrace()) {
+      EXPECT_EQ(Entry.FuncIndex, 0U);
+    }
+  }
+}
+#endif
 
 TEST(LLVMRegressionTest, TmpValuesLoopKeepsNativeStackFlat) {
   // Temporaries of runtime calls in a loop must not grow the native stack per

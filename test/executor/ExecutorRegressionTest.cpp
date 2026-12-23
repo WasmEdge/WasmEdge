@@ -113,6 +113,18 @@ private:
   Span<const Byte> Wasm;
 };
 
+// Host function that invokes the export "run" of its caller again.
+class Again : public Runtime::HostFunction<Again> {
+public:
+  Expect<void> body(const Runtime::CallingFrame &Frame) {
+    const auto *Func = Frame.getModule()->findFuncExports("run");
+    if (auto Res = Frame.getExecutor()->invoke(Func, {}, {}); !Res) {
+      return Unexpect(Res);
+    }
+    return {};
+  }
+};
+
 // Packs the bit patterns of float lanes into a v128, Wasm lane 0 first.
 template <typename T>
 uint128_t v128Of(std::initializer_list<FloatBits<T>> Lanes) {
@@ -216,6 +228,8 @@ TEST(ExecutorRegressionTest, Function) {
   //   2.  An argument of an invocation matches the parameter type by its value.
   //   3.  A host function that fails keeps no stack trace of an invocation of
   //       its own.
+  //   4.  Invocations nested through a host function end before the native
+  //       stack overflows.
 
   // A host function outside any module has the final type `(func)`, which
   // matches `$f` but not the non-final `$g`.
@@ -444,6 +458,43 @@ TEST(ExecutorRegressionTest, Function) {
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::HostFuncError);
     EXPECT_TRUE(Executor::Executor::getRecordedStackTrace().empty());
+  }
+
+  // Invocations nested through a host function end with an error before the
+  // native stack overflows.
+  {
+    // (module
+    //   (import "host" "again" (func))
+    //   (func (export "run")
+    //     call 0))
+    std::array<WasmEdge::Byte, 51> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+        0x60, 0x00, 0x00, 0x02, 0x0e, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+        0x05, 0x61, 0x67, 0x61, 0x69, 0x6e, 0x00, 0x00, 0x03, 0x02, 0x01,
+        0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+        0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      Runtime::Instance::ModuleInstance HostMod("host");
+      HostMod.addHostFunc("again", std::make_unique<Again>());
+      VM::VM VM(Conf);
+      VM.registerModule(HostMod);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+      EXPECT_EQ(
+          VM.getActiveModule()->findFuncExports("run")->isCompiledFunction(),
+          Mode == RunMode::JIT);
+      auto Res = VM.execute("run");
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::CallStackExhausted);
+    }
   }
 }
 

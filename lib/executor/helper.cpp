@@ -136,6 +136,29 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     }
   }
 
+  // A native entry into the interpreter adds frames to the native stack: the
+  // last quarter of it, and at least StackMargin, stays free.
+  if (IsNativeEntry && Func.isWasmFunction()) {
+    static constexpr const uintptr_t StackMargin = UINT64_C(64) << 10;
+#if __has_builtin(__builtin_stack_address)
+    const auto SP = reinterpret_cast<uintptr_t>(__builtin_stack_address());
+#elif defined(__GNUC__) || defined(__clang__)
+    const auto SP = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+#elif defined(_MSC_VER)
+    const auto SP = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+#else
+    volatile char StackProbe;
+    const auto SP = reinterpret_cast<uintptr_t>(&StackProbe);
+#endif
+    const auto [Low, High] = getThreadStackBounds();
+    const bool OnThreadStack = Low < SP && SP <= High;
+    if (unlikely(OnThreadStack &&
+                 SP - Low < std::max(StackMargin, (High - Low) / 4))) {
+      spdlog::error(ErrCode::Value::CallStackExhausted);
+      return Unexpect(ErrCode::Value::CallStackExhausted);
+    }
+  }
+
   // Get the function type for the parameter and return counts.
   const auto &FuncType = Func.getFuncType();
   const uint32_t ArgsN = static_cast<uint32_t>(FuncType.getParamTypes().size());

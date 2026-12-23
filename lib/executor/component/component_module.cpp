@@ -5,6 +5,7 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "runtime/refheap.h"
 
 #include <cstdint>
 #include <memory>
@@ -186,6 +187,10 @@ Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
 ComponentExecutor::instantiateModule(
     Runtime::Instance::ComponentInstance &CompInst, const AST::Module &Mod,
     Span<const AST::Component::InstantiateArg<uint32_t>> Args) {
+  if (const auto Heap = Runtime::RefHeap::tryGetGlobal(); unlikely(!Heap)) {
+    spdlog::error(Heap.error());
+    return Unexpect(Heap);
+  }
   auto ModInst = std::make_unique<Runtime::Instance::ModuleInstance>("");
   // A two-level import name resolves through the argument of the module
   // name, a core instance.
@@ -219,6 +224,10 @@ Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
 ComponentExecutor::instantiateInlineExports(
     Runtime::Instance::ComponentInstance &CompInst,
     Span<const AST::Component::InlineExport> Exports) {
+  if (const auto Heap = Runtime::RefHeap::tryGetGlobal(); unlikely(!Heap)) {
+    spdlog::error(Heap.error());
+    return Unexpect(Heap);
+  }
   auto ModInst = std::make_unique<Runtime::Instance::ModuleInstance>("");
   uint32_t NumFuncs = 0, NumTables = 0, NumMems = 0, NumGlobs = 0, NumTags = 0;
   for (const auto &Exp : Exports) {

@@ -41,6 +41,7 @@ set(WASMEDGE_UNIT_TEST_DIRS
   common
   component
   executor
+  gc
   host/wasi
   loader
   po

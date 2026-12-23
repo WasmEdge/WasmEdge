@@ -36,7 +36,8 @@ extern "C" {
 /// lifetime should be guaranteed until the VM context is deleted. NULL for the
 /// default store owned by `WasmEdge_VMContext`.
 ///
-/// \returns pointer to context, NULL if failed.
+/// \returns pointer to context, NULL if failed. The creation also fails if the
+/// runtime cannot start its reference heap. A later call tries again.
 WASMEDGE_CAPI_EXPORT extern WasmEdge_VMContext *
 WasmEdge_VMCreate(const WasmEdge_ConfigureContext *ConfCxt,
                   WasmEdge_StoreContext *StoreCxt) WASMEDGE_CAPI_NOEXCEPT;

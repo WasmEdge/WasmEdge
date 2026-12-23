@@ -5,6 +5,7 @@
 
 #include "common/errinfo.h"
 #include "common/spdlog.h"
+#include "runtime/refheap.h"
 
 #include <cstdint>
 #include <string_view>
@@ -147,6 +148,13 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
       return Unexpect(ErrCode::Value::ModuleNameConflict);
     }
+  }
+
+  // The containers of the module register with the collector of the heap.
+  if (const auto Heap = Runtime::RefHeap::tryGetGlobal(); unlikely(!Heap)) {
+    spdlog::error(Heap.error());
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(Heap);
   }
 
   // Insert the module instance into the store manager and retrieve it.

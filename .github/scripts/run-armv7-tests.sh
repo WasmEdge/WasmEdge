@@ -52,7 +52,8 @@ fi
 #
 # Under QEMU, the address space limit of
 # RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
-# process, so that test runs only natively.
+# process, so that test runs only natively. The tests that start a child
+# process also run only natively.
 #
 # Tests that are unreliable under QEMU user-mode emulation stay disabled:
 # wasmedgeVMTests, wasmedgeHostWasiTests.
@@ -63,6 +64,7 @@ TESTS="
   wasmedgeLoaderTests
   wasmedgeValidatorTests
   wasmedgeRuntimeTests
+  wasmedgeGCTests
   wasmedgeAPITests
   wasmedgeAPIWasmCTests
   wasmedgeAOTTests
@@ -75,7 +77,21 @@ test_filter() {
   case "$1" in
     wasmedgeRuntimeTests)
       if [ "$USE_QEMU" -eq 1 ]; then
-        echo "-RefHeapTest.GlobalPluginAttach:RefHeapTest.GlobalUnderAddressLimit"
+        echo "-RefHeapTest.GlobalPluginAttach:RefHeapTest.GlobalUnderAddressLimit:RefHeapTest.StartupFailureIsRetried"
+      else
+        echo "*"
+      fi
+      ;;
+    wasmedgeGCTests)
+      if [ "$USE_QEMU" -eq 1 ]; then
+        echo "-GCControllerTest.WorkerStartUnderLimitRollsBack:GCControllerTest.PartialWorkerStartRollsBack"
+      else
+        echo "*"
+      fi
+      ;;
+    wasmedgeAPITests)
+      if [ "$USE_QEMU" -eq 1 ]; then
+        echo "-APIUnitTest.HeapFailureGivesNull"
       else
         echo "*"
       fi

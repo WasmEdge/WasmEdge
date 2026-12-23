@@ -208,9 +208,6 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
       }
       Returns[RTypes.size() - I - 1] = std::make_pair(Val, RefType);
     } else {
-      // For the number type cases of the return values, the unused bits should
-      // be erased due to the security issue.
-      cleanNumericVal(Val, RType);
       Returns[RTypes.size() - I - 1] = std::make_pair(Val, RType);
     }
   }

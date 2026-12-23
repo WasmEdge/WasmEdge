@@ -41,6 +41,9 @@ extern "C" {
 /// finalized (immutable), and subsequent `WasmEdge_ModuleInstanceAdd*` calls
 /// fail with `WrongVMWorkflow`.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param ModuleName the module name WasmEdge_String of this host module to
 /// import.
 ///
@@ -64,6 +67,9 @@ WasmEdge_ModuleInstanceCreate(const WasmEdge_String ModuleName)
 /// finalized (immutable), and subsequent `WasmEdge_ModuleInstanceAdd*` calls
 /// fail with `WrongVMWorkflow`.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param ModuleName the module name WasmEdge_String of this host module to
 /// import.
 /// \param HostData the host data to set for the module instance. When calling
@@ -82,6 +88,9 @@ WasmEdge_ModuleInstanceCreateWithData(const WasmEdge_String ModuleName,
 /// This function will create a WASI host module that contains the WASI host
 /// functions and initialize it. The caller owns the object and should call
 /// `WasmEdge_ModuleInstanceDelete` to destroy it.
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param Args the command line arguments. The first argument suggests being
 /// the program name. NULL if the length is 0.
@@ -104,6 +113,9 @@ WasmEdge_ModuleInstanceCreateWASI(
 
 /// Same as WasmEdge_ModuleInstanceCreateWASI but with extended support for
 /// File Descriptors
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param StdInFd  File descriptor to be mapped to WASI `stdin`.
 /// \param StdOutFd File descriptor to be mapped to WASI `stdout`.
@@ -481,6 +493,9 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddFunction(
 ///
 /// This function is thread-safe.
 ///
+/// No other thread can use the table instance context before this call returns,
+/// not even through a getter or a setter.
+///
 /// \param Cxt the WasmEdge_ModuleInstanceContext to add the table instance.
 /// \param Name the export table name WasmEdge_String.
 /// \param TableCxt the WasmEdge_TableInstanceContext to add.
@@ -526,6 +541,9 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddMemory(
 /// immutable.
 ///
 /// This function is thread-safe.
+///
+/// No other thread can use the global instance context before this call
+/// returns, not even through a getter or a setter.
 ///
 /// \param Cxt the WasmEdge_ModuleInstanceContext to add the global instance.
 /// \param Name the export global name WasmEdge_String.
@@ -582,6 +600,9 @@ typedef WasmEdge_Result (*WasmEdge_HostFunc_t)(
 /// WasmEdge_FunctionTypeDelete(FuncType);
 /// ...
 /// ```
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param Type the function type context to describe the host function
 /// signature.
@@ -655,6 +676,9 @@ typedef WasmEdge_Result (*WasmEdge_WrapFunc_t)(
 /// WasmEdge_FunctionTypeDelete(FuncType);
 /// ...
 /// ```
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param Type the function type context to describe the host function
 /// signature.
@@ -742,6 +766,9 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_FunctionInstanceDelete(
 /// a non-null default initial value is required. In this case, please use the
 /// `WasmEdge_TableInstanceCreateWithInit` API instead.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param TabType the table type context to initialize the table instance
 /// context.
 ///
@@ -760,6 +787,11 @@ WasmEdge_TableInstanceCreate(const WasmEdge_TableTypeContext *TabType)
 /// reference type of the input table type. Otherwise, this function will fail.
 /// If the reference type of the input table type is a non-nullable value type,
 /// this function will fail if the default initial value is a null reference.
+/// This function also fails if the reference type names a defined type, because
+/// its type index has no meaning out of a module.
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param TabType the table type context to initialize the table instance
 /// context.
@@ -785,6 +817,9 @@ WasmEdge_TableInstanceCreateWithInit(const WasmEdge_TableTypeContext *TabType,
 /// The default value of the elements is the same as the one in the
 /// `WasmEdge_TableInstanceCreate` API.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param TabType the table type context to initialize the table instance
 /// context.
 /// \param SizeLimit the limit of the element count of the table instance.
@@ -804,6 +839,9 @@ WasmEdge_TableInstanceCreateWithSizeLimit(
 /// The default initial value is checked in the same way as the
 /// `WasmEdge_TableInstanceCreateWithInit` API, and the size limit works in the
 /// same way as the `WasmEdge_TableInstanceCreateWithSizeLimit` API.
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param TabType the table type context to initialize the table instance
 /// context.
@@ -894,6 +932,9 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_TableInstanceDelete(
 /// to destroy it if the returned object is not added to a
 /// `WasmEdge_ModuleInstanceContext`.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param MemType the memory type context to initialize the memory instance
 /// context.
 ///
@@ -912,6 +953,9 @@ WasmEdge_MemoryInstanceCreate(const WasmEdge_MemoryTypeContext *MemType)
 /// `WasmEdge_ConfigureSetMaxMemoryPage` for the memories instantiated from
 /// WASM modules. If the minimum of the memory type is larger than the page
 /// limit, the memory instance is created with the page limit as its size.
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param MemType the memory type context to initialize the memory instance
 /// context.
@@ -1045,6 +1089,11 @@ WasmEdge_TagInstanceGetTagType(const WasmEdge_TagInstanceContext *Cxt)
 /// The caller owns the object and should call `WasmEdge_GlobalInstanceDelete`
 /// to destroy it if the returned object is not added to a
 /// `WasmEdge_ModuleInstanceContext`.
+/// This function fails if the value type names a defined type, because its type
+/// index has no meaning out of a module.
+///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
 ///
 /// \param GlobType the global type context to initialize the global instance
 /// context.

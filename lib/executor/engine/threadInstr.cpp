@@ -32,7 +32,7 @@ Executor::runAtomicNotifyOp(Runtime::StackManager &StackMgr,
             ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
         return E;
       }));
-  StackMgr.emplaceTop(emplaceAddr(Total, AddressType::I32));
+  StackMgr.emplaceTop(static_cast<uint32_t>(Total));
   return {};
 }
 

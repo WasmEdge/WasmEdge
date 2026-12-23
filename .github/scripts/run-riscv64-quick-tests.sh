@@ -75,7 +75,8 @@ QUICK_TESTS="
 # These tests start a child process, which QEMU user mode cannot run.
 test_filter() {
   case "$1" in
-    wasmedgeRuntimeTests) echo "-RefHeapTest.GlobalPluginAttach:RefHeapTest.GlobalUnderAddressLimit" ;;
+    wasmedgeRuntimeTests) echo "-RefHeapTest.GlobalPluginAttach:RefHeapTest.GlobalUnderAddressLimit:RefHeapTest.StartupFailureIsRetried" ;;
+    wasmedgeAPITests) echo "-APIUnitTest.HeapFailureGivesNull" ;;
     *) echo "*" ;;
   esac
 }

@@ -56,8 +56,9 @@ Executor::runThrowRefOp(Runtime::StackManager &StackMgr,
   }
   auto *TagInst = ExnInst->getTag();
   // Re-push the captured payload to mirror an initial `throw`, then unwind.
-  StackMgr.pushSpan(ExnInst->getPayload());
-  return throwException(StackMgr, *TagInst, PC, ExnInst);
+  pushValues(StackMgr, ExnInst->getPayload(),
+             TagInst->getTagType().getAssocValTypes());
+  return throwException(StackMgr, *TagInst, PC, Ref.getOffset());
 }
 
 Expect<AST::Instruction>

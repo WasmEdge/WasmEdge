@@ -11,7 +11,7 @@ Executor::runMemorySizeOp(Runtime::StackManager &StackMgr,
                           Runtime::Instance::MemoryInstance &MemInst) {
   // Push SZ = page size to the stack.
   const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
-  StackMgr.push(emplaceAddr(MemInst.getPageSize(), AddrType));
+  pushAddr(StackMgr, MemInst.getPageSize(), AddrType);
   return {};
 }
 
@@ -25,11 +25,39 @@ Executor::runMemoryGrowOp(Runtime::StackManager &StackMgr,
   // Grow the page and push the result.
   const uint64_t CurrPageSize = MemInst.getPageSize();
   if (MemInst.growPage(N)) {
-    StackMgr.push(emplaceAddr(CurrPageSize, AddrType));
+    pushAddr(StackMgr, CurrPageSize, AddrType);
   } else {
-    StackMgr.push(emplaceAddr(static_cast<uint64_t>(-1), AddrType));
+    pushAddr(StackMgr, static_cast<uint64_t>(-1), AddrType);
   }
   return {};
+}
+
+Expect<void>
+Executor::memoryInit(Runtime::Instance::MemoryInstance &MemInst,
+                     const Runtime::Instance::DataInstance &DataInst,
+                     const uint64_t Dst, const uint64_t Src,
+                     const std::optional<uint64_t> Len) noexcept {
+  uint64_t Size = 0;
+  uint64_t Count = 0;
+  bool DstFits = false;
+  const bool Done = DataInst.withData([&](Span<const Byte> Seg) noexcept {
+    Size = Seg.size();
+    Count = Len.value_or(Size);
+    DstFits = MemInst.checkAccessBound(Dst, Count);
+    if (!DstFits || Src > Size || Count > Size - Src) {
+      return false;
+    }
+    const auto Res = MemInst.setBytes(Seg, Dst, Src, Count);
+    assuming(Res);
+    return Res.has_value();
+  });
+  if (likely(Done)) {
+    return {};
+  }
+  spdlog::error(ErrCode::Value::MemoryOutOfBounds);
+  spdlog::error(DstFits ? ErrInfo::InfoBoundary(Src, Count, Size)
+                        : ErrInfo::InfoBoundary(Dst, Count, MemInst.getSize()));
+  return Unexpect(ErrCode::Value::MemoryOutOfBounds);
 }
 
 Expect<void> Executor::runMemoryInitOp(
@@ -44,7 +72,7 @@ Expect<void> Executor::runMemoryInitOp(
   uint64_t Dst = extractAddr(StackMgr.pop<ValVariant>(), AddrType);
 
   // Replace mem[Dst : Dst + Len] with data[Src : Src + Len].
-  return MemInst.setBytes(DataInst.getData(), Dst, Src, Len)
+  return memoryInit(MemInst, DataInst, Dst, Src, Len)
       .map_error([&Instr](auto E) {
         spdlog::error(
             ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));

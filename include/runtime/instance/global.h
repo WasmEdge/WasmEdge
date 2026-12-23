@@ -14,8 +14,15 @@
 #pragma once
 
 #include "ast/type.h"
+#include "runtime/containerrecord.h"
+#include "runtime/refslot.h"
 
 namespace WasmEdge {
+
+namespace GC {
+class ExclusiveWindow;
+} // namespace GC
+
 namespace Runtime {
 namespace Instance {
 
@@ -26,35 +33,58 @@ public:
   GlobalInstance() = delete;
   GlobalInstance(const AST::GlobalType &GType,
                  ValVariant Val = uint128_t(0U)) noexcept
+      : GlobalInstance(nullptr, GType, Val) {}
+  /// Constructor for a global instance defined by a module.
+  GlobalInstance(const ModuleInstance *Mod, const AST::GlobalType &GType,
+                 ValVariant Val) noexcept
       : GlobType(GType), Value(Val) {
     assuming(GType.getValType().isNumType() ||
              GType.getValType().isNullableRefType() ||
              !Val.get<RefVariant>().isNull());
+    Record.publish(GType.getValType(), Mod);
   }
-  /// Constructor for a global instance defined by a module.
-  GlobalInstance(const ModuleInstance *Mod, const AST::GlobalType &GType,
-                 ValVariant Val) noexcept
-      : GlobalInstance(GType, Val) {
-    ModInst = Mod;
-  }
+  GlobalInstance(const GlobalInstance &) = delete;
+  GlobalInstance &operator=(const GlobalInstance &) = delete;
+  ~GlobalInstance() noexcept { Record.retire(); }
 
   /// Getter for the defining module instance, if any.
-  const ModuleInstance *getModule() const noexcept { return ModInst; }
+  const ModuleInstance *getModule() const noexcept { return Record.getOwner(); }
+
+  ContainerRecord &getContainerRecord() noexcept { return Record; }
+  const ContainerRecord &getContainerRecord() const noexcept { return Record; }
 
   /// Getter for global type.
   const AST::GlobalType &getGlobalType() const noexcept { return GlobType; }
 
   /// Getter for value.
   const ValVariant &getValue() const noexcept { return Value; }
+  /// Same, for compiled code. Only a registered container takes a heap
+  /// reference through it.
   ValVariant &getValue() noexcept { return Value; }
 
   /// Setter for value.
-  void setValue(const ValVariant &Val) noexcept { Value = Val; }
+  void setValue(const ValVariant &Val) noexcept {
+    Record.prepareStore(Span<const RefVariant>(&Val.get<RefVariant>(), 1));
+    Value = Val;
+  }
+
+  /// Write the value for a restore, with no barrier. `Held` is a window of the
+  /// controller of this global. A global that can hold an object is registered,
+  /// or the new value is no heap reference.
+  void setValueRestore([[maybe_unused]] const GC::ExclusiveWindow &Held,
+                       const ValVariant &Val) noexcept {
+    if (GlobType.getValType().isRefType()) {
+      RefSlot::exchange(RefSlot::word(Value.get<RefVariant>()),
+                        Val.get<RefVariant>().getOffset());
+    } else {
+      Value = Val;
+    }
+  }
 
 private:
   /// \name Data of global instance.
   /// @{
-  const ModuleInstance *ModInst = nullptr;
+  ContainerRecord Record{ContainerRecord::Kind::Global, this};
   AST::GlobalType GlobType;
   alignas(16) ValVariant Value;
   /// @}

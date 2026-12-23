@@ -7,6 +7,7 @@
 #include "common/spdlog.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace WasmEdge {
 namespace Executor {
@@ -70,9 +71,7 @@ Expect<void> Executor::initMemory(Runtime::StackManager &StackMgr,
       const uint64_t Off = DataInst->getOffset();
 
       // Replace mem[Off : Off + n] with data[0 : n].
-      EXPECTED_TRY(MemInst
-                       ->setBytes(DataInst->getData(), Off, 0,
-                                  DataInst->getData().size())
+      EXPECTED_TRY(memoryInit(*MemInst, *DataInst, Off, 0, std::nullopt)
                        .map_error([](auto E) {
                          spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Data));
                          return E;

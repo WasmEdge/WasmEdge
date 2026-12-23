@@ -2,11 +2,15 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "executor/executor.h"
+#include "gc/controller.h"
+#include "runtime/refslot.h"
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -47,12 +51,27 @@ uint32_t arrayLength(const RefVariant &Ref) noexcept {
   return Header != nullptr ? Header->Length : 0;
 }
 
+/// Allocator of the process-wide heap, which holds a struct or an array.
+GC::Allocator &getAllocator() noexcept {
+  return Runtime::RefHeap::getGlobal()->getController()->getAllocator();
+}
+
+uint64_t *getRefSlot(uint8_t *Field) noexcept {
+  return reinterpret_cast<uint64_t *>(Field);
+}
+
+RefVariant loadRef(const uint64_t *Slot) noexcept {
+  RefVariant Ref;
+  *Runtime::RefSlot::word(Ref) = Runtime::RefSlot::loadAcquire(Slot);
+  return Ref;
+}
+
 // Fields hold the bytes of these values, which memcpy writes and reads.
-static_assert(std::is_trivially_copyable_v<RefVariant>);
 static_assert(std::is_trivially_copyable_v<uint128_t>);
 
-void writeField(uint8_t *Dst, const ValType &Type,
-                const ValVariant &Val) noexcept {
+/// Write a field that holds no reference.
+void writeNumber(uint8_t *Dst, const ValType &Type,
+                 const ValVariant &Val) noexcept {
   auto Write = [Dst](auto V) noexcept { std::memcpy(Dst, &V, sizeof(V)); };
   switch (Type.getCode()) {
   case TypeCode::I8:
@@ -70,18 +89,38 @@ void writeField(uint8_t *Dst, const ValType &Type,
   case TypeCode::V128:
     return Write(Val.get<uint128_t>());
   default:
-    return Write(Val.get<RefVariant>());
+    assumingUnreachable();
   }
 }
 
-/// Write `Val` to the `Count` fields of `Size` bytes at `Dst`. The value is
-/// encoded once, then its bytes are copied.
-void fillFields(uint8_t *Dst, const ValType &Type, const uint32_t Size,
-                const uint32_t Count, const ValVariant &Val) noexcept {
+/// Write a field of an object that other threads can read.
+void writeField(uint8_t *Dst, const ValType &Type,
+                const ValVariant &Val) noexcept {
+  if (Type.isRefType()) {
+    getAllocator().storeRef(getRefSlot(Dst), Val.get<RefVariant>());
+  } else {
+    writeNumber(Dst, Type, Val);
+  }
+}
+
+/// Write the first value of a field of an object that is not published yet.
+void initField(uint8_t *Dst, const ValType &Type,
+               const ValVariant &Val) noexcept {
+  if (Type.isRefType()) {
+    new (Dst) uint64_t(Val.get<RefVariant>().getOffset());
+  } else {
+    writeNumber(Dst, Type, Val);
+  }
+}
+
+/// Write `Val` to the `Count` fields of `Size` bytes at `Dst`, which hold no
+/// references. The value is encoded once, then its bytes are copied.
+void fillNumbers(uint8_t *Dst, const ValType &Type, const uint32_t Size,
+                 const uint32_t Count, const ValVariant &Val) noexcept {
   if (Count == 0) {
     return;
   }
-  writeField(Dst, Type, Val);
+  writeNumber(Dst, Type, Val);
   const uint64_t Total = static_cast<uint64_t>(Count) * Size;
   for (uint64_t Done = Size; Done < Total;) {
     const uint64_t Bytes = std::min(Done, Total - Done);
@@ -96,74 +135,69 @@ ValVariant readField(const uint8_t *Src, const ValType &Type,
     std::memcpy(&V, Src, sizeof(V));
     return V;
   };
-  ValVariant Val(static_cast<uint128_t>(0U));
   switch (Type.getCode()) {
   case TypeCode::I8: {
-    const auto V = Read(uint8_t(0));
-    Val.emplace<uint32_t>(IsSigned ? (static_cast<uint32_t>(V) ^ 0x80U) - 0x80U
-                                   : static_cast<uint32_t>(V));
-    break;
+    const auto V = static_cast<uint32_t>(Read(uint8_t(0)));
+    return makeCleanVal(IsSigned ? (V ^ 0x80U) - 0x80U : V);
   }
   case TypeCode::I16: {
-    const auto V = Read(uint16_t(0));
-    Val.emplace<uint32_t>(IsSigned
-                              ? (static_cast<uint32_t>(V) ^ 0x8000U) - 0x8000U
-                              : static_cast<uint32_t>(V));
-    break;
+    const auto V = static_cast<uint32_t>(Read(uint16_t(0)));
+    return makeCleanVal(IsSigned ? (V ^ 0x8000U) - 0x8000U : V);
   }
   case TypeCode::I32:
-    Val.emplace<uint32_t>(Read(uint32_t(0)));
-    break;
+    return makeCleanVal(Read(uint32_t(0)));
   case TypeCode::F32:
-    Val.emplace<float>(Read(0.0f));
-    break;
+    return makeCleanVal(Read(0.0f));
   case TypeCode::I64:
-    Val.emplace<uint64_t>(Read(uint64_t(0)));
-    break;
+    return makeCleanVal(Read(uint64_t(0)));
   case TypeCode::F64:
-    Val.emplace<double>(Read(0.0));
-    break;
+    return makeCleanVal(Read(0.0));
   case TypeCode::V128:
-    Val.emplace<uint128_t>(Read(static_cast<uint128_t>(0U)));
-    break;
+    return makeCleanVal(Read(static_cast<uint128_t>(0U)));
   default:
-    Val.emplace<RefVariant>(Read(RefVariant()));
-    break;
+    return makeCleanVal(loadRef(reinterpret_cast<const uint64_t *>(Src)));
   }
-  return Val;
 }
 
-/// Bytes of `Cnt` elements of `Size` bytes from `Start` in the data segment,
-/// or MemoryOutOfBounds if the segment is too short.
-Expect<const uint8_t *>
-getSegmentBytes(const Runtime::Instance::DataInstance &Data,
-                const uint32_t Start, const uint32_t Cnt,
-                const uint32_t Size) noexcept {
-  if (static_cast<uint64_t>(Start) + static_cast<uint64_t>(Cnt) * Size >
-      Data.getData().size()) {
+/// Call `F` with the bytes of `Cnt` elements of `Size` bytes from `Start` in
+/// the data segment while the segment is locked. Fails with MemoryOutOfBounds
+/// if the segment is too short.
+template <typename Fn>
+Expect<void> readSegment(const Runtime::Instance::DataInstance &Data,
+                         const uint32_t Start, const uint32_t Cnt,
+                         const uint32_t Size, Fn &&F) noexcept {
+  const bool Done = Data.withData([&](Span<const Byte> Bytes) noexcept {
+    if (static_cast<uint64_t>(Start) + static_cast<uint64_t>(Cnt) * Size >
+        Bytes.size()) {
+      return false;
+    }
+    F(Bytes.data() + Start);
+    return true;
+  });
+  if (!Done) {
     return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
-  return Data.getData().data() + Start;
+  return {};
 }
 
-/// References of `Cnt` elements from `Start` in the element segment, or
-/// TableOutOfBounds if the segment is too short.
-Expect<const RefVariant *>
-getSegmentRefs(const Runtime::Instance::ElementInstance &Elem,
-               const uint32_t Start, const uint32_t Cnt) noexcept {
-  const auto Refs = Elem.getRefs();
-  if (static_cast<uint64_t>(Start) + static_cast<uint64_t>(Cnt) > Refs.size()) {
+/// Same for the references of `Cnt` elements in the element segment. Fails with
+/// TableOutOfBounds.
+template <typename Fn>
+Expect<void> readSegment(const Runtime::Instance::ElementInstance &Elem,
+                         const uint32_t Start, const uint32_t Cnt,
+                         Fn &&F) noexcept {
+  const bool Done = Elem.withRefs([&](Span<const RefVariant> Refs) noexcept {
+    if (static_cast<uint64_t>(Start) + static_cast<uint64_t>(Cnt) >
+        Refs.size()) {
+      return false;
+    }
+    F(Refs.data() + Start);
+    return true;
+  });
+  if (!Done) {
     return Unexpect(ErrCode::Value::TableOutOfBounds);
   }
-  return Refs.data() + Start;
-}
-
-/// Copy `Cnt` references from an element segment into reference fields.
-void copySegmentRefs(uint8_t *Dst, const RefVariant *Src,
-                     const uint32_t Cnt) noexcept {
-  if (Cnt != 0) {
-    std::memcpy(Dst, Src, static_cast<size_t>(Cnt) * sizeof(RefVariant));
-  }
+  return {};
 }
 
 /// Copy `Cnt` little-endian elements of `Size` bytes from a data segment.
@@ -227,9 +261,10 @@ void logMemoryOOB(const ErrCode &Code,
                   const Runtime::Instance::DataInstance &DataInst,
                   const uint32_t Idx, const uint32_t Length) noexcept {
   if (Code == ErrCode::Value::MemoryOutOfBounds) {
-    spdlog::error(ErrInfo::InfoBoundary(
-        static_cast<uint64_t>(Idx), Length,
-        static_cast<uint32_t>(DataInst.getData().size())));
+    const auto Size = DataInst.withData(
+        [](Span<const Byte> Bytes) noexcept { return Bytes.size(); });
+    spdlog::error(ErrInfo::InfoBoundary(static_cast<uint64_t>(Idx), Length,
+                                        static_cast<uint32_t>(Size)));
   }
 }
 
@@ -237,10 +272,30 @@ void logTableOOB(const ErrCode &Code,
                  const Runtime::Instance::ElementInstance &ElemInst,
                  const uint32_t Idx, const uint32_t Length) noexcept {
   if (Code == ErrCode::Value::TableOutOfBounds) {
-    auto ElemSrc = ElemInst.getRefs();
+    const auto Size = ElemInst.withRefs(
+        [](Span<const RefVariant> Refs) noexcept { return Refs.size(); });
     spdlog::error(ErrInfo::InfoBoundary(static_cast<uint64_t>(Idx), Length,
-                                        static_cast<uint32_t>(ElemSrc.size())));
+                                        static_cast<uint32_t>(Size)));
   }
+}
+
+/// Reserve a struct or an array of the process-wide heap. The call can run a
+/// cycle, so each reference input is in a root.
+Expect<Runtime::RefHeap::DataReservation>
+reserveObject(const Runtime::HeapKind Kind, const uint32_t TypeId,
+              const uint32_t Length, const uint64_t Bytes) noexcept {
+  EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal());
+  return Heap->getController()->getAllocator().reserve(Kind, TypeId, Length,
+                                                       Bytes);
+}
+
+Expect<Runtime::RefHeap::DataReservation>
+reserveArray(const Runtime::Instance::ModuleInstance &ModInst,
+             const uint32_t TypeIdx, const uint32_t Length,
+             const uint32_t ElemSize) noexcept {
+  return reserveObject(Runtime::HeapKind::Array,
+                       ModInst.getCanonicalTypeId(TypeIdx), Length,
+                       static_cast<uint64_t>(Length) * ElemSize);
 }
 
 } // namespace
@@ -307,7 +362,9 @@ Expect<void> Executor::runStructGetOp(Runtime::StackManager &StackMgr,
   EXPECTED_TRY(auto Val,
                structGet(StackMgr.getModule(), Ref, TypeIdx, Off, IsSigned)
                    .map_error([&](auto E) { return logError(E, Instr); }));
-  StackMgr.emplaceTop(std::move(Val));
+  StackMgr.dropTop(1);
+  StackMgr.pushTyped(
+      Val, getStructStorageTypeByIdx(StackMgr.getModule(), TypeIdx, Off));
   return {};
 }
 
@@ -401,7 +458,9 @@ Expect<void> Executor::runArrayGetOp(Runtime::StackManager &StackMgr,
                        return logArrayOOB(E, Idx, 1, Ref);
                      });
                    }));
-  StackMgr.emplaceTop(std::move(Val));
+  StackMgr.dropTop(1);
+  StackMgr.pushTyped(Val,
+                     getArrayStorageTypeByIdx(StackMgr.getModule(), TypeIdx));
   return {};
 }
 
@@ -574,32 +633,31 @@ Expect<void> Executor::runI31GetOp(Runtime::StackManager &StackMgr,
 }
 
 Expect<RefVariant>
-Executor::structNew(const Runtime::Instance::ModuleInstance *ModInstArg,
+Executor::structNew(const Runtime::Instance::ModuleInstance *ModInst,
                     const uint32_t TypeIdx,
                     Span<const ValVariant> Args) const noexcept {
-  /// TODO: The array and struct instances are currently owned by the module
-  /// instance because they refer to the defined types of the module instances.
-  /// This may be changed after applying the garbage collection mechanism.
-  const auto &CompType = getCompositeTypeByIdx(ModInstArg, TypeIdx);
+  const auto &CompType = getCompositeTypeByIdx(ModInst, TypeIdx);
   const auto &FieldTypes = CompType.getFieldTypes();
   const auto N = static_cast<uint32_t>(FieldTypes.size());
-  const auto Layout = Runtime::CanonicalTypeTable::getGlobal().getStructLayout(
-      ModInstArg->getCanonicalTypeId(TypeIdx));
+  const uint32_t TypeId = ModInst->getCanonicalTypeId(TypeIdx);
+  const auto Layout =
+      Runtime::CanonicalTypeTable::getGlobal().getStructLayout(TypeId);
   const auto Positions = Layout.FieldPositions;
   assuming(Positions.size() == N);
-  auto *ModInst = const_cast<Runtime::Instance::ModuleInstance *>(ModInstArg);
-  EXPECTED_TRY(const auto View,
-               ModInst->newStruct(TypeIdx, Layout.PayloadSize));
-  const auto Ref = RefVariant::makeStruct(View.getOffset());
-  if (Args.empty()) {
-    return Ref;
-  }
-  assuming(Args.size() == N);
-  EXPECTED_TRY(uint8_t *Fields, getFieldSpan(View, 0, Layout.PayloadSize));
+  assuming(Args.empty() || Args.size() == N);
+  EXPECTED_TRY(auto Slot, reserveObject(Runtime::HeapKind::Struct, TypeId, 0,
+                                        Layout.PayloadSize));
+  EXPECTED_TRY(uint8_t *Fields,
+               getFieldSpan(Slot.getDataView(), 0, Layout.PayloadSize));
   for (uint32_t I = 0; I < N; I++) {
-    writeField(Fields + Positions[I], FieldTypes[I].getStorageType(), Args[I]);
+    const auto &VType = FieldTypes[I].getStorageType();
+    if (!Args.empty()) {
+      initField(Fields + Positions[I], VType, Args[I]);
+    } else if (VType.isRefType()) {
+      initField(Fields + Positions[I], VType, RefVariant());
+    }
   }
-  return Ref;
+  return getAllocator().publish(std::move(Slot));
 }
 
 Expect<Executor::StructField>
@@ -653,30 +711,39 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
                    const uint32_t TypeIdx, const uint32_t Length,
                    const ArrayInit Init,
                    Span<const ValVariant> Args) const noexcept {
-  /// TODO: The array and struct instances are currently owned by the module
-  /// instance because they refer to the defined types of the module instances.
-  /// This may be changed after applying the garbage collection mechanism.
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
-  auto *Owner = const_cast<Runtime::Instance::ModuleInstance *>(ModInst);
-  EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, ElemSize));
-  EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, ElemSize));
+  EXPECTED_TRY(auto Slot, reserveArray(*ModInst, TypeIdx, Length, ElemSize));
+  EXPECTED_TRY(uint8_t *Elems,
+               getNewElems(Slot.getDataView(), Length, ElemSize));
   switch (Init) {
   case ArrayInit::Default:
     assuming(Args.empty());
+    if (VType.isRefType()) {
+      for (uint32_t I = 0; I < Length; I++) {
+        initField(Elems + static_cast<size_t>(I) * ElemSize, VType,
+                  RefVariant());
+      }
+    }
     break;
   case ArrayInit::Repeat:
     assuming(Args.size() == 1);
-    fillFields(Elems, VType, ElemSize, Length, Args[0]);
+    if (VType.isRefType()) {
+      for (uint32_t I = 0; I < Length; I++) {
+        initField(Elems + static_cast<size_t>(I) * ElemSize, VType, Args[0]);
+      }
+    } else {
+      fillNumbers(Elems, VType, ElemSize, Length, Args[0]);
+    }
     break;
   case ArrayInit::Fixed:
     assuming(Args.size() == Length);
     for (uint32_t I = 0; I < Length; I++) {
-      writeField(Elems + I * ElemSize, VType, Args[I]);
+      initField(Elems + static_cast<size_t>(I) * ElemSize, VType, Args[I]);
     }
     break;
   }
-  return RefVariant::makeArray(View.getOffset());
+  return getAllocator().publish(std::move(Slot));
 }
 
 Expect<RefVariant>
@@ -688,13 +755,16 @@ Executor::arrayNewData(const Runtime::Instance::ModuleInstance *ModInst,
   const uint32_t BSize = VType.getBitWidth() / 8;
   auto *DataInst = getDataInstByIdx(ModInst, DataIdx);
   assuming(DataInst);
-  EXPECTED_TRY(const uint8_t *Src,
-               getSegmentBytes(*DataInst, Start, Length, BSize));
-  auto *Owner = const_cast<Runtime::Instance::ModuleInstance *>(ModInst);
-  EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, BSize));
-  EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, BSize));
-  copySegment(Elems, Src, Length, BSize);
-  return RefVariant::makeArray(View.getOffset());
+  EXPECTED_TRY(readSegment(*DataInst, Start, Length, BSize,
+                           [](const uint8_t *) noexcept {}));
+  EXPECTED_TRY(auto Slot, reserveArray(*ModInst, TypeIdx, Length, BSize));
+  EXPECTED_TRY(uint8_t *Elems, getNewElems(Slot.getDataView(), Length, BSize));
+  // Another thread can drop the segment while the reservation waits.
+  EXPECTED_TRY(readSegment(*DataInst, Start, Length, BSize,
+                           [&](const uint8_t *Src) noexcept {
+                             copySegment(Elems, Src, Length, BSize);
+                           }));
+  return getAllocator().publish(std::move(Slot));
 }
 
 Expect<RefVariant>
@@ -704,13 +774,21 @@ Executor::arrayNewElem(const Runtime::Instance::ModuleInstance *ModInst,
                        const uint32_t Length) const noexcept {
   auto *ElemInst = getElemInstByIdx(ModInst, ElemIdx);
   assuming(ElemInst);
-  EXPECTED_TRY(const RefVariant *Src, getSegmentRefs(*ElemInst, Start, Length));
+  EXPECTED_TRY(readSegment(*ElemInst, Start, Length,
+                           [](const RefVariant *) noexcept {}));
   constexpr auto ElemSize = static_cast<uint32_t>(sizeof(RefVariant));
-  auto *Owner = const_cast<Runtime::Instance::ModuleInstance *>(ModInst);
-  EXPECTED_TRY(const auto View, Owner->newArray(TypeIdx, Length, ElemSize));
-  EXPECTED_TRY(uint8_t *Elems, getNewElems(View, Length, ElemSize));
-  copySegmentRefs(Elems, Src, Length);
-  return RefVariant::makeArray(View.getOffset());
+  EXPECTED_TRY(auto Slot, reserveArray(*ModInst, TypeIdx, Length, ElemSize));
+  EXPECTED_TRY(uint8_t *Elems,
+               getNewElems(Slot.getDataView(), Length, ElemSize));
+  // Another thread can drop the segment while the reservation waits.
+  EXPECTED_TRY(readSegment(
+      *ElemInst, Start, Length, [&](const RefVariant *Src) noexcept {
+        for (size_t I = 0; I < Length; I++) {
+          new (Elems + I * ElemSize) uint64_t(
+              Runtime::RefSlot::loadAcquire(Runtime::RefSlot::word(Src[I])));
+        }
+      }));
+  return getAllocator().publish(std::move(Slot));
 }
 
 Expect<uint32_t> Executor::arrayLen(const RefVariant &Ref) const noexcept {
@@ -772,7 +850,14 @@ Executor::arrayFill(const Runtime::Instance::ModuleInstance *ModInst,
   const auto &VType = getArrayStorageTypeByIdx(ModInst, TypeIdx);
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, Idx, Cnt, ElemSize));
-  fillFields(Elems, VType, ElemSize, Cnt, Val);
+  if (VType.isRefType()) {
+    auto &Alloc = getAllocator();
+    for (size_t I = 0; I < Cnt; I++) {
+      Alloc.storeRef(getRefSlot(Elems) + I, Val.get<RefVariant>());
+    }
+  } else {
+    fillNumbers(Elems, VType, ElemSize, Cnt, Val);
+  }
   return {};
 }
 
@@ -787,10 +872,10 @@ Expect<void> Executor::arrayInitData(
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, DstIdx, Cnt, BSize));
   auto *DataInst = getDataInstByIdx(ModInst, DataIdx);
   assuming(DataInst);
-  EXPECTED_TRY(const uint8_t *Src,
-               getSegmentBytes(*DataInst, SrcIdx, Cnt, BSize));
-  copySegment(Elems, Src, Cnt, BSize);
-  return {};
+  return readSegment(*DataInst, SrcIdx, Cnt, BSize,
+                     [&](const uint8_t *Src) noexcept {
+                       copySegment(Elems, Src, Cnt, BSize);
+                     });
 }
 
 Expect<void> Executor::arrayInitElem(
@@ -804,9 +889,14 @@ Expect<void> Executor::arrayInitElem(
                            static_cast<uint32_t>(sizeof(RefVariant))));
   auto *ElemInst = getElemInstByIdx(ModInst, ElemIdx);
   assuming(ElemInst);
-  EXPECTED_TRY(const RefVariant *Src, getSegmentRefs(*ElemInst, SrcIdx, Cnt));
-  copySegmentRefs(Elems, Src, Cnt);
-  return {};
+  return readSegment(
+      *ElemInst, SrcIdx, Cnt, [&](const RefVariant *Src) noexcept {
+        auto &Alloc = getAllocator();
+        for (size_t I = 0; I < Cnt; I++) {
+          Alloc.storeRef(getRefSlot(Elems) + I,
+                         loadRef(Runtime::RefSlot::word(Src[I])));
+        }
+      });
 }
 
 Expect<void>
@@ -821,13 +911,22 @@ Executor::arrayCopy(const Runtime::Instance::ModuleInstance *ModInst,
   EXPECTED_TRY(
       const auto DstView,
       getDataView(ModInst, DstRef, Runtime::HeapKind::Array, DstTypeIdx));
-  const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(
-      getArrayStorageTypeByIdx(ModInst, DstTypeIdx));
+  const auto &VType = getArrayStorageTypeByIdx(ModInst, DstTypeIdx);
+  const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
   assuming(ElemSize == Runtime::CanonicalTypeTable::getFieldSize(
                            getArrayStorageTypeByIdx(ModInst, SrcTypeIdx)));
   EXPECTED_TRY(uint8_t *Src, getElemSpan(SrcView, SrcIdx, Cnt, ElemSize));
   EXPECTED_TRY(uint8_t *Dst, getElemSpan(DstView, DstIdx, Cnt, ElemSize));
-  std::memmove(Dst, Src, static_cast<size_t>(Cnt) * ElemSize);
+  if (!VType.isRefType()) {
+    std::memmove(Dst, Src, static_cast<size_t>(Cnt) * ElemSize);
+    return {};
+  }
+  auto &Alloc = getAllocator();
+  const bool Backward = DstRef.isSameRef(SrcRef) && DstIdx > SrcIdx;
+  for (size_t N = 0; N < Cnt; N++) {
+    const size_t I = Backward ? Cnt - 1 - N : N;
+    Alloc.storeRef(getRefSlot(Dst) + I, loadRef(getRefSlot(Src) + I));
+  }
   return {};
 }
 

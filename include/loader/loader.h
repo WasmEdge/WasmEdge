@@ -222,8 +222,7 @@ inline ASTNodeAttr NodeAttrFromAST<AST::Component::FutureTy>() noexcept {
 /// Loader flow control class.
 class Loader {
 public:
-  Loader(const Configure &Conf,
-         const Executable::IntrinsicsTable *IT = nullptr) noexcept
+  Loader(const Configure &Conf, const Executable::IntrinsicsTable *IT = nullptr)
       : Conf(Conf), EnableWAT(this->Conf.isEnableWAT()), IntrinsicsTable(IT) {}
   ~Loader() noexcept = default;
 

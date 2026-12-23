@@ -900,6 +900,7 @@ E(CoredumpMalformed, 0x0010, "coredump malformed")
 E(CoredumpMismatch, 0x0011, "coredump mismatch")
 E(CoredumpUnsupported, 0x0012, "coredump state unsupported")
 E(CoredumpAllocationFailed, 0x0013, "coredump allocation failed")
+E(RestorePartial, 0x0014, "coredump restored in part")
 
 // Load phase
 // @{
@@ -1595,6 +1596,8 @@ E(AllocationFailed, 0x041B, "allocation failed")
 E(RefHeapFull, 0x041C, "reference heap full")
 // This host cannot create a reference heap in the requested mode
 E(RefHeapUnsupported, 0x041D, "reference heap mode unsupported")
+// The runtime cannot start its collector, or it is shut down
+E(RuntimeInitFailed, 0x041E, "runtime initialization failed")
 // @}
 
 // Component model execution phase

@@ -147,6 +147,9 @@ WasmEdge_ValidatorDelete(WasmEdge_ValidatorContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// The caller owns the object and should call `WasmEdge_ExecutorDelete` to
 /// delete it.
 ///
+/// The creation also fails if the runtime cannot start its reference heap. A
+/// later call tries again.
+///
 /// \param ConfCxt the WasmEdge_ConfigureContext as the configuration of
 /// Executor. NULL for the default configuration.
 /// \param StatCxt the WasmEdge_StatisticsContext as the statistics object set

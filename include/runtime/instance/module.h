@@ -277,6 +277,7 @@ public:
     }
     EXPECTED_TRY(auto Export, unsafeStageHostInstance(Name, OwnedTabInsts,
                                                       TabInsts, ExpTables));
+    Tab->getContainerRecord().adopt(*this);
     unsafeAddHostInstance(std::move(Export), OwnedTabInsts, TabInsts, ExpTables,
                           std::move(Tab));
     return {};
@@ -301,6 +302,7 @@ public:
     }
     EXPECTED_TRY(auto Export, unsafeStageHostInstance(Name, OwnedGlobInsts,
                                                       GlobInsts, ExpGlobals));
+    Glob->getContainerRecord().adopt(*this);
     unsafeAddHostInstance(std::move(Export), OwnedGlobInsts, GlobInsts,
                           ExpGlobals, std::move(Glob));
     return {};
@@ -461,21 +463,12 @@ protected:
   }
   template <typename... Args> void addElem(Args &&...Values) {
     std::unique_lock Lock(Mutex);
-    unsafeAddInstance(OwnedElemInsts, ElemInsts, std::forward<Args>(Values)...);
+    unsafeAddInstance(OwnedElemInsts, ElemInsts, this,
+                      std::forward<Args>(Values)...);
   }
   template <typename... Args> void addData(Args &&...Values) {
     std::unique_lock Lock(Mutex);
     unsafeAddInstance(OwnedDataInsts, DataInsts, std::forward<Args>(Values)...);
-  }
-  /// Make an array or a struct data slot that this module owns, and return
-  /// a checked view of it.
-  Expect<RefHeap::DataView> newArray(uint32_t TypeIdx, uint32_t Length,
-                                     uint32_t ElemSize) {
-    return newData(HeapKind::Array, TypeIdx, Length,
-                   static_cast<uint64_t>(Length) * ElemSize);
-  }
-  Expect<RefHeap::DataView> newStruct(uint32_t TypeIdx, uint64_t FieldBytes) {
-    return newData(HeapKind::Struct, TypeIdx, 0, FieldBytes);
   }
   /// Make an exception instance that this module owns, with a copy of
   /// `Payload`. Fails with RefHeapFull if the instance, its payload, or its
@@ -511,6 +504,7 @@ protected:
   }
   void importTable(TableInstance *Tab) {
     std::unique_lock Lock(Mutex);
+    Tab->getContainerRecord().prepareImport();
     unsafeImportInstance(TabInsts, Tab);
   }
   void importMemory(MemoryInstance *Mem) {
@@ -524,6 +518,7 @@ protected:
   void importGlobal(GlobalInstance *Glob) {
     std::unique_lock Lock(Mutex);
     ImpGlobalNum++;
+    Glob->getContainerRecord().prepareImport();
     unsafeImportInstance(GlobInsts, Glob);
   }
 
@@ -731,12 +726,6 @@ protected:
     OwnedInstsVec.push_back(std::make_unique<T>(std::forward<Args>(Values)...));
     InstsVec.push_back(OwnedInstsVec.back().get());
   }
-
-  /// Make a data slot of the defined type `TypeIdx` that this module owns,
-  /// and return a checked view of it. Fails with RefHeapFull if the slot or
-  /// its owner entry cannot be allocated.
-  Expect<RefHeap::DataView> newData(HeapKind Kind, uint32_t TypeIdx,
-                                    uint32_t Length, uint64_t FieldBytes);
 
   /// Make room for `Count` more elements in `Vec`, so that the next `Count`
   /// push_back calls do not throw. Returns false if the room cannot be
@@ -1015,7 +1004,6 @@ protected:
   std::vector<std::unique_ptr<GlobalInstance>> OwnedGlobInsts;
   std::vector<std::unique_ptr<ElementInstance>> OwnedElemInsts;
   std::vector<std::unique_ptr<DataInstance>> OwnedDataInsts;
-  std::vector<UniqueDataSlot> OwnedDataSlots;
   std::vector<UniqueHeapPtr<ExceptionInstance>> OwnedExceptionInsts;
 
   /// Imported and added instances in this module.

@@ -34,12 +34,18 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if WASMEDGE_OS_LINUX
 #include <sys/resource.h>
 #endif
 #if !WASMEDGE_OS_WINDOWS
+#include "../common/subprocess.h"
+#include "gc/controller.h"
+
+#include <chrono>
+
 #include <unistd.h>
 #endif
 
@@ -101,6 +107,16 @@ struct Probe {
   uint64_t &SeenAtDestroy;
 };
 
+/// Object whose constructor runs out of memory. It reports its word.
+struct Throwing {
+  explicit Throwing(uint64_t &Off) {
+    const auto &Header =
+        *(reinterpret_cast<const WasmEdge::Runtime::HeapHeader *>(this) - 1);
+    Off = RefHeap::makeWord(Header.SelfOffset, Header.Length);
+    throw std::bad_alloc();
+  }
+};
+
 class Hidden {
 public:
   uint64_t getValue() const noexcept { return Value; }
@@ -120,6 +136,21 @@ thread_local int AllowedNews = -1;
 thread_local uint64_t NewCount = 0;
 } // namespace
 
+#if defined(__SANITIZE_THREAD__)
+#define REFHEAP_TEST_TSAN 1
+#elif defined(__SANITIZE_ADDRESS__)
+#define REFHEAP_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define REFHEAP_TEST_TSAN 1
+#elif __has_feature(address_sanitizer)
+#define REFHEAP_TEST_ASAN 1
+#endif
+#endif
+
+// ThreadSanitizer defines these operators itself, so a program that defines
+// them again does not link.
+#if !defined(REFHEAP_TEST_TSAN)
 #if defined(__GNUC__) && !defined(__clang__)
 #define REFHEAP_TEST_NOINLINE __attribute__((noinline))
 #else
@@ -142,9 +173,51 @@ REFHEAP_TEST_NOINLINE void operator delete(void *P) noexcept { std::free(P); }
 REFHEAP_TEST_NOINLINE void operator delete(void *P, std::size_t) noexcept {
   std::free(P);
 }
+REFHEAP_TEST_NOINLINE void *operator new(std::size_t Size,
+                                         const std::nothrow_t &) noexcept {
+  try {
+    return ::operator new(Size);
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+}
+REFHEAP_TEST_NOINLINE void *operator new[](std::size_t Size) {
+  return ::operator new(Size);
+}
+REFHEAP_TEST_NOINLINE void *operator new[](std::size_t Size,
+                                           const std::nothrow_t &Tag) noexcept {
+  return ::operator new(Size, Tag);
+}
+REFHEAP_TEST_NOINLINE void operator delete[](void *P) noexcept { std::free(P); }
+REFHEAP_TEST_NOINLINE void operator delete[](void *P, std::size_t) noexcept {
+  std::free(P);
+}
+#endif
 
 namespace WasmEdge::Runtime {
 struct RefHeapTestAccess {
+  using BlockState = RefHeap::BlockState;
+  static BlockState getState(const RefHeap &Heap, uint64_t Off) noexcept {
+    return Heap.Blocks[RefHeap::getSlotOffset(Off) / RefHeap::kBlockSize].State;
+  }
+  /// Slot size in the class word of the block of `Off`, or 0.
+  static uint32_t getSlotSize(const RefHeap &Heap, uint64_t Off) noexcept {
+    return static_cast<uint32_t>(
+        Heap.Blocks[RefHeap::getSlotOffset(Off) / RefHeap::kBlockSize]
+            .Info.load());
+  }
+  /// Each entry of the free-run index as first block and block count.
+  static std::vector<std::pair<uint32_t, uint32_t>>
+  getFreeRuns(const RefHeap &Heap) {
+    std::vector<std::pair<uint32_t, uint32_t>> Runs;
+    for (uint32_t Start : Heap.RunBins) {
+      for (; Start != 0; Start = Heap.Blocks[Start].Next) {
+        Runs.emplace_back(Start, Heap.Blocks[Start].Used - Start + 1);
+      }
+    }
+    std::sort(Runs.begin(), Runs.end());
+    return Runs;
+  }
   static void setPageOps(RefHeap &Heap, RefHeap::PageOps Pages) noexcept {
     Heap.Pages = Pages;
   }
@@ -166,6 +239,9 @@ template <> struct HeapTraits<Hidden> {
   static constexpr HeapKind Kind = HeapKind::Exception;
 };
 template <> struct HeapTraits<Counted> {
+  static constexpr HeapKind Kind = HeapKind::Function;
+};
+template <> struct HeapTraits<Throwing> {
   static constexpr HeapKind Kind = HeapKind::Function;
 };
 template <> struct HeapTraits<Probe> {
@@ -256,12 +332,6 @@ public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
 };
 
-class DataModule : public Runtime::Instance::ModuleInstance {
-public:
-  using ModuleInstance::ModuleInstance;
-  using ModuleInstance::newStruct;
-};
-
 static const void *boxedHost(const RefHeap &Heap, uint64_t Off) noexcept {
   const auto *Box = static_cast<const WasmEdge::Runtime::ExternBox *>(
       Heap.decodeObject(HeapKind::ExternBox, Off));
@@ -276,6 +346,8 @@ TEST(RefHeapTest, HeaderLayout) {
   EXPECT_EQ(sizeof(HeapHeader), 32U);
   EXPECT_EQ(alignof(HeapHeader), 16U);
   EXPECT_EQ(offsetof(HeapHeader, Kind), 0U);
+  EXPECT_EQ(offsetof(HeapHeader, State), 2U);
+  EXPECT_EQ(sizeof(HeapHeader::State), sizeof(uint16_t));
   EXPECT_EQ(offsetof(HeapHeader, SelfOffset), 4U);
   EXPECT_EQ(offsetof(HeapHeader, TypeId), 8U);
   EXPECT_EQ(offsetof(HeapHeader, Length), 12U);
@@ -650,7 +722,8 @@ TEST(RefHeapTest, Generation) {
   //
   //   1.  The word of a released object does not find the next object.
   //   2.  A second free of a word does not free the next object.
-  //   3.  A slot is not used again after its last generation.
+  //   3.  An object slot is not used again after its last generation.
+  //   4.  The generation of a data slot starts again at 1.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -688,7 +761,7 @@ TEST(RefHeapTest, Generation) {
       Heap->free(*A);
       EXPECT_NE(Heap->getHeader(*B), nullptr);
 
-      // A slot is not used again after its last generation.
+      // The slot gets its last generation.
       Heap->free(*B);
       Runtime::RefHeapTestAccess::setGeneration(*Heap, *B, UINT32_MAX - 1);
       auto Last = Heap->allocate(Kind, Size);
@@ -698,6 +771,18 @@ TEST(RefHeapTest, Generation) {
       EXPECT_NE(Heap->getHeader(*Last), nullptr);
       Heap->free(*Last);
       EXPECT_EQ(Heap->getHeader(*Last), nullptr);
+
+      // The generation of a data slot starts again at 1.
+      if (RefHeap::isDataOffset(*Last)) {
+        auto Next = Heap->allocate(Kind, Size);
+        ASSERT_TRUE(Next);
+        EXPECT_EQ(*Next, RefHeap::makeWord(slotOf(*Last), 1U));
+        EXPECT_NE(Heap->getHeader(*Next), nullptr);
+        EXPECT_EQ(Heap->getHeader(*Last), nullptr);
+        continue;
+      }
+
+      // An object slot is not used again after its last generation.
       for (int I = 0; I < 4; ++I) {
         auto Next = Heap->allocate(Kind, Size);
         ASSERT_TRUE(Next);
@@ -705,6 +790,96 @@ TEST(RefHeapTest, Generation) {
         EXPECT_NE(Heap->getHeader(*Next), nullptr);
       }
     }
+  }
+}
+
+TEST(RefHeapTest, WrapKeepsNeighbors) {
+  // Test a block whose generation starts again at 1 while a slot is in use.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    const auto A = Heap->allocate(HeapKind::Struct, 64);
+    const auto B = Heap->allocate(HeapKind::Struct, 64);
+    ASSERT_TRUE(A);
+    ASSERT_TRUE(B);
+    ASSERT_EQ(slotOf(*A) / RefHeap::kBlockSize,
+              slotOf(*B) / RefHeap::kBlockSize);
+    Runtime::RefHeapTestAccess::setGeneration(*Heap, *B, UINT32_MAX);
+    Heap->free(*B);
+    const auto Next = Heap->allocate(HeapKind::Struct, 64);
+    ASSERT_TRUE(Next);
+    EXPECT_EQ(*Next, RefHeap::makeWord(slotOf(*B), 1U));
+    const auto *HeaderA = Heap->getHeader(*A);
+    ASSERT_NE(HeaderA, nullptr);
+    EXPECT_EQ(HeaderA->SelfOffset, slotOf(*A));
+    const auto *HeaderB = Heap->getHeader(*Next);
+    ASSERT_NE(HeaderB, nullptr);
+    EXPECT_EQ(HeaderB->SelfOffset, slotOf(*B));
+    EXPECT_EQ(Heap->getHeader(*B), nullptr);
+  }
+}
+
+TEST(RefHeapTest, BlockKeepsGeneration) {
+  // Test the generation of a block that gets slots of another size.
+  //
+  //   1.  It goes on from the last slot of the old size.
+  //   2.  A large slot takes the generation of its first block, also after the
+  //       last one.
+
+  // It goes on from the last slot of the old size.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(
+        Mode, RefHeap::Limits{2 * RefHeap::kBlockSize, RefHeap::kBlockSize});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint64_t> Offs;
+    while (const auto Off = Heap->allocate(HeapKind::Struct, 64)) {
+      Offs.push_back(*Off);
+    }
+    ASSERT_EQ(Offs.size(), RefHeap::kBlockSize / 64);
+    for (const uint64_t Off : Offs) {
+      Heap->sweepFree(slotOf(Off));
+    }
+    Heap->finishSweep();
+    const auto Next = Heap->allocate(HeapKind::Struct, 1024);
+    ASSERT_TRUE(Next);
+    EXPECT_EQ(slotOf(*Next), slotOf(Offs.front()));
+    EXPECT_GT(RefHeap::getGeneration(*Next),
+              RefHeap::getGeneration(Offs.back()));
+    for (const uint64_t Off : Offs) {
+      ASSERT_EQ(Heap->getHeader(Off), nullptr) << Off;
+    }
+  }
+
+  // A large slot takes the generation of its first block, also after the last
+  // one.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(
+        Mode, RefHeap::Limits{4 * RefHeap::kBlockSize, RefHeap::kBlockSize});
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    const auto Set = [&](uint32_t Block, uint32_t Generation) {
+      Runtime::RefHeapTestAccess::setGeneration(
+          *Heap, Block * RefHeap::kBlockSize, Generation);
+    };
+    Set(1, UINT32_MAX - 1);
+    Set(2, 7);
+    for (const uint32_t Generation : {UINT32_MAX, 1U, 2U}) {
+      const auto Off = Heap->allocate(HeapKind::Array, 3 * RefHeap::kBlockSize);
+      ASSERT_TRUE(Off);
+      EXPECT_EQ(*Off, RefHeap::makeWord(RefHeap::kBlockSize, Generation));
+      EXPECT_NE(Heap->getHeader(*Off), nullptr);
+      Heap->free(*Off);
+      EXPECT_EQ(Heap->getHeader(*Off), nullptr);
+    }
+    // The other blocks keep their own generation.
+    const auto First = Heap->allocate(HeapKind::Struct, RefHeap::kBlockSize);
+    const auto Second = Heap->allocate(HeapKind::Struct, RefHeap::kBlockSize);
+    ASSERT_TRUE(First);
+    ASSERT_TRUE(Second);
+    EXPECT_EQ(*First, RefHeap::makeWord(RefHeap::kBlockSize, 3U));
+    EXPECT_EQ(*Second, RefHeap::makeWord(2 * RefHeap::kBlockSize, 8U));
   }
 }
 
@@ -834,9 +1009,7 @@ TEST(RefHeapTest, AllocationFailure) {
   //
   //   1.  The heap creation reports RefHeapFull.
   //   2.  A failed allocation or free keeps the blocks.
-  //   3.  A free without memory waits for the next free.
-  //   4.  The decommitted scan passes a slot without free-index memory.
-  //   5.  The pending scan passes a blocked free and recommits a slot.
+  //   3.  A free without memory gives its blocks back.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -925,7 +1098,7 @@ TEST(RefHeapTest, AllocationFailure) {
     EXPECT_EQ(slotOf(*Block), slotOf(*Small));
   }
 
-  // A free without memory waits for the next free.
+  // A free without memory gives its blocks back.
   for (const HeapMode Mode : Modes) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode, RefHeap::Limits{17 * 65536, 65536});
@@ -946,104 +1119,18 @@ TEST(RefHeapTest, AllocationFailure) {
     for (size_t I = 0; I < Offs.size(); I += 2) {
       EXPECT_EQ(Heap->getHeader(Offs[I]), nullptr) << I;
     }
-    Heap->free(Offs[1]);
-    ++Freed;
     size_t Reused = 0;
     while (Heap->allocate(HeapKind::Array, 2 * 65536)) {
       ++Reused;
     }
     EXPECT_EQ(Reused, Freed);
   }
-
-  // The decommitted scan passes a slot without free-index memory.
-  for (const HeapMode Mode : Modes) {
-    SCOPED_TRACE(modeName(Mode));
-    FailingPageSize = 0;
-    RecommitCalls = 0;
-    constexpr uint64_t PlainSize = 150000;
-    constexpr uint64_t BigSize = 200000;
-    constexpr uint64_t FillSize = 100000;
-    auto Heap = makeHeap(Mode);
-    ASSERT_TRUE(Heap) << "heap creation failed";
-    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
-    std::vector<uint64_t> Offs;
-    for (const uint64_t Size : {PlainSize, BigSize, PlainSize, PlainSize,
-                                FillSize, PlainSize, BigSize}) {
-      auto Off = Heap->allocate(HeapKind::Array, Size);
-      ASSERT_TRUE(Off);
-      Offs.push_back(*Off);
-    }
-    const uint64_t Big = Offs[1];
-    const uint64_t Isolated = Offs[3];
-    const uint64_t Last = Offs[6];
-
-    FailingPageSize = BigSize;
-    Heap->free(Offs[5]);
-    Heap->free(Last);
-    Heap->free(Big);
-
-    FailingPageSize = UINT64_MAX;
-    RecommitCalls = 0;
-    AllowedNews = 0;
-    Heap->free(Isolated);
-    AllowedNews = -1;
-    EXPECT_EQ(RecommitCalls, 1U);
-
-    auto Reused = Heap->allocate(HeapKind::Array, BigSize);
-    ASSERT_TRUE(Reused);
-    EXPECT_EQ(slotOf(*Reused), slotOf(Big));
-    EXPECT_EQ(RecommitCalls, 2U);
-  }
-
-  // The pending scan passes a blocked free and recommits a slot.
-  for (const HeapMode Mode : Modes) {
-    SCOPED_TRACE(modeName(Mode));
-    FailingPageSize = 0;
-    RecommitCalls = 0;
-    constexpr uint64_t PlainSize = 100000;
-    constexpr uint64_t BigSize = 200000;
-    constexpr uint64_t RunSize = 10 * RefHeap::kBlockSize;
-    auto Heap = makeHeap(Mode);
-    ASSERT_TRUE(Heap) << "heap creation failed";
-    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
-    std::vector<uint64_t> Offs;
-    for (const uint64_t Size :
-         {PlainSize, PlainSize, BigSize, PlainSize, PlainSize, PlainSize}) {
-      auto Off = Heap->allocate(HeapKind::Array, Size);
-      ASSERT_TRUE(Off);
-      Offs.push_back(*Off);
-    }
-    const uint64_t Isolated = Offs[0];
-    const uint64_t Big = Offs[2];
-    const uint64_t Next = Offs[4];
-    const uint64_t Joining = Offs[5];
-
-    FailingPageSize = BigSize;
-    Heap->free(Offs[3]);
-    Heap->free(Big);
-
-    FailingPageSize = UINT64_MAX;
-    RecommitCalls = 0;
-    AllowedNews = 0;
-    Heap->free(Joining);
-    Heap->free(Isolated);
-    Heap->free(Next);
-    auto Run = Heap->allocate(HeapKind::Array, RunSize);
-    AllowedNews = -1;
-    EXPECT_EQ(RecommitCalls, 1U);
-    ASSERT_TRUE(Run);
-    EXPECT_EQ(slotOf(*Run), slotOf(Big));
-
-    auto Reused = Heap->allocate(HeapKind::Array, PlainSize);
-    ASSERT_TRUE(Reused);
-    EXPECT_EQ(slotOf(*Reused), slotOf(Isolated));
-  }
 }
 
 TEST(RefHeapTest, DecommittedPages) {
   // Test the reuse of decommitted pages.
   //
-  //   1.  Decommitted data waits for a recommit.
+  //   1.  Decommitted data waits for a sweep that recommits it.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
@@ -1080,6 +1167,7 @@ TEST(RefHeapTest, DecommittedPages) {
     EXPECT_NE(slotOf(*Other), slotOf(*Big));
 
     FailingPageSize = BigSize;
+    Heap->finishSweep();
     auto Reused = Heap->allocate(HeapKind::Array, SmallSize);
     ASSERT_TRUE(Reused);
     EXPECT_EQ(slotOf(*Reused), slotOf(*Small));
@@ -1090,6 +1178,7 @@ TEST(RefHeapTest, DecommittedPages) {
                             [](uint8_t Byte) { return Byte == 0; }));
 
     FailingPageSize = UINT64_MAX;
+    Heap->finishSweep();
     auto BigReused = Heap->allocate(HeapKind::Array, BigSize);
     ASSERT_TRUE(BigReused);
     EXPECT_EQ(slotOf(*BigReused), slotOf(*Big));
@@ -1101,19 +1190,839 @@ TEST(RefHeapTest, DecommittedPages) {
   }
 }
 
+using BlockState = Runtime::RefHeapTestAccess::BlockState;
+using Runtime::AllocFailure;
+
+/// Field bytes of a data slot that takes `Size` bytes with its header.
+constexpr uint64_t fieldBytes(uint64_t Size) noexcept {
+  return Size - sizeof(HeapHeader);
+}
+
+/// Limits of a heap with `Count` usable data blocks.
+RefHeap::Limits blockLimits(uint64_t Count) noexcept {
+  return RefHeap::Limits{(Count + 1) * RefHeap::kBlockSize,
+                         RefHeap::kBlockSize};
+}
+
+BlockState blockState(const RefHeap &Heap, uint64_t Off) noexcept {
+  return Runtime::RefHeapTestAccess::getState(Heap, Off);
+}
+
+/// Fill all bytes after the header of a reserved slot.
+void dirtySlot(const RefHeap::DataReservation &Slot) {
+  const auto View = Slot.getDataView();
+  std::memset(View.Slot + sizeof(HeapHeader), 0xAB,
+              View.Size - sizeof(HeapHeader));
+}
+
+bool fieldsAreZero(const RefHeap::DataReservation &Slot) {
+  const auto View = Slot.getDataView();
+  return std::all_of(View.Slot + sizeof(HeapHeader), View.Slot + View.Size,
+                     [](uint8_t Byte) { return Byte == 0; });
+}
+
+TEST(RefHeapTest, ReservationIsInvisible) {
+  // Test the lookups of a reserved slot.
+  //
+  //   1.  No lookup finds a reserved data slot, and all find it once committed.
+  //   2.  No lookup finds a reserved object slot until its commit.
+  //   3.  A rolled back object slot serves the next reservation.
+  //   4.  A failed constructor rolls its object slot back.
+
+  // No lookup finds a reserved data slot, and all find it once committed.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    for (const uint64_t Size : {UINT64_C(64), UINT64_C(200000)}) {
+      SCOPED_TRACE(Size);
+      auto Heap = makeHeap(Mode);
+      ASSERT_TRUE(Heap) << "heap creation failed";
+      auto Slot = Heap->reserveData(HeapKind::Array, 7U, 3U, fieldBytes(Size));
+      ASSERT_TRUE(Slot);
+      const uint64_t Off = Slot->getOffset();
+      uint8_t *const Fields = Slot->getDataView().Slot + sizeof(HeapHeader);
+      EXPECT_TRUE(RefHeap::isDataOffset(Off));
+      EXPECT_TRUE(fieldsAreZero(*Slot));
+      EXPECT_FALSE(Heap->isLiveObject(Off));
+      EXPECT_EQ(Heap->getHeader(Off), nullptr);
+      EXPECT_FALSE(Heap->getDataView(Off, HeapKind::Array));
+      EXPECT_EQ(Heap->getOffset(Fields), 0U);
+      Heap->free(Off);
+      dirtySlot(*Slot);
+
+      Heap->commitData(std::move(*Slot));
+      EXPECT_TRUE(Heap->isLiveObject(Off));
+      EXPECT_FALSE(Heap->isLiveObject(Off + 16));
+      EXPECT_FALSE(Heap->isLiveObject(Off | RefHeap::kTagI31));
+      EXPECT_FALSE(Heap->isLiveObject(Off | RefHeap::kTagObject));
+      EXPECT_FALSE(Heap->isLiveObject(0));
+      EXPECT_EQ(Heap->getOffset(Fields), Off);
+      const auto *Header = Heap->getHeader(Off);
+      ASSERT_NE(Header, nullptr);
+      EXPECT_EQ(Header->Kind, HeapKind::Array);
+      EXPECT_EQ(Header->Generation.load(), RefHeap::getGeneration(Off));
+      EXPECT_EQ(Header->State.load(), 0U);
+      EXPECT_EQ(Header->SelfOffset, slotOf(Off));
+      EXPECT_EQ(Header->TypeId, 7U);
+      EXPECT_EQ(Header->Length, 3U);
+      EXPECT_EQ(loadData<uint8_t>(*Heap, Off, sizeof(HeapHeader)), 0xABU);
+      EXPECT_EQ(loadData<uint8_t>(*Heap, Off, static_cast<uint32_t>(Size) - 1),
+                0xABU);
+    }
+  }
+
+  // No lookup finds a reserved object slot until its commit.
+  {
+    auto *Heap = RefHeap::getGlobal();
+    ASSERT_NE(Heap, nullptr);
+    auto Slot = Heap->reserveObject(HeapKind::Function);
+    ASSERT_TRUE(Slot);
+    const uint64_t Off = Slot->getOffset();
+    uint8_t *const Obj = Slot->getDataView().Slot + sizeof(HeapHeader);
+    const auto Ref = RefVariant::makeFunc(Off);
+    EXPECT_EQ(Ref.getFuncInst(), nullptr);
+    EXPECT_EQ(Heap->getHeader(Off), nullptr);
+    EXPECT_EQ(Heap->getOffset(Obj), 0U);
+    EXPECT_FALSE(Heap->isLiveObject(Off));
+    Heap->free(Off);
+    auto Other = Heap->reserveObject(HeapKind::Function);
+    ASSERT_TRUE(Other);
+    EXPECT_NE(slotOf(Other->getOffset()), slotOf(Off));
+
+    Heap->commitObject(std::move(*Slot));
+    EXPECT_EQ(static_cast<const void *>(Ref.getFuncInst()), Obj);
+    ASSERT_NE(Heap->getHeader(Off), nullptr);
+    EXPECT_EQ(Heap->getHeader(Off)->Kind, HeapKind::Function);
+    EXPECT_EQ(Heap->getHeader(Off)->State.load(), 0U);
+    EXPECT_EQ(Heap->getOffset(Obj), Off);
+    EXPECT_FALSE(Heap->isLiveObject(Off));
+    Heap->free(Off);
+    EXPECT_EQ(Ref.getFuncInst(), nullptr);
+  }
+
+  // A rolled back object slot serves the next reservation.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    uint64_t Off = 0;
+    {
+      auto Slot = Heap->reserveObject(HeapKind::Exception);
+      ASSERT_TRUE(Slot);
+      Off = Slot->getOffset();
+      const auto View = Slot->getDataView();
+      std::memset(View.Slot + sizeof(HeapHeader), 0xAB,
+                  View.Size - sizeof(HeapHeader));
+    }
+    EXPECT_EQ(Heap->getHeader(Off), nullptr);
+    auto Again = Heap->reserveObject(HeapKind::Exception);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(slotOf(Again->getOffset()), slotOf(Off));
+    const auto View = Again->getDataView();
+    EXPECT_TRUE(std::all_of(View.Slot + sizeof(HeapHeader),
+                            View.Slot + View.Size,
+                            [](uint8_t Byte) { return Byte == 0; }));
+  }
+
+  // A failed constructor rolls its object slot back.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    uint64_t Off = 0;
+    auto Failed = Heap->makeUnique<Throwing>(Off);
+    ASSERT_FALSE(Failed);
+    EXPECT_EQ(Failed.error(), ErrCode::Value::AllocationFailed);
+    EXPECT_NE(Off, 0U);
+    EXPECT_EQ(Heap->getHeader(Off), nullptr);
+    auto Next = Heap->allocate(HeapKind::Function, 64);
+    ASSERT_TRUE(Next);
+    EXPECT_EQ(slotOf(*Next), slotOf(Off));
+  }
+}
+
+TEST(RefHeapTest, RollbackUsesGeneration) {
+  // Test the words of a slot that is reserved again after a rollback.
+  const auto Test = [](RefHeap &Heap, auto &&Reserve, auto &&Commit) {
+    uint64_t First = 0;
+    {
+      const auto Slot = Reserve();
+      ASSERT_TRUE(Slot);
+      First = Slot->getOffset();
+      EXPECT_EQ(Heap.getHeader(First), nullptr);
+    }
+    EXPECT_EQ(Heap.getHeader(First), nullptr);
+    auto Slot = Reserve();
+    ASSERT_TRUE(Slot);
+    const uint64_t Second = Slot->getOffset();
+    EXPECT_EQ(slotOf(Second), slotOf(First));
+    EXPECT_NE(Second, First);
+    EXPECT_EQ(Heap.getHeader(First), nullptr);
+    EXPECT_EQ(Heap.getHeader(Second), nullptr);
+    Commit(std::move(*Slot));
+    EXPECT_EQ(Heap.getHeader(First), nullptr);
+    EXPECT_NE(Heap.getHeader(Second), nullptr);
+  };
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    // Another slot keeps the block of the struct in use.
+    ASSERT_TRUE(Heap->allocate(HeapKind::Struct, 64));
+    Test(
+        *Heap, [&] { return Heap->reserveData(HeapKind::Struct, 1, 0, 16); },
+        [&](RefHeap::DataReservation &&Slot) {
+          Heap->commitData(std::move(Slot));
+        });
+    Test(
+        *Heap, [&] { return Heap->reserveObject(HeapKind::Function); },
+        [&](RefHeap::ObjectReservation &&Slot) {
+          Heap->commitObject(std::move(Slot));
+        });
+  }
+}
+
+TEST(RefHeapTest, LastRollbackRetiresSlot) {
+  // Test the rollback of an object slot with its last generation.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    const auto First = Heap->allocate(HeapKind::Function, 64);
+    ASSERT_TRUE(First);
+    Heap->free(*First);
+    Runtime::RefHeapTestAccess::setGeneration(*Heap, *First, UINT32_MAX - 1);
+    {
+      const auto Last = Heap->reserveObject(HeapKind::Function);
+      ASSERT_TRUE(Last);
+      EXPECT_EQ(Last->getOffset(),
+                RefHeap::makeWord(slotOf(*First), UINT32_MAX));
+    }
+    std::vector<RefHeap::ObjectReservation> Held;
+    for (int I = 0; I < 4; ++I) {
+      auto Next = Heap->reserveObject(HeapKind::Function);
+      ASSERT_TRUE(Next);
+      EXPECT_NE(slotOf(Next->getOffset()), slotOf(*First));
+      Held.push_back(std::move(*Next));
+    }
+  }
+}
+
+TEST(RefHeapTest, BlockStates) {
+  // Test the states of a block of small slots.
+  //
+  //   1.  Each reservation, commit, rollback, and free sets the state.
+  //   2.  A moved reservation rolls back once.
+
+  // Each reservation, commit, rollback, and free sets the state.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(1));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    constexpr uint64_t Bytes = fieldBytes(RefHeap::kBlockSize / 2);
+    auto Reserve = [&] {
+      return Heap->reserveData(HeapKind::Struct, 0, 0, Bytes);
+    };
+    auto A = Reserve();
+    ASSERT_TRUE(A);
+    const uint64_t OffA = A->getOffset();
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Partial);
+    auto B = Reserve();
+    ASSERT_TRUE(B);
+    const uint64_t OffB = B->getOffset();
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::ReservedFull);
+    EXPECT_FALSE(Reserve());
+    Heap->commitData(std::move(*A));
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::ReservedFull);
+    Heap->commitData(std::move(*B));
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Full);
+
+    Heap->sweepFree(slotOf(OffA));
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Partial);
+    {
+      auto C = Reserve();
+      ASSERT_TRUE(C);
+      EXPECT_EQ(slotOf(C->getOffset()), slotOf(OffA));
+      EXPECT_EQ(blockState(*Heap, OffA), BlockState::ReservedFull);
+    }
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Partial);
+    {
+      auto C = Reserve();
+      ASSERT_TRUE(C);
+      Heap->sweepFree(slotOf(OffB));
+      EXPECT_EQ(blockState(*Heap, OffA), BlockState::Partial);
+    }
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Returned);
+    EXPECT_FALSE(Reserve());
+    Heap->finishSweep();
+    EXPECT_EQ(blockState(*Heap, OffA), BlockState::Free);
+    EXPECT_TRUE(Reserve());
+  }
+
+  // A moved reservation rolls back once.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(1));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto A = Heap->reserveData(HeapKind::Struct, 0, 0, 16);
+    auto B = Heap->reserveData(HeapKind::Struct, 0, 0, 16);
+    ASSERT_TRUE(A);
+    ASSERT_TRUE(B);
+    const uint64_t OffA = A->getOffset();
+    const uint64_t OffB = B->getOffset();
+    *A = std::move(*B);
+    EXPECT_EQ(A->getOffset(), OffB);
+    EXPECT_EQ(blockState(*Heap, OffB), BlockState::Partial);
+    auto C = Heap->reserveData(HeapKind::Struct, 0, 0, 16);
+    ASSERT_TRUE(C);
+    EXPECT_EQ(slotOf(C->getOffset()), slotOf(OffA));
+    Heap->commitData(std::move(*A));
+    EXPECT_TRUE(Heap->isLiveObject(OffB));
+  }
+}
+
+TEST(RefHeapTest, RollbackOfFullBlocks) {
+  // Test the rollback of reservations that fill their blocks.
+  //
+  //   1.  The rollback needs no memory, and the next sweep frees the blocks.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    constexpr uint32_t Blocks = 3;
+    constexpr uint32_t Slots = Blocks * RefHeap::kBlockSize / 64;
+    auto Heap = makeHeap(Mode, blockLimits(Blocks));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<RefHeap::DataReservation> Held;
+    Held.reserve(Slots);
+    for (uint32_t I = 0; I < Slots; ++I) {
+      auto Slot = Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(64));
+      ASSERT_TRUE(Slot) << I;
+      dirtySlot(*Slot);
+      Held.push_back(std::move(*Slot));
+    }
+    for (uint32_t B = 1; B <= Blocks; ++B) {
+      EXPECT_EQ(blockState(*Heap, B * RefHeap::kBlockSize),
+                BlockState::ReservedFull);
+    }
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    Held.clear();
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    for (uint32_t B = 1; B <= Blocks; ++B) {
+      const uint32_t Off = B * RefHeap::kBlockSize;
+      EXPECT_EQ(blockState(*Heap, Off), BlockState::Returned);
+      EXPECT_EQ(Runtime::RefHeapTestAccess::getSlotSize(*Heap, Off), 64U);
+    }
+    auto Early = Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(128));
+    ASSERT_FALSE(Early);
+    EXPECT_EQ(Early.error(), AllocFailure::Capacity);
+
+    Heap->finishSweep();
+    auto All = Heap->reserveData(HeapKind::Array, 1, 0,
+                                 fieldBytes(Blocks * RefHeap::kBlockSize));
+    ASSERT_TRUE(All);
+    EXPECT_TRUE(fieldsAreZero(*All));
+  }
+}
+
+TEST(RefHeapTest, RollbackOfLargeSlot) {
+  // Test the rollback of a large reservation.
+  //
+  //   1.  The next sweep gives the blocks back, and they read as zeros.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(3));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    constexpr uint64_t Bytes = fieldBytes(3 * RefHeap::kBlockSize);
+    uint64_t Off = 0;
+    {
+      auto Slot = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+      ASSERT_TRUE(Slot);
+      Off = Slot->getOffset();
+      dirtySlot(*Slot);
+      EXPECT_EQ(blockState(*Heap, Off), BlockState::Large);
+    }
+    EXPECT_EQ(Heap->getHeader(Off), nullptr);
+    EXPECT_EQ(blockState(*Heap, Off), BlockState::Returned);
+    auto Early = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+    ASSERT_FALSE(Early);
+    EXPECT_EQ(Early.error(), AllocFailure::Capacity);
+
+    Heap->finishSweep();
+    auto Again = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(slotOf(Again->getOffset()), slotOf(Off));
+    EXPECT_TRUE(fieldsAreZero(*Again));
+  }
+}
+
+TEST(RefHeapTest, ReservedSlotIsNotReused) {
+  // Test two reservations in one block.
+  //
+  //   1.  A third reservation takes neither slot.
+  //   2.  The commit of one slot and the rollback of the other are separate.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto First = Heap->reserveData(HeapKind::Struct, 1, 0, 16);
+    auto Second = Heap->reserveData(HeapKind::Struct, 1, 0, 16);
+    ASSERT_TRUE(First);
+    ASSERT_TRUE(Second);
+    const uint64_t Kept = First->getOffset();
+    const uint64_t Dropped = Second->getOffset();
+    auto Third = Heap->reserveData(HeapKind::Struct, 1, 0, 16);
+    ASSERT_TRUE(Third);
+    EXPECT_NE(slotOf(Third->getOffset()), slotOf(Kept));
+    EXPECT_NE(slotOf(Third->getOffset()), slotOf(Dropped));
+    Heap->commitData(std::move(*First));
+    {
+      auto Gone = std::move(*Second);
+    }
+    EXPECT_TRUE(Heap->isLiveObject(Kept));
+    EXPECT_FALSE(Heap->isLiveObject(Dropped));
+    auto Fourth = Heap->reserveData(HeapKind::Struct, 1, 0, 16);
+    ASSERT_TRUE(Fourth);
+    EXPECT_EQ(slotOf(Fourth->getOffset()), slotOf(Dropped));
+  }
+}
+
+TEST(RefHeapTest, BlockChangesSizeClass) {
+  // Test a freed block that comes back with another size class.
+  //
+  //   1.  The slots of the old class are gone, and the new slots are zero.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(1));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint64_t> Offs;
+    while (auto Slot =
+               Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(64))) {
+      Offs.push_back(Slot->getOffset());
+      dirtySlot(*Slot);
+      Heap->commitData(std::move(*Slot));
+    }
+    ASSERT_EQ(Offs.size(), RefHeap::kBlockSize / 64);
+    for (const uint64_t Off : Offs) {
+      Heap->sweepFree(slotOf(Off));
+    }
+    EXPECT_FALSE(Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(4096)));
+    Heap->finishSweep();
+    for (uint32_t I = 0; I < RefHeap::kBlockSize / 4096; ++I) {
+      auto Slot = Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(4096));
+      ASSERT_TRUE(Slot) << I;
+      EXPECT_TRUE(fieldsAreZero(*Slot));
+      Heap->commitData(std::move(*Slot));
+    }
+    for (const uint64_t Off : Offs) {
+      EXPECT_FALSE(Heap->isLiveObject(Off)) << Off;
+    }
+  }
+}
+
+TEST(RefHeapTest, BlockJoinsLargeSlot) {
+  // Test blocks of small slots that become part of a large slot.
+  //
+  //   1.  Only the start of the large slot is live.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(3));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    std::vector<uint64_t> Offs;
+    for (const uint64_t Size : {UINT64_C(64), UINT64_C(1024), UINT64_C(128)}) {
+      auto Slot = Heap->reserveData(HeapKind::Struct, 1, 0, fieldBytes(Size));
+      ASSERT_TRUE(Slot);
+      Offs.push_back(Slot->getOffset());
+      Heap->commitData(std::move(*Slot));
+    }
+    for (const uint64_t Off : Offs) {
+      Heap->sweepFree(slotOf(Off));
+    }
+    Heap->finishSweep();
+    auto Large = Heap->reserveData(HeapKind::Array, 1, 0,
+                                   fieldBytes(3 * RefHeap::kBlockSize));
+    ASSERT_TRUE(Large);
+    const uint64_t LargeOff = Large->getOffset();
+    EXPECT_EQ(slotOf(LargeOff), slotOf(Offs[0]));
+    dirtySlot(*Large);
+    Heap->commitData(std::move(*Large));
+    EXPECT_TRUE(Heap->isLiveObject(LargeOff));
+    for (const uint64_t Off : Offs) {
+      EXPECT_FALSE(Heap->isLiveObject(Off)) << Off;
+      const auto Same =
+          RefHeap::makeWord(slotOf(Off), RefHeap::getGeneration(LargeOff));
+      EXPECT_EQ(Heap->isLiveObject(Same), Same == LargeOff) << Off;
+    }
+  }
+}
+
+TEST(RefHeapTest, LargeSlotPagesReset) {
+  // Test a large slot whose pages are reset.
+  //
+  //   1.  A sweep free clears the pages, and the blocks serve the next slot.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(3));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    constexpr uint64_t Bytes = fieldBytes(3 * RefHeap::kBlockSize);
+    auto Slot = Heap->reserveData(HeapKind::Array, 1, 2, Bytes);
+    ASSERT_TRUE(Slot);
+    const uint64_t Off = Slot->getOffset();
+    const auto View = Slot->getDataView();
+    dirtySlot(*Slot);
+    Heap->commitData(std::move(*Slot));
+    Heap->sweepFree(slotOf(Off));
+    EXPECT_FALSE(Heap->isLiveObject(Off));
+    EXPECT_TRUE(std::all_of(View.Slot, View.Slot + View.Size,
+                            [](uint8_t Byte) { return Byte == 0; }));
+    Heap->sweepFree(slotOf(Off));
+    Heap->finishSweep();
+    auto Again = Heap->reserveData(HeapKind::Array, 1, 2, Bytes);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(slotOf(Again->getOffset()), slotOf(Off));
+  }
+}
+
+TEST(RefHeapTest, DecommittedSlotWaitsForSweep) {
+  // Test a large slot whose reset leaves it without pages.
+  //
+  //   1.  The slot waits until a sweep commits its pages again.
+  //   2.  A slot that still fails does not stop the walk to the next one.
+  //   3.  The rollback of a reservation chains the slot too.
+
+  // The slot waits until a sweep commits its pages again.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(3));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    constexpr uint64_t Bytes = fieldBytes(3 * RefHeap::kBlockSize);
+    auto Slot = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+    ASSERT_TRUE(Slot);
+    const uint64_t Off = Slot->getOffset();
+    dirtySlot(*Slot);
+    Heap->commitData(std::move(*Slot));
+
+    FailingPageSize = 0;
+    RecommitCalls = 0;
+    Heap->sweepFree(slotOf(Off));
+    EXPECT_FALSE(Heap->isLiveObject(Off));
+    EXPECT_EQ(RecommitCalls, 0U);
+    Heap->finishSweep();
+    EXPECT_EQ(RecommitCalls, 1U);
+    EXPECT_FALSE(Heap->reserveData(HeapKind::Array, 1, 0, Bytes));
+    EXPECT_FALSE(Heap->reserveData(HeapKind::Struct, 1, 0, 16));
+    EXPECT_EQ(RecommitCalls, 1U);
+
+    FailingPageSize = UINT64_MAX;
+    EXPECT_FALSE(Heap->reserveData(HeapKind::Array, 1, 0, Bytes));
+    Heap->finishSweep();
+    EXPECT_EQ(RecommitCalls, 2U);
+    auto Again = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+    ASSERT_TRUE(Again);
+    EXPECT_EQ(slotOf(Again->getOffset()), slotOf(Off));
+    EXPECT_TRUE(fieldsAreZero(*Again));
+  }
+
+  // A slot that still fails does not stop the walk to the next one.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(9));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    std::vector<uint64_t> Offs;
+    for (const uint32_t Count : {2U, 5U, 2U}) {
+      auto Off = Heap->allocate(HeapKind::Array, Count * RefHeap::kBlockSize);
+      ASSERT_TRUE(Off);
+      Offs.push_back(*Off);
+    }
+    FailingPageSize = 0;
+    for (const uint64_t Off : Offs) {
+      Heap->sweepFree(slotOf(Off));
+    }
+    FailingPageSize = 5 * RefHeap::kBlockSize;
+    Heap->finishSweep();
+    const std::vector<std::pair<uint32_t, uint32_t>> Outer{{1, 2}, {8, 2}};
+    EXPECT_EQ(Runtime::RefHeapTestAccess::getFreeRuns(*Heap), Outer);
+    FailingPageSize = UINT64_MAX;
+    Heap->finishSweep();
+    const std::vector<std::pair<uint32_t, uint32_t>> All{{1, 9}};
+    EXPECT_EQ(Runtime::RefHeapTestAccess::getFreeRuns(*Heap), All);
+  }
+
+  // The rollback of a reservation chains the slot too.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(3));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
+    constexpr uint64_t Bytes = fieldBytes(3 * RefHeap::kBlockSize);
+    FailingPageSize = 0;
+    ASSERT_TRUE(Heap->reserveData(HeapKind::Array, 1, 0, Bytes));
+    Heap->finishSweep();
+    EXPECT_FALSE(Heap->reserveData(HeapKind::Array, 1, 0, Bytes));
+    FailingPageSize = UINT64_MAX;
+    Heap->finishSweep();
+    EXPECT_TRUE(Heap->reserveData(HeapKind::Array, 1, 0, Bytes));
+  }
+}
+
+TEST(RefHeapTest, SweepFreeNeedsNoMemory) {
+  // Test a sweep while every allocation fails.
+  //
+  //   1.  Each freed slot is reused by the next allocation of its class.
+
+  if (!newReachesLibrary()) {
+    GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    constexpr uint64_t Sizes[] = {32, 64, 1024, 32768, 150000};
+    std::vector<uint64_t> Freed;
+    for (const uint64_t Size : Sizes) {
+      auto Gone = Heap->allocate(HeapKind::Array, Size);
+      auto Kept = Heap->allocate(HeapKind::Array, Size);
+      ASSERT_TRUE(Gone);
+      ASSERT_TRUE(Kept);
+      Freed.push_back(*Gone);
+    }
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    for (const uint64_t Off : Freed) {
+      Heap->sweepFree(slotOf(Off));
+    }
+    Heap->finishSweep();
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    for (size_t I = 0; I < Freed.size(); ++I) {
+      EXPECT_FALSE(Heap->isLiveObject(Freed[I])) << I;
+      auto Again = Heap->allocate(HeapKind::Array, Sizes[I]);
+      ASSERT_TRUE(Again) << I;
+      EXPECT_EQ(slotOf(*Again), slotOf(Freed[I])) << I;
+    }
+  }
+}
+
+TEST(RefHeapTest, SweepKeepsReservedNeighbor) {
+  // Test a sweep that frees all neighbors of a reserved slot.
+  //
+  //   1.  The block keeps its class, and the commit makes the slot live.
+  //   2.  After a rollback, the next sweep resets the block.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    for (const bool Commit : {true, false}) {
+      SCOPED_TRACE(Commit ? "commit" : "rollback");
+      auto Heap = makeHeap(Mode, blockLimits(1));
+      ASSERT_TRUE(Heap) << "heap creation failed";
+      std::vector<uint64_t> Neighbors;
+      for (uint32_t I = 1; I < RefHeap::kBlockSize / 64; ++I) {
+        auto Off = Heap->allocate(HeapKind::Struct, 64);
+        ASSERT_TRUE(Off);
+        Neighbors.push_back(*Off);
+      }
+      std::optional<RefHeap::DataReservation> Slot;
+      {
+        auto Res = Heap->reserveData(HeapKind::Struct, 5, 6, fieldBytes(64));
+        ASSERT_TRUE(Res);
+        Slot.emplace(std::move(*Res));
+      }
+      const uint64_t Off = Slot->getOffset();
+      dirtySlot(*Slot);
+      EXPECT_EQ(blockState(*Heap, Off), BlockState::ReservedFull);
+      for (const uint64_t Neighbor : Neighbors) {
+        Heap->sweepFree(slotOf(Neighbor));
+      }
+      Heap->finishSweep();
+      EXPECT_EQ(blockState(*Heap, Off), BlockState::Partial);
+      EXPECT_EQ(Runtime::RefHeapTestAccess::getSlotSize(*Heap, Off), 64U);
+      EXPECT_FALSE(Heap->isLiveObject(Off));
+      if (Commit) {
+        Heap->commitData(std::move(*Slot));
+        ASSERT_TRUE(Heap->isLiveObject(Off));
+        EXPECT_EQ(Heap->getHeader(Off)->TypeId, 5U);
+        EXPECT_EQ(Heap->getHeader(Off)->Length, 6U);
+        EXPECT_EQ(loadData<uint8_t>(*Heap, Off, 63), 0xABU);
+        EXPECT_EQ(blockState(*Heap, Off), BlockState::Partial);
+      } else {
+        Slot.reset();
+        EXPECT_EQ(blockState(*Heap, Off), BlockState::Returned);
+        EXPECT_EQ(Runtime::RefHeapTestAccess::getSlotSize(*Heap, Off), 64U);
+        Heap->finishSweep();
+        EXPECT_EQ(blockState(*Heap, Off), BlockState::Free);
+        EXPECT_EQ(Runtime::RefHeapTestAccess::getSlotSize(*Heap, Off), 0U);
+      }
+    }
+  }
+}
+
+TEST(RefHeapTest, LargeRollbacksKeepRunsUnique) {
+  // Test many large rollbacks while every allocation fails.
+  //
+  //   1.  After the next sweep, each run is in the index exactly once.
+
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    constexpr uint32_t Rounds = 20;
+    auto Heap = makeHeap(Mode, blockLimits(16 * 16 - 1));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    // Take all blocks once, so that they lie in one range of host memory.
+    auto Whole =
+        Heap->allocate(HeapKind::Array, UINT64_C(255) * RefHeap::kBlockSize);
+    ASSERT_TRUE(Whole);
+    Heap->free(*Whole);
+
+    std::vector<RefHeap::DataReservation> Held;
+    std::vector<uint64_t> Walls;
+    std::vector<std::pair<uint32_t, uint32_t>> Expected;
+    Held.reserve(2 * Rounds);
+    uint32_t Next = 1;
+    for (uint32_t I = 0; I < Rounds; ++I) {
+      const uint32_t Counts[] = {2 + I % 3, 3};
+      Expected.emplace_back(Next, Counts[0] + Counts[1]);
+      for (const uint32_t Count : Counts) {
+        auto Slot = Heap->reserveData(HeapKind::Array, 1, 0,
+                                      fieldBytes(Count * RefHeap::kBlockSize));
+        ASSERT_TRUE(Slot);
+        ASSERT_EQ(slotOf(Slot->getOffset()), Next * RefHeap::kBlockSize);
+        Next += Count;
+        Held.push_back(std::move(*Slot));
+      }
+      auto Wall = Heap->allocate(HeapKind::Array, 2 * RefHeap::kBlockSize);
+      ASSERT_TRUE(Wall);
+      Walls.push_back(*Wall);
+      Next += 2;
+    }
+    Expected.emplace_back(Next, 256 - Next);
+
+    const uint64_t Before = NewCount;
+    AllowedNews = 0;
+    Held.clear();
+    Heap->finishSweep();
+    AllowedNews = -1;
+    EXPECT_EQ(NewCount, Before);
+    EXPECT_EQ(Runtime::RefHeapTestAccess::getFreeRuns(*Heap), Expected);
+    Heap->finishSweep();
+    EXPECT_EQ(Runtime::RefHeapTestAccess::getFreeRuns(*Heap), Expected);
+
+    for (const uint64_t Wall : Walls) {
+      Heap->sweepFree(slotOf(Wall));
+    }
+    Heap->finishSweep();
+    const std::vector<std::pair<uint32_t, uint32_t>> All{{1, 255}};
+    EXPECT_EQ(Runtime::RefHeapTestAccess::getFreeRuns(*Heap), All);
+  }
+}
+
+TEST(RefHeapTest, AllocFailureReasons) {
+  // Test the reason of a failed reservation.
+  //
+  //   1.  A full partition gives Capacity, and a free repairs it.
+  //   2.  A request above the partition size gives Impossible.
+  //   3.  A failed allocation of block metadata gives System.
+  //   4.  Each reason reports RefHeapFull.
+
+  // A full partition gives Capacity, and a free repairs it.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(2));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    auto First = Heap->allocate(HeapKind::Array, 2 * RefHeap::kBlockSize);
+    ASSERT_TRUE(First);
+    for (const uint64_t Size :
+         {UINT64_C(64), UINT64_C(2) * RefHeap::kBlockSize}) {
+      auto Slot = Heap->reserveData(HeapKind::Array, 1, 0, fieldBytes(Size));
+      ASSERT_FALSE(Slot) << Size;
+      EXPECT_EQ(Slot.error(), AllocFailure::Capacity) << Size;
+    }
+    Heap->sweepFree(slotOf(*First));
+    Heap->finishSweep();
+    EXPECT_TRUE(Heap->reserveData(HeapKind::Array, 1, 0, 16));
+
+    std::vector<uint64_t> Offs;
+    while (auto Slot = Heap->reserveObject(HeapKind::Function)) {
+      Offs.push_back(Slot->getOffset());
+      Heap->commitObject(std::move(*Slot));
+    }
+    EXPECT_EQ(Offs.size(),
+              RefHeap::kBlockSize / RefHeap::getSlotSize(HeapKind::Function));
+    auto Slot = Heap->reserveObject(HeapKind::Function);
+    ASSERT_FALSE(Slot);
+    EXPECT_EQ(Slot.error(), AllocFailure::Capacity);
+    Heap->free(Offs.back());
+    EXPECT_TRUE(Heap->reserveObject(HeapKind::Function));
+  }
+
+  // A request above the partition size gives Impossible.
+  for (const HeapMode Mode : supportedModes()) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode, blockLimits(2));
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    for (const uint64_t Bytes :
+         {fieldBytes(UINT64_C(2) * RefHeap::kBlockSize) + 1, UINT64_C(1) << 32,
+          UINT64_MAX}) {
+      auto Slot = Heap->reserveData(HeapKind::Array, 1, 0, Bytes);
+      ASSERT_FALSE(Slot) << Bytes;
+      EXPECT_EQ(Slot.error(), AllocFailure::Impossible) << Bytes;
+    }
+    for (const uint64_t DataBytes : {0U, RefHeap::kBlockSize}) {
+      auto Empty = makeHeap(Mode, RefHeap::Limits{DataBytes, 0});
+      ASSERT_TRUE(Empty) << "heap creation failed";
+      auto Data = Empty->reserveData(HeapKind::Struct, 1, 0, 0);
+      ASSERT_FALSE(Data);
+      EXPECT_EQ(Data.error(), AllocFailure::Impossible);
+      auto Object = Empty->reserveObject(HeapKind::Exception);
+      ASSERT_FALSE(Object);
+      EXPECT_EQ(Object.error(), AllocFailure::Impossible);
+    }
+  }
+
+  // A failed allocation of block metadata gives System.
+  if (newReachesLibrary()) {
+    for (const HeapMode Mode : supportedModes()) {
+      SCOPED_TRACE(modeName(Mode));
+      for (const uint64_t Size : {UINT64_C(64), UINT64_C(200000)}) {
+        auto Heap = makeHeap(Mode);
+        ASSERT_TRUE(Heap) << "heap creation failed";
+        AllowedNews = 0;
+        auto Slot = Heap->reserveData(HeapKind::Array, 1, 0, fieldBytes(Size));
+        AllowedNews = -1;
+        ASSERT_FALSE(Slot) << Size;
+        EXPECT_EQ(Slot.error(), AllocFailure::System) << Size;
+        EXPECT_TRUE(Heap->reserveData(HeapKind::Array, 1, 0, fieldBytes(Size)));
+      }
+    }
+  }
+
+  // Each reason reports RefHeapFull.
+  for (const auto Reason : {AllocFailure::Capacity, AllocFailure::Impossible,
+                            AllocFailure::System}) {
+    EXPECT_EQ(Runtime::toErrCode(Reason), ErrCode::Value::RefHeapFull);
+  }
+}
+
 TEST(RefHeapTest, Threads) {
   // Test the heap under concurrent use.
   //
-  //   1.  Threads allocate and free slots of all kinds.
+  //   1.  Threads allocate, free, and roll back slots of all kinds.
   //   2.  A reader never finds a freed large slot.
   //   3.  Threads that box the same hosts get the same boxes.
+  //   4.  A reader that finds a slot finds all its fields.
 
   const std::vector<HeapMode> Modes = supportedModes();
   if (Modes.empty()) {
     GTEST_SKIP() << "this host supports no heap address mode";
   }
 
-  // Threads allocate and free slots of all kinds.
+  // Threads allocate, free, and roll back slots of all kinds.
   for (const HeapMode Mode : Modes) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode);
@@ -1137,6 +2046,8 @@ TEST(RefHeapTest, Threads) {
           } else {
             Heap->free(*Off);
           }
+          static_cast<void>(Heap->reserveData(HeapKind::Struct, 0, 0, 16));
+          static_cast<void>(Heap->reserveObject(HeapKind::Function));
         }
       });
     }
@@ -1236,6 +2147,75 @@ TEST(RefHeapTest, Threads) {
       }
       EXPECT_EQ(boxedHost(*Heap, *Box), &Hosts[I]);
     }
+  }
+
+  // A reader that finds a slot finds all its fields (best-effort race). It
+  // gets the offset with relaxed order before the commit, so only the point of
+  // publication orders the fields.
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    auto Heap = makeHeap(Mode);
+    ASSERT_TRUE(Heap) << "heap creation failed";
+    constexpr uint32_t kRounds = 2000;
+    std::vector<std::atomic<uint64_t>> Data(kRounds);
+    std::vector<std::atomic<uint64_t>> Objects(kRounds);
+    std::atomic<bool> Stop{false};
+    uint32_t Wrong = 0;
+    std::thread Reader([&] {
+      auto Find = [&](const std::atomic<uint64_t> &From) -> const HeapHeader * {
+        while (!Stop.load(std::memory_order_relaxed)) {
+          const uint64_t Off = From.load(std::memory_order_relaxed);
+          if (const auto *Header = Off != 0 ? Heap->getHeader(Off) : nullptr) {
+            return Header;
+          }
+          std::this_thread::yield();
+        }
+        return nullptr;
+      };
+      for (uint32_t I = 0; I < kRounds; ++I) {
+        for (const auto *From : {&Data[I], &Objects[I]}) {
+          const auto *Header = Find(*From);
+          if (Header == nullptr) {
+            return;
+          }
+          const auto *Field = reinterpret_cast<const uint32_t *>(Header + 1);
+          const uint64_t Off = From->load(std::memory_order_relaxed);
+          if (Header->Generation.load(std::memory_order_acquire) !=
+                  RefHeap::getGeneration(Off) ||
+              Header->SelfOffset != slotOf(Off) || *Field != I + 1 ||
+              (From == &Data[I] && Header->TypeId != I)) {
+            ++Wrong;
+          }
+        }
+      }
+    });
+    bool Filled = true;
+    for (uint32_t I = 0; I < kRounds && Filled; ++I) {
+      // The neighbors that come and go change the same bitmap word.
+      auto Neighbor = Heap->reserveData(HeapKind::Struct, 0, 0, 16);
+      auto Slot = Heap->reserveData(HeapKind::Struct, I, 0, 16);
+      auto Object = Heap->reserveObject(HeapKind::Exception);
+      Filled = Neighbor && Slot && Object;
+      if (!Filled) {
+        break;
+      }
+      const uint64_t Gone = Neighbor->getOffset();
+      Data[I].store(Slot->getOffset(), std::memory_order_relaxed);
+      Objects[I].store(Object->getOffset(), std::memory_order_relaxed);
+      const uint32_t Value = I + 1;
+      std::memcpy(Slot->getDataView().getSpan(sizeof(HeapHeader), 4), &Value,
+                  4);
+      Heap->commitData(std::move(*Neighbor));
+      Heap->commitData(std::move(*Slot));
+      Heap->sweepFree(slotOf(Gone));
+      std::memcpy(Object->getDataView().getSpan(sizeof(HeapHeader), 4), &Value,
+                  4);
+      Heap->commitObject(std::move(*Object));
+    }
+    Stop.store(!Filled);
+    Reader.join();
+    EXPECT_TRUE(Filled);
+    EXPECT_EQ(Wrong, 0U);
   }
 }
 
@@ -1603,8 +2583,7 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
   //   1.  The module keeps the error of a failed add.
   //   2.  The module keeps the first add error.
   //   3.  A failed add leaves the module usable.
-  //   4.  A struct that the module cannot own reports RefHeapFull.
-  //   5.  A failed registration leaves no name in the store.
+  //   4.  A failed registration leaves no name in the store.
 
   if (!newReachesLibrary()) {
     GTEST_SKIP() << "the replaced operator new does not reach the library";
@@ -1671,20 +2650,6 @@ TEST(RefHeapTest, ModuleAllocationFailure) {
       EXPECT_EQ(Mod.getFuncExportNum(), 2U) << N;
     }
     EXPECT_TRUE(Added);
-  }
-
-  // A struct that the module cannot own reports RefHeapFull.
-  {
-    DataModule Mod("data"sv);
-    ASSERT_TRUE(Mod.addHostFunc("nop"sv, std::make_unique<NopHost>()));
-    ASSERT_TRUE(Mod.newStruct(0, 16));
-    ASSERT_TRUE(Mod.newStruct(0, 16));
-    AllowedNews = 0;
-    auto Failed = Mod.newStruct(0, 16);
-    AllowedNews = -1;
-    ASSERT_FALSE(Failed);
-    EXPECT_EQ(Failed.error(), ErrCode::Value::RefHeapFull);
-    ASSERT_TRUE(Mod.newStruct(0, 16));
   }
 
   // A failed registration leaves no name in the store.
@@ -1845,6 +2810,55 @@ TEST(RefHeapTest, GlobalPluginAttach) {
   EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
 }
 
+TEST(RefHeapTest, StartupFailureIsRetried) {
+  // Test that a failed allocation of the controller publishes nothing, and that
+  // the next call starts the heap part.
+#if !WASMEDGE_OS_WINDOWS
+  if (!newReachesLibrary()) {
+    GTEST_SKIP() << "the replaced operator new does not reach the library";
+  }
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [] {
+        // The allocations of the heap fail first, then that of the controller.
+        auto Error = ErrCode::Value::RefHeapFull;
+        int Allowed = 0;
+        for (; Allowed < 4096 && Error == ErrCode::Value::RefHeapFull;
+             ++Allowed) {
+          AllowedNews = Allowed;
+          const auto Heap = RefHeap::tryGetGlobal();
+          AllowedNews = -1;
+          Error = Heap ? ErrCode::Value::Success : Heap.error().getEnum();
+        }
+        EXPECT_EQ(Error, ErrCode::Value::RuntimeInitFailed);
+        AllowedNews = Allowed - 1;
+        EXPECT_EQ(RefHeap::getGlobal(), nullptr);
+        AllowedNews = -1;
+
+        const auto Heap = RefHeap::tryGetGlobal();
+        if (!Heap) {
+          return 2;
+        }
+        EXPECT_EQ(RefHeap::getGlobal(), *Heap);
+        auto *Ctrl = (*Heap)->getController();
+        if (Ctrl == nullptr) {
+          return 3;
+        }
+        EXPECT_EQ(&Ctrl->getHeap(), *Heap);
+        EXPECT_EQ(Ctrl->getWorkerState(),
+                  WasmEdge::GC::WorkerState::NotStarted);
+        // The product gate is closed.
+        Ctrl->requestCycle();
+        EXPECT_FALSE(Ctrl->isCycleRequested());
+        return 0;
+      },
+      std::chrono::seconds(60));
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the child process needs a POSIX host";
+#endif
+}
+
 TEST(RefHeapTest, GlobalUnderAddressLimit) {
   // Test the global heap under an address space limit.
   //
@@ -1886,7 +2900,9 @@ TEST(RefHeapTest, GlobalUnderAddressLimit) {
     }
   }
 
-  // Without a heap, the mode and the extern boxes report errors.
+#if !defined(REFHEAP_TEST_TSAN) && !defined(REFHEAP_TEST_ASAN)
+  // Without a heap, the mode and the extern boxes report errors. The limit
+  // leaves no memory for the runtime of a sanitizer.
   {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     auto Child = []() {
@@ -1921,6 +2937,7 @@ TEST(RefHeapTest, GlobalUnderAddressLimit) {
     };
     EXPECT_EXIT(Child(), ::testing::ExitedWithCode(0), "");
   }
+#endif
 #else
   GTEST_SKIP() << "the address space limit needs Linux";
 #endif

@@ -20,7 +20,7 @@ namespace WasmEdge {
 
 class MMap {
 public:
-  MMap(const std::filesystem::path &Path) noexcept;
+  MMap(const std::filesystem::path &Path);
   ~MMap() noexcept;
   void *address() const noexcept;
   static bool supported() noexcept;

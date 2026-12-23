@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ast/instruction.h"
+#include "ast/module.h"
 #include "common/errcode.h"
 #include "common/span.h"
 #include "runtime/stackmgr.h"
@@ -11,10 +12,16 @@
 #include <filesystem>
 
 namespace WasmEdge {
+
+namespace GC {
+enum class ExclusiveState : uint8_t;
+} // namespace GC
+
 namespace Coredump {
 
-/// WasmEdge extension sections, omitted in wasmgdb mode. Integers use the
-/// LEB128 encoding of the Wasm binary format.
+/// WasmEdge extension sections, omitted in wasmgdb mode except for
+/// wasmedge.memories. Integers use the LEB128 encoding of the Wasm binary
+/// format.
 ///
 ///   wasmedge.tables    ::= version:u32 vec(table)
 ///   table              ::= type:tabletype size:u64 elems:vec(ref)
@@ -23,6 +30,7 @@ namespace Coredump {
 ///                          elemdropped:vec(u8)
 ///   wasmedge.globals   ::= version:u32 vec(global)
 ///   global             ::= globalidx:u32 type:globaltype ref
+///   wasmedge.memories  ::= version:u32 omitted:vec(memidx:u32)
 ///   ref                ::= 0x00                              null
 ///                        | 0x01 instanceidx:u32 funcidx:u32   function
 ///                        | 0x02                              missing
@@ -32,6 +40,10 @@ namespace Coredump {
 /// and functions absent from all dumped modules. Dropped flags are 0 (live) or
 /// 1 (dropped). Each version covers the layout of its own section only.
 ///
+/// An omitted memory has its entry in the memory section, with the size, and no
+/// data segment. So a reader that ignores wasmedge.memories sees zero bytes. A
+/// dump that omits no memory does not have the section.
+///
 /// Extension types keep the original limits, mutability, and reference types;
 /// concrete type indices keep their module-local meaning. The standard
 /// sections use nullable abstract tops instead, so readers need GC enabled for
@@ -40,6 +52,7 @@ namespace Coredump {
 static inline constexpr const uint32_t kTablesVersion = 1;
 static inline constexpr const uint32_t kInstancesVersion = 1;
 static inline constexpr const uint32_t kGlobalsVersion = 1;
+static inline constexpr const uint32_t kMemoriesVersion = 1;
 static inline constexpr const Byte kRefNull = 0x00;
 static inline constexpr const Byte kRefFunction = 0x01;
 static inline constexpr const Byte kRefMissing = 0x02;
@@ -57,6 +70,26 @@ struct RestoreRequest {
 /// Modules. Preflight errors and memory growth refused by the OS leave live
 /// state unchanged.
 Expect<void> restore(const RestoreRequest &Req) noexcept;
+
+/// Same as restore, but with windows of the collector. The entries of the dump
+/// that name one live instance must agree, or the call fails with
+/// CoredumpMismatch. A dump of a memory that is not shared can also restore a
+/// shared memory, which then must not shrink.
+///
+/// The calling thread holds no lock that a running thread can wait for, and
+/// does not own the exclusive token. The call can run a requested cycle at its
+/// end, and after it no earlier pointer into a table or memory is valid.
+///
+/// The error tells what the call changed:
+/// - RestorePartial: a table or a memory is larger than it should be. The log
+///   lists them, and tells if the contents of the dump were written. Either all
+///   of them were, or none.
+/// - CoredumpAllocationFailed: nothing, because an allocation failed.
+/// - RuntimeInitFailed: nothing, because the collector is shut down or cannot
+///   start.
+/// - IllegalPath: nothing, because the dump file cannot be opened or mapped.
+/// - Any other error: nothing, because the dump does not fit.
+Expect<void> restoreStaged(const RestoreRequest &Req);
 
 /// What to dump and where to write it. The caller must keep the referenced
 /// modules, stack, instructions, and path alive until generate returns.
@@ -79,6 +112,23 @@ struct Request {
 /// A null Stack emits a main thread with zero frames.
 /// \returns the path of the written file, or an error code.
 Expect<std::filesystem::path> generate(const Request &Req) noexcept;
+
+/// Copy the requested state into a dump. Ignores the output path.
+///
+/// The copy runs in a window of the collector of the kind `Window`, and calls
+/// no `operator new` in it. With `Stopping`, the other threads can run guest
+/// code before and after the window, so the dump omits the bytes of the shared
+/// memories. Otherwise the caller stops each writer of the modules.
+///
+/// The calling thread holds no lock that a running thread can wait for, and
+/// does not own the exclusive token. The modules stay alive and get no new
+/// instance until the call returns. The result borrows nothing from them.
+///
+/// Fails with CoredumpAllocationFailed if an allocation fails, or if the state
+/// grows again and again during the call, and with RuntimeInitFailed if the
+/// collector is shut down or cannot start.
+Expect<AST::Module> captureModule(const Request &Req,
+                                  GC::ExclusiveState Window);
 
 /// Collect the trapping execution's modules and forward to generate.
 ///

@@ -232,12 +232,15 @@ Expect<void> Loader::loadUniversalWASM(AST::Module &Mod) {
   });
 }
 
-Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
+Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection,
+                                   std::optional<uint64_t> Bound) {
   // Find and read the AOT custom section first. Jump over the others.
   // This loop checks whether the input is a universal WASM.
   // Therefore, if the configuration is set to force interpreter mode, skip
   // this.
-  while (WASMType != InputType::SharedLibrary) {
+  const uint64_t StartOffset = FMgr.getOffset();
+  while (WASMType != InputType::SharedLibrary &&
+         (!Bound.has_value() || *Bound > FMgr.getOffset() - StartOffset)) {
     // This loop only scans custom sections and reads the AOT section.
     // For other general errors, break and handle them in the sequential
     // parsing below.
@@ -259,19 +262,24 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
       if (ContentSize > FMgr.getRemainSize()) {
         break;
       }
+      if (const uint64_t ReadSize = FMgr.getOffset() - StartOffset;
+          Bound.has_value() &&
+          (ReadSize > *Bound || ContentSize > *Bound - ReadSize)) {
+        break;
+      }
 
       // Load the section name.
-      auto StartOffset = FMgr.getOffset();
+      auto NameOffset = FMgr.getOffset();
       std::string Name;
       if (auto Res = FMgr.readName()) {
         // The UTF-8 failure case will be ignored here.
         Name = std::move(*Res);
       }
 
-      auto ReadSize = FMgr.getOffset() - StartOffset;
+      auto ReadSize = FMgr.getOffset() - NameOffset;
       if (ContentSize < ReadSize) {
         // Syntax error caused by overread. Jump to the next section.
-        FMgr.seek(StartOffset + ContentSize);
+        FMgr.seek(NameOffset + ContentSize);
         continue;
       }
 
@@ -307,7 +315,7 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
         }
       } else {
         // Found other custom sections. Jump to the next section.
-        FMgr.seek(StartOffset + ContentSize);
+        FMgr.seek(NameOffset + ContentSize);
         continue;
       }
     } else {

@@ -3,6 +3,11 @@
 
 #include "loader/loader.h"
 
+#include <algorithm>
+#include <cstdint>
+
+using namespace std::literals;
+
 namespace WasmEdge {
 namespace Loader {
 
@@ -32,9 +37,41 @@ Expect<void> Loader::loadSection(AST::Component::CoreModuleSection &Sec) {
                           ASTNodeAttr::Comp_Sec_CoreMod);
     }
 
-    EXPECTED_TRY(loadModule(CoreMod, ExpectedSize - (Offset - StartOffset))
-                     .map_error(ReportError));
-    return {};
+    const uint64_t Bound = ExpectedSize - (Offset - StartOffset);
+
+    // In the AOT run mode, a core module can hold an AOT section, as a
+    // universal WASM does. The input type is that of this module only.
+    const InputType OuterType = WASMType;
+    const bool IsAOT = Conf.getRuntimeConfigure().getRunMode() == RunMode::AOT;
+    if (IsAOT) {
+      EXPECTED_TRY(loadModuleAOT(CoreMod.getAOTSection(), Bound));
+      FMgr.seek(Offset);
+    }
+    auto Res = loadModule(CoreMod, Bound);
+    if (Res && IsAOT && WASMType == InputType::WASM) {
+      HasCoreModuleWithoutAOT = true;
+    }
+    if (Res && IsAOT && WASMType == InputType::UniversalWASM) {
+      // The fallback reads the code section again, and the size check of this
+      // section needs the offset that the module ends at.
+      const uint64_t EndOffset = FMgr.getOffset();
+      Res = loadUniversalWASM(CoreMod);
+      FMgr.seek(EndOffset);
+      if (CoreMod.getSymbol()) {
+        // The executable holds the code, so the copies of the AST that the
+        // instances make do not carry it.
+        CoreMod.getAOTSection() = AST::AOTSection();
+        auto &CustomSecs = CoreMod.getCustomSections();
+        CustomSecs.erase(std::remove_if(CustomSecs.begin(), CustomSecs.end(),
+                                        [](const AST::CustomSection &Custom) {
+                                          return Custom.getName() ==
+                                                 "wasmedge"sv;
+                                        }),
+                         CustomSecs.end());
+      }
+    }
+    WASMType = OuterType;
+    return Res.map_error(ReportError);
   });
 }
 

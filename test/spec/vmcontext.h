@@ -60,8 +60,8 @@ public:
 private:
   // The name in the store of the component instance that an action calls.
   const std::string &getCompName(const std::string &ModName) const;
-  // In the JIT mode, fail the test if a core module of the component instance
-  // CompName runs in the interpreter.
+  // In the JIT and the AOT mode, fail the test if a core module of the
+  // component instance CompName runs in the interpreter.
   void checkComponentCompiled(const std::string &CompName);
 
   WasmEdge::SpecTestModule SpecTestMod;

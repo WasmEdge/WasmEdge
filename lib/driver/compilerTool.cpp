@@ -46,6 +46,28 @@ int compileModule(const Configure &Conf, Span<const Byte> Data,
     spdlog::error("Parse Module failed. Error code: {}"sv, Err);
     return EXIT_FAILURE;
   }
+  if (Input.Component) {
+    Validator::Validator ValidatorEngine(Conf);
+    if (auto Res = ValidatorEngine.validate(*Input.Component); !Res) {
+      const auto Err = static_cast<uint32_t>(Res.error());
+      spdlog::error("Validate Component failed. Error code: {}"sv, Err);
+      return EXIT_FAILURE;
+    }
+
+    LLVM::CodeGen CodeGen(Conf);
+    if (auto Res = Compiler.compile(*Input.Component); !Res) {
+      const auto Err = static_cast<uint32_t>(Res.error());
+      spdlog::error("Compilation failed. Error code: {}"sv, Err);
+      return EXIT_FAILURE;
+    } else if (auto Res2 = CodeGen.codegen(Data, *Input.Component,
+                                           std::move(*Res), OutputPath);
+               !Res2) {
+      const auto Err = static_cast<uint32_t>(Res2.error());
+      spdlog::error("Code Generation failed. Error code: {}"sv, Err);
+      return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+  }
   auto &Module = Input.Module;
 
   {
@@ -92,6 +114,10 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
 #ifdef WASMEDGE_USE_LLVM
 
   Configure Conf = createProposalConfigure(Opt);
+  if (Opt.PropComponent.value() || Opt.PropAll.value()) {
+    Conf.addProposal(Proposal::Component);
+    spdlog::warn("component model is enabled, this is experimental."sv);
+  }
   if (Opt.EnableWAT.value()) {
     Conf.setEnableWAT(true);
 #ifdef WASMEDGE_BUILD_WAT

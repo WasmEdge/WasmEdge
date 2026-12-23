@@ -19,6 +19,7 @@
 #include "loader/loader.h"
 #include "system/stacktrace.h"
 #include "validator/validator.h"
+#include "vm/component_vm.h"
 #include "vm/vm.h"
 #include "llvm/codegen.h"
 #include "llvm/compiler.h"
@@ -26,10 +27,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -391,6 +396,204 @@ TEST(LLVMRegressionTest, WasmOutputIgnoresExternalSymbols) {
   VM.cleanup();
 }
 #endif
+
+TEST(LLVMRegressionTest, UniversalComponent) {
+  // Test the universal WASM format of a component.
+  //
+  //   1.  A component that is not validated does not compile.
+  //   2.  The core modules run compiled in the AOT mode, also the one of a
+  //       nested component, and the instance holds no AOT section.
+  //   3.  A core module with a rejected AOT section runs in the interpreter
+  //       beside the compiled one.
+  //   4.  The output is a component for the other run modes.
+  //   5.  A component does not compile into a shared library.
+
+  // (component
+  //   (core module $M
+  //     (func (export "dup") (param i64) (result i64)
+  //       local.get 0
+  //       local.get 0
+  //       i64.add))
+  //   (core instance $m (instantiate $M))
+  //   (func (export "dup") (param "a" s64) (result s64)
+  //     (canon lift (core func $m "dup")))
+  //   (component $C
+  //     (core module $N
+  //       (func (export "inc") (param i64) (result i64)
+  //         local.get 0
+  //         i64.const 1
+  //         i64.add))
+  //     (core instance $n (instantiate $N))
+  //     (func (export "inc") (param "a" s64) (result s64)
+  //       (canon lift (core func $n "inc"))))
+  //   (instance $c (instantiate $C))
+  //   (export "inc" (func $c "inc")))
+  std::array<WasmEdge::Byte, 218> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x28, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7e,
+      0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x64, 0x75,
+      0x70, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x00,
+      0x7c, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x08, 0x01, 0x40,
+      0x01, 0x01, 0x61, 0x78, 0x00, 0x78, 0x06, 0x09, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x03, 0x64, 0x75, 0x70, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x60, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01,
+      0x28, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
+      0x60, 0x01, 0x7e, 0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+      0x03, 0x69, 0x6e, 0x63, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20,
+      0x00, 0x42, 0x01, 0x7c, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
+      0x08, 0x01, 0x40, 0x01, 0x01, 0x61, 0x78, 0x00, 0x78, 0x06, 0x09, 0x01,
+      0x00, 0x00, 0x01, 0x00, 0x03, 0x69, 0x6e, 0x63, 0x08, 0x06, 0x01, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x0b, 0x09, 0x01, 0x00, 0x03, 0x69, 0x6e, 0x63,
+      0x01, 0x00, 0x00, 0x05, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x08, 0x01,
+      0x01, 0x00, 0x00, 0x03, 0x69, 0x6e, 0x63, 0x0b, 0x11, 0x02, 0x00, 0x03,
+      0x69, 0x6e, 0x63, 0x01, 0x01, 0x00, 0x00, 0x03, 0x64, 0x75, 0x70, 0x01,
+      0x00, 0x00};
+  const std::vector<ComponentValVariant> Args = {
+      ComponentValVariant{static_cast<int64_t>(100)}};
+  const std::vector<ComponentValType> ArgTypes = {
+      ComponentValType(ComponentTypeCode::S64)};
+
+  const ScopedTempFile Artifact("UniversalComponentTest", ".wasm"sv);
+  const auto &Path = Artifact.get();
+
+  // Compilation, before and after the validation.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+
+    auto Comp = LoaderEngine.parseComponent(Wasm);
+    ASSERT_TRUE(Comp);
+    auto NotValidated = Compiler.compile(**Comp);
+    ASSERT_FALSE(NotValidated);
+    EXPECT_EQ(NotValidated.error(), ErrCode::Value::NotValidated);
+
+    ASSERT_TRUE(ValidatorEngine.validate(**Comp));
+    auto Data = Compiler.compile(**Comp);
+    ASSERT_TRUE(Data);
+    EXPECT_EQ(Data->size(), 2U);
+    ASSERT_TRUE(CodeGen.codegen(Wasm, **Comp, std::move(*Data), Path));
+  }
+
+  // AOT mode.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Path));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    const auto *Inst = VM.getActiveComponent();
+    ASSERT_NE(Inst, nullptr);
+    auto Dup = Inst->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_TRUE((*Dup)->isCompiledFunction());
+    auto Nested = Inst->getComponentInstance(0);
+    ASSERT_TRUE(Nested);
+    auto Inc = (*Nested)->getCoreFunction(0);
+    ASSERT_TRUE(Inc);
+    EXPECT_TRUE((*Inc)->isCompiledFunction());
+    auto Mod = Inst->getModule(0);
+    ASSERT_TRUE(Mod);
+    EXPECT_TRUE((*Mod)->getCustomSections().empty());
+    EXPECT_TRUE((*Mod)->getAOTSection().getSections().empty());
+
+    auto Res = VM.execute("dup", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+    Res = VM.execute("inc", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 101);
+  }
+
+  // AOT mode, with the AOT section of the first core module rejected.
+  {
+    std::ifstream File(Path, std::ios::binary);
+    std::vector<Byte> Code((std::istreambuf_iterator<char>(File)),
+                           std::istreambuf_iterator<char>());
+    // The binary version follows the name of the AOT section.
+    const auto Name = "\x08wasmedge"sv;
+    const auto It =
+        std::search(Code.begin(), Code.end(), Name.begin(), Name.end());
+    ASSERT_NE(It, Code.end());
+    const auto Pos =
+        static_cast<size_t>(std::distance(Code.begin(), It)) + Name.size();
+    ASSERT_LT(Pos, Code.size());
+    Code[Pos] = 0x00U;
+
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Code));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    const auto *Inst = VM.getActiveComponent();
+    ASSERT_NE(Inst, nullptr);
+    auto Dup = Inst->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_FALSE((*Dup)->isCompiledFunction());
+    auto Nested = Inst->getComponentInstance(0);
+    ASSERT_TRUE(Nested);
+    auto Inc = (*Nested)->getCoreFunction(0);
+    ASSERT_TRUE(Inc);
+    EXPECT_TRUE((*Inc)->isCompiledFunction());
+
+    auto Res = VM.execute("dup", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+    Res = VM.execute("inc", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 101);
+  }
+
+  // Other run modes.
+  for (const auto Mode : {RunMode::Interpreter, RunMode::JIT}) {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Path));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+
+    auto Dup = VM.getActiveComponent()->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_EQ((*Dup)->isCompiledFunction(), Mode == RunMode::JIT);
+    auto Res = VM.execute("inc", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 101);
+  }
+
+  // Shared library format.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getCompilerConfigure().setOutputFormat(
+        CompilerConfigure::OutputFormat::Native);
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    LLVM::CodeGen CodeGen(Conf);
+    const ScopedTempFile Library("UniversalComponentTest",
+                                 WASMEDGE_LIB_EXTENSION);
+
+    auto Comp = LoaderEngine.parseComponent(Wasm);
+    ASSERT_TRUE(Comp);
+    ASSERT_TRUE(ValidatorEngine.validate(**Comp));
+    auto Data = Compiler.compile(**Comp);
+    ASSERT_TRUE(Data);
+    auto Res = CodeGen.codegen(Wasm, **Comp, std::move(*Data), Library.get());
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::InvalidAOTConfigure);
+  }
+}
 
 TEST(LLVMRegressionTest, CrossModuleCalls) {
   // Test calls across modules.

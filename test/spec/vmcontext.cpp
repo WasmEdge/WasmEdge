@@ -240,8 +240,9 @@ SpecTestVMContext::getCompName(const std::string &ModName) const {
 }
 
 void SpecTestVMContext::checkComponentCompiled(const std::string &CompName) {
-  if (VM.getExecutor().getConfigure().getRuntimeConfigure().getRunMode() !=
-      RunMode::JIT) {
+  const auto Mode =
+      VM.getExecutor().getConfigure().getRuntimeConfigure().getRunMode();
+  if (Mode != RunMode::JIT && Mode != RunMode::AOT) {
     return;
   }
   // A fallback to the interpreter gives the same results, so only the
@@ -300,12 +301,6 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   if (!Input) {
     return std::nullopt;
   }
-  auto &Module = Input->Module;
-  if (!ValidatorEngine.validate(*Module)) {
-    return std::nullopt;
-  }
-  // The code generator embeds the binary format of the module.
-  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
   WasmEdge::LLVM::Compiler Compiler(CompileConf);
   WasmEdge::LLVM::CodeGen CodeGen(CompileConf);
   const bool IsNative = CompileConf.getCompilerConfigure().getOutputFormat() ==
@@ -313,12 +308,29 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   auto Path = u8path(FileName);
   Path.replace_extension(u8path(
       IsNative ? std::string_view(WASMEDGE_LIB_EXTENSION) : ".aot.wasm"sv));
+  WasmEdge::Loader::Loader Ld(CompileConf,
+                              &WasmEdge::Executor::Executor::Intrinsics);
+  if (Input->Component) {
+    // The core modules of the component are compiled.
+    if (!ValidatorEngine.validate(*Input->Component)) {
+      return std::nullopt;
+    }
+    EXPECTED_TRY(auto Compiled, Compiler.compile(*Input->Component));
+    EXPECTED_TRY(
+        CodeGen.codegen(*Data, *Input->Component, std::move(Compiled), Path));
+    EXPECTED_TRY(auto ASTComp, Ld.parseComponent(Path));
+    return SpecTest::WasmUnit(std::move(ASTComp));
+  }
+  auto &Module = Input->Module;
+  if (!ValidatorEngine.validate(*Module)) {
+    return std::nullopt;
+  }
+  // The code generator embeds the binary format of the module.
+  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
   EXPECTED_TRY(
       auto Compiled,
       Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen));
   EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
-  WasmEdge::Loader::Loader Ld(CompileConf,
-                              &WasmEdge::Executor::Executor::Intrinsics);
   EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
   const auto &Codes = ASTMod->getCodeSection().getContent();
   EXPECT_TRUE(Codes.empty() || Codes.front().getSymbol() != false)

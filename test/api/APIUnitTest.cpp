@@ -1879,6 +1879,36 @@ TEST(APIUnitTest, Compiler) {
     WasmEdge_CompilerDelete(AnnotCompiler);
     WasmEdge_ConfigureDelete(AnnotConf);
   }
+  // A component compiles with the component model proposal only.
+  {
+    // (component
+    //   (core module (;0;)
+    //     (type (;0;) (func))
+    //     (export "f" (func 0))
+    //     (func (;0;) (type 0))
+    //   )
+    //   (core instance (;0;) (instantiate 0))
+    // )
+    const std::array<uint8_t, 47> ComponentWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1f, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a,
+        0x04, 0x01, 0x02, 0x00, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00};
+    WasmEdge_ConfigureContext *CompConf = WasmEdge_ConfigureCreate();
+    WasmEdge_CompilerContext *CompCompiler = WasmEdge_CompilerCreate(CompConf);
+    EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_MalformedVersion,
+                           WasmEdge_CompilerCompileFromBuffer(
+                               CompCompiler, ComponentWasm.data(),
+                               ComponentWasm.size(), "component_aot.wasm")));
+    WasmEdge_CompilerDelete(CompCompiler);
+    WasmEdge_ConfigureAddProposal(CompConf, WasmEdge_Proposal_Component);
+    CompCompiler = WasmEdge_CompilerCreate(CompConf);
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_CompilerCompileFromBuffer(
+        CompCompiler, ComponentWasm.data(), ComponentWasm.size(),
+        "component_aot.wasm")));
+    WasmEdge_CompilerDelete(CompCompiler);
+    WasmEdge_ConfigureDelete(CompConf);
+  }
   // Check the header of the output files.
   OutFile.open("test_aot.wasm", std::ios::binary);
   EXPECT_TRUE(OutFile.read(reinterpret_cast<char *>(Buf), 4));

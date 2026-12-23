@@ -1180,6 +1180,7 @@ TEST(DriverToolTest, Compile) {
   //   3.  Compiler specific flags.
   //   4.  Output format.
   //   5.  Default optimization level.
+  //   6.  Components.
 
   // Valid and invalid modules.
   {
@@ -1339,6 +1340,37 @@ TEST(DriverToolTest, Compile) {
     const char *Argv[] = {"wasmedgec", "in.wasm", "out.wasm"};
     EXPECT_TRUE(Parser.parse(stdout, 3, Argv));
     EXPECT_EQ(Opt.PropOptimizationLevel.value(), "2");
+  }
+
+  // Components.
+  {
+    std::string Output = TestDataPath + "/component_aot.wasm";
+    std::string PathStr = componentPath();
+    const char *Path = PathStr.c_str();
+
+    // The output is a component that validates and instantiates.
+    EXPECT_EQ(callCompile({"--enable-component", Path, Output.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callValidate({"--enable-component", Output.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_EQ(callInstantiate({"--enable-component", Output.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
+
+    EXPECT_EQ(callCompile({"--enable-all", Path, Output.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
+
+    // The component model proposal is off by default.
+    EXPECT_NE(callCompile({Path, Output.c_str()}), EXIT_SUCCESS);
+    std::filesystem::remove(Output.c_str());
+
+    // A component does not compile into a shared library.
+    std::string Library =
+        TestDataPath + "/component_aot" WASMEDGE_LIB_EXTENSION;
+    EXPECT_NE(callCompile({"--enable-component", Path, Library.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(Library.c_str());
   }
 }
 #endif // WASMEDGE_USE_LLVM

@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "ast/component/component.h"
 #include "ast/module.h"
 #include "common/configure.h"
 #include "common/errcode.h"
@@ -21,6 +22,7 @@
 #include "llvm/data.h"
 
 #include <mutex>
+#include <vector>
 
 namespace WasmEdge::LLVM {
 
@@ -42,6 +44,11 @@ public:
   Expect<Data> compile(const AST::Module &Module,
                        Consumer Destination) noexcept;
 
+  /// Compile the core modules of the component for the code generator, also
+  /// those of its nested components, in the order of their sections.
+  Expect<std::vector<Data>>
+  compile(const AST::Component::Component &Comp) noexcept;
+
   struct CompileContext;
 
   /// Compile only the infrastructure (types, imports, globals, etc.) without
@@ -53,6 +60,8 @@ public:
                                 Span<const uint32_t> LocalFuncIndices) noexcept;
 
 private:
+  Expect<void> compile(const AST::Component::Component &Comp,
+                       std::vector<Data> &Result) noexcept;
   void compile(const AST::ImportSection &ImportSection) noexcept;
   void compile(const AST::ExportSection &ExportSection) noexcept;
   void compile(const AST::TypeSection &TypeSection,

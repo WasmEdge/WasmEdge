@@ -135,7 +135,7 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
         likely(!!Ptr)) {
       EXPECTED_TRY(loadExecutable(**Ptr, Library).map_error(ReportError));
     } else {
-      spdlog::error("Component Module is not supported in AOT."sv);
+      spdlog::error("Component is not supported as a shared library."sv);
       spdlog::error(ErrInfo::InfoFile(FilePath));
       return Unexpect(ErrCode::Value::IllegalGrammar);
     }
@@ -307,7 +307,12 @@ Loader::loadUnit() {
     Comp->getMagic() = WasmMagic;
     Comp->getVersion() = {Ver[0], Ver[1]};
     Comp->getLayer() = {Ver[2], Ver[3]};
+    HasCoreModuleWithoutAOT = false;
     EXPECTED_TRY(loadComponent(*Comp));
+    if (HasCoreModuleWithoutAOT) {
+      spdlog::warn("AOT was requested but a core module of the component has "
+                   "no AOT artifact, falling back to interpreter."sv);
+    }
     return Comp;
   } else {
     return logLoadError(ErrCode::Value::MalformedVersion, FMgr.getLastOffset(),
@@ -336,11 +341,12 @@ Loader::parseCompileInput(Span<const uint8_t> Code) {
   }
   // The format is known, so the binary parse does not test it again.
   EXPECTED_TRY(auto Unit, parseBinaryUnit(Code));
-  auto *Mod = std::get_if<std::unique_ptr<AST::Module>>(&Unit);
-  if (Mod == nullptr) {
-    return Unexpect(ErrCode::Value::MalformedVersion);
+  if (auto *Comp =
+          std::get_if<std::unique_ptr<AST::Component::Component>>(&Unit)) {
+    In.Component = std::move(*Comp);
+  } else {
+    In.Module = std::move(std::get<std::unique_ptr<AST::Module>>(Unit));
   }
-  In.Module = std::move(*Mod);
   return In;
 }
 

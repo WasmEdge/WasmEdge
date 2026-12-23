@@ -42,7 +42,11 @@ constexpr std::string_view AgentWat = R"wat(
 ;;            the tool-call case at 0, its arguments-delta at 32
 ;;   3584     result<completion, generation-error>: case u8 at 0, payload
 ;;            at 4; a generation-error is 28 bytes
-;;   4096     entry (40 bytes): kind at 24
+;;   4096     entry (40 bytes): kind at 24, data at 32
+;;   5000     the messages of replay and resume (24 bytes each), then their
+;;            tool-result (20 bytes) at 5104, the stored strings (8 bytes
+;;            each) at 5136, two assistant-parts (56 bytes each) at 5200, a
+;;            user-part at 5320 and a tool-output at 5360
 ;;   8192     the heap of cabi_realloc
 ;;
 ;; The parameters of run: user-message at 0, run-options at 24, with run-id
@@ -57,7 +61,7 @@ constexpr std::string_view AgentWat = R"wat(
     (func $tools-call (param i32 i32 i32 i32 i32 i32 i32 i32)))
   (import "cosmonic:agent/session@@VERSION@" "current" (func (param i32)))
   (import "cosmonic:agent/session@@VERSION@" "read"
-    (func (param i64 i32 i32)))
+    (func $entries-get (param i64 i32 i32)))
   (import "cosmonic:agent/inference-types@@VERSION@" "[resource-drop]model"
     (func $model-drop (param i32)))
   (import "cosmonic:agent/models@@VERSION@" "open"
@@ -143,6 +147,8 @@ constexpr std::string_view AgentWat = R"wat(
   ;; The writable ends of the events and the outcome of the current run.
   (global $events (mut i32) (i32.const 0))
   (global $outcome (mut i32) (i32.const 0))
+  ;; The number of messages at 5000 for a chat of mode 4.
+  (global $count (mut i32) (i32.const 0))
 
   (data (i32.const 16) "fixture.run")
   (data (i32.const 32) "fixture.compact")
@@ -181,6 +187,9 @@ constexpr std::string_view AgentWat = R"wat(
   (data (i32.const 432) "cut")
   (data (i32.const 440) "unknown")
   (data (i32.const 448) "opened")
+  (data (i32.const 456) "replay")
+  (data (i32.const 464) "resume")
+  (data (i32.const 472) "fixture.part")
 
   ;; A bump allocator that never frees.
   (func (export "cabi_realloc")
@@ -412,8 +421,8 @@ constexpr std::string_view AgentWat = R"wat(
   ;; Call chat with the message of the run at Msg, and stream its text and
   ;; the arguments of its tool calls. Leaves the outcome; Finish is the
   ;; finish case on success. Mode 1 offers the freeform tool apply_patch,
-  ;; mode 2 ends the messages with err("cut"), and mode 3 sends opened once
-  ;; the model is open.
+  ;; mode 2 ends the messages with err("cut"), mode 3 sends opened once the
+  ;; model is open, and mode 4 sends the messages at 5000 in place of Msg.
   (func $converse (param $msg i32) (param $finish i32) (param $mode i32)
     (local $model i32) (local $ends i64) (local $msgs i32) (local $done i32)
     (local $wm i32) (local $wd i32) (local $chunks i32) (local $completion i32)
@@ -446,8 +455,11 @@ constexpr std::string_view AgentWat = R"wat(
         (i32.store8 (i32.const 3168) (i32.const 1))
         (i32.store (i32.const 3172) (i32.const 432))
         (i32.store (i32.const 3176) (i32.const 3))))
-    (local.set $wm (call $msgs-write (local.get $msgs) (i32.const 3136)
-      (i32.const 1)))
+    (local.set $wm (call $msgs-write (local.get $msgs)
+      (select (i32.const 5000) (i32.const 3136)
+        (i32.eq (local.get $mode) (i32.const 4)))
+      (select (global.get $count) (i32.const 1)
+        (i32.eq (local.get $mode) (i32.const 4)))))
     (local.set $wd (call $done-write (local.get $done) (i32.const 3168)))
     (call $settle-chat (local.get $msgs) (local.get $wm) (local.get $done)
       (local.get $wd) (call $chat (i32.const 2048) (i32.const 3072)))
@@ -508,6 +520,133 @@ constexpr std::string_view AgentWat = R"wat(
               (memory.copy (i32.const 1552) (i32.const 3588)
                 (i32.const 28)))))))
     (call $model-drop (local.get $model)))
+
+  ;; Make message I of 5000 a user message with the user-message at Msg.
+  (func $put-user (param $i i32) (param $msg i32)
+    (local $p i32)
+    (local.set $p (i32.add (i32.const 5000)
+      (i32.mul (local.get $i) (i32.const 24))))
+    (memory.fill (local.get $p) (i32.const 0) (i32.const 24))
+    (i32.store8 (local.get $p) (i32.const 1))
+    (memory.copy (i32.add (local.get $p) (i32.const 4)) (local.get $msg)
+      (i32.const 20)))
+
+  ;; Make message 1 of 5000 the assistant message with N parts at Parts, and
+  ;; message 2 the result of the call Id with the N2 tool-outputs at Out.
+  (func $put-turn (param $parts i32) (param $n i32) (param $id i32)
+    (param $idl i32) (param $out i32) (param $n2 i32)
+    (memory.fill (i32.const 5024) (i32.const 0) (i32.const 48))
+    (i32.store8 (i32.const 5024) (i32.const 2))
+    (i32.store (i32.const 5028) (local.get $parts))
+    (i32.store (i32.const 5032) (local.get $n))
+    (memory.fill (i32.const 5104) (i32.const 0) (i32.const 20))
+    (i32.store (i32.const 5104) (local.get $id))
+    (i32.store (i32.const 5108) (local.get $idl))
+    (i32.store (i32.const 5112) (local.get $out))
+    (i32.store (i32.const 5116) (local.get $n2))
+    (i32.store8 (i32.const 5048) (i32.const 3))
+    (i32.store (i32.const 5052) (i32.const 5104))
+    (i32.store (i32.const 5056) (i32.const 1)))
+
+  ;; Commit one fixture.part entry with the string at Ptr.
+  (func $keep (param $p i32) (param $l i32)
+    (call $commit-one (i32.const 472) (i32.const 12) (local.get $p)
+      (local.get $l) (i32.const 0) (i32.const -1)))
+
+  ;; replay chats, calls the tool of a reply that has a reasoning part and a
+  ;; tool call, sends both with the result, and keeps the turn in the session:
+  ;; the text, the opaque value, the id, the name, the arguments and the first
+  ;; output text.
+  (func $replay (param $msg i32) (param $finish i32)
+    (local $parts i32) (local $call i32) (local $out i32) (local $n i32)
+    (local $text i32)
+    (call $put-user (i32.const 0) (local.get $msg))
+    (global.set $count (i32.const 1))
+    (call $converse (local.get $msg) (local.get $finish) (i32.const 4))
+    (if (i32.load8_u (i32.const 1536)) (then (return)))
+    (if (i32.ne (i32.load (i32.const 3644)) (i32.const 2)) (then (return)))
+    (local.set $parts (i32.load (i32.const 3640)))
+    (local.set $call (i32.add (local.get $parts) (i32.const 56)))
+    (call $tools-call
+      (i32.load offset=4 (local.get $call))
+      (i32.load offset=8 (local.get $call))
+      (i32.load offset=12 (local.get $call))
+      (i32.load offset=16 (local.get $call))
+      (i32.load8_u offset=20 (local.get $call))
+      (i32.load offset=24 (local.get $call))
+      (i32.load offset=28 (local.get $call))
+      (i32.const 1280))
+    (if (i32.load8_u (i32.const 1280)) (then (call $err (i32.const 0)) (return)))
+    (local.set $out (i32.load (i32.const 1284)))
+    (local.set $n (i32.load (i32.const 1288)))
+    (call $put-turn (local.get $parts) (i32.const 2)
+      (i32.load offset=4 (local.get $call))
+      (i32.load offset=8 (local.get $call))
+      (local.get $out) (local.get $n))
+    (local.set $text (i32.load (local.get $msg)))
+    (call $keep (i32.load offset=4 (local.get $text))
+      (i32.load offset=8 (local.get $text)))
+    (call $keep (i32.load offset=40 (local.get $parts))
+      (i32.load offset=44 (local.get $parts)))
+    (call $keep (i32.load offset=4 (local.get $call))
+      (i32.load offset=8 (local.get $call)))
+    (call $keep (i32.load offset=12 (local.get $call))
+      (i32.load offset=16 (local.get $call)))
+    (call $keep (i32.load offset=24 (local.get $call))
+      (i32.load offset=28 (local.get $call)))
+    (call $keep (i32.load offset=4 (local.get $out))
+      (i32.load offset=8 (local.get $out)))
+    (global.set $count (i32.const 3))
+    (call $converse (local.get $msg) (local.get $finish) (i32.const 4)))
+
+  ;; resume rebuilds the turn that replay kept, adds the message of the run
+  ;; and chats.
+  (func $resume (param $msg i32) (param $finish i32)
+    (local $e i32) (local $n i32) (local $k i32)
+    (call $entries-get (i64.const 0) (i32.const 64) (i32.const 1280))
+    (if (i32.load8_u (i32.const 1280)) (then (call $err (i32.const 0)) (return)))
+    (local.set $e (i32.load (i32.const 1288)))
+    (local.set $n (i32.load (i32.const 1292)))
+    (block $out
+      (loop $next
+        (br_if $out (i32.eqz (local.get $n)))
+        (if (i32.and (i32.lt_u (local.get $k) (i32.const 6))
+              (call $streq (i32.load offset=24 (local.get $e))
+                (i32.load offset=28 (local.get $e)) (i32.const 472)
+                (i32.const 12)))
+          (then
+            (memory.copy (i32.add (i32.const 5136)
+              (i32.mul (local.get $k) (i32.const 8)))
+              (i32.add (local.get $e) (i32.const 32)) (i32.const 8))
+            (local.set $k (i32.add (local.get $k) (i32.const 1)))))
+        (local.set $e (i32.add (local.get $e) (i32.const 40)))
+        (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+        (br $next)))
+    (if (i32.ne (local.get $k) (i32.const 6))
+      (then (call $err (i32.const 0)) (return)))
+    ;; The first user message: one text part.
+    (memory.fill (i32.const 5320) (i32.const 0) (i32.const 36))
+    (memory.copy (i32.const 5324) (i32.const 5136) (i32.const 8))
+    (memory.fill (i32.const 5000) (i32.const 0) (i32.const 24))
+    (i32.store8 (i32.const 5000) (i32.const 1))
+    (i32.store (i32.const 5004) (i32.const 5320))
+    (i32.store (i32.const 5008) (i32.const 1))
+    ;; The reasoning part and the tool-use part.
+    (memory.fill (i32.const 5200) (i32.const 0) (i32.const 112))
+    (i32.store8 (i32.const 5200) (i32.const 1))
+    (i32.store8 (i32.const 5236) (i32.const 1))
+    (memory.copy (i32.const 5240) (i32.const 5144) (i32.const 8))
+    (i32.store8 (i32.const 5256) (i32.const 2))
+    (memory.copy (i32.const 5260) (i32.const 5152) (i32.const 16))
+    (memory.copy (i32.const 5280) (i32.const 5168) (i32.const 8))
+    (memory.fill (i32.const 5360) (i32.const 0) (i32.const 36))
+    (memory.copy (i32.const 5364) (i32.const 5176) (i32.const 8))
+    (call $put-turn (i32.const 5200) (i32.const 2)
+      (i32.load (i32.const 5152)) (i32.load (i32.const 5156))
+      (i32.const 5360) (i32.const 1))
+    (call $put-user (i32.const 3) (local.get $msg))
+    (global.set $count (i32.const 4))
+    (call $converse (local.get $msg) (local.get $finish) (i32.const 4)))
 
   (func (export "[async-lift-stackful]cosmonic:agent/run@@VERSION@#run")
     (param $p i32)
@@ -669,6 +808,16 @@ constexpr std::string_view AgentWat = R"wat(
             (i32.const 7))
         (then
           (call $converse (local.get $p) (local.get $finish) (i32.const 3))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 456)
+            (i32.const 6))
+        (then
+          (call $replay (local.get $p) (local.get $finish))
+          (br $acted)))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 464)
+            (i32.const 6))
+        (then
+          (call $resume (local.get $p) (local.get $finish))
           (br $acted)))
       (call $converse (local.get $p) (local.get $finish) (i32.const 0)))
     (call $run-events-drop (global.get $events))

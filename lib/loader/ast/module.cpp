@@ -220,8 +220,11 @@ Expect<void> Loader::loadUniversalWASM(AST::Module &Mod) {
     }
   }
 
-  // Fallback to the interpreter mode case: Re-read the code section.
+  // Fallback to the interpreter mode case: Re-read the code section, if any.
   WASMType = InputType::WASM;
+  if (Mod.getCodeSection().getContent().empty()) {
+    return {};
+  }
   FMgr.seek(Mod.getCodeSection().getStartOffset());
   return loadSection(Mod.getCodeSection()).map_error([](auto E) {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));

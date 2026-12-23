@@ -53,6 +53,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -67,6 +69,9 @@
 #include <tuple>
 #include <vector>
 #if !WASMEDGE_OS_WINDOWS
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -807,6 +812,79 @@ function:
 #endif
 
 #if !WASMEDGE_OS_WINDOWS
+void writeFile(const std::filesystem::path &Path,
+               const std::vector<WasmEdge::Byte> &Bytes) {
+  std::ofstream File(Path, std::ios_base::binary);
+  File.write(reinterpret_cast<const char *>(Bytes.data()),
+             static_cast<std::streamsize>(Bytes.size()));
+  ASSERT_TRUE(File);
+}
+
+TEST_F(LinkerTest, HardLinkedOutputWaitsForLock) {
+  constexpr auto HoldTime = std::chrono::milliseconds(500);
+  const auto Output = Directory / "output.wasm";
+  const auto Alias = Directory / "alias.wasm";
+  const auto Object = compileTinyObject(TinyWasm, Directory / "seed.wasm");
+  const std::vector<WasmEdge::Byte> Sentinel{1, 2, 3, 4};
+  writeFile(Output, Sentinel);
+  std::filesystem::create_hard_link(Output, Alias);
+
+  // Hold the lock through one name while a link writes through the other.
+  const int File = ::open(Alias.c_str(), O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(File, 0);
+  const bool Locked = ::flock(File, LOCK_EX) == 0;
+  auto Link = std::async(std::launch::async, [&] {
+    return NativeLinker::link(Object, TinyWasm, Output,
+                              OutputKind::UniversalWasm);
+  });
+  EXPECT_EQ(Link.wait_for(HoldTime), std::future_status::timeout);
+  EXPECT_EQ(readFile(Alias), Sentinel);
+  ::close(File);
+
+  EXPECT_TRUE(Locked);
+  EXPECT_TRUE(Link.get());
+  EXPECT_TRUE(std::filesystem::equivalent(Output, Alias));
+  EXPECT_EQ(execute(Alias), 7U);
+}
+
+TEST_F(LinkerTest, HardLinkedOutputWriteFailure) {
+  constexpr rlim_t SizeLimit = 4096;
+  const auto Output = Directory / "output.wasm";
+  const auto Alias = Directory / "alias.wasm";
+  const auto Object = compileTinyObject(TinyWasm, Directory / "seed.wasm");
+  // A custom section with an empty name makes the output exceed the limit.
+  std::vector<WasmEdge::Byte> LongWasm(TinyWasm.begin(), TinyWasm.end());
+  Writer LongWriter(LongWasm);
+  ASSERT_TRUE(LongWriter.writeByte(0));
+  ASSERT_TRUE(LongWriter.writeULEB(4 * SizeLimit));
+  ASSERT_TRUE(LongWriter.writeZeros(4 * SizeLimit));
+  ASSERT_TRUE(LongWriter.flush());
+  writeFile(Output, {1, 2, 3, 4});
+  std::filesystem::create_hard_link(Output, Alias);
+
+  // Limit the file size, so the write fails after the file is truncated.
+  struct rlimit Old{};
+  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &Old), 0);
+  const auto OldHandler = std::signal(SIGXFSZ, SIG_IGN);
+  struct rlimit Limited = Old;
+  Limited.rlim_cur = SizeLimit;
+  const bool LimitSet = ::setrlimit(RLIMIT_FSIZE, &Limited) == 0;
+  const auto Failed =
+      NativeLinker::link(Object, LongWasm, Output, OutputKind::UniversalWasm);
+  const bool LimitReset = ::setrlimit(RLIMIT_FSIZE, &Old) == 0;
+  std::signal(SIGXFSZ, OldHandler);
+  ASSERT_TRUE(LimitSet && LimitReset);
+  EXPECT_FALSE(Failed);
+  EXPECT_LE(std::filesystem::file_size(Output), SizeLimit);
+  EXPECT_TRUE(std::filesystem::equivalent(Output, Alias));
+
+  // The failed link released the lock, so the next link succeeds.
+  ASSERT_TRUE(
+      NativeLinker::link(Object, LongWasm, Output, OutputKind::UniversalWasm));
+  EXPECT_TRUE(std::filesystem::equivalent(Output, Alias));
+  EXPECT_EQ(execute(Alias), 7U);
+}
+
 TEST_F(LinkerTest, WritesThroughOutputSymlink) {
   const auto Target = Directory / "target.wasm";
   const auto Link = Directory / "link.wasm";
@@ -1384,12 +1462,11 @@ TEST_F(LinkerTest, ConcurrentLink) {
     const auto Object = compileTinyObject(TinyWasm, Directory / "seed.wasm");
     // A custom section with an empty name and zeros makes the long input.
     std::vector<WasmEdge::Byte> LongWasm(TinyWasm.begin(), TinyWasm.end());
-    LongWasm.push_back(0x00);
-    for (uint32_t Size = PaddingSize; Size != 0; Size >>= 7) {
-      LongWasm.push_back(static_cast<WasmEdge::Byte>(
-          (Size & 0x7FU) | (Size > 0x7FU ? 0x80U : 0U)));
-    }
-    LongWasm.resize(LongWasm.size() + PaddingSize);
+    Writer LongWriter(LongWasm);
+    ASSERT_TRUE(LongWriter.writeByte(0));
+    ASSERT_TRUE(LongWriter.writeULEB(PaddingSize));
+    ASSERT_TRUE(LongWriter.writeZeros(PaddingSize));
+    ASSERT_TRUE(LongWriter.flush());
     const auto Short = Directory / "short.wasm";
     const auto Long = Directory / "long.wasm";
     const auto Output = Directory / "linked.wasm";
@@ -1419,6 +1496,7 @@ TEST_F(LinkerTest, ConcurrentLink) {
       EXPECT_TRUE(Second.get());
       const auto Bytes = readFile(Output);
       ASSERT_TRUE(Bytes == ShortBytes || Bytes == LongBytes);
+      ASSERT_TRUE(std::filesystem::equivalent(Output, Alias));
     }
     expectNoTemporaryFiles();
   }

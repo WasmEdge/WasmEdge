@@ -634,8 +634,11 @@ retrieveFuncRef(const RefVariant &Val) {
   return Val.getPtr<Runtime::Instance::FunctionInstance>();
 }
 
-template <typename T> inline T &retrieveExternRef(const RefVariant &Val) {
-  return *Val.getPtr<T>();
+template <typename T> inline T *retrieveExternRef(const RefVariant &Val) {
+  if (!Val.getType().isExternRefType()) {
+    return nullptr;
+  }
+  return Val.getPtr<T>();
 }
 
 // <<<<<<<< Functions to retrieve reference inners <<<<<<<<<<<<<<<<<<<<<<<<<<<<<

@@ -295,6 +295,10 @@ WasmEdge_ValueGetFuncRef(const WasmEdge_Value Val) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Retrieve the external reference from the WASM value.
 ///
+/// An external reference that a module made from a reference of its own, with
+/// `extern.convert_any`, holds no object of the host: this function returns
+/// NULL for it, while `WasmEdge_ValueIsNullRef` returns false.
+///
 /// \param Val the WasmEdge_Value struct.
 ///
 /// \returns external reference in the input struct. NULL if the value is not

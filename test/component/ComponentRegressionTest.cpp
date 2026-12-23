@@ -4474,6 +4474,157 @@ Plugin::Plugin::PluginDescriptor PluginDesc{
     /* AddOptions */ nullptr,
 };
 
+#ifdef WASMEDGE_USE_LLVM
+TEST(ComponentRegressionTest, JITCompilesCoreModules) {
+  // Test the JIT of the core modules of a component.
+  //
+  //   1.  The core modules of the active component run compiled, also the one
+  //       of a nested component, and also when it is instantiated again.
+  //   2.  A component registered from an AST runs compiled, and the AST of the
+  //       caller gets no compiled code.
+  //   3.  The lazy JIT mode runs the core modules in the interpreter.
+  //   4.  A core module that the compiler refuses runs in the interpreter.
+
+  // (component
+  //   (core module $M
+  //     (func (export "dup") (param i64) (result i64)
+  //       local.get 0
+  //       local.get 0
+  //       i64.add))
+  //   (core instance $m (instantiate $M))
+  //   (func (export "dup") (param "a" s64) (result s64)
+  //     (canon lift (core func $m "dup")))
+  //   (component $C
+  //     (core module $N
+  //       (func (export "inc") (param i64) (result i64)
+  //         local.get 0
+  //         i64.const 1
+  //         i64.add))
+  //     (core instance $n (instantiate $N))
+  //     (func (export "inc") (param "a" s64) (result s64)
+  //       (canon lift (core func $n "inc"))))
+  //   (instance $c (instantiate $C))
+  //   (export "inc" (func $c "inc")))
+  std::array<WasmEdge::Byte, 218> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x28, 0x00, 0x61,
+      0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7e,
+      0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x64, 0x75,
+      0x70, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x00,
+      0x7c, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x08, 0x01, 0x40,
+      0x01, 0x01, 0x61, 0x78, 0x00, 0x78, 0x06, 0x09, 0x01, 0x00, 0x00, 0x01,
+      0x00, 0x03, 0x64, 0x75, 0x70, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x04, 0x60, 0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01,
+      0x28, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01,
+      0x60, 0x01, 0x7e, 0x01, 0x7e, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01,
+      0x03, 0x69, 0x6e, 0x63, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20,
+      0x00, 0x42, 0x01, 0x7c, 0x0b, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07,
+      0x08, 0x01, 0x40, 0x01, 0x01, 0x61, 0x78, 0x00, 0x78, 0x06, 0x09, 0x01,
+      0x00, 0x00, 0x01, 0x00, 0x03, 0x69, 0x6e, 0x63, 0x08, 0x06, 0x01, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x0b, 0x09, 0x01, 0x00, 0x03, 0x69, 0x6e, 0x63,
+      0x01, 0x00, 0x00, 0x05, 0x04, 0x01, 0x00, 0x00, 0x00, 0x06, 0x08, 0x01,
+      0x01, 0x00, 0x00, 0x03, 0x69, 0x6e, 0x63, 0x0b, 0x11, 0x02, 0x00, 0x03,
+      0x69, 0x6e, 0x63, 0x01, 0x01, 0x00, 0x00, 0x03, 0x64, 0x75, 0x70, 0x01,
+      0x00, 0x00};
+  const std::vector<ComponentValVariant> Args = {
+      ComponentValVariant{static_cast<int64_t>(100)}};
+  const std::vector<ComponentValType> ArgTypes = {
+      ComponentValType(ComponentTypeCode::S64)};
+
+  // Active component, instantiated twice.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    for (uint32_t I = 0; I < 2; ++I) {
+      ASSERT_TRUE(VM.instantiate());
+      const auto *Inst = VM.getActiveComponent();
+      ASSERT_NE(Inst, nullptr);
+      auto Dup = Inst->getCoreFunction(0);
+      ASSERT_TRUE(Dup);
+      EXPECT_TRUE((*Dup)->isCompiledFunction());
+      auto Nested = Inst->getComponentInstance(0);
+      ASSERT_TRUE(Nested);
+      auto Inc = (*Nested)->getCoreFunction(0);
+      ASSERT_TRUE(Inc);
+      EXPECT_TRUE((*Inc)->isCompiledFunction());
+
+      auto Res = VM.execute("dup", Args, ArgTypes);
+      ASSERT_TRUE(Res);
+      EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+      Res = VM.execute("inc", Args, ArgTypes);
+      ASSERT_TRUE(Res);
+      EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 101);
+    }
+  }
+
+  // Component registered from an AST.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    Loader::Loader Load(Conf);
+    auto CompAST = Load.parseComponent(Wasm);
+    ASSERT_TRUE(CompAST);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.registerComponent("comp", **CompAST));
+
+    const auto *Inst = VM.getStoreManager().findInstance("comp");
+    ASSERT_NE(Inst, nullptr);
+    auto Dup = Inst->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_TRUE((*Dup)->isCompiledFunction());
+    auto Res = VM.execute("comp", "dup", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+
+    for (const auto &Sec : (*CompAST)->getSections()) {
+      if (const auto *ModSec =
+              std::get_if<AST::Component::CoreModuleSection>(&Sec)) {
+        EXPECT_FALSE(ModSec->getContent().getSymbol());
+      }
+    }
+  }
+
+  // Lazy JIT mode.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Dup = VM.getActiveComponent()->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_FALSE((*Dup)->isCompiledFunction());
+    auto Res = VM.execute("dup", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+  }
+
+  // JIT mode with a proposal that the compiler refuses.
+  {
+    Configure Conf;
+    Conf.addProposal(Proposal::Component);
+    Conf.addProposal(Proposal::Annotations);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Dup = VM.getActiveComponent()->getCoreFunction(0);
+    ASSERT_TRUE(Dup);
+    EXPECT_FALSE((*Dup)->isCompiledFunction());
+    auto Res = VM.execute("dup", Args, ArgTypes);
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+  }
+}
+#endif
+
 TEST(ComponentRegressionTest, PluginComponentLifetime) {
   Plugin::Plugin::registerPlugin(&PluginDesc);
   ASSERT_NE(Plugin::Plugin::find("wasmedge_test_plugin_component"), nullptr);

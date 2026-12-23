@@ -208,6 +208,9 @@ private:
   unsafeRegisterComponent(std::string_view Name,
                           const AST::Component::Component &CompAST);
   Expect<void>
+  unsafeRegisterComponent(std::string_view Name,
+                          std::unique_ptr<AST::Component::Component> CompAST);
+  Expect<void>
   unsafeRegisterComponent(const Runtime::Instance::ComponentInstance &CompInst);
 
   Expect<void> unsafeLoadWasm(const std::filesystem::path &Path);
@@ -216,6 +219,8 @@ private:
   unsafeLoadWasm(std::unique_ptr<AST::Component::Component> CompAST);
 
   Expect<void> unsafeValidate();
+  void unsafeLoadJITExecutable(AST::Component::Component &CompAST);
+  void unsafeLoadJITExecutable(AST::Module &Mod);
   Expect<void> unsafeInstantiate();
 
   Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>

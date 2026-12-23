@@ -35,6 +35,12 @@ public:
   /// records this choice in the Data that codegen links.
   static bool usesNativeLinker(const Configure &Conf) noexcept;
 
+  /// Fail if the dump option would write a dump over the input or the output.
+  /// Callers that read the input from a file call this before they compile.
+  Expect<void>
+  checkDumpPaths(const std::filesystem::path &InputPath,
+                 const std::filesystem::path &OutputPath) const noexcept;
+
 private:
   const Configure Conf;
 };

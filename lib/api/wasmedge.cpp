@@ -2089,6 +2089,8 @@ WasmEdge_CompilerCompile(WasmEdge_CompilerContext *Cxt [[maybe_unused]],
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
         EXPECTED_TRY(Cxt->Compiler.checkConfigure());
+        EXPECTED_TRY(
+            Cxt->CodeGen.checkDumpPaths(genPath(InPath), genPath(OutPath)));
         EXPECTED_TRY(auto Data, Cxt->Load.loadFile(genPath(InPath)));
         return compileBytes(*Cxt, Data, genPath(OutPath));
       },

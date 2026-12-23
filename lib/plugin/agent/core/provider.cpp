@@ -6,6 +6,7 @@
 #include "core/json.h"
 #include "core/jsonread.h"
 #include "core/openai.h"
+#include "core/responses.h"
 
 #include <algorithm>
 #include <array>
@@ -125,6 +126,9 @@ std::unique_ptr<ProviderCodec>
 makeCodec(std::shared_ptr<const ModelHandle> Model) {
   if (!Model) {
     return nullptr;
+  }
+  if (Model->usesResponses()) {
+    return makeResponsesCodec(std::move(Model));
   }
   if (Model->Binding.Kind == Provider::OpenAI) {
     return makeOpenAICodec(std::move(Model));

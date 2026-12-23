@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/models.h"
+#include "core/provider.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -590,6 +591,25 @@ TEST(AgentModelsTest, Api) {
     auto B = Reg.open("b");
     ASSERT_TRUE(B);
     EXPECT_FALSE((*B)->usesResponses());
+  }
+
+  // 4. The codec and the endpoint follow the choice and the flag.
+  {
+    auto Reg = makeRegistry({bind("a", Provider::OpenAI, "m", Url),
+                             bind("b", Provider::OpenAI, "m", Url)},
+                            {{"b", withApi(OpenAIApi::Chat)}});
+    const auto PathOf = [&Reg](const char *Alias) {
+      ChatRequest Request;
+      Request.Messages.push_back(
+          UserMessage{{TextContent{"Hi"}}, std::nullopt});
+      auto Prepared = makeCodec(*Reg.open(Alias))->prepare(Request);
+      EXPECT_TRUE(Prepared);
+      return Prepared ? Prepared->Http.Target.Path : std::string();
+    };
+    EXPECT_EQ(PathOf("a"), "/v1/responses");
+    EXPECT_EQ(PathOf("b"), "/v1/chat/completions");
+    (*Reg.open("a"))->ChatOnly->store(true);
+    EXPECT_EQ(PathOf("a"), "/v1/chat/completions");
   }
 }
 

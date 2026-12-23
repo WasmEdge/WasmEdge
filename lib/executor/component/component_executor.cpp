@@ -76,7 +76,8 @@ ComponentExecutor::invoke(
   if (Params.size() != ExpTypes.size() ||
       (!ParamTypes.empty() && ParamTypes.size() != ExpTypes.size())) {
     spdlog::error(ErrCode::Value::FuncSigMismatch);
-    spdlog::error(ErrInfo::InfoMismatch(ExpTypes.size(), Params.size()));
+    spdlog::error(ErrInfo::InfoMismatch(ErrInfo::InfoMismatch::CountTag{},
+                                        ExpTypes.size(), Params.size()));
     return Unexpect(ErrCode::Value::FuncSigMismatch);
   }
   for (size_t I = 0; I < ExpTypes.size(); ++I) {
@@ -139,7 +140,8 @@ ComponentExecutor::invoke(
     const auto RetTypes = FuncType.getResultValTypes();
     if (Results.size() != RetTypes.size()) {
       spdlog::error(ErrCode::Value::FuncSigMismatch);
-      spdlog::error(ErrInfo::InfoMismatch(RetTypes.size(), Results.size()));
+      spdlog::error(ErrInfo::InfoMismatch(ErrInfo::InfoMismatch::CountTag{},
+                                          RetTypes.size(), Results.size()));
       return Unexpect(ErrCode::Value::FuncSigMismatch);
     }
     Returns.reserve(Results.size());

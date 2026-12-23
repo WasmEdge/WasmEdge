@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "common/defines.h"
 #include "common/errcode.h"
 #include "common/span.h"
 #include <array>
@@ -44,4 +45,8 @@ private:
 
 } // namespace WasmEdge
 
+#if WASMEDGE_OS_WINDOWS
 #define PREPARE_FAULT(f) (static_cast<uint32_t>(setjmp((f).buffer())))
+#else
+#define PREPARE_FAULT(f) (static_cast<uint32_t>(_setjmp((f).buffer())))
+#endif

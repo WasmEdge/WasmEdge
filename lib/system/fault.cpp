@@ -118,7 +118,11 @@ Fault::~Fault() noexcept {
   assuming(localHandler != nullptr);
   auto Buffer = stackTrace(localHandler->StackTraceBuffer);
   localHandler->StackTraceSize = Buffer.size();
+#if WASMEDGE_OS_WINDOWS
   longjmp(localHandler->Buffer, static_cast<int>(Error.operator uint32_t()));
+#else
+  _longjmp(localHandler->Buffer, static_cast<int>(Error.operator uint32_t()));
+#endif
 }
 
 } // namespace WasmEdge

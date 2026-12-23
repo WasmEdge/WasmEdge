@@ -331,16 +331,19 @@ Expect<OutputTarget> resolveOutput(const std::filesystem::path &Output,
 }
 
 // Wait for other links that write the same file, possibly under another name.
-// The lock is best effort, because some file systems do not support it. Closing
-// the file releases it.
-void lockOutput(int File) noexcept {
+// Closing the file releases the lock.
+std::error_code lockOutput([[maybe_unused]] int File) noexcept {
 #if !WASMEDGE_OS_WINDOWS
-  while (::flock(File, LOCK_EX) != 0 && errno == EINTR) {
+  while (::flock(File, LOCK_EX) != 0) {
+    if (errno != EINTR) {
+      return {errno, std::generic_category()};
+    }
   }
-#elif LLVM_VERSION_MAJOR < 11
-  static_cast<void>(File);
+  return {};
+#elif LLVM_VERSION_MAJOR < 12
+  return std::make_error_code(std::errc::function_not_supported);
 #else
-  static_cast<void>(llvm::sys::fs::lockFile(File));
+  return llvm::sys::fs::lockFile(File);
 #endif
 }
 
@@ -361,7 +364,12 @@ Expect<void> writeInPlace(const OutputTarget &Target,
   }
   Writer OutputWriter(File);
   if (Target.Mode == OutputMode::Overwrite) {
-    lockOutput(File);
+    // Some file systems have no locks, so a failure does not stop the link.
+    if (const auto Error = lockOutput(File)) {
+      spdlog::warn("AOT output: cannot lock {}: {}; another link that writes "
+                   "the file at the same time can corrupt it"sv,
+                   u8string(Target.Path), Error.message());
+    }
     if (llvm::sys::fs::resize_file(File, 0)) {
       return makeStageError("output truncation"sv);
     }

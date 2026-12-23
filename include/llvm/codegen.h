@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "ast/component/component.h"
 #include "ast/module.h"
 #include "common/configure.h"
 #include "common/errcode.h"
@@ -21,6 +22,7 @@
 #include "llvm/data.h"
 
 #include <mutex>
+#include <vector>
 
 namespace WasmEdge::LLVM {
 
@@ -29,6 +31,12 @@ class CodeGen {
 public:
   CodeGen(const Configure &Conf) noexcept : Conf(Conf) {}
   Expect<void> codegen(Span<const Byte> WasmData, Data D,
+                       std::filesystem::path OutputPath) noexcept;
+  /// Write the component with the AOT section of every core module. Comp is
+  /// parsed from WasmData, and D is the output of Compiler::compile for it.
+  Expect<void> codegen(Span<const Byte> WasmData,
+                       const AST::Component::Component &Comp,
+                       std::vector<Data> D,
                        std::filesystem::path OutputPath) noexcept;
 
   /// Whether Configure selects the native linker instead of lld. Compiler

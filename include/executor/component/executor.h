@@ -94,6 +94,10 @@ public:
          Span<const ComponentValVariant> Params,
          Span<const ComponentValType> ParamTypes);
 
+  /// Copy a component into Comp, as a root instance does for the one it owns.
+  void copyComponent(const AST::Component::Component &Src,
+                     AST::Component::Component &Comp) noexcept;
+
   /// Run a canonical built-in; the canonical function calls back here.
   Expect<void> runCanon(const Component::CanonFunction &Canon,
                         Span<const ValVariant> Args, Span<ValVariant> Rets);
@@ -159,8 +163,6 @@ private:
 
   /// \name Copies of the AST definitions a root instance owns.
   /// @{
-  void copyComponent(const AST::Component::Component &Src,
-                     AST::Component::Component &Comp) noexcept;
   void copySection(const AST::Component::CoreTypeSection &Src,
                    AST::Component::CoreTypeSection &Sec) noexcept;
   void copySection(const AST::Component::ComponentSection &Src,

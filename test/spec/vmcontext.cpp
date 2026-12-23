@@ -27,8 +27,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace WasmEdge {
 
@@ -155,10 +158,13 @@ Expect<void> SpecTestVMContext::instantiate(const std::string &ModName,
   const auto &Comp =
       *std::get<std::unique_ptr<AST::Component::Component>>(Unit);
   if (!ModName.empty()) {
-    return CompVM.registerComponent(ModName, Comp);
+    EXPECTED_TRY(CompVM.registerComponent(ModName, Comp));
+    checkComponentCompiled(ModName);
+    return {};
   }
   std::string CompName = "\xFF*"s + std::to_string(ActiveCompCount++);
   EXPECTED_TRY(CompVM.registerComponent(CompName, Comp));
+  checkComponentCompiled(CompName);
   if (!ActiveCompName.empty()) {
     EXPECTED_TRY(CompVM.unregisterComponent(ActiveCompName));
   }
@@ -231,6 +237,33 @@ SpecTestVMContext::findComponentFunction(const std::string &ModName,
 const std::string &
 SpecTestVMContext::getCompName(const std::string &ModName) const {
   return ModName.empty() ? ActiveCompName : ModName;
+}
+
+void SpecTestVMContext::checkComponentCompiled(const std::string &CompName) {
+  if (VM.getExecutor().getConfigure().getRuntimeConfigure().getRunMode() !=
+      RunMode::JIT) {
+    return;
+  }
+  // A fallback to the interpreter gives the same results, so only the
+  // compiled code on the core modules tells the two apart.
+  std::vector<const Runtime::Instance::ComponentInstance *> Insts = {
+      CompVM.getStoreManager().findInstance(CompName)};
+  while (!Insts.empty()) {
+    const auto *Inst = Insts.back();
+    Insts.pop_back();
+    if (Inst == nullptr) {
+      continue;
+    }
+    for (uint32_t I = 0; auto Mod = Inst->getModule(I); ++I) {
+      const auto CodeSegs = (*Mod)->getCodeSection().getContent();
+      if (!CodeSegs.empty() && !CodeSegs[0].getSymbol()) {
+        ADD_FAILURE() << "a core module of the component is not compiled";
+      }
+    }
+    for (uint32_t I = 0; auto Nested = Inst->getComponentInstance(I); ++I) {
+      Insts.push_back(*Nested);
+    }
+  }
 }
 
 #ifdef WASMEDGE_USE_LLVM

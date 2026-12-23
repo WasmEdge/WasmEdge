@@ -6,10 +6,14 @@
 #include "common/errinfo.h"
 #include "common/spdlog.h"
 #include "plugin/plugin.h"
+#include "llvm/compiler.h"
+#include "llvm/jit.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace std::literals;
@@ -18,7 +22,8 @@ namespace WasmEdge {
 namespace VM {
 
 ComponentVM::ComponentVM(const Configure &Conf)
-    : Conf(Conf), Stage(VMStage::Inited), LoaderEngine(Conf),
+    : Conf(Conf), Stage(VMStage::Inited),
+      LoaderEngine(Conf, &Executor::Executor::Intrinsics),
       ValidatorEngine(Conf), CoreExecutorEngine(Conf, &Stat),
       Store(std::make_unique<Runtime::Component::StoreManager>()),
       StoreRef(*Store), ExecutorEngine(CoreExecutorEngine) {
@@ -27,7 +32,8 @@ ComponentVM::ComponentVM(const Configure &Conf)
 
 ComponentVM::ComponentVM(const Configure &Conf,
                          Runtime::Component::StoreManager &S)
-    : Conf(Conf), Stage(VMStage::Inited), LoaderEngine(Conf),
+    : Conf(Conf), Stage(VMStage::Inited),
+      LoaderEngine(Conf, &Executor::Executor::Intrinsics),
       ValidatorEngine(Conf), CoreExecutorEngine(Conf, &Stat), StoreRef(S),
       ExecutorEngine(CoreExecutorEngine) {
   unsafeInitVM();
@@ -43,6 +49,11 @@ ComponentVM::~ComponentVM() {
 }
 
 void ComponentVM::unsafeInitVM() {
+  // The lazy JIT engine binds to core module instances of the core VM only.
+  if (Conf.getRuntimeConfigure().getRunMode() == RunMode::LazyJIT) {
+    spdlog::warn("Lazy JIT is not supported for components, falling back to "
+                 "interpreter."sv);
+  }
   unsafeLoadPlugInHosts();
   unsafeRegisterPlugInHosts();
 }
@@ -70,21 +81,40 @@ Expect<void>
 ComponentVM::unsafeRegisterComponent(std::string_view Name,
                                      const std::filesystem::path &Path) {
   EXPECTED_TRY(auto CompAST, LoaderEngine.parseComponent(Path));
-  return unsafeRegisterComponent(Name, *CompAST);
+  return unsafeRegisterComponent(Name, std::move(CompAST));
 }
 
 Expect<void> ComponentVM::unsafeRegisterComponent(std::string_view Name,
                                                   Span<const Byte> Code) {
   EXPECTED_TRY(auto CompAST, LoaderEngine.parseComponent(Code));
-  return unsafeRegisterComponent(Name, *CompAST);
+  return unsafeRegisterComponent(Name, std::move(CompAST));
 }
 
 Expect<void>
 ComponentVM::unsafeRegisterComponent(std::string_view Name,
                                      const AST::Component::Component &CompAST) {
+#ifdef WASMEDGE_USE_LLVM
+  if (Conf.getRuntimeConfigure().getRunMode() == RunMode::JIT) {
+    // JIT hooks the compiled executables into the AST modules, so register an
+    // owned copy instead of mutating the caller's component.
+    auto Owned = std::make_unique<AST::Component::Component>();
+    ExecutorEngine.copyComponent(CompAST, *Owned);
+    return unsafeRegisterComponent(Name, std::move(Owned));
+  }
+#endif
   EXPECTED_TRY(ValidatorEngine.validate(CompAST));
   EXPECTED_TRY(auto CompInst,
                ExecutorEngine.registerComponent(StoreRef, CompAST, Name));
+  RegCompInsts.push_back(std::move(CompInst));
+  return {};
+}
+
+Expect<void> ComponentVM::unsafeRegisterComponent(
+    std::string_view Name, std::unique_ptr<AST::Component::Component> CompAST) {
+  EXPECTED_TRY(ValidatorEngine.validate(*CompAST));
+  unsafeLoadJITExecutable(*CompAST);
+  EXPECTED_TRY(auto CompInst,
+               ExecutorEngine.registerComponent(StoreRef, *CompAST, Name));
   RegCompInsts.push_back(std::move(CompInst));
   return {};
 }
@@ -138,11 +168,67 @@ Expect<void> ComponentVM::unsafeValidate() {
   return {};
 }
 
+void ComponentVM::unsafeLoadJITExecutable(
+    [[maybe_unused]] AST::Component::Component &CompAST) {
+  if (Conf.getRuntimeConfigure().getRunMode() != RunMode::JIT) {
+    return;
+  }
+#ifdef WASMEDGE_USE_LLVM
+  // Only the core modules are compiled, also those of the nested components.
+  for (auto &Sec : CompAST.getSections()) {
+    if (auto *ModSec = std::get_if<AST::Component::CoreModuleSection>(&Sec)) {
+      unsafeLoadJITExecutable(ModSec->getContent());
+    } else if (auto *CompSec =
+                   std::get_if<AST::Component::ComponentSection>(&Sec)) {
+      unsafeLoadJITExecutable(*CompSec->getContent());
+    }
+  }
+#else
+  spdlog::warn("JIT was requested but WasmEdge was built without LLVM, "
+               "falling back to interpreter."sv);
+#endif
+}
+
+void ComponentVM::unsafeLoadJITExecutable([[maybe_unused]] AST::Module &Mod) {
+#ifdef WASMEDGE_USE_LLVM
+  if (Mod.getSymbol()) {
+    return;
+  }
+  LLVM::Compiler Compiler(Conf);
+  if (auto Res = Compiler.checkConfigure(); !Res) {
+    spdlog::error("Compiler Configure failed. Error code: {}, use "
+                  "interpreter mode instead."sv,
+                  static_cast<uint32_t>(Res.error()));
+    return;
+  }
+  auto Data = Compiler.compile(Mod, LLVM::Compiler::Consumer::JIT);
+  if (!Data) {
+    spdlog::error("Compilation failed. Error code: {}, use "
+                  "interpreter mode instead."sv,
+                  static_cast<uint32_t>(Data.error()));
+    return;
+  }
+  LLVM::JIT JIT(Conf);
+  auto Exec = JIT.load(std::move(*Data));
+  if (!Exec) {
+    spdlog::warn("JIT failed. Error code: {}, use interpreter mode instead."sv,
+                 static_cast<uint32_t>(Exec.error()));
+    return;
+  }
+  if (auto Res = LoaderEngine.loadExecutable(Mod, std::move(*Exec)); !Res) {
+    spdlog::warn("Loader failed. Error code: {}, use interpreter "
+                 "mode instead."sv,
+                 static_cast<uint32_t>(Res.error()));
+  }
+#endif
+}
+
 Expect<void> ComponentVM::unsafeInstantiate() {
   if (Stage < VMStage::Validated || Comp == nullptr) {
     spdlog::error(ErrCode::Value::WrongVMWorkflow);
     return Unexpect(ErrCode::Value::WrongVMWorkflow);
   }
+  unsafeLoadJITExecutable(*Comp);
   // Release the old instance only after the instantiation succeeds, so a
   // failed re-instantiation keeps it active.
   EXPECTED_TRY(auto NewCompInst,

@@ -46,6 +46,10 @@ TEST_P(SpecJITTest, JIT) {
 
 TEST_P(SpecJITTest, LazyJIT) {
   auto [Proposal, Config, UnitName] = T.resolve(GetParam());
+  if (Config.hasProposal(WasmEdge::Proposal::Component)) {
+    GTEST_SKIP() << "the lazy JIT does not compile the core modules of a "
+                    "component";
+  }
   Config.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
   Config.getCompilerConfigure().setOptimizationLevel(
       WasmEdge::CompilerConfigure::OptimizationLevel::O0);

@@ -85,8 +85,7 @@ struct DriverToolOptions : public DriverProposalOptions,
                               PO::MetaVar("LEVEL"sv),
                               PO::DefaultValue(std::optional<std::string>())),
         ConfEnableCoredump(PO::Description(
-            "Enable coredump when WebAssembly enters a trap. Requires the "
-            "interpreter run mode, otherwise it is disabled"sv)),
+            "Enable coredump when WebAssembly enters a trap."sv)),
         ConfCoredumpWasmgdb(
             PO::Description("Enable coredump in the format expected by the "
                             "wasmgdb debugger, which differs from the one of "

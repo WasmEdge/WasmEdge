@@ -1157,7 +1157,7 @@ WasiExpect<void> INode::sockRecvFrom(Span<Span<uint8_t>> RiData,
         std::memcpy(Address.data(), &SockAddr4.sin_addr, sizeof(in_addr));
       }
       if (PortPtr != nullptr) {
-        *PortPtr = SockAddr4.sin_port;
+        *PortPtr = EndianValue(ntohs(SockAddr4.sin_port)).le();
       }
       break;
     }
@@ -1170,7 +1170,7 @@ WasiExpect<void> INode::sockRecvFrom(Span<Span<uint8_t>> RiData,
         std::memcpy(Address.data(), &SockAddr6.sin6_addr, sizeof(in6_addr));
       }
       if (PortPtr != nullptr) {
-        *PortPtr = SockAddr6.sin6_port;
+        *PortPtr = EndianValue(ntohs(SockAddr6.sin6_port)).le();
       }
       break;
     }

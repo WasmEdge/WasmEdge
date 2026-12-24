@@ -55,7 +55,7 @@ Expect<int32_t> AVFormatOpenInput::body(const Runtime::CallingFrame &Frame,
                                         uint32_t UrlPtr, uint32_t UrlSize,
                                         uint32_t AvInputFormatId,
                                         uint32_t AvDictionaryId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvFormatCtxId, MemInst, uint32_t, AvFormatCtxPtr,
                 "Failed when accessing the return AVFormatContext Memory"sv);
   *AvFormatCtxId = 0;
@@ -167,7 +167,7 @@ Expect<int32_t> AVFormatSeekFile::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVDumpFormat::body(const Runtime::CallingFrame &Frame,
                                    uint32_t AvFormatCtxId, int32_t Idx,
                                    uint32_t UrlPtr, uint32_t UrlSize, int32_t) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(UrlBuf, MemInst, char, UrlPtr, UrlSize, "");
 
   std::string TargetUrl(UrlBuf.data(), UrlSize);
@@ -292,7 +292,7 @@ Expect<int32_t> AVFormatAllocOutputContext2::body(
     uint32_t AVOutputFormatId, uint32_t FormatNamePtr, uint32_t FormatLen,
     uint32_t FileNamePtr, uint32_t FileNameLen) {
   std::string Format;
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvFormatCtxId, MemInst, uint32_t, AvFormatCtxPtr,
                 "Failed when accessing the return AVFormatContext Memory"sv);
   *AvFormatCtxId = 0;
@@ -330,7 +330,7 @@ Expect<int32_t> AVFormatAllocOutputContext2::body(
 Expect<int32_t> AVIOOpen::body(const Runtime::CallingFrame &Frame,
                                uint32_t AvFormatCtxId, uint32_t FileNamePtr,
                                uint32_t FileNameLen, int32_t Flags) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(FileId, MemInst, char, FileNamePtr, FileNameLen,
                  "Failed when accessing the return FileName memory"sv);
 
@@ -351,7 +351,7 @@ Expect<int32_t> AVIOOpen2::body(const Runtime::CallingFrame &Frame,
                                 uint32_t UrlLen, int32_t Flags,
                                 uint32_t AVIOInterruptCBId,
                                 uint32_t AVDictionaryId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(UrlId, MemInst, char, UrlPtr, UrlLen,
                  "Failed when accessing the return Url memory"sv);
 
@@ -380,7 +380,7 @@ Expect<uint32_t> AVFormatVersion::body(const Runtime::CallingFrame &) {
 
 Expect<int32_t> AVChapterMallocz::body(const Runtime::CallingFrame &Frame,
                                        uint32_t AVChapterPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvChapterId, MemInst, uint32_t, AVChapterPtr,
                 "Failed to access Memory for AVChapterPtr"sv)
 
@@ -394,7 +394,7 @@ Expect<int32_t> AVChapterDynarrayAdd::body(const Runtime::CallingFrame &Frame,
                                            uint32_t AvFormatCtxId,
                                            int32_t NbChaptersPtr,
                                            uint32_t AvChapterId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(NbChapters, MemInst, int32_t, NbChaptersPtr,
                 "Failed to access Memory for NbChaptersPtr"sv)
 
@@ -515,7 +515,7 @@ Expect<uint32_t> AVGuessCodec::body(const Runtime::CallingFrame &Frame,
                                     uint32_t ShortNameLen, uint32_t FileNamePtr,
                                     uint32_t FileNameLen, uint32_t MimeTypePtr,
                                     uint32_t MimeTypeLen, int32_t MediaTypeId) {
-  auto *MemInst = Frame.getMemoryByIndex(0);
+  auto *MemInst = Frame.getExportedMemory();
   if (unlikely(MemInst == nullptr)) {
     spdlog::error("[WasmEdge-FFmpeg] Memory instance not found."sv);
     return FFmpegUtils::CodecID::fromAVCodecID(AV_CODEC_ID_NONE);
@@ -556,7 +556,7 @@ AVFormatConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVFormatConfiguration::body(const Runtime::CallingFrame &Frame,
                                             uint32_t ConfigPtr,
                                             uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = avformat_configuration();
@@ -572,7 +572,7 @@ Expect<int32_t> AVFormatLicenseLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVFormatLicense::body(const Runtime::CallingFrame &Frame,
                                       uint32_t LicensePtr,
                                       uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = avformat_license();

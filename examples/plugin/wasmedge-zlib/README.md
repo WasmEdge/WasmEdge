@@ -47,7 +47,7 @@ export WASMEDGE_PATH=$PWD
 # To tell Wasmedge where to find wasmedge-zlib plugin.
 export WASMEDGE_PLUGIN_PATH=$WASMEDGE_PATH/build/plugins/wasmedge_zlib
 mkdir build; cd build
-cmake .. -DWASMEDGE_PLUGIN_WASMEDGE_ZLIB=ON
+cmake .. -DWASMEDGE_PLUGIN_ZLIB=ON
 # In case you don't want `AOT` support, try the variant below
 # cmake .. -DWASMEDGE_PLUGIN_ZLIB=ON -DWASMEDGE_USE_LLVM=OFF
 cmake --build . -j
@@ -57,7 +57,7 @@ cmake --build . -j
 ## Build and Run the example using Make
 
 ```bash
-cd ./examples/plugin/wasmedge-zlib/
+cd ../examples/plugin/wasmedge-zlib/
 make all # Build both native and WebAssembly versions
 make clean # Clean the build directory
 make native # Build the native version

@@ -47,7 +47,7 @@ int main() {
 
   while (fgets(Buf, 256, stdin)) {
     auto End = strchr(Buf, '\n');
-    if (*End)
+    if (End)
       *End = '\0';
 
     write(SockFd, Buf, strlen(Buf));

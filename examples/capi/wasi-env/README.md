@@ -39,17 +39,28 @@ The example C program use the WasmEdge C API to initialize the WASI environment 
   };
   const char *const Envs[] = {&EnvStrs[0], &EnvStrs[10], &EnvStrs[20]};
 
+  /* Redirect stdout to a file */
+  int OutFd = open("stdout.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
   /* Set the environment variables and arguments. */
   WasmEdge_ModuleInstanceContext *WasiCxt =
       WasmEdge_VMGetImportModuleContext(VMCxt, WasmEdge_HostRegistration_Wasi);
-  WasmEdge_ModuleInstanceInitWASI(WasiCxt, argv, argc, Envs, 3, NULL, 0);
+
+  /* Initialize WASI with environment variables, arguments, preopens, and fd
+     redirection. */
+  WasmEdge_ModuleInstanceInitWASIWithFds(WasiCxt, argv, argc, Envs, 3, NULL,
+                                         0,            // No preopens
+                                         STDIN_FILENO, // fd_in = 0 (stdin)
+                                         OutFd, // fd_out = redirect to file
+                                         STDERR_FILENO // fd_err = stderr
+  );
 ```
 
-The command line arguments are set as the same as the args of the C program, and the environment variables are set as the list `ENV1=VAL1, ENV2=VAL2, ENV3=VAL3`.
+The command line arguments are set as the same as the args of the C program, and the environment variables are set as the list `ENV1=VAL1, ENV2=VAL2, ENV3=VAL3`. The standard output of the WASM is redirected to the file `stdout.txt`.
 
 ## Installation
 
-Before trying this example, the [WasmEdge installation](https://wasmedge.org/book/en/quick_start/install.html) after the version 0.10.0 is required.
+Before trying this example, the [WasmEdge installation](https://wasmedge.org/docs/start/install) 0.16.0 or later is required.
 
 ```bash
 curl -sSf https://raw.githubusercontent.com/WasmEdge/WasmEdge/master/utils/install.sh | bash
@@ -84,9 +95,10 @@ cp ./target/wasm32-wasip1/release/wasi_get_env.wasm ../
 ./set_wasi_env.out
 ```
 
-The standard output of this example will be the following:
+The program prints nothing. The output of the WASM is in `stdout.txt`:
 
 ```bash
+$ cat stdout.txt
 The env vars are as follows.
 ENV1: VAL1
 ENV2: VAL2

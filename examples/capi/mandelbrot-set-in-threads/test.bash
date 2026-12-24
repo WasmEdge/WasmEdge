@@ -1,5 +1,5 @@
 WASMEDGE_EXECUTABLE='./main'
-NODE_EXECUTABLE='node --experimental-wasm-threads --experimental-wasm-bulk-memory main.js'
+NODE_EXECUTABLE='node main.js'
 
 rm -f output-*
 

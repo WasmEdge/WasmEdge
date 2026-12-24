@@ -18,7 +18,7 @@ const config = {
 };
 
 let num_threads = 4;
-if (argv.length > 1) {
+if (argv.length > 2) {
   num_threads = Number(argv[2]);
 }
 console.log("Number of threads: ", num_threads);

@@ -20,7 +20,7 @@ The C code is original from [ColinEberhardt/wasm-mandelbrot](https://github.com/
 
 ### WasmEdge Installation
 
-Please follows the [installation step](https://wasmedge.org/book/en/quick_start/install.html) to install WasmEdge.
+Please follows the [installation step](https://wasmedge.org/docs/start/install) to install WasmEdge.
 
 ### The Mandelbrot C Program to WASM
 
@@ -66,7 +66,7 @@ wasmedgec --enable-threads mandelbrot.wasm mandelbrot.so
 
 ### Construct WasmEdge Runtime Workers
 
-We are going to demonstrate how to use the [WasmEdge C API](https://wasmedge.org/book/en/embed/c/ref.html) to create multiple workers and share memory between workers.
+We are going to demonstrate how to use the [WasmEdge C API](https://wasmedge.org/docs/embed/c/reference/latest) to create multiple workers and share memory between workers.
 
 With thread proposal enabled, we can add a flag `.Shared = true` to memory instance, so the memory could be shared between workers. The following snippet creates a new WebAssembly Memory instance with an initial size of 60 pages. Notice that, unlike unshared memories, shared memories must specify a "maximum" size.
 

@@ -20,8 +20,6 @@ const int HEIGHT = 800;
 int main(int argc, char **argv) {
   /* Create the VM context. */
   WasmEdge_ConfigureContext *ConfCxt = WasmEdge_ConfigureCreate();
-  WasmEdge_ConfigureAddProposal(ConfCxt, WasmEdge_Proposal_MultiMemories);
-  WasmEdge_ConfigureRemoveProposal(ConfCxt, WasmEdge_Proposal_ReferenceTypes);
   WasmEdge_ConfigureAddProposal(ConfCxt, WasmEdge_Proposal_Threads);
   WasmEdge_ConfigureSetRunMode(ConfCxt, WasmEdge_RunMode_AOT);
   WasmEdge_VMContext *VMCxt = WasmEdge_VMCreate(ConfCxt, NULL);
@@ -31,6 +29,7 @@ int main(int argc, char **argv) {
   WasmEdge_String ExportName = WasmEdge_StringCreateByCString("env");
   WasmEdge_ModuleInstanceContext *HostModCxt =
       WasmEdge_ModuleInstanceCreate(ExportName);
+  WasmEdge_StringDelete(ExportName);
   WasmEdge_LimitContext *LimitCxt =
       WasmEdge_LimitCreateWithMax(60, 60, false, true);
   WasmEdge_MemoryTypeContext *MemTypeCxt = WasmEdge_MemoryTypeCreate(LimitCxt);
@@ -77,12 +76,13 @@ int main(int argc, char **argv) {
               WasmEdge_ValueGenF64(Y),
               WasmEdge_ValueGenF64(D),
           };
-          Res = WasmEdge_VMExecuteRegistered(VMCxt, ModName, FuncName, Params,
-                                             6, NULL, 0);
-          if (WasmEdge_ResultOK(Res)) {
+          WasmEdge_Result ThreadRes = WasmEdge_VMExecuteRegistered(
+              VMCxt, ModName, FuncName, Params, 6, NULL, 0);
+          if (WasmEdge_ResultOK(ThreadRes)) {
             cout << "Got the result: ok\n";
           } else {
-            cout << "Error message: " << WasmEdge_ResultGetMessage(Res) << "\n";
+            cout << "Error message: " << WasmEdge_ResultGetMessage(ThreadRes)
+                 << "\n";
           }
         },
         Tid));
@@ -92,11 +92,16 @@ int main(int argc, char **argv) {
   }
   cout << "Elapsed Time: " << since(Start).count() / 1e6 << "\n";
 
+  WasmEdge_StringDelete(FuncName);
   FuncName = WasmEdge_StringCreateByCString("getImage");
   WasmEdge_Value Returns[1];
   Res = WasmEdge_VMExecuteRegistered(VMCxt, ModName, FuncName, NULL, 0, Returns,
                                      1);
-  int64_t Offset = (int64_t)WasmEdge_ValueGetExternRef(Returns[0]);
+  if (!WasmEdge_ResultOK(Res)) {
+    cout << "Error message: " << WasmEdge_ResultGetMessage(Res) << "\n";
+    return -1;
+  }
+  uint32_t Offset = (uint32_t)WasmEdge_ValueGetI32(Returns[0]);
   cout << "Offset: " << Offset << "\n";
 
   unsigned char Image[WIDTH * HEIGHT * 4];

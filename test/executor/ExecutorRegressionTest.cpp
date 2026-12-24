@@ -1077,6 +1077,8 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
   //       the host and back.
   //   6.  struct.new and ref.func results: only a reference to a function
   //       instance is retrieved as a function.
+  //   7.  extern.convert_any results: only a reference to a host object is
+  //       retrieved as an external reference.
 
   // ref.test on externalized refs, null and non-null, against the nullable and
   // the non-nullable extern targets.
@@ -1734,6 +1736,62 @@ TEST(ExecutorRegressionTest, ReferenceInstruction) {
       const auto &Func =
           ModInst->findGlobalExports("func")->getValue().get<RefVariant>();
       EXPECT_EQ(retrieveFuncRef(Func), FuncInst);
+    }
+  }
+
+  // Only a reference to a host object is retrieved as an external reference.
+  {
+    // (module
+    //   (type (struct (field i32)))
+    //   (global (export "struct") (mut externref) (ref.null extern))
+    //   (global (export "i31") (mut externref) (ref.null extern))
+    //   (global (export "host") (mut externref) (ref.null extern))
+    //   (func (export "run") (param externref)
+    //     (global.set 0 (extern.convert_any (struct.new 0 (i32.const 1))))
+    //     (global.set 1 (extern.convert_any (ref.i31 (i32.const 1))))
+    //     (global.set 2
+    //       (extern.convert_any (any.convert_extern (local.get 0))))))
+    std::array<WasmEdge::Byte, 103> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x5f,
+        0x01, 0x7f, 0x00, 0x60, 0x01, 0x6f, 0x00, 0x03, 0x02, 0x01, 0x01, 0x06,
+        0x10, 0x03, 0x6f, 0x01, 0xd0, 0x6f, 0x0b, 0x6f, 0x01, 0xd0, 0x6f, 0x0b,
+        0x6f, 0x01, 0xd0, 0x6f, 0x0b, 0x07, 0x1d, 0x04, 0x06, 0x73, 0x74, 0x72,
+        0x75, 0x63, 0x74, 0x03, 0x00, 0x03, 0x69, 0x33, 0x31, 0x03, 0x01, 0x04,
+        0x68, 0x6f, 0x73, 0x74, 0x03, 0x02, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
+        0x0a, 0x1d, 0x01, 0x1b, 0x00, 0x41, 0x01, 0xfb, 0x00, 0x00, 0xfb, 0x1b,
+        0x24, 0x00, 0x41, 0x01, 0xfb, 0x1c, 0xfb, 0x1b, 0x24, 0x01, 0x20, 0x00,
+        0xfb, 0x1a, 0xfb, 0x1b, 0x24, 0x02, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+
+      const auto *ModInst = VM.getActiveModule();
+      EXPECT_EQ(ModInst->findFuncExports("run")->isCompiledFunction(),
+                Mode == RunMode::JIT);
+      int Object = 0;
+      ASSERT_TRUE(VM.execute("run", {ValVariant(RefVariant(&Object))},
+                             {ValType(TypeCode::ExternRef)}));
+
+      const auto &Struct =
+          ModInst->findGlobalExports("struct")->getValue().get<RefVariant>();
+      EXPECT_FALSE(Struct.isNull());
+      EXPECT_EQ(retrieveExternRef<int>(Struct), nullptr);
+      const auto &I31 =
+          ModInst->findGlobalExports("i31")->getValue().get<RefVariant>();
+      EXPECT_FALSE(I31.isNull());
+      EXPECT_EQ(retrieveExternRef<int>(I31), nullptr);
+      const auto &Host =
+          ModInst->findGlobalExports("host")->getValue().get<RefVariant>();
+      EXPECT_EQ(retrieveExternRef<int>(Host), &Object);
     }
   }
 }

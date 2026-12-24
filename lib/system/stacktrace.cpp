@@ -16,8 +16,10 @@
 #include <pthread.h>
 #include <unwind.h>
 #elif WASMEDGE_OS_MACOS
+#include <algorithm>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <limits>
 #include <pthread.h>
 #include <unwind.h>
 #endif
@@ -102,7 +104,9 @@ Span<void *const> stackTrace(Span<void *> Buffer) noexcept {
       &State);
   return Buffer.first(State.Index);
 #elif WASMEDGE_OS_MACOS
-  const auto Depth = backtrace(Buffer.data(), Buffer.size());
+  const auto Capacity =
+      std::min<size_t>(Buffer.size(), std::numeric_limits<int>::max());
+  const int Depth = backtrace(Buffer.data(), static_cast<int>(Capacity));
   return Buffer.first(Depth);
 #endif
 }

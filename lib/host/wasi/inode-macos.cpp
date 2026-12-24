@@ -365,16 +365,31 @@ INode::fdFilestatSetTimes(__wasi_timestamp_t ATim, __wasi_timestamp_t MTim,
   return {};
 }
 
+namespace {
+template <typename T>
+WasiExpect<int> prepareIOVs(Span<Span<T>> IOVs,
+                            iovec (&SysIOVs)[kIOVMax]) noexcept {
+  if (unlikely(IOVs.size() > kIOVMax)) {
+    return WasiUnexpect(__WASI_ERRNO_INVAL);
+  }
+  size_t Remaining = std::numeric_limits<__wasi_size_t>::max();
+  int Count = 0;
+  for (const auto &IOV : IOVs) {
+    if (unlikely(IOV.size() > Remaining)) {
+      return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+    }
+    Remaining -= IOV.size();
+    SysIOVs[Count++] = {const_cast<uint8_t *>(IOV.data()), IOV.size()};
+  }
+  return Count;
+}
+} // namespace
+
 WasiExpect<void> INode::fdPread(Span<Span<uint8_t>> IOVs,
                                 __wasi_filesize_t Offset,
                                 __wasi_size_t &NRead) const noexcept {
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : IOVs) {
-    SysIOVs[SysIOVsSize].iov_base = IOV.data();
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(IOVs, SysIOVs));
 
   const auto OldOffset = ::lseek(Fd, 0, SEEK_CUR);
   if (OldOffset < 0) {
@@ -390,7 +405,7 @@ WasiExpect<void> INode::fdPread(Span<Span<uint8_t>> IOVs,
     if (::lseek(Fd, OldOffset, SEEK_SET) < 0) {
       return WasiUnexpect(fromErrNo(errno));
     }
-    NRead = Res;
+    NRead = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -400,12 +415,7 @@ WasiExpect<void> INode::fdPwrite(Span<Span<const uint8_t>> IOVs,
                                  __wasi_filesize_t Offset,
                                  __wasi_size_t &NWritten) const noexcept {
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : IOVs) {
-    SysIOVs[SysIOVsSize].iov_base = const_cast<uint8_t *>(IOV.data());
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(IOVs, SysIOVs));
 
   const auto OldOffset = ::lseek(Fd, 0, SEEK_CUR);
   if (OldOffset < 0) {
@@ -421,7 +431,7 @@ WasiExpect<void> INode::fdPwrite(Span<Span<const uint8_t>> IOVs,
     if (::lseek(Fd, OldOffset, SEEK_SET) < 0) {
       return WasiUnexpect(fromErrNo(errno));
     }
-    NWritten = Res;
+    NWritten = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -430,17 +440,12 @@ WasiExpect<void> INode::fdPwrite(Span<Span<const uint8_t>> IOVs,
 WasiExpect<void> INode::fdRead(Span<Span<uint8_t>> IOVs,
                                __wasi_size_t &NRead) const noexcept {
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : IOVs) {
-    SysIOVs[SysIOVsSize].iov_base = IOV.data();
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(IOVs, SysIOVs));
 
   if (auto Res = ::readv(Fd, SysIOVs, SysIOVsSize); unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NRead = Res;
+    NRead = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -454,6 +459,9 @@ WasiExpect<void> INode::fdRead(Span<Span<uint8_t>> IOVs,
 WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
                                   __wasi_dircookie_t Cookie,
                                   __wasi_size_t &Size) noexcept {
+  if (unlikely(Buffer.size() > std::numeric_limits<__wasi_size_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   if (unlikely(!Dir.ok())) {
     if (FdHolder NewFd(::dup(Fd)); unlikely(!NewFd.ok())) {
       return WasiUnexpect(fromErrNo(errno));
@@ -474,12 +482,11 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
   Size = 0;
   do {
     if (!Dir.Buffer.empty()) {
-      const auto NewDataSize =
-          std::min<uint32_t>(Buffer.size(), Dir.Buffer.size());
+      const auto NewDataSize = std::min(Buffer.size(), Dir.Buffer.size());
       std::copy(Dir.Buffer.begin(), Dir.Buffer.begin() + NewDataSize,
                 Buffer.begin());
       Buffer = Buffer.subspan(NewDataSize);
-      Size += NewDataSize;
+      Size += static_cast<__wasi_size_t>(NewDataSize);
       Dir.Buffer.clear();
       if (unlikely(Buffer.empty())) {
         break;
@@ -504,7 +511,7 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
     Dirent->d_next = Dir.Cookie;
     Dirent->d_ino = SysDirent->d_ino;
     Dirent->d_type = fromFileType(SysDirent->d_type);
-    Dirent->d_namlen = Name.size();
+    Dirent->d_namlen = static_cast<__wasi_dirnamlen_t>(Name.size());
     std::copy(Name.cbegin(), Name.cend(),
               Dir.Buffer.begin() + sizeof(__wasi_dirent_t));
   } while (!Buffer.empty());
@@ -545,17 +552,12 @@ WasiExpect<void> INode::fdTell(__wasi_filesize_t &Size) const noexcept {
 WasiExpect<void> INode::fdWrite(Span<Span<const uint8_t>> IOVs,
                                 __wasi_size_t &NWritten) const noexcept {
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : IOVs) {
-    SysIOVs[SysIOVsSize].iov_base = const_cast<uint8_t *>(IOV.data());
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(IOVs, SysIOVs));
 
   if (auto Res = ::writev(Fd, SysIOVs, SysIOVsSize); unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NWritten = Res;
+    NWritten = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -709,11 +711,14 @@ WasiExpect<INode> INode::pathOpen(std::string Path, __wasi_oflags_t OpenFlags,
 
 WasiExpect<void> INode::pathReadlink(std::string Path, Span<char> Buffer,
                                      __wasi_size_t &NRead) const noexcept {
+  if (unlikely(Buffer.size() > std::numeric_limits<__wasi_size_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   if (auto Res = ::readlinkat(Fd, Path.c_str(), Buffer.data(), Buffer.size());
       unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NRead = Res;
+    NRead = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -822,6 +827,10 @@ WasiExpect<void> INode::getAddrinfo(std::string_view Node,
         SysResItem->ai_canonname == nullptr
             ? 0
             : std::strlen(SysResItem->ai_canonname) + 1;
+    if (CanonnameSize != 0 &&
+        CanonnameSize - 1 > std::numeric_limits<__wasi_size_t>::max()) {
+      return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+    }
     if (CanonnameSize > AiCanonnameArray[Idx].size()) {
       return WasiUnexpect(__WASI_ERRNO_FAULT);
     }
@@ -866,7 +875,9 @@ WasiExpect<void> INode::getAddrinfo(std::string_view Node,
     // process ai_canonname in addrinfo
     const auto &CurAiCanonname = AiCanonnameArray[Idx];
     CurAddrinfo->ai_canonname_len =
-        CurAiCanonname.empty() ? 0 : CurAiCanonname.size() - 1;
+        CurAiCanonname.empty()
+            ? 0
+            : static_cast<__wasi_size_t>(CurAiCanonname.size() - 1);
     if (!CurAiCanonname.empty()) {
       std::memcpy(CurAiCanonname.data(), SysResItem->ai_canonname,
                   CurAiCanonname.size());
@@ -1061,12 +1072,7 @@ WasiExpect<void> INode::sockRecvFrom(Span<Span<uint8_t>> RiData,
   }
 
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : RiData) {
-    SysIOVs[SysIOVsSize].iov_base = IOV.data();
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(RiData, SysIOVs));
 
   const bool NeedAddress =
       AddressFamilyPtr != nullptr || !Address.empty() || PortPtr != nullptr;
@@ -1089,7 +1095,7 @@ WasiExpect<void> INode::sockRecvFrom(Span<Span<uint8_t>> RiData,
   if (auto Res = ::recvmsg(Fd, &SysMsgHdr, SysRiFlags); unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NRead = Res;
+    NRead = static_cast<__wasi_size_t>(Res);
   }
 
   if (NeedAddress) {
@@ -1179,12 +1185,7 @@ WasiExpect<void> INode::sockSendTo(Span<Span<const uint8_t>> SiData,
   }
 
   iovec SysIOVs[kIOVMax];
-  size_t SysIOVsSize = 0;
-  for (auto &IOV : SiData) {
-    SysIOVs[SysIOVsSize].iov_base = const_cast<uint8_t *>(IOV.data());
-    SysIOVs[SysIOVsSize].iov_len = IOV.size();
-    ++SysIOVsSize;
-  }
+  EXPECTED_TRY(auto SysIOVsSize, prepareIOVs(SiData, SysIOVs));
 
   msghdr SysMsgHdr;
   SysMsgHdr.msg_name = MsgNameLen == 0 ? nullptr : ClientAddr;
@@ -1198,7 +1199,7 @@ WasiExpect<void> INode::sockSendTo(Span<Span<const uint8_t>> SiData,
   if (auto Res = ::sendmsg(Fd, &SysMsgHdr, SysSiFlags); unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   } else {
-    NWritten = Res;
+    NWritten = static_cast<__wasi_size_t>(Res);
   }
 
   return {};
@@ -1226,6 +1227,9 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
                                    Span<uint8_t> &Flag) const noexcept {
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
+  if (unlikely(Flag.size() > std::numeric_limits<socklen_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   socklen_t Size = static_cast<socklen_t>(Flag.size());
   if (auto Res =
           ::getsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(), &Size);
@@ -1261,8 +1265,12 @@ WasiExpect<void> INode::sockSetOpt(__wasi_sock_opt_level_t SockOptLevel,
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
   auto SysSockOptName = toSockOptSoName(SockOptName);
 
-  if (auto Res = ::setsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(),
-                              Flag.size());
+  if (unlikely(Flag.size() > std::numeric_limits<socklen_t>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
+  const auto Size = static_cast<socklen_t>(Flag.size());
+  if (auto Res =
+          ::setsockopt(Fd, SysSockOptLevel, SysSockOptName, Flag.data(), Size);
       unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   }
@@ -1443,10 +1451,13 @@ WasiExpect<void> INode::updateStat() const noexcept {
 Poller::Poller(PollerContext &C) noexcept : FdHolder(::kqueue()), Ctx(&C) {}
 
 WasiExpect<void> Poller::prepare(Span<__wasi_event_t> E) noexcept {
+  if (unlikely(E.size() > std::numeric_limits<int>::max())) {
+    return WasiUnexpect(__WASI_ERRNO_OVERFLOW);
+  }
   WasiEvents = E;
   try {
     Events.reserve(E.size());
-    KEvents.reserve(Events.size());
+    KEvents.reserve(E.size());
   } catch (std::bad_alloc &) {
     return WasiUnexpect(__WASI_ERRNO_NOMEM);
   }
@@ -1646,8 +1657,9 @@ void Poller::wait() noexcept {
                   [](const OptionalEvent &Event) { return Event.Valid; });
   const struct timespec NoWait = {0, 0};
   KEvents.resize(Events.size());
-  const int Count = ::kevent(Fd, nullptr, 0, KEvents.data(), KEvents.size(),
-                             HasResult ? &NoWait : nullptr);
+  const int Count =
+      ::kevent(Fd, nullptr, 0, KEvents.data(), static_cast<int>(KEvents.size()),
+               HasResult ? &NoWait : nullptr);
   if (unlikely(Count < 0)) {
     const auto Error = fromErrNo(errno);
     for (auto &Event : Events) {
@@ -1663,17 +1675,23 @@ void Poller::wait() noexcept {
     auto &Event = *reinterpret_cast<OptionalEvent *>(KEvent.udata);
     Event.Valid = true;
     Event.error = __WASI_ERRNO_SUCCESS;
+    if (unlikely(Event.type != __WASI_EVENTTYPE_CLOCK &&
+                 KEvent.ident > std::numeric_limits<int>::max())) {
+      Event.error = __WASI_ERRNO_OVERFLOW;
+      continue;
+    }
     switch (Event.type) {
     case __WASI_EVENTTYPE_CLOCK:
       break;
     case __WASI_EVENTTYPE_FD_READ: {
+      const int NodeFd = static_cast<int>(KEvent.ident);
       Event.fd_readwrite.flags = static_cast<__wasi_eventrwflags_t>(0);
       if (KEvent.flags & EV_EOF) {
         Event.fd_readwrite.flags |= __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP;
       }
       bool UnknownNBytes = false;
       int ReadBufUsed = 0;
-      if (auto Res = ::ioctl(KEvent.ident, FIONREAD, &ReadBufUsed);
+      if (auto Res = ::ioctl(NodeFd, FIONREAD, &ReadBufUsed);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }
@@ -1685,6 +1703,7 @@ void Poller::wait() noexcept {
       break;
     }
     case __WASI_EVENTTYPE_FD_WRITE: {
+      const int NodeFd = static_cast<int>(KEvent.ident);
       Event.fd_readwrite.flags = static_cast<__wasi_eventrwflags_t>(0);
       if (KEvent.flags & EV_EOF) {
         Event.fd_readwrite.flags |= __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP;
@@ -1692,13 +1711,13 @@ void Poller::wait() noexcept {
       bool UnknownNBytes = false;
       int WriteBufSize = 0;
       socklen_t IntSize = sizeof(WriteBufSize);
-      if (auto Res = ::getsockopt(KEvent.ident, SOL_SOCKET, SO_SNDBUF,
-                                  &WriteBufSize, &IntSize);
+      if (auto Res = ::getsockopt(NodeFd, SOL_SOCKET, SO_SNDBUF, &WriteBufSize,
+                                  &IntSize);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }
       int WriteBufUsed = 0;
-      if (auto Res = ::ioctl(KEvent.ident, TIOCOUTQ, &WriteBufUsed);
+      if (auto Res = ::ioctl(NodeFd, TIOCOUTQ, &WriteBufUsed);
           unlikely(Res != 0)) {
         UnknownNBytes = true;
       }

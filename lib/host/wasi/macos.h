@@ -261,15 +261,15 @@ inline constexpr timeval toTimeval(__wasi_timestamp_t Timestamp) noexcept {
   const auto Micro = Total - Second;
   timeval Result{};
   Result.tv_sec = Second.count();
-  Result.tv_usec = Micro.count();
+  Result.tv_usec = static_cast<suseconds_t>(Micro.count());
   return Result;
 }
 inline constexpr timeval toTimeval(timespec Timespec) noexcept {
   using namespace std::chrono;
   timeval Result{};
   Result.tv_sec = Timespec.tv_sec;
-  Result.tv_usec =
-      duration_cast<microseconds>(nanoseconds(Timespec.tv_nsec)).count();
+  Result.tv_usec = static_cast<suseconds_t>(
+      duration_cast<microseconds>(nanoseconds(Timespec.tv_nsec)).count());
   return Result;
 }
 

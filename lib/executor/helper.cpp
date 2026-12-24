@@ -476,6 +476,13 @@ Executor::collectLiveModules(
         GatherStores(Func->getModule());
       }
     }
+    // A call through an imported table reaches a module that exports no
+    // function to this one.
+    for (const auto *Table : Modules[I]->getTableInstances()) {
+      if (Table != nullptr) {
+        GatherStores(Table->getModule());
+      }
+    }
   }
 
   for (auto *Store : Stores) {
@@ -484,6 +491,21 @@ Executor::collectLiveModules(
         AddModule(Entry.second);
       }
     });
+  }
+
+  // The providers of the imports stay alive after they are unregistered. They
+  // come last, to keep the order of the registered modules.
+  for (size_t I = 0; I < SeedCount; ++I) {
+    for (const auto *Func : Modules[I]->getFunctionInstances()) {
+      if (Func != nullptr) {
+        AddModule(Func->getModule());
+      }
+    }
+    for (const auto *Table : Modules[I]->getTableInstances()) {
+      if (Table != nullptr) {
+        AddModule(Table->getModule());
+      }
+    }
   }
   return Modules;
 }

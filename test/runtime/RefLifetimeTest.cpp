@@ -166,9 +166,7 @@ TEST(RefLifetimeTest, StructOutlivesModule) {
   EXPECT_TRUE(WasmEdge::Runtime::RefHeap::getGlobal()->isLiveObject(Off));
 }
 
-// Plan 4 (commit 4 of stage 1) opens the gate of the process-wide controller
-// and turns this test on.
-TEST(RefLifetimeTest, DISABLED_CycleFreesStructOfDeadModule) {
+TEST(RefLifetimeTest, CycleFreesStructOfDeadModule) {
   // Test that a cycle frees a struct whose module is gone.
   const uint64_t Off = makeStructOfDeadModule();
   ASSERT_NE(Off, 0U);

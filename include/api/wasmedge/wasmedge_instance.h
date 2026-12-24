@@ -944,6 +944,9 @@ WasmEdge_TableInstanceSetData(WasmEdge_TableInstanceContext *Cxt,
 
 /// Get the size of a table instance.
 ///
+/// A grow on another thread can run at the same time. The function then gives
+/// the size before or after that grow.
+///
 /// \param Cxt the WasmEdge_TableInstanceContext.
 ///
 /// \returns the size of the table instance.
@@ -951,6 +954,10 @@ WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_TableInstanceGetSize(
     const WasmEdge_TableInstanceContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Grow a table instance with a size.
+///
+/// The grow stops the threads that run Wasm while it moves the entries. It can
+/// wait for a cycle of the collector. The new entries hold the initial value
+/// of the table.
 ///
 /// \param Cxt the WasmEdge_TableInstanceContext.
 /// \param Size the count of reference values to grow in the table instance.

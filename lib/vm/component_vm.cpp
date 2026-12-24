@@ -253,12 +253,12 @@ ComponentVM::asyncExecute(std::string_view Func,
                           Span<const ComponentValVariant> Params,
                           Span<const ComponentValType> ParamTypes) {
   return launchCall(Prod, Mutex, [&]() {
-    return [this, Func = std::string(Func),
-            Params = std::vector(Params.begin(), Params.end()),
-            ParamTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
+    return [this, OwnFunc = std::string(Func),
+            OwnParams = std::vector(Params.begin(), Params.end()),
+            OwnTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
                Executor::AsyncCall &Call) {
       const ReadLock Lock(Mutex);
-      return unsafeExecute(Func, Params, ParamTypes, &Call.Stop);
+      return unsafeExecute(OwnFunc, OwnParams, OwnTypes, &Call.Stop);
     };
   });
 }
@@ -268,12 +268,12 @@ ComponentVM::asyncExecute(std::string_view CompName, std::string_view Func,
                           Span<const ComponentValVariant> Params,
                           Span<const ComponentValType> ParamTypes) {
   return launchCall(Prod, Mutex, [&]() {
-    return [this, CompName = std::string(CompName), Func = std::string(Func),
-            Params = std::vector(Params.begin(), Params.end()),
-            ParamTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
+    return [this, OwnName = std::string(CompName), OwnFunc = std::string(Func),
+            OwnParams = std::vector(Params.begin(), Params.end()),
+            OwnTypes = std::vector(ParamTypes.begin(), ParamTypes.end())](
                Executor::AsyncCall &Call) {
       const ReadLock Lock(Mutex);
-      return unsafeExecute(CompName, Func, Params, ParamTypes, &Call.Stop);
+      return unsafeExecute(OwnName, OwnFunc, OwnParams, OwnTypes, &Call.Stop);
     };
   });
 }

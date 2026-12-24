@@ -8,6 +8,7 @@
 #include "driver/tool.h"
 #include "driver/unitool.h"
 #include "experimental/scope.hpp"
+#include "gc/controller.h"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
 #include "runtime/refheap.h"
@@ -39,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1080,6 +1082,7 @@ WasmEdge_RuntimeGetAttachEnvelope(const void **Envelope) noexcept {
   if (const auto Heap = WasmEdge::Runtime::RefHeap::tryGetGlobal(); !Heap) {
     return genWasmEdge_Result(Heap.error());
   }
+  WasmEdge::Runtime::bindIntrinsics(&WasmEdge::Executor::Executor::Intrinsics);
   *Envelope = WasmEdge::Runtime::getBoundState();
   return genWasmEdge_Result(ErrCode::Value::Success);
 }
@@ -2958,6 +2961,7 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_ModuleInstanceAddTable(
       [&]() -> WasmEdge::Expect<void> {
         std::unique_ptr<WasmEdge::Runtime::Instance::TableInstance> Inst(
             fromTabCxt(TableCxt));
+        const WasmEdge::GC::MutatorScope Mutator;
         auto Res =
             fromModCxt(Cxt)->addHostTable(genStrView(Name), std::move(Inst));
         if (!Res) {
@@ -2992,6 +2996,7 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_ModuleInstanceAddGlobal(
       [&]() -> WasmEdge::Expect<void> {
         std::unique_ptr<WasmEdge::Runtime::Instance::GlobalInstance> Inst(
             fromGlobCxt(GlobalCxt));
+        const WasmEdge::GC::MutatorScope Mutator;
         auto Res =
             fromModCxt(Cxt)->addHostGlobal(genStrView(Name), std::move(Inst));
         if (!Res) {
@@ -3232,6 +3237,8 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceSetData(
         auto Val = WasmEdge::ValVariant(
                        to_WasmEdge_128_t<WasmEdge::uint128_t>(Data.Value))
                        .get<WasmEdge::RefVariant>();
+        const WasmEdge::GC::MutatorScope Mutator(
+            WasmEdge::Span<const WasmEdge::RefVariant>(&Val, 1));
         if (!GotType.isRefType() ||
             (!Val.isNull() &&
              !WasmEdge::Runtime::Matcher::matchRef(fromTabCxt(Cxt)->getModule(),
@@ -3263,12 +3270,12 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_TableInstanceGrow(
     WasmEdge_TableInstanceContext *Cxt, const uint64_t Size) noexcept {
   return wrap(
       [&]() -> WasmEdge::Expect<void> {
-        if (fromTabCxt(Cxt)->growTable(Size)) {
-          return {};
-        } else {
-          spdlog::error(WasmEdge::ErrCode::Value::TableOutOfBounds);
-          return WasmEdge::Unexpect(WasmEdge::ErrCode::Value::TableOutOfBounds);
+        const WasmEdge::GC::MutatorScope Mutator;
+        if (auto Res = fromTabCxt(Cxt)->growTable(Size); !Res) {
+          spdlog::error(Res.error());
+          return WasmEdge::Unexpect(Res);
         }
+        return {};
       },
       EmptyThen, Cxt);
 }
@@ -3514,8 +3521,10 @@ WASMEDGE_CAPI_EXPORT WasmEdge_Result WasmEdge_GlobalInstanceSetValue(
         WasmEdge::ValType GotType = genValType(Value.Type);
         WasmEdge::ValVariant Val =
             to_WasmEdge_128_t<WasmEdge::uint128_t>(Value.Value);
+        std::optional<WasmEdge::GC::MutatorScope> Mutator;
         if (ExpType.isRefType()) {
           const auto &Ref = Val.get<WasmEdge::RefVariant>();
+          Mutator.emplace(WasmEdge::Span<const WasmEdge::RefVariant>(&Ref, 1));
           if (!GotType.isRefType() ||
               (!Ref.isNull() &&
                !WasmEdge::Runtime::Matcher::matchRef(

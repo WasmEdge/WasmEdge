@@ -39,13 +39,12 @@ namespace GCTest {
 
 /// A controller on its own heap.
 struct Env {
-  explicit Env(GC::CycleAdmission Gate = GC::CycleAdmission::Open,
-               Runtime::HeapMode Mode = Runtime::RefHeap::getDefaultMode(),
+  explicit Env(Runtime::HeapMode Mode = Runtime::RefHeap::getDefaultMode(),
                uint64_t DataBytes = 4 * 65536) {
     if (auto Res =
             Runtime::RefHeap::create({DataBytes, UINT64_C(1) << 30, Mode})) {
       Heap = std::move(*Res);
-      Ctrl = std::make_unique<GC::Controller>(*Heap, Gate);
+      Ctrl = std::make_unique<GC::Controller>(*Heap);
     }
   }
   GC::Allocator &alloc() { return Ctrl->getAllocator(); }

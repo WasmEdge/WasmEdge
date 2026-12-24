@@ -304,6 +304,7 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
     EXPECTED_TRY(compileFunctionBody(I));
   }
   D.extract().Version = Context->addVersionGlobal();
+  Context->addGCCapableGlobal();
   // Compile ExportSection.
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
@@ -366,8 +367,6 @@ void Compiler::compile(const AST::TypeSection &TypeSec,
     FDecl.addFnAttr(Context->UWTable);
     FDecl.addParamAttr(0, Context->ReadOnly);
     FDecl.addParamAttr(0, Context->NoAlias);
-    FDecl.addParamAttr(1, Context->ReadOnly);
-    FDecl.addParamAttr(1, Context->NoAlias);
     FDecl.addParamAttr(2, Context->NoAlias);
     FDecl.addParamAttr(3, Context->NoAlias);
     FDecl.addParamAttr(4, Context->NoAlias);
@@ -494,62 +493,8 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       uint32_t TypeIdx = ImpDesc.getExternalFuncTypeIdx();
       assuming(TypeIdx < Context->CompositeTypes.size());
       assuming(Context->CompositeTypes[TypeIdx]->isFunc());
-      const auto &FuncType = Context->CompositeTypes[TypeIdx]->getFuncType();
-      auto FTy = toLLVMType(Context->LLContext, Context->ModCtxPtrTy,
-                            Context->ExecCtxPtrTy, FuncType);
-      auto RTy = FTy.getReturnType();
-      auto F =
-          LLVM::FunctionCallee{FTy, Context->LLModule.get().addFunction(
-                                        FTy, LLVMInternalLinkage,
-                                        fmt::format("f{}"sv, FuncID).c_str())};
-      F.Fn.setDSOLocal(true);
-      F.Fn.addFnAttr(Context->NoBuiltins);
-      F.Fn.addFnAttr(Context->NoStackArgProbe);
-      F.Fn.addFnAttr(Context->StrictFP);
-      F.Fn.addFnAttr(Context->UWTable);
-      F.Fn.addParamAttr(0, Context->ReadOnly);
-      F.Fn.addParamAttr(0, Context->NoAlias);
-
-      LLVM::Builder Builder(Context->LLContext);
-      Builder.positionAtEnd(
-          LLVM::BasicBlock::create(Context->LLContext, F.Fn, "entry"));
-
-      const auto ArgSize = FuncType.getParamTypes().size();
-      const auto RetSize = FuncType.getReturnTypes().size();
-
-      LLVM::Value Args = Builder.createArray(ArgSize, LLVM::kValSize);
-      LLVM::Value Rets =
-          Builder.createArray(RetSize > 1 ? 0 : RetSize, LLVM::kValSize);
-
-      auto ModCtx = Builder.createLoad(Context->ModCtxTy, F.Fn.getFirstParam());
-      auto Arg = F.Fn.getFirstParam().getNextParam();
-      for (unsigned I = 0; I < ArgSize; ++I) {
-        Arg = Arg.getNextParam();
-        Builder.createValuePtrStore(Arg, Args, Context->Int8Ty,
-                                    I * LLVM::kValSize);
-      }
-
-      if (RetSize > 1) {
-        Rets = Arg.getNextParam();
-      }
-
-      Builder.createCall(
-          Context->getIntrinsic(Builder, Executable::Intrinsics::kCall,
-                                LLVM::Type::getFunctionType(
-                                    Context->VoidTy,
-                                    {Context->Int8PtrTy, Context->Int32Ty,
-                                     Context->Int8PtrTy, Context->Int8PtrTy},
-                                    false)),
-          {Context->getModuleInst(Builder, ModCtx),
-           Context->LLContext.getInt32(FuncID), Args, Rets});
-
-      if (RetSize == 1) {
-        Builder.createRet(
-            Builder.createValuePtrLoad(RTy, Rets, Context->Int8Ty));
-      } else {
-        Builder.createRetVoid();
-      }
-
+      auto F = Context->addCallThunk(FuncID, TypeIdx,
+                                     fmt::format("f{}"sv, FuncID).c_str());
       Context->Functions.emplace_back(TypeIdx, F, nullptr);
       Context->ImportCount++;
       break;
@@ -561,6 +506,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto AddrType = TabType.getLimit().getAddrType();
       auto Type = toLLVMType(Context->LLContext, AddrType);
       Context->TableAddrTypes.push_back(Type);
+      Context->TableTypes.push_back(TabType.getRefType());
       break;
     }
     case ExternalType::Memory: // Memory type
@@ -576,9 +522,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
     {
       // Get global type. External type checked in validation.
       const auto &GlobType = ImpDesc.getExternalGlobalType();
-      const auto &ValType = GlobType.getValType();
-      auto Type = toLLVMType(Context->LLContext, ValType);
-      Context->Globals.push_back(Type);
+      Context->Globals.push_back(GlobType.getValType());
       break;
     }
     case ExternalType::Tag: // Tag type
@@ -598,9 +542,7 @@ void Compiler::compile(const AST::ExportSection &) noexcept {}
 
 void Compiler::compile(const AST::GlobalSection &GlobalSec) noexcept {
   for (const auto &GlobalSeg : GlobalSec.getContent()) {
-    const auto &ValType = GlobalSeg.getGlobalType().getValType();
-    auto Type = toLLVMType(Context->LLContext, ValType);
-    Context->Globals.push_back(Type);
+    Context->Globals.push_back(GlobalSeg.getGlobalType().getValType());
   }
 }
 
@@ -616,9 +558,11 @@ void Compiler::compile(const AST::MemorySection &MemorySec,
 void Compiler::compile(const AST::TableSection &TableSec,
                        const AST::ElementSection &) noexcept {
   for (const auto &TableSeg : TableSec.getContent()) {
-    const auto AddrType = TableSeg.getTableType().getLimit().getAddrType();
+    const auto &TabType = TableSeg.getTableType();
+    const auto AddrType = TabType.getLimit().getAddrType();
     auto Type = toLLVMType(Context->LLContext, AddrType);
     Context->TableAddrTypes.push_back(Type);
+    Context->TableTypes.push_back(TabType.getRefType());
   }
 }
 
@@ -676,8 +620,6 @@ void Compiler::compileFunctionDeclarations(
     F.Fn.addFnAttr(Context->UWTable);
     F.Fn.addParamAttr(0, Context->ReadOnly);
     F.Fn.addParamAttr(0, Context->NoAlias);
-    F.Fn.addParamAttr(1, Context->ReadOnly);
-    F.Fn.addParamAttr(1, Context->NoAlias);
 
     Context->Functions.emplace_back(TypeIdx, F, &Code);
   }
@@ -735,7 +677,7 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                                             return false;
                                           }
                                         });
-  FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
+  FunctionCompiler FC(*Context, F, Type.first, Locals, Type.second.size(),
                       Conf.getCompilerConfigure().isInterruptible(),
                       Conf.getStatisticsConfigure().isInstructionCounting(),
                       Conf.getStatisticsConfigure().isCostMeasuring(),
@@ -776,6 +718,7 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   // heap mode.
   Context->DecodesHeapOffsets = true;
   D.extract().Version = Context->addVersionGlobal();
+  Context->addGCCapableGlobal();
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);

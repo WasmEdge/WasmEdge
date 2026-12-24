@@ -65,11 +65,25 @@ WASMEDGE_FOR_EACH_SIMD_TYPE(WASMEDGE_X)
 #undef WASMEDGE_FOR_EACH_SIMD_TYPE
 
 namespace WasmEdge {
+
+struct LayoutDigest;
+
+namespace Executor {
+struct Invocation;
+} // namespace Executor
+
 namespace Runtime {
 
 class StackManager {
 public:
   using Value = ValVariant;
+
+  /// Whether this build keeps the width of each entry.
+#ifndef NDEBUG
+  static constexpr bool IsChecked = true;
+#else
+  static constexpr bool IsChecked = false;
+#endif
 
   struct Handler {
     Handler(AST::InstrView::iterator TryIt, uint32_t V,
@@ -109,6 +123,13 @@ public:
     Reg.emplace(Ctrl, ValueStack, Current);
   }
   ~StackManager() = default;
+
+  /// The invocation that runs code on this stack.
+  Executor::Invocation &getInvocation() const noexcept {
+    assuming(Running);
+    return *Running;
+  }
+  void setInvocation(Executor::Invocation &Inv) noexcept { Running = &Inv; }
 
   /// Getter for the registration of a stack that runs code.
   GC::Registration &getRegistration() noexcept {
@@ -388,6 +409,8 @@ public:
   }
 
 private:
+  friend struct WasmEdge::LayoutDigest;
+
   /// \name Data of the stack manager.
   /// @{
   std::vector<Value> ValueStack;
@@ -401,6 +424,7 @@ private:
 #endif
   /// Ends before the value stack.
   std::optional<GC::Registration> Reg;
+  Executor::Invocation *Running = nullptr;
   /// @}
 
   // The functions below keep the width of each entry in a debug build.

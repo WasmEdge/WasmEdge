@@ -29,62 +29,62 @@ public:
   Serializer() noexcept = default;
   ~Serializer() noexcept = default;
 
-  /// Serialize a WASM module.
+  /// Serialize a WASM module. Fails with RuntimeError if an allocation fails.
   Expect<std::vector<uint8_t>>
   serializeModule(const AST::Module &Mod) const noexcept;
 
   /// \name Serialize functions for WASM sections.
   /// @{
   void serializeSection(const AST::CustomSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::TypeSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::ImportSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::FunctionSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::TableSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::MemorySection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::GlobalSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::ExportSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::StartSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::ElementSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::CodeSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::DataSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::DataCountSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSection(const AST::TagSection &Sec,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   /// @}
 
   void serializeType(const AST::TableType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::GlobalType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
-  void serializeU32(uint32_t Num, std::vector<uint8_t> &OutVec) const noexcept {
+                     std::vector<uint8_t> &OutVec) const;
+  void serializeU32(uint32_t Num, std::vector<uint8_t> &OutVec) const {
     serializeUN<uint32_t, 32>(Num, OutVec, OutVec.end());
   }
-  void serializeU64(uint64_t Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeU64(uint64_t Num, std::vector<uint8_t> &OutVec) const {
     serializeUN<uint64_t, 64>(Num, OutVec, OutVec.end());
   }
-  void serializeS32(int32_t Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeS32(int32_t Num, std::vector<uint8_t> &OutVec) const {
     serializeSN<int32_t, 32>(Num, OutVec);
   }
-  void serializeS64(int64_t Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeS64(int64_t Num, std::vector<uint8_t> &OutVec) const {
     serializeSN<int64_t, 64>(Num, OutVec);
   }
-  void serializeF32(float Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeF32(float Num, std::vector<uint8_t> &OutVec) const {
     serializeFN<float, uint32_t>(Num, OutVec);
   }
-  void serializeF64(double Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeF64(double Num, std::vector<uint8_t> &OutVec) const {
     serializeFN<double, uint64_t>(Num, OutVec);
   }
 
@@ -92,48 +92,48 @@ private:
   /// \name Serialize functions for the other nodes of AST.
   /// @{
   void serializeSegment(const AST::TableSegment &Seg,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSegment(const AST::GlobalSegment &Seg,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSegment(const AST::ElementSegment &Seg,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSegment(const AST::CodeSegment &Seg,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeSegment(const AST::DataSegment &Seg,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeDesc(const AST::ImportDesc &Desc,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeDesc(const AST::ExportDesc &Desc,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeHeapType(const ValType &Type,
-                         std::vector<uint8_t> &OutVec) const noexcept;
+                         std::vector<uint8_t> &OutVec) const;
   void serializeRefType(const ValType &Type,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeValType(const ValType &Type,
-                        std::vector<uint8_t> &OutVec) const noexcept;
+                        std::vector<uint8_t> &OutVec) const;
   void serializeLimit(const AST::Limit &Lim,
-                      std::vector<uint8_t> &OutVec) const noexcept;
+                      std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::SubType &SType,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::FunctionType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::MemoryType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::FieldType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeType(const AST::TagType &Type,
-                     std::vector<uint8_t> &OutVec) const noexcept;
+                     std::vector<uint8_t> &OutVec) const;
   void serializeExpression(const AST::Expression &Expr,
-                           std::vector<uint8_t> &OutVec) const noexcept;
+                           std::vector<uint8_t> &OutVec) const;
   void serializeInstruction(const AST::Instruction &Instr,
-                            std::vector<uint8_t> &OutVec) const noexcept;
+                            std::vector<uint8_t> &OutVec) const;
   /// @}
 
   /// \name Helper functions
   /// @{
   template <typename NumType, size_t N>
   void serializeUN(NumType Num, std::vector<uint8_t> &OutVec,
-                   std::vector<uint8_t>::iterator It) const noexcept {
+                   std::vector<uint8_t>::iterator It) const {
     uint8_t Buf[N / 7 + 1];
     uint32_t Len = 0;
     do {
@@ -149,16 +149,16 @@ private:
   }
 
   void serializeU32(uint32_t Num, std::vector<uint8_t> &OutVec,
-                    std::vector<uint8_t>::iterator It) const noexcept {
+                    std::vector<uint8_t>::iterator It) const {
     serializeUN<uint32_t, 32>(Num, OutVec, It);
   }
   void serializeU64(uint64_t Num, std::vector<uint8_t> &OutVec,
-                    std::vector<uint8_t>::iterator It) const noexcept {
+                    std::vector<uint8_t>::iterator It) const {
     serializeUN<uint64_t, 64>(Num, OutVec, It);
   }
 
   template <typename NumType, size_t N>
-  void serializeSN(NumType Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeSN(NumType Num, std::vector<uint8_t> &OutVec) const {
     uint8_t Buf[N / 7 + 1];
     uint32_t Len = 0;
     bool More = true;
@@ -176,14 +176,14 @@ private:
     OutVec.insert(OutVec.end(), Buf, Buf + Len);
   }
 
-  void serializeS33(int64_t Num, std::vector<uint8_t> &OutVec) const noexcept {
+  void serializeS33(int64_t Num, std::vector<uint8_t> &OutVec) const {
     serializeSN<int64_t, 33>(Num, OutVec);
   }
 
   template <typename NumType, typename IntType>
   typename std::enable_if_t<
       sizeof(NumType) == sizeof(IntType) && std::is_integral_v<IntType>, void>
-  serializeFN(NumType Num, std::vector<uint8_t> &OutVec) const noexcept {
+  serializeFN(NumType Num, std::vector<uint8_t> &OutVec) const {
     std::make_unsigned_t<IntType> Buf = 0;
     std::memcpy(&Buf, &Num, sizeof(NumType));
     // Force conversion into little endian.
@@ -195,8 +195,7 @@ private:
 
   template <typename T, typename L>
   void serializeSectionContent(const T &Sec, uint8_t Code,
-                               std::vector<uint8_t> &OutVec,
-                               L &&Func) const noexcept {
+                               std::vector<uint8_t> &OutVec, L &&Func) const {
     // Section: section_id + size:u32 + content.
     auto Content = Sec.getContent();
     if (Content.size()) {

@@ -14,6 +14,9 @@
 
 static uint32_t Calls;
 
+DECOY_EXPORT uint32_t wasmedge_plugin_runtime_attach_v1(const void *Envelope);
+DECOY_EXPORT uint32_t getDecoyCalls(void);
+
 DECOY_EXPORT uint32_t wasmedge_plugin_runtime_attach_v1(const void *Envelope) {
   (void)Envelope;
   ++Calls;

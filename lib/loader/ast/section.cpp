@@ -5,6 +5,7 @@
 #include "common/defines.h"
 #include "loader/loader.h"
 
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -204,165 +205,170 @@ Expect<void> Loader::loadSection(AST::TagSection &Sec) {
 }
 
 // If any loader error occurs in loadSection, fall back to interpreter mode with
-// an info-level log.
-Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
+// one warning for the file.
+Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec,
+                                 std::string &Reason) {
   EXPECTED_TRY(auto Version, VecMgr.readU32().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT binary version read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT binary version read error:{}"sv, E);
     return E;
   }));
   Sec.setVersion(Version);
   if (unlikely(!AOT::isBinaryVersion(Sec.getVersion()))) {
-    spdlog::error(ErrCode::Value::MalformedSection);
-    spdlog::error("    AOT binary version unmatched."sv);
+    Reason = fmt::format(
+        "Its AOT version is {}, and this runtime needs version {}.{}"sv,
+        Version & ~(AOT::kFlatModeVersion | AOT::kChunkModeVersion),
+        AOT::kBinaryVersion, CompileAgain);
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 
   EXPECTED_TRY(auto OSType, VecMgr.readByte().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT os type read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT os type read error:{}"sv, E);
     return E;
   }));
   Sec.setOSType(OSType);
   if (unlikely(AOT::kHostOSType == AOT::OSType::Unsupported ||
                Sec.getOSType() != static_cast<uint8_t>(AOT::kHostOSType))) {
-    spdlog::error(ErrCode::Value::MalformedSection);
-    spdlog::error("    AOT OS type unmatched."sv);
+    Reason = "The code is for another operating system."s;
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 
   EXPECTED_TRY(auto ArchType, VecMgr.readByte().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT arch type read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT arch type read error:{}"sv, E);
     return E;
   }));
   Sec.setArchType(ArchType);
   if (unlikely(AOT::kHostArchitecture == AOT::Architecture::Unsupported ||
                Sec.getArchType() !=
                    static_cast<uint8_t>(AOT::kHostArchitecture))) {
-    spdlog::error(ErrCode::Value::MalformedSection);
-    spdlog::error("    AOT arch type unmatched."sv);
+    Reason = "The code is for another processor architecture."s;
     return Unexpect(ErrCode::Value::MalformedSection);
   }
-  EXPECTED_TRY(const bool ModeMatches, checkHeapMode(Sec.getVersion()));
-  if (unlikely(!ModeMatches)) {
-    return Unexpect(ErrCode::Value::MalformedSection);
-  }
+  EXPECTED_TRY(checkHeapMode(Sec.getVersion(), Reason));
+
+  EXPECTED_TRY(auto GCCapable, VecMgr.readByte().map_error([](auto E) {
+    spdlog::info(E);
+    spdlog::info("    AOT GC marker read error:{}"sv, E);
+    return E;
+  }));
+  Sec.setGCCapable(GCCapable != UINT8_C(0));
 
   EXPECTED_TRY(auto VersionAddress, VecMgr.readU64().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT version address read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT version address read error:{}"sv, E);
     return E;
   }));
   Sec.setVersionAddress(VersionAddress);
 
   EXPECTED_TRY(auto IntrinsicsAddress, VecMgr.readU64().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT intrinsics address read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT intrinsics address read error:{}"sv, E);
     return E;
   }));
   Sec.setIntrinsicsAddress(IntrinsicsAddress);
 
   EXPECTED_TRY(auto TypesSize, VecMgr.readU64().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT types size read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT types size read error:{}"sv, E);
     return E;
   }));
   if (TypesSize > VecMgr.getRemainSize()) {
-    spdlog::error(ErrCode::Value::IntegerTooLong);
-    spdlog::error("    AOT types size too large"sv);
+    spdlog::info(ErrCode::Value::IntegerTooLong);
+    spdlog::info("    AOT types size too large"sv);
     return Unexpect(ErrCode::Value::IntegerTooLong);
   }
   Sec.getTypesAddress().resize(TypesSize);
 
   for (size_t I = 0; I < Sec.getTypesAddress().size(); ++I) {
     EXPECTED_TRY(auto TypesAddress, VecMgr.readU64().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT type address read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT type address read error:{}"sv, E);
       return E;
     }));
     if (static_cast<uint64_t>(static_cast<uintptr_t>(TypesAddress)) !=
         TypesAddress) {
-      spdlog::error(ErrCode::Value::IntegerTooLarge);
-      spdlog::error("    AOT type address exceeds the address space"sv);
+      spdlog::info(ErrCode::Value::IntegerTooLarge);
+      spdlog::info("    AOT type address exceeds the address space"sv);
       return Unexpect(ErrCode::Value::IntegerTooLarge);
     }
     Sec.getTypesAddress()[I] = static_cast<uintptr_t>(TypesAddress);
   }
 
   EXPECTED_TRY(auto CodesSize, VecMgr.readU64().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT code size read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT code size read error:{}"sv, E);
     return E;
   }));
   if (CodesSize > VecMgr.getRemainSize()) {
-    spdlog::error(ErrCode::Value::IntegerTooLong);
-    spdlog::error("    AOT code size too large"sv);
+    spdlog::info(ErrCode::Value::IntegerTooLong);
+    spdlog::info("    AOT code size too large"sv);
     return Unexpect(ErrCode::Value::IntegerTooLong);
   }
   Sec.getCodesAddress().resize(CodesSize);
 
   for (size_t I = 0; I < Sec.getCodesAddress().size(); ++I) {
     EXPECTED_TRY(auto CodesAddress, VecMgr.readU64().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT code address read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT code address read error:{}"sv, E);
       return E;
     }));
     if (static_cast<uint64_t>(static_cast<uintptr_t>(CodesAddress)) !=
         CodesAddress) {
-      spdlog::error(ErrCode::Value::IntegerTooLarge);
-      spdlog::error("    AOT code address exceeds the address space"sv);
+      spdlog::info(ErrCode::Value::IntegerTooLarge);
+      spdlog::info("    AOT code address exceeds the address space"sv);
       return Unexpect(ErrCode::Value::IntegerTooLarge);
     }
     Sec.getCodesAddress()[I] = static_cast<uintptr_t>(CodesAddress);
   }
 
   EXPECTED_TRY(auto SectionsSize, VecMgr.readU32().map_error([](auto E) {
-    spdlog::error(E);
-    spdlog::error("    AOT section count read error:{}"sv, E);
+    spdlog::info(E);
+    spdlog::info("    AOT section count read error:{}"sv, E);
     return E;
   }));
   if (SectionsSize > VecMgr.getRemainSize()) {
-    spdlog::error(ErrCode::Value::IntegerTooLong);
-    spdlog::error("    AOT section count too large"sv);
+    spdlog::info(ErrCode::Value::IntegerTooLong);
+    spdlog::info("    AOT section count too large"sv);
     return Unexpect(ErrCode::Value::IntegerTooLong);
   }
   Sec.getSections().resize(SectionsSize);
 
   for (auto &Section : Sec.getSections()) {
     EXPECTED_TRY(std::get<0>(Section), VecMgr.readByte().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT section type read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT section type read error:{}"sv, E);
       return E;
     }));
     EXPECTED_TRY(std::get<1>(Section), VecMgr.readU64().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT section offset read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT section offset read error:{}"sv, E);
       return E;
     }));
     EXPECTED_TRY(std::get<2>(Section), VecMgr.readU64().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT section size read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT section size read error:{}"sv, E);
       return E;
     }));
     EXPECTED_TRY(uint32_t Size, VecMgr.readU32().map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT section data size read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT section data size read error:{}"sv, E);
       return E;
     }));
     if (Size > VecMgr.getRemainSize()) {
-      spdlog::error(ErrCode::Value::IntegerTooLong);
-      spdlog::error("    AOT section data size is too large"sv);
+      spdlog::info(ErrCode::Value::IntegerTooLong);
+      spdlog::info("    AOT section data size is too large"sv);
       return Unexpect(ErrCode::Value::IntegerTooLong);
     }
     if (std::get<2>(Section) < Size) {
-      spdlog::error(ErrCode::Value::IntegerTooLong);
-      spdlog::error("    AOT section data size is larger then section size"sv);
+      spdlog::info(ErrCode::Value::IntegerTooLong);
+      spdlog::info("    AOT section data size is larger then section size"sv);
       return Unexpect(ErrCode::Value::IntegerTooLong);
     }
     EXPECTED_TRY(auto Data, VecMgr.readBytes(Size).map_error([](auto E) {
-      spdlog::error(E);
-      spdlog::error("    AOT section data read error:{}"sv, E);
+      spdlog::info(E);
+      spdlog::info("    AOT section data read error:{}"sv, E);
       return E;
     }));
     std::get<3>(Section) = std::move(Data);

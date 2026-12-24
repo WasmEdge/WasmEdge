@@ -98,8 +98,8 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
     const auto Size = std::get<2>(Section);
     if (Size > std::numeric_limits<size_t>::max() - PageSize ||
         Offset > std::numeric_limits<size_t>::max() - PageSize - Size) {
-      spdlog::error(ErrCode::Value::IntegerTooLarge);
-      spdlog::error("    AOT section exceeds the address space."sv);
+      spdlog::info(ErrCode::Value::IntegerTooLarge);
+      spdlog::info("    AOT section exceeds the address space."sv);
       return Unexpect(ErrCode::Value::IntegerTooLarge);
     }
     BinarySize = std::max(BinarySize, Offset + Size);
@@ -111,28 +111,28 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
   // ones here.
   if (!checkAccessBound(AOTSec.getIntrinsicsAddress(),
                         sizeof(const IntrinsicsTable *))) {
-    spdlog::error(ErrCode::Value::IntegerTooLarge);
-    spdlog::error("    AOT intrinsics address out of range."sv);
+    spdlog::info(ErrCode::Value::IntegerTooLarge);
+    spdlog::info("    AOT intrinsics address out of range."sv);
     return Unexpect(ErrCode::Value::IntegerTooLarge);
   }
   for (const auto Address : AOTSec.getTypesAddress()) {
     if (!checkAccessBound(Address, 1)) {
-      spdlog::error(ErrCode::Value::IntegerTooLarge);
-      spdlog::error("    AOT type address out of range."sv);
+      spdlog::info(ErrCode::Value::IntegerTooLarge);
+      spdlog::info("    AOT type address out of range."sv);
       return Unexpect(ErrCode::Value::IntegerTooLarge);
     }
   }
   for (const auto Address : AOTSec.getCodesAddress()) {
     if (!checkAccessBound(Address, 1)) {
-      spdlog::error(ErrCode::Value::IntegerTooLarge);
-      spdlog::error("    AOT code address out of range."sv);
+      spdlog::info(ErrCode::Value::IntegerTooLarge);
+      spdlog::info("    AOT code address out of range."sv);
       return Unexpect(ErrCode::Value::IntegerTooLarge);
     }
   }
 
   Binary = Allocator::allocate_chunk(BinarySize);
   if (unlikely(!Binary)) {
-    spdlog::error(ErrCode::Value::MemoryOutOfBounds);
+    spdlog::info(ErrCode::Value::MemoryOutOfBounds);
     return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
 
@@ -167,8 +167,8 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
       auto Records =
           findEHFrameFDEs(Span<const uint8_t>(Binary + Offset, Size));
       if (!Records) {
-        spdlog::error(ErrCode::Value::IllegalGrammar);
-        spdlog::error("    AOT eh_frame record out of range."sv);
+        spdlog::info(ErrCode::Value::IllegalGrammar);
+        spdlog::info("    AOT eh_frame record out of range."sv);
         unload();
         return Unexpect(ErrCode::Value::IllegalGrammar);
       }
@@ -184,8 +184,8 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
       if (Size % sizeof(winapi::RUNTIME_FUNCTION_) != 0 ||
           Size / sizeof(winapi::RUNTIME_FUNCTION_) >
               std::numeric_limits<uint32_t>::max()) {
-        spdlog::error(ErrCode::Value::IllegalGrammar);
-        spdlog::error("    AOT pdata size is not a whole table."sv);
+        spdlog::info(ErrCode::Value::IllegalGrammar);
+        spdlog::info("    AOT pdata size is not a whole table."sv);
         unload();
         return Unexpect(ErrCode::Value::IllegalGrammar);
       }
@@ -200,17 +200,26 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
     }
   }
 
-  for (const auto &[Offset, Size] :
-       mergePageRanges(std::move(ExecutableRanges))) {
+  const auto PageRanges = mergePageRanges(std::move(ExecutableRanges));
+  for (const auto &[Offset, Size] : PageRanges) {
     if (!Allocator::set_chunk_executable(Binary + Offset, Size)) {
-      spdlog::error(ErrCode::Value::MemoryOutOfBounds);
-      spdlog::error("    set_chunk_executable failed:{}"sv,
-                    std::strerror(errno));
+      spdlog::info(ErrCode::Value::MemoryOutOfBounds);
+      spdlog::info("    set_chunk_executable failed:{}"sv,
+                   std::strerror(errno));
       unload();
       return Unexpect(ErrCode::Value::MemoryOutOfBounds);
     }
   }
+  for (const auto &[Offset, Size] : PageRanges) {
+    if (auto Res = CodeRanges.add(Binary + Offset, Binary + Offset + Size);
+        unlikely(!Res)) {
+      spdlog::info(Res.error());
+      unload();
+      return Unexpect(Res);
+    }
+  }
 
+  GCCapable = AOTSec.getGCCapable();
   IntrinsicsAddress = AOTSec.getIntrinsicsAddress();
   TypesAddress = AOTSec.getTypesAddress();
   CodesAddress = AOTSec.getCodesAddress();
@@ -220,8 +229,8 @@ Expect<void> AOTSection::load(const AST::AOTSection &AOTSec) noexcept {
       !winapi::RtlAddFunctionTable(
           static_cast<winapi::PRUNTIME_FUNCTION_>(PDataAddress), PDataSize,
           reinterpret_cast<winapi::ULONG_PTR_>(Binary))) {
-    spdlog::error(ErrCode::Value::IllegalGrammar);
-    spdlog::error("    RtlAddFunctionTable failed."sv);
+    spdlog::info(ErrCode::Value::IllegalGrammar);
+    spdlog::info("    RtlAddFunctionTable failed."sv);
     unload();
     return Unexpect(ErrCode::Value::IllegalGrammar);
   }
@@ -262,6 +271,7 @@ void AOTSection::unload() noexcept {
           static_cast<winapi::PRUNTIME_FUNCTION_>(PDataAddress));
     }
 #endif
+    CodeRanges.retire();
     Allocator::set_chunk_readable_writable(Binary, BinarySize);
     Allocator::release_chunk(Binary, BinarySize);
     Binary = nullptr;

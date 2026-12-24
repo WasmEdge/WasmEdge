@@ -38,6 +38,8 @@ public:
 
   Symbol<const IntrinsicsTable *> getIntrinsics() noexcept override;
 
+  bool isGCCapable() noexcept override;
+
   std::vector<Symbol<Wrapper>> getTypes(size_t Size) noexcept override;
 
   std::vector<Symbol<void>> getCodes(size_t Offset,

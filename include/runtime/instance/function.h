@@ -20,6 +20,7 @@
 #include "runtime/refheap.h"
 #include "runtime/typetable.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <numeric>
@@ -104,14 +105,30 @@ private:
   }
 
 public:
-  /// Check whether this is a native wasm function.
+  /// Check whether this function has an interpreted body. The body stays
+  /// after `publishCompiled`.
   bool isWasmFunction() const noexcept {
     return std::holds_alternative<WasmFunction>(Data);
   }
 
-  /// Check whether this is a compiled function.
-  bool isCompiledFunction() const noexcept {
-    return std::holds_alternative<Symbol<CompiledFunction>>(Data);
+  /// Check whether this function has compiled code.
+  bool isCompiledFunction() const noexcept { return loadCompiled() != nullptr; }
+
+  /// Get the compiled code, or null. The load has acquire order, so a caller
+  /// that gets code can run it.
+  const CompiledFunction *loadCompiled() const noexcept {
+    return CompiledCode.load(std::memory_order_acquire);
+  }
+
+  /// Run the compiled code of `Sym` from now on. The store has release order.
+  /// A function without an interpreted body or with code stays as it is.
+  /// Calls for one function are serialized.
+  void publishCompiled(Symbol<CompiledFunction> Sym) noexcept {
+    if (!isWasmFunction() || isCompiledFunction()) {
+      return;
+    }
+    Published = std::move(Sym);
+    CompiledCode.store(Published.get(), std::memory_order_release);
   }
 
   /// Check whether this is a host function.
@@ -139,11 +156,6 @@ public:
     } else {
       return {};
     }
-  }
-
-  /// Getter for symbol.
-  auto &getSymbol() const noexcept {
-    return *std::get_if<Symbol<CompiledFunction>>(&Data);
   }
 
   /// Getter for host function.
@@ -175,18 +187,6 @@ public:
 #pragma GCC diagnostic pop
 #endif
 
-  /// Upgrade from WasmFunction to CompiledFunction.
-  /// Must be called under synchronization that
-  /// prevents concurrent access to this function's body.
-  bool unsafeUpgradeToCompiled(Symbol<CompiledFunction> Sym) noexcept {
-    if (!isWasmFunction()) {
-      return false;
-    }
-    CompiledCode = Sym.get();
-    Data = std::move(Sym);
-    return true;
-  }
-
 private:
   struct WasmFunction {
     const std::vector<std::pair<uint32_t, ValType>> Locals;
@@ -210,16 +210,20 @@ private:
   /// @{
 
   /// Compiled code pointer, read inline at getCompiledCodeOffset() by the
-  /// call_indirect fast path.
-  void *CompiledCode = nullptr;
+  /// call_indirect fast path with acquire order.
+  std::atomic<const CompiledFunction *> CompiledCode{nullptr};
   const AST::FunctionType &FuncType;
   std::variant<WasmFunction, Symbol<CompiledFunction>,
                std::unique_ptr<HostFunctionBase>>
       Data;
+  /// Owner of the code that `publishCompiled` gave.
+  Symbol<CompiledFunction> Published;
   std::optional<uint32_t> HostTypeId;
   uint64_t HeapOffset = 0;
   /// @}
 };
+
+static_assert(std::atomic<const void *>::is_always_lock_free);
 
 } // namespace Instance
 } // namespace Runtime

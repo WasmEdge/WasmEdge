@@ -770,25 +770,29 @@ TEST(SectionTest, LoadAOTSection) {
     EXPECT_TRUE(LoadWithSection({static_cast<uint8_t>(Version + 1U)}));
 
     // The host matches at most one pair of OS and architecture codes. After a
-    // matching pair, each size is larger than what is left of the section.
+    // matching pair, the section ends or has a size that is larger than the
+    // rest.
     for (uint8_t OS = 1; OS <= 3; OS++) {
       for (uint8_t Arch = 1; Arch <= 5; Arch++) {
+        // No marker after the architecture.
+        EXPECT_TRUE(LoadWithSection({Version, OS, Arch}));
         // Types size.
-        EXPECT_TRUE(LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x7FU}));
-        // Codes size.
         EXPECT_TRUE(
-            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x7FU}));
+            LoadWithSection({Version, OS, Arch, 0x01U, 0x00U, 0x00U, 0x7FU}));
+        // Codes size.
+        EXPECT_TRUE(LoadWithSection(
+            {Version, OS, Arch, 0x01U, 0x00U, 0x00U, 0x00U, 0x7FU}));
         // Section count.
         EXPECT_TRUE(LoadWithSection(
-            {Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U, 0x7FU}));
+            {Version, OS, Arch, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x7FU}));
         // Section data size larger than the content.
         EXPECT_TRUE(
-            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U,
-                             0x01U, 0x01U, 0x00U, 0x00U, 0x7FU}));
+            LoadWithSection({Version, OS, Arch, 0x01U, 0x00U, 0x00U, 0x00U,
+                             0x00U, 0x01U, 0x01U, 0x00U, 0x00U, 0x7FU}));
         // Section data size larger than the section size.
         EXPECT_TRUE(
-            LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U,
-                             0x01U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U}));
+            LoadWithSection({Version, OS, Arch, 0x01U, 0x00U, 0x00U, 0x00U,
+                             0x00U, 0x01U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U}));
       }
     }
   }
@@ -819,10 +823,10 @@ TEST(SectionTest, LoadAOTSection) {
       for (uint8_t Arch = 1; Arch <= 5; Arch++) {
         // Module without a code section.
         Vec = {
-            0x00U, 0x11U, // Custom section
+            0x00U, 0x12U, // Custom section
             // Name: "wasmedge"
             0x08U, 0x77U, 0x61U, 0x73U, 0x6DU, 0x65U, 0x64U, 0x67U, 0x65U,
-            Version, OS, Arch,                // Version, OS, architecture
+            Version, OS, Arch, 0x01U, // Version, OS, architecture, GC marker
             0x00U, 0x00U, 0x00U, 0x00U, 0x00U // Addresses, sizes, section count
         };
         EXPECT_TRUE(LdrAOT.parseModule(prefixedVec(Vec)));
@@ -832,10 +836,10 @@ TEST(SectionTest, LoadAOTSection) {
             0x01U, 0x04U, 0x01U, 0x60U, 0x00U, 0x00U, // Type section
             0x03U, 0x02U, 0x01U, 0x00U,               // Function section
             0x0AU, 0x04U, 0x01U, 0x02U, 0x00U, 0x0BU, // Code section
-            0x00U, 0x11U,                             // Custom section
+            0x00U, 0x12U,                             // Custom section
             // Name: "wasmedge"
             0x08U, 0x77U, 0x61U, 0x73U, 0x6DU, 0x65U, 0x64U, 0x67U, 0x65U,
-            Version, OS, Arch,                // Version, OS, architecture
+            Version, OS, Arch, 0x01U, // Version, OS, architecture, GC marker
             0x00U, 0x00U, 0x00U, 0x00U, 0x00U // Addresses, sizes, section count
         };
         auto Res = LdrAOT.parseModule(prefixedVec(Vec));

@@ -28,6 +28,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace WasmEdge {
@@ -283,15 +285,30 @@ public:
   /// Reset status.
   void reset() noexcept { FMgr.reset(); }
 
-  /// Set up Symbol from an Executable.
+  /// Set up Symbol from an Executable. An error leaves the module unchanged.
   Expect<void> loadExecutable(AST::Module &Mod,
                               std::shared_ptr<Executable> Library);
 
 private:
-  /// Whether the code of an AOT binary with the version word `Version` runs
-  /// on the global reference heap. Logs the reason if it does not. Gets the
-  /// heap mode only for a binary that decodes heap offsets.
-  static Expect<bool> checkHeapMode(uint32_t Version) noexcept;
+  /// Check that compiled code can run in this runtime: it has the table of the
+  /// intrinsics and the marker of code that can join a collection. Installs no
+  /// symbol into a module. Gives the symbol of the table, which is not null, or
+  /// logs the reason and gives the AOT version error.
+  Expect<Symbol<const Executable::IntrinsicsTable *>>
+  admitExecutable(Executable &Exec);
+  /// Log why the loader refuses the compiled code of the current input: one
+  /// warning if the input runs in the interpreter, or else an error. Advises a
+  /// new compilation of a file if `CanCompileAgain`.
+  void logRefusedCode(std::string_view Reason,
+                      bool CanCompileAgain = true) const;
+  /// Check that the code of an AOT binary with the version word `Version` runs
+  /// on the global reference heap. Gets the heap mode only for a binary that
+  /// decodes heap offsets. On an error, sets `Reason` and logs nothing.
+  static Expect<void> checkHeapMode(uint32_t Version, std::string &Reason);
+
+  /// Advice for a file that a new compilation makes usable.
+  static constexpr std::string_view CompileAgain =
+      " Compile the file again with this version of WasmEdge.";
   /// Find if Code is WAT text that this loader reads.
   bool isWatInput(Span<const uint8_t> Code) const;
   /// Convert WAT text into a module.
@@ -338,7 +355,9 @@ private:
 
   // Load WASM for AOT.
   Expect<void> loadUniversalWASM(AST::Module &Mod);
-  Expect<void> loadModuleAOT(AST::AOTSection &AOTSection);
+  // Give the reason why the loader refused the last AOT section of the input,
+  // or an empty string. The input type tells if a section is loaded.
+  Expect<std::string> loadModuleAOT(AST::AOTSection &AOTSection);
 
   // Load component.
   Expect<void> loadComponent(AST::Component::Component &Comp,
@@ -426,7 +445,9 @@ private:
   Expect<void> loadSection(AST::DataSection &Sec);
   Expect<void> loadSection(AST::DataCountSection &Sec);
   Expect<void> loadSection(AST::TagSection &Sec);
-  static Expect<void> loadSection(FileMgr &VecMgr, AST::AOTSection &Sec);
+  // On an error, sets `Reason` and logs only details at the info level.
+  static Expect<void> loadSection(FileMgr &VecMgr, AST::AOTSection &Sec,
+                                  std::string &Reason);
   Expect<void> loadSegment(AST::TableSegment &TabSeg);
   Expect<void> loadSegment(AST::GlobalSegment &GlobSeg);
   Expect<void> loadSegment(AST::ElementSegment &ElemSeg);

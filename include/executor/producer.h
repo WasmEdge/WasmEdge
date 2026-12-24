@@ -89,9 +89,6 @@ public:
   /// Identity of the producer for a GC::ProducerScope.
   const void *getKey() const noexcept { return State.get(); }
 
-  /// Token that compiled code takes to see a stop.
-  std::atomic<uint32_t> &getStopToken() noexcept { return State->StopToken; }
-
   /// Add a wait of the calling thread on `Mem`, so that a stop looks for
   /// waiters there. The thread calls this before it adds its entry to the
   /// waiter list of `Mem`, and it checks its stop state after that and before
@@ -110,14 +107,12 @@ private:
   friend struct Invocation;
 
   struct SharedState {
-    /// The launch mutex. It guards the two counts, the two flags that refuse a
-    /// launch, each raise of the generation, and each store to the token
-    /// outside of compiled code. It is a leaf lock. No thread holds it across a
-    /// poll, a NativeScope, a wait, or host code.
+    /// The launch mutex. It guards the count, the two flags that refuse a
+    /// launch, and each raise of the generation. It is a leaf lock. No thread
+    /// holds it across a poll, a NativeScope, a wait, or host code.
     std::mutex LaunchMutex;
     /// Tells that `AsyncCalls` is zero, or that a flag changed.
     std::condition_variable LaunchCond;
-    uint32_t ActiveInvocations = 0;
     /// Number of the async calls from their admission to the end of their
     /// worker.
     uint32_t AsyncCalls = 0;
@@ -126,7 +121,6 @@ private:
     /// A cleanup waits for the async calls.
     bool CleanupPending = false;
     std::atomic<uint64_t> Generation{0};
-    std::atomic<uint32_t> StopToken{0};
     /// The cleanup mutex, which the gate of a cleanup holds. It comes before
     /// the mutex of the VM and the launch mutex. No host code runs with only
     /// it.
@@ -185,22 +179,19 @@ private:
   std::unique_lock<std::mutex> Lock;
 };
 
-/// Record of an active invocation, which counts while the record exists. The
-/// records of a thread are a list. They live on the heap and do not refer to
-/// the producer itself, so the thread can end them after a jump that skipped
-/// the frames of the invocation. Any runtime copy of the process can end a
-/// record of another one.
+/// Record of an active invocation. The records of a thread are a list. They
+/// live on the heap and do not refer to the producer itself, so the thread can
+/// end them after a jump that skipped the frames of the invocation. Any runtime
+/// copy of the process can end a record of another one.
 struct Invocation {
   /// Start an invocation of `P` in `Outer`, the innermost one of the thread or
   /// null. `Launched` is the stop state of the call that the invocation belongs
   /// to, which outlives it, or null. `Task` is the component thread that it
-  /// runs on, or null. `Current` is the variable of the calling thread from
-  /// which the runtime copy that makes the record reads the stop state that
-  /// applies. The first active invocation of a producer drops a stop that no
-  /// compiled code took.
+  /// runs on, or null. `Slot` is the variable of the calling thread from which
+  /// the compiled code of the runtime copy that makes the record reads the
+  /// stop state that applies.
   Invocation(const Producer &P, Invocation *Outer, StopState *Launched,
-             const Runtime::Component::Thread *Task,
-             StopState *&Current) noexcept;
+             const Runtime::Component::Thread *Task, StopState **Slot) noexcept;
   /// Also clears the variable.
   ~Invocation() noexcept;
   Invocation(const Invocation &) = delete;
@@ -209,9 +200,23 @@ struct Invocation {
   /// Stop state that applies now. A component thread that parks can get another
   /// one, so the caller does not keep the result across a host call.
   StopState &getStop() noexcept;
-  /// Make the runtime copy of this invocation use the stop state that applies
-  /// now. Call this each time when it is the innermost one again.
-  void reloadStop() noexcept { Current = &getStop(); }
+  /// Make the interpreter and the compiled code of this invocation use the
+  /// stop state that applies now. Call this each time when it is the innermost
+  /// one again.
+  void reloadStop() noexcept {
+    Current = &getStop();
+    *Slot = Current;
+  }
+  /// The stop state of the last `reloadStop`, which the interpreter reads.
+  StopState &getCurrentStop() const noexcept { return *Current; }
+  /// Make the compiled code that reads `NewSlot` see the stop state of this
+  /// invocation. Returns the variable that it used before.
+  StopState **bindSlot(StopState **NewSlot) noexcept {
+    auto *const Old = Slot;
+    Slot = NewSlot;
+    *Slot = Current;
+    return Old;
+  }
   const GC::ProducerScope &getScope() const noexcept { return Scope; }
 
   Invocation *const Outer;
@@ -225,7 +230,8 @@ private:
   const Runtime::Component::Thread *const Task;
   const std::shared_ptr<Producer::SharedState> State;
   const GC::ProducerScope Scope;
-  StopState *&Current;
+  StopState **Slot;
+  StopState *Current = nullptr;
 };
 
 } // namespace Executor

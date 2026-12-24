@@ -1526,6 +1526,61 @@ TEST(APIUnitTest, AsyncGetRetainedAddsRoots) {
   EXPECT_EQ(dropRoots(Env.Other, Second), 2U);
 }
 
+TEST(APIUnitTest, AsyncGetRetainedOutlivesHandle) {
+  // Test a struct result that `WasmEdge_AsyncGetRetained` retains. It stays
+  // alive after the delete of the handle, through a cycle that frees a dropped
+  // struct, and the next cycle after its release frees it. The guest runs a
+  // cycle after the interval of the automatic cycles.
+  const GCRefVM Env;
+  auto *const Heap = WasmEdge::Runtime::RefHeap::getGlobal();
+  // Whether the slot of `Ref` holds a struct with the field `Value`. A freed
+  // slot is empty, or holds a later struct with the field 0.
+  const auto IsLive = [Heap](WasmEdge_Value Ref, int32_t Value) {
+    const auto *Header = Heap->getHeader(getRefWord(Ref));
+    int32_t Field = 0;
+    if (Header != nullptr) {
+      std::memcpy(&Field,
+                  reinterpret_cast<const uint8_t *>(Header) +
+                      sizeof(WasmEdge::Runtime::HeapHeader),
+                  sizeof(Field));
+    }
+    return Header != nullptr && Field == Value;
+  };
+  const WasmEdge_FunctionInstanceContext *const One =
+      WasmEdge_ModuleInstanceFindFunction(WasmEdge_VMGetActiveModule(Env.VM),
+                                          GCRefVM::wrap("one"));
+  ASSERT_NE(One, nullptr);
+  // Allocate outside of the lock of the VM until `Ref` is freed, or for 30
+  // seconds.
+  const auto WaitForCycle = [&](WasmEdge_Value Ref, int32_t Value) {
+    const auto Deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (IsLive(Ref, Value) && std::chrono::steady_clock::now() < Deadline) {
+      const WasmEdge_Value Zero = WasmEdge_ValueGenI32(0);
+      WasmEdge_Value Garbage = WasmEdge_ValueGenI32(0);
+      EXPECT_TRUE(WasmEdge_ResultOK(
+          WasmEdge_ExecutorInvoke(Env.Other, One, &Zero, 1, &Garbage, 1)));
+      EXPECT_EQ(dropRoots(Env.Other, Garbage), 1U);
+    }
+    return !IsLive(Ref, Value);
+  };
+  const WasmEdge_Value Param = WasmEdge_ValueGenI32(9);
+  WasmEdge_Async *const Call =
+      WasmEdge_VMAsyncExecute(Env.VM, GCRefVM::wrap("one"), &Param, 1);
+  WasmEdge_Value Kept = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(
+      WasmEdge_ResultOK(WasmEdge_AsyncGetRetained(Env.Other, Call, &Kept, 1)));
+  WasmEdge_AsyncDelete(Call);
+  WasmEdge_Value Dropped = WasmEdge_ValueGenI32(0);
+  ASSERT_TRUE(Env.execute("one", WasmEdge_ValueGenI32(5), &Dropped, 1));
+  EXPECT_EQ(dropRoots(Env.Ex, Dropped), 1U);
+  EXPECT_TRUE(WaitForCycle(Dropped, 5));
+  EXPECT_TRUE(IsLive(Kept, 9));
+  EXPECT_EQ(Env.getField(Kept), 9);
+  EXPECT_EQ(dropRoots(Env.Other, Kept), 1U);
+  EXPECT_TRUE(WaitForCycle(Kept, 9));
+}
+
 TEST(APIUnitTest, String) {
   // Test to delete nullptr.
   WasmEdge_String Str = {/* Length */ 0, /* Buf */ nullptr};
@@ -4379,6 +4434,37 @@ TEST(APIUnitTest, TableGlobalWriteValueType) {
   WasmEdge_VMDelete(VM);
 }
 
+TEST(APIUnitTest, TableSizeDuringGrow) {
+  // Test the size of a table on one thread while another thread grows it by 1,
+  // 2000 times. Each size is between the old and the new size, and no size is
+  // smaller than the size before it.
+  WasmEdge_LimitContext *Lim =
+      WasmEdge_LimitCreateWithMax(1, 3000, false, false);
+  WasmEdge_TableTypeContext *TabType =
+      WasmEdge_TableTypeCreate(WasmEdge_ValTypeGenFuncRef(), Lim);
+  WasmEdge_LimitDelete(Lim);
+  WasmEdge_TableInstanceContext *TabCxt = WasmEdge_TableInstanceCreate(TabType);
+  WasmEdge_TableTypeDelete(TabType);
+  ASSERT_NE(TabCxt, nullptr);
+  std::atomic<bool> Done{false};
+  std::thread Reader([&] {
+    uint64_t Last = 1;
+    while (!Done.load()) {
+      const uint64_t Now = WasmEdge_TableInstanceGetSize(TabCxt);
+      EXPECT_GE(Now, Last);
+      EXPECT_LE(Now, 2001U);
+      Last = Now;
+    }
+  });
+  for (int I = 0; I < 2000; ++I) {
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_TableInstanceGrow(TabCxt, 1)));
+  }
+  Done.store(true);
+  Reader.join();
+  EXPECT_EQ(WasmEdge_TableInstanceGetSize(TabCxt), 2001U);
+  WasmEdge_TableInstanceDelete(TabCxt);
+}
+
 TEST(APIUnitTest, FunctionInstanceInHeap) {
   auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
   ASSERT_NE(Heap, nullptr);
@@ -7058,7 +7144,7 @@ TEST(APIUnitTest, TypedHostContainerIsRefused) {
 
 /// Call each function that gives a new table, global, memory, function, module,
 /// or executor, and check whether all of them fail.
-void createEachInstance(bool Fails) {
+[[maybe_unused]] void createEachInstance(bool Fails) {
   const auto Check = [Fails](const char *Name, auto *Cxt, auto &&Delete) {
     EXPECT_EQ(Cxt == nullptr, Fails) << Name;
     Delete(Cxt);
@@ -7355,6 +7441,39 @@ TEST(APIUnitTest, HeapFailureGivesNull) {
         EXPECT_FALSE(WasmEdge_ValueIsNullRef(Val));
         EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), &Host);
         createEachInstance(false);
+        return 0;
+      },
+      std::chrono::seconds(60), Limits);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
+}
+
+TEST(APIUnitTest, TableGrowGivesItsError) {
+  // Test a table grow whose buffer cannot be allocated. It fails with
+  // AllocationFailed, and the size stays.
+#if WASMEDGE_OS_LINUX
+  if (!WasmEdge::Subprocess::hasAddressSpaceLimit()) {
+    GTEST_SKIP() << "the address space limit does not work here";
+  }
+  WasmEdge::Subprocess::ChildLimits Limits;
+  Limits.AddressSpace = 256 << 20;
+  const auto Res = WasmEdge::Subprocess::runChild(
+      [] {
+        WasmEdge_LimitContext *Lim = WasmEdge_LimitCreate(1, false);
+        WasmEdge_TableTypeContext *Type =
+            WasmEdge_TableTypeCreate(WasmEdge_ValTypeGenExternRef(), Lim);
+        WasmEdge_TableInstanceContext *Tab = WasmEdge_TableInstanceCreate(Type);
+        EXPECT_NE(Tab, nullptr);
+        EXPECT_EQ(WasmEdge_ResultGetCode(
+                      WasmEdge_TableInstanceGrow(Tab, UINT64_C(1) << 30)),
+                  WasmEdge_ErrCode_AllocationFailed);
+        EXPECT_EQ(WasmEdge_TableInstanceGetSize(Tab), 1U);
+        WasmEdge_TableInstanceDelete(Tab);
+        WasmEdge_TableTypeDelete(Type);
+        WasmEdge_LimitDelete(Lim);
         return 0;
       },
       std::chrono::seconds(60), Limits);

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <new>
 #include <stdexcept>
 #include <utility>
@@ -58,8 +59,7 @@ void forEachReference(const HeapHeader &Header, Fn &&F) noexcept {
 /// Call `F` with the word of each reference of a container. No other thread
 /// changes the storage or the size of the container meanwhile: its entry lock
 /// is held, or for a table and a global, the mutators are stopped or this
-/// thread is the only user. So with an open gate, a table grows only while it
-/// stops the mutators.
+/// thread is the only user. A table grows only while it stops the mutators.
 template <typename Fn>
 void forEachEdge(ContainerRecord::Kind Kind, const void *Container,
                  Fn &&F) noexcept {
@@ -280,11 +280,9 @@ Expect<RefHeap::DataReservation> Allocator::reserve(HeapKind Kind,
                                                     uint32_t Length,
                                                     uint64_t Bytes) noexcept {
   auto Slot = Heap.reserveData(Kind, TypeId, Length, Bytes);
-  const int MaxRetries =
-      Ctrl.Gate == CycleAdmission::Closed ? 1 : kMaxPressureCycles;
   for (int Retries = 0;
        !Slot && Slot.error() == Runtime::AllocFailure::Capacity &&
-       Retries < MaxRetries && Ctrl.makeRoom();
+       Retries < kMaxPressureCycles && Ctrl.makeRoom();
        ++Retries) {
     if (TestHooks.PressureRetry) {
       TestHooks.PressureRetry();
@@ -339,6 +337,18 @@ void Allocator::shadeLocked(uint64_t Off) noexcept {
       Header != nullptr && getColor(*Header) == getOther(MarkColor)) {
     pushGrayLocked(RefHeap::getSlotOffset(Off), *Header);
   }
+}
+
+void Allocator::shadeRefs(Span<const RefVariant> Refs) noexcept {
+  if (getPhase().Current != Phase::Marking) {
+    return;
+  }
+  GateLock Gate(*this, std::defer_lock);
+  shadeInBatches(Gate, [Refs](auto &&Shade) noexcept {
+    for (const auto &Ref : Refs) {
+      Shade(Runtime::RefSlot::loadRelaxed(Runtime::RefSlot::word(Ref)));
+    }
+  });
 }
 
 template <typename Fn> void Allocator::shadeEach(Fn &&ForEach) noexcept {
@@ -764,6 +774,7 @@ void Allocator::scanRoots() noexcept {
     Ctrl.forEachAuxRoot([this](const RefVariant &Ref) noexcept {
       shadeLocked(Ref.getOffset());
     });
+    Ctrl.forEachShadowRoot([this](uint64_t Off) noexcept { shadeLocked(Off); });
   }
   {
     const std::unique_lock Lock(getRegistry(RootKind::Host).Mtx);
@@ -1066,6 +1077,28 @@ void ContainerRecord::storeRef(uint64_t *Slot, RefVariant New) noexcept {
     A->storeRef(Slot, New);
   } else {
     RefSlot::exchange(Slot, New.getOffset());
+  }
+}
+
+void ContainerRecord::copyRefs(RefVariant *Dst, const RefVariant *Src,
+                               const uint64_t Count) noexcept {
+  auto *A = Alloc.load(std::memory_order_acquire);
+  RefSlot::copy(Dst, Src, Count,
+                A != nullptr && A->getPhase().Current == GC::Phase::Marking,
+                [A](uint64_t Old) noexcept { A->shade(Old); });
+}
+
+void ContainerRecord::fillRefs(RefVariant *Dst, const RefVariant New,
+                               const uint64_t Count) noexcept {
+  auto *A = Alloc.load(std::memory_order_acquire);
+  RefSlot::fill(Dst, New.getOffset(), Count,
+                A != nullptr && A->getPhase().Current == GC::Phase::Marking,
+                [A](uint64_t Old) noexcept { A->shade(Old); });
+}
+
+void ContainerRecord::shadeRemoved(Span<const RefVariant> Refs) const noexcept {
+  if (auto *A = Alloc.load(std::memory_order_acquire)) {
+    A->shadeRefs(Refs);
   }
 }
 

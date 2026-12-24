@@ -47,6 +47,42 @@ TEST(TableInstanceTest, ShrinkAndRegrow) {
   EXPECT_TRUE(Table.getRefAddr(0)->isNull());
 }
 
+TEST(TableInstanceTest, OverlappingCopies) {
+  // Test copies inside one table.
+  //   1. A copy to a higher index that overlaps its source.
+  //   2. A copy to a lower index that overlaps its source.
+  //   3. A copy of the whole table onto itself.
+  Runtime::Instance::TableInstance Table(
+      AST::TableType(TypeCode::AnyRef, 8, 8));
+  const auto Reset = [&Table]() {
+    for (uint32_t I = 0; I < 8; ++I) {
+      ASSERT_TRUE(Table.setRefAddr(I, RefVariant::makeI31(I)));
+    }
+  };
+  const auto Expect = [&Table](std::vector<uint32_t> Want) {
+    for (uint32_t I = 0; I < 8; ++I) {
+      EXPECT_TRUE(Table.getRefAddr(I)->isSameRef(RefVariant::makeI31(Want[I])))
+          << I;
+    }
+  };
+  const auto Self = [&Table]() { return Table.getRefs(0, 8).value(); };
+
+  // 1.
+  Reset();
+  ASSERT_TRUE(Table.setRefs(Self(), 2, 0, 5));
+  Expect({0, 1, 0, 1, 2, 3, 4, 7});
+
+  // 2.
+  Reset();
+  ASSERT_TRUE(Table.setRefs(Self(), 0, 3, 5));
+  Expect({3, 4, 5, 6, 7, 5, 6, 7});
+
+  // 3.
+  Reset();
+  ASSERT_TRUE(Table.setRefs(Self(), 0, 0, 8));
+  Expect({0, 1, 2, 3, 4, 5, 6, 7});
+}
+
 TEST(TableInstanceTest, SizeLimit) {
   Runtime::Instance::TableInstance Clamped(AST::TableType(TypeCode::FuncRef, 5),
                                            2);
@@ -68,8 +104,8 @@ TEST(TableInstanceTest, SizeLimit) {
 }
 
 TEST(TableInstanceTest, ReadGuardLoadsOneEntry) {
-  // Test a guard while another thread calls `exchangeRefAddr` for the same
-  // entry and `growTableExclusive`. A load gives the old or the new reference,
+  // Test a guard while another thread calls `setRefAddr` for the same
+  // entry and `growTable`. A load gives the old or the new reference,
   // and the entries that the guard saw stay readable. This is a best-effort
   // race.
   Runtime::Instance::TableInstance Table(AST::TableType(TypeCode::AnyRef, 1));
@@ -96,9 +132,9 @@ TEST(TableInstanceTest, ReadGuardLoadsOneEntry) {
     std::vector<ValVariant> Stack;
     const auto Reg = (*Ctrl)->registerStack(Stack);
     for (uint32_t I = 0; I < 2000; ++I) {
-      EXPECT_TRUE(Table.exchangeRefAddr(0, I % 2 == 0 ? New : Old));
+      EXPECT_TRUE(Table.setRefAddr(0, I % 2 == 0 ? New : Old));
       if (I % 20 == 0) {
-        EXPECT_TRUE(Table.growTableExclusive(1, New));
+        EXPECT_TRUE(Table.growTable(1, New));
       }
     }
   }

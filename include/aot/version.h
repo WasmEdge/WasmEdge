@@ -25,7 +25,7 @@
 namespace WasmEdge {
 namespace AOT {
 
-static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 4;
+static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 5;
 
 /// Flag in the version word of a binary that decodes flat mode offsets.
 static inline constexpr const uint32_t kFlatModeVersion [[maybe_unused]] =
@@ -144,7 +144,13 @@ semanticSymbolIndex(std::string_view Name, char Prefix) noexcept {
   return Index;
 }
 
-enum class SemanticSymbolKind : uint8_t { Version, Intrinsics, Type, Code };
+enum class SemanticSymbolKind : uint8_t {
+  Version,
+  Intrinsics,
+  GCCapable,
+  Type,
+  Code
+};
 
 struct SemanticSymbol {
   SemanticSymbolKind Kind;
@@ -160,6 +166,9 @@ semanticSymbol(std::string_view Name) noexcept {
   }
   if (Name == "intrinsics") {
     return SemanticSymbol{SemanticSymbolKind::Intrinsics};
+  }
+  if (Name == "gc.capable") {
+    return SemanticSymbol{SemanticSymbolKind::GCCapable};
   }
   if (const auto Index = semanticSymbolIndex(Name, 't')) {
     return SemanticSymbol{SemanticSymbolKind::Type, *Index};

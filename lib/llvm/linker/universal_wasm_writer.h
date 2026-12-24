@@ -41,6 +41,9 @@ struct UniversalWasmTables {
   /// Address of the version symbol.
   uint64_t Version = 0;
   uint64_t Intrinsics = 0;
+  /// Whether the code has the symbol `gc.capable`. The loader refuses code
+  /// without it.
+  bool GCCapable = false;
   std::vector<uint64_t> Types;
   std::vector<uint64_t> Codes;
 };

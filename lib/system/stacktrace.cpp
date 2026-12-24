@@ -5,18 +5,20 @@
 #include "common/spdlog.h"
 
 #include "runtime/instance/module.h"
+#include "runtime/sharedstate.h"
+
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <unordered_map>
+#include <vector>
 
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
 #elif WASMEDGE_OS_LINUX
-#include <dlfcn.h>
 #include <pthread.h>
 #include <unwind.h>
 #elif WASMEDGE_OS_MACOS
-#include <dlfcn.h>
 #include <execinfo.h>
 #include <pthread.h>
 #include <unwind.h>
@@ -26,26 +28,15 @@ namespace WasmEdge {
 
 namespace {
 
-// Start of the function that holds Address. Null if the unwinder knows no
+// Start of the function that holds Address, or 0 if the unwinder knows no
 // function there.
-void *getFunctionStart([[maybe_unused]] void *Address) noexcept {
+uintptr_t getFunctionStart([[maybe_unused]] uintptr_t Address) noexcept {
 #if (WASMEDGE_OS_LINUX && !defined(__ARM_EABI__)) || WASMEDGE_OS_MACOS
-  return _Unwind_FindEnclosingFunction(Address);
+  return reinterpret_cast<uintptr_t>(
+      _Unwind_FindEnclosingFunction(reinterpret_cast<void *>(Address)));
 #else
-  return nullptr;
+  return 0;
 #endif
-}
-
-// Base address of the image that holds Address. Null if no image holds it, as
-// for the code that is compiled or mapped at run time.
-const void *getImageBase([[maybe_unused]] const void *Address) noexcept {
-#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
-  Dl_info Info;
-  if (dladdr(Address, &Info) != 0) {
-    return Info.dli_fbase;
-  }
-#endif
-  return nullptr;
 }
 
 } // namespace
@@ -189,62 +180,58 @@ interpreterStackTrace(const Runtime::StackManager &StackMgr,
 }
 
 Span<const StackTraceEntry>
-compiledStackTrace(Span<const Runtime::Instance::ModuleInstance *const> Modules,
-                   Span<void *const> Stack,
+compiledStackTrace(const Runtime::StackManager &StackMgr,
+                   const DiagnosticBuffer &Diagnostics,
                    Span<StackTraceEntry> Buffer) noexcept {
-  struct FuncEntry {
-    const Runtime::Instance::ModuleInstance *Module;
-    int64_t Index;
-  };
-  // Known limitation: two instances of the same compiled module share their
-  // code addresses, so emplace keeps whichever instance is enumerated first and
-  // a trap in the other one is reported against it. A native frame carries no
-  // instance identity to tell them apart.
-  std::map<void *, FuncEntry> Funcs;
-  for (const auto *Module : Modules) {
-    if (Module == nullptr) {
-      continue;
-    }
-    const auto FuncInsts = Module->getFunctionInstances();
-    for (size_t I = 0; I < FuncInsts.size(); ++I) {
-      const auto &Func = FuncInsts[I];
-      if (Func && Func->isCompiledFunction() && Func->getModule() == Module) {
-        Funcs.emplace(
-            reinterpret_cast<void *>(Func->getFuncType().getSymbol().get()),
-            FuncEntry{Module, INT64_C(-1)});
-        Funcs.emplace(Func->getSymbol().get(),
-                      FuncEntry{Module, static_cast<int64_t>(I)});
-      }
-    }
-  }
   size_t Index = 0;
-  for (auto Address : Stack) {
-    auto Probe =
-        reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(Address) - 1);
-    auto Iter = Funcs.end();
-    if (void *Start = getFunctionStart(Probe); Start != nullptr) {
-      // The runtime and the helpers of the compiled code are no functions of
-      // a module, so their frames match no symbol.
-      Iter = Funcs.find(Start);
-    } else {
-      // An unknown frame takes the closest function below it in its image,
-      // which leaves out the signal trampoline.
-      Iter = Funcs.lower_bound(Probe);
-      if ((Iter == Funcs.end() || Iter->first > Probe) &&
-          Iter != Funcs.begin()) {
-        --Iter;
+  const uintptr_t PC = Diagnostics.PC;
+  if (PC != 0 && Index < Buffer.size()) {
+    // Known limitation: two instances of the same compiled module share their
+    // code addresses, so the first instance on the stack gets a trap of either.
+    const auto Range = Runtime::getSharedState().CodeRanges.find(PC);
+    const uintptr_t Low = Range.first;
+    const uintptr_t High = Range.second;
+    // A helper of the compiled code is no function of a module, so its start
+    // matches no symbol. If the start is unknown, the closest symbol below the
+    // program counter gives the name.
+    const uintptr_t Holder = High != 0 ? getFunctionStart(PC) : 0;
+    StackTraceEntry Entry{nullptr, 0};
+    uintptr_t Best = 0;
+    const auto Consider = [&](uintptr_t Start, StackTraceEntry Found) {
+      if (Holder != 0 ? Start == Holder
+                      : Low <= Start && Start <= PC && Start >= Best) {
+        Best = Start;
+        Entry = Found;
       }
-      if (Iter != Funcs.end() &&
-          (Iter->first >= Probe ||
-           getImageBase(Iter->first) != getImageBase(Probe))) {
-        Iter = Funcs.end();
+    };
+    std::vector<const Runtime::Instance::ModuleInstance *> Seen;
+    for (const auto &Frame : StackMgr.getFramesSpan()) {
+      const auto *Module = Frame.Module;
+      if (High == 0 || Module == nullptr ||
+          std::find(Seen.begin(), Seen.end(), Module) != Seen.end()) {
+        continue;
+      }
+      Seen.push_back(Module);
+      const auto FuncInsts = Module->getFunctionInstances();
+      for (size_t I = 0; I < FuncInsts.size(); ++I) {
+        const auto *Func = FuncInsts[I];
+        const auto *Code = Func ? Func->loadCompiled() : nullptr;
+        if (Code == nullptr || Func->getModule() != Module) {
+          continue;
+        }
+        // The wrapper of a function ends the code of the function before it.
+        Consider(
+            reinterpret_cast<uintptr_t>(Func->getFuncType().getSymbol().get()),
+            StackTraceEntry{nullptr, 0});
+        Consider(reinterpret_cast<uintptr_t>(Code),
+                 StackTraceEntry{Module, static_cast<uint32_t>(I)});
       }
     }
-    if (Iter != Funcs.end() && Iter->second.Index >= INT64_C(0) &&
-        Index < Buffer.size()) {
-      Buffer[Index++] = StackTraceEntry{
-          Iter->second.Module, static_cast<uint32_t>(Iter->second.Index)};
-    }
+    Buffer[Index++] = Entry;
+  }
+  const uint32_t Count = std::min(Diagnostics.Count, kMaxDiagnosticRecords);
+  for (uint32_t I = 0; I < Count && Index < Buffer.size(); ++I) {
+    Buffer[Index++] = StackTraceEntry{nullptr, 0};
   }
   return Buffer.first(Index);
 }

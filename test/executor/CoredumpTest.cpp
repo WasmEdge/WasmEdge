@@ -27,24 +27,31 @@
 #include <gtest/gtest.h>
 
 #if WASMEDGE_OS_LINUX
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <iostream>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -96,6 +103,14 @@ struct NewState {
 thread_local NewState Allocations;
 
 } // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+#define COREDUMP_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define COREDUMP_TEST_ASAN 1
+#endif
+#endif
 
 #if defined(__SANITIZE_THREAD__)
 #define COREDUMP_TEST_TSAN 1
@@ -1862,6 +1877,10 @@ TEST(CoredumpTest, ReadBack) {
   }
 }
 
+GC::Controller &getController() {
+  return *(*Runtime::RefHeap::tryGetGlobal())->getController();
+}
+
 TEST(CoredumpTest, Restore) {
   // Test restoring a coredump.
   //
@@ -1892,7 +1911,8 @@ TEST(CoredumpTest, Restore) {
     Req.Modules = Sources;
     AST::Module Dump;
     ASSERT_NO_FATAL_FAILURE(State.generate(Req, Dump));
-    const auto Plan = Coredump::Detail::preflight({Modules, State.Path});
+    const auto Plan =
+        Coredump::Detail::preflight({Modules, State.Path}, getController());
     ASSERT_TRUE(Plan);
     ASSERT_EQ(Plan->Memories.size(), 1U);
     EXPECT_EQ(Plan->Memories[0].Instance, Active->getMemoryInstances()[0]);
@@ -1904,12 +1924,14 @@ TEST(CoredumpTest, Restore) {
     EXPECT_EQ(Plan->Globals.size(), 2U);
     EXPECT_TRUE(Plan->DataDrops.empty());
     EXPECT_TRUE(Plan->ElemDrops.empty());
-    const auto WrongCount = Coredump::Detail::preflight({{}, State.Path});
+    const auto WrongCount =
+        Coredump::Detail::preflight({{}, State.Path}, getController());
     ASSERT_FALSE(WrongCount);
     EXPECT_EQ(WrongCount.error(), ErrCode::Value::CoredumpMismatch);
     Req.ForWasmgdb = true;
     ASSERT_NO_FATAL_FAILURE(State.generate(Req, Dump));
-    const auto Wasmgdb = Coredump::Detail::preflight({Modules, State.Path});
+    const auto Wasmgdb =
+        Coredump::Detail::preflight({Modules, State.Path}, getController());
     ASSERT_FALSE(Wasmgdb);
     EXPECT_EQ(Wasmgdb.error(), ErrCode::Value::CoredumpMalformed);
   }
@@ -2376,7 +2398,9 @@ using Bytes = std::vector<Byte>;
 // The constructors of the containers of the Microsoft library allocate and are
 // noexcept, so a failure there ends the process.
 #if defined(_MSC_VER)
+constexpr bool kFailingNewEndsProcess = true;
 #define COREDUMP_TEST_NEEDS_FAILING_NEW()                                      \
+  if (kFailingNewEndsProcess)                                                  \
   GTEST_SKIP() << "a failed allocation ends the process with this library"
 #else
 #define COREDUMP_TEST_NEEDS_FAILING_NEW() COREDUMP_TEST_NEEDS_NEW()
@@ -2405,10 +2429,6 @@ public:
     return Allocations.CallsInWindow;
   }
 };
-
-GC::Controller &getController() {
-  return *(*Runtime::RefHeap::tryGetGlobal())->getController();
-}
 
 MemoryInstance &addMemory(ModuleInstance &Mod, std::string_view Name,
                           uint64_t Min, uint64_t Max, bool Shared = false) {
@@ -2573,7 +2593,7 @@ TEST(CoredumpTest, RestoreGrowsSmallerTable) {
   const auto &Table = *Target.get()->getTableInstances()[0];
   ASSERT_EQ(Table.getSize(), 2U);
   const std::array Targets{Target.get()};
-  ASSERT_TRUE(Coredump::restoreStaged({Targets, Path}));
+  ASSERT_TRUE(Coredump::restore({Targets, Path}));
   ASSERT_EQ(Table.getSize(), 4U);
   const auto Functions = Target.get()->getFunctionInstances();
   for (const auto &[Idx, Func] : {std::pair(0U, 0U), std::pair(1U, 2U),
@@ -2609,7 +2629,7 @@ TEST(CoredumpTest, RestoreUndoesEarlierGrows) {
   const auto Before = encode(capture({&Target}));
   const std::array Targets{&Target};
   auto &Ctrl = getController();
-  auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+  auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
   ASSERT_TRUE(Plan);
   ASSERT_EQ(Plan->Tables.size(), 2U);
   Plan->Tables[1].Refs.resize(5);
@@ -2626,7 +2646,7 @@ TEST(CoredumpTest, RestoreUndoesEarlierGrows) {
   EXPECT_EQ(encode(capture({&Target})), Before);
 
   // The targets stay usable.
-  EXPECT_TRUE(Coredump::restoreStaged({Targets, Path}));
+  EXPECT_TRUE(Coredump::restore({Targets, Path}));
   EXPECT_EQ(Target.getTableInstances()[1]->getSize(), 4U);
   EXPECT_EQ(Target.getMemoryInstances()[1]->getPageSize(), 4U);
 }
@@ -2645,7 +2665,7 @@ TEST(CoredumpTest, RestoreGrowsAndShrinks) {
   // The grow of the last table fails.
   {
     const auto Targets = Target.get();
-    auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
     ASSERT_TRUE(Plan);
     Plan->Tables[1].Refs.resize(9);
     const auto Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
@@ -2656,7 +2676,7 @@ TEST(CoredumpTest, RestoreGrowsAndShrinks) {
   // Success.
   {
     const auto Targets = Target.get();
-    auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
     ASSERT_TRUE(Plan);
     EXPECT_FALSE(Plan->ElemDrops.empty());
     EXPECT_FALSE(Plan->DataDrops.empty());
@@ -2672,7 +2692,7 @@ TEST(CoredumpTest, RestoreGrowsAndShrinks) {
   // A second restore of the same dump changes nothing.
   {
     const auto Targets = Target.get();
-    EXPECT_TRUE(Coredump::restoreStaged({Targets, Path}));
+    EXPECT_TRUE(Coredump::restore({Targets, Path}));
     EXPECT_EQ(Target.getState(), Content);
   }
 }
@@ -2694,7 +2714,7 @@ TEST(CoredumpTest, RestoreRefusesSharedShrink) {
   const auto Path = writeDump(State, capture({&Source}));
   const auto Before = encode(capture({&Target}));
   const std::array Targets{&Target};
-  const auto Res = Coredump::restoreStaged({Targets, Path});
+  const auto Res = Coredump::restore({Targets, Path});
   ASSERT_FALSE(Res);
   EXPECT_EQ(Res.error(), ErrCode::Value::CoredumpUnsupported);
   EXPECT_EQ(encode(capture({&Target})), Before);
@@ -2702,7 +2722,7 @@ TEST(CoredumpTest, RestoreRefusesSharedShrink) {
   // A grow of the shared memory is fine.
   ASSERT_TRUE(Source.getMemoryInstances()[1]->growPage(2));
   const auto Larger = writeDump(State, capture({&Source}));
-  ASSERT_TRUE(Coredump::restoreStaged({Targets, Larger}));
+  ASSERT_TRUE(Coredump::restore({Targets, Larger}));
   const auto &Shared = *Target.getMemoryInstances()[1];
   EXPECT_EQ(Shared.getPageSize(), 3U);
   EXPECT_TRUE(hasOnly(Shared, 0, Shared.getSize(), 0));
@@ -2731,7 +2751,7 @@ TEST(CoredumpTest, PreflightAllocationFailures) {
         Failing.Allowed = Allowed;
         Failing.KeepFailing = KeepFailing;
         const AllocationScope Scope(Failing);
-        const auto Plan = Coredump::Detail::preflightStaged(Req, Ctrl);
+        const auto Plan = Coredump::Detail::preflight(Req, Ctrl);
         Done = Plan.has_value();
         if (!Plan) {
           Error = Plan.error();
@@ -2759,7 +2779,7 @@ TEST(CoredumpTest, RestoreKeepsGrownSharedMemory) {
   const auto Path = writeDump(State, capture({&Source}));
   const std::array Targets{&Target};
   auto &Ctrl = getController();
-  auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+  auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
   ASSERT_TRUE(Plan);
   Plan->Tables[0].Refs.resize(5);
   const LogCapture Log;
@@ -2843,13 +2863,13 @@ TEST(CoredumpTest, RestoreMergesAliases) {
     SCOPED_TRACE(I);
     auto Dump = *Original;
     Conflicts[I](Dump);
-    const auto Res = Coredump::restoreStaged({Targets, writeDump(State, Dump)});
+    const auto Res = Coredump::restore({Targets, writeDump(State, Dump)});
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::CoredumpMismatch);
     EXPECT_EQ(encode(capture({&Owner})), Before);
   }
   ASSERT_TRUE(SourceB.getTableInstances()[0]->growTable(1));
-  const auto LongTable = Coredump::restoreStaged(
+  const auto LongTable = Coredump::restore(
       {Targets, writeDump(State, capture({&SourceA, &SourceB}))});
   ASSERT_FALSE(LongTable);
   EXPECT_EQ(LongTable.error(), ErrCode::Value::CoredumpMismatch);
@@ -2864,13 +2884,13 @@ TEST(CoredumpTest, RestoreMergesAliases) {
       fill(*Owner.getMemoryInstances()[0], 0x77);
     }
     const auto Path = writeDump(State, Dump);
-    auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
     ASSERT_TRUE(Plan);
     EXPECT_EQ(Plan->Memories.size(), 1U);
     EXPECT_EQ(Plan->Tables.size(), 1U);
     EXPECT_EQ(Plan->Globals.size(), 2U);
     Plan = Unexpect(ErrCode::Value::Success);
-    ASSERT_TRUE(Coredump::restoreStaged({Targets, Path}));
+    ASSERT_TRUE(Coredump::restore({Targets, Path}));
     const auto &Mem = *Owner.getMemoryInstances()[0];
     ASSERT_EQ(Mem.getPageSize(), 2U);
     EXPECT_TRUE(hasOnly(Mem, 0, 100, 0));
@@ -2883,8 +2903,7 @@ TEST(CoredumpTest, RestoreMergesAliases) {
   // Two instances cannot take one entry of the dump.
   const auto Joined = capture({A.get(), B.get()});
   const std::array Separate{&SourceA, &SourceB};
-  const auto Split =
-      Coredump::restoreStaged({Separate, writeDump(State, Joined)});
+  const auto Split = Coredump::restore({Separate, writeDump(State, Joined)});
   ASSERT_FALSE(Split);
   EXPECT_EQ(Split.error(), ErrCode::Value::CoredumpMismatch);
 }
@@ -2906,7 +2925,7 @@ TEST(CoredumpTest, RestoreZeroFillsKeptPages) {
   const auto Path = writeDump(State, capture({&Source}));
   const std::array Targets{&Target};
   auto &Ctrl = getController();
-  auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+  auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
   ASSERT_TRUE(Plan);
   Plan->Memories[0].Instance = &Kept;
   const LogCapture Log;
@@ -2940,7 +2959,7 @@ TEST(CoredumpTest, RestoreShrinksEachMemory) {
     fill(First, 0x5A);
     fill(Second, 0x5A);
     const std::array Targets{&Target};
-    auto Plan = Coredump::Detail::preflightStaged(
+    auto Plan = Coredump::Detail::preflight(
         {Targets, writeDump(State, capture({&Source}))}, Ctrl);
     ASSERT_TRUE(Plan);
     Plan->Memories[0].Instance = &First;
@@ -2968,7 +2987,7 @@ TEST(CoredumpTest, RestoreShrinksEachMemory) {
     addMemory(Target, "m1", 1, 4, SharedIdx == 1);
     addTable(Target, "t", 1, 4);
     const std::array Targets{&Target};
-    auto Plan = Coredump::Detail::preflightStaged(
+    auto Plan = Coredump::Detail::preflight(
         {Targets, writeDump(State, capture({&Source}))}, Ctrl);
     ASSERT_TRUE(Plan);
     Plan->Tables[0].Refs.resize(5);
@@ -2994,7 +3013,7 @@ TEST(CoredumpTest, RestoreShrinksEachMemory) {
     addTable(Source, "t", 2, 4);
     addTable(Target, "t", 1, 4);
     const std::array Targets{&Target};
-    auto Plan = Coredump::Detail::preflightStaged(
+    auto Plan = Coredump::Detail::preflight(
         {Targets, writeDump(State, capture({&Source}))}, Ctrl);
     ASSERT_TRUE(Plan);
     Plan->Tables[0].Refs.resize(5);
@@ -3052,7 +3071,7 @@ TEST(CoredumpTest, RestoreAllocationFailures) {
         Failing.Allowed = Allowed;
         Failing.KeepFailing = KeepFailing;
         const AllocationScope Scope(Failing);
-        const auto Res = Coredump::restoreStaged(Req);
+        const auto Res = Coredump::restore(Req);
         Done = Res.has_value();
         if (!Res) {
           Error = Res.error();
@@ -3076,7 +3095,7 @@ TEST(CoredumpTest, RestoreAllocationFailures) {
   const std::array Targets{&Target};
   for (const int64_t Allowed : {0, 1, 2, 3}) {
     SCOPED_TRACE(Allowed);
-    auto Plan = Coredump::Detail::preflightStaged({Targets, SharedPath}, Ctrl);
+    auto Plan = Coredump::Detail::preflight({Targets, SharedPath}, Ctrl);
     ASSERT_TRUE(Plan);
     Plan->Tables[0].Refs.resize(5);
     // Only the first run grows the memory, so the others start from a state
@@ -3137,13 +3156,12 @@ TEST(CoredumpTest, RestoreUnderAddressLimit) {
             EXPECT_TRUE(Subprocess::Detail::applyLimits(Limits));
             // A separate preflight tells which phase fails. The freed memory
             // stays in the process, so one call of the two can fail alone.
-            auto Plan =
-                Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+            auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
             const bool HasPlan = Plan.has_value();
             const auto Res = HasPlan ? Coredump::Detail::applyPlan(*Plan, Ctrl)
                                      : Unexpect(Plan.error());
             Plan = Unexpect(ErrCode::Value::Success);
-            const auto Whole = Coredump::restoreStaged({Targets, Path});
+            const auto Whole = Coredump::restore({Targets, Path});
             EXPECT_TRUE(Subprocess::raiseLimit(RLIMIT_AS));
             const size_t Tables = Target.getTableInstances().size();
             for (size_t I = 0; I < Tables; ++I) {
@@ -3197,9 +3215,9 @@ TEST(CoredumpTest, RestoreEmptyDump) {
   ModuleInstance Source("source"), Target("target");
   const auto Path = writeDump(State, capture({&Source}));
   const std::array Targets{&Target};
-  EXPECT_TRUE(Coredump::restoreStaged({Targets, Path}));
+  EXPECT_TRUE(Coredump::restore({Targets, Path}));
   auto &Ctrl = getController();
-  auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+  auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
   ASSERT_TRUE(Plan);
   EXPECT_TRUE(Plan->Memories.empty());
   EXPECT_TRUE(Plan->Tables.empty());
@@ -3296,15 +3314,11 @@ TEST(CoredumpTest, OmittedMemoryMarker) {
     auto Dump = *Omitted;
     Cases[I].second(Dump);
     const auto Path = writeDump(State, Dump);
-    const auto Res = Coredump::restoreStaged({Targets, Path});
+    const auto Res = Coredump::restore({Targets, Path});
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), Cases[I].first);
     EXPECT_EQ(encode(capture({&Target, Wasm.get()})), Before);
   }
-  // A restore that does not know the section still refuses the shared flag.
-  const auto Old = Coredump::restore({Targets, writeDump(State, Omitted)});
-  ASSERT_FALSE(Old);
-  EXPECT_EQ(Old.error(), ErrCode::Value::CoredumpUnsupported);
 
   // An empty list.
   auto Empty = *Plain;
@@ -3314,7 +3328,7 @@ TEST(CoredumpTest, OmittedMemoryMarker) {
   Section.setStartOffset(5);
   Empty.getCustomSections().push_back(Section);
   const std::array WasmTarget{Wasm.get()};
-  EXPECT_TRUE(Coredump::restoreStaged({WasmTarget, writeDump(State, Empty)}));
+  EXPECT_TRUE(Coredump::restore({WasmTarget, writeDump(State, Empty)}));
 }
 
 TEST(CoredumpTest, CaptureMatchesGenerate) {
@@ -3451,7 +3465,8 @@ TEST(CoredumpTest, StaleFunctionIsMissing) {
 
 TEST(CoredumpTest, WindowsCallNoOperatorNew) {
   // Test that a thread with the exclusive token neither allocates nor frees
-  // through the operators, in a capture and in the phases of a restore.
+  // through the operators, in a capture with a stack and in the phases of a
+  // restore.
   COREDUMP_TEST_NEEDS_NEW();
   CoredumpState State;
   Bytes Content;
@@ -3469,20 +3484,33 @@ TEST(CoredumpTest, WindowsCallNoOperatorNew) {
     ::operator delete(::operator new(1));
     EXPECT_EQ(Scope.getCallsInWindow(), 2U);
   }
-  // Capture.
+  // Capture, with the frames and the locals of a stack.
   MixedModules Target(State.Conf);
+  Runtime::StackManager Stack;
+  Stack.push(uint32_t(1));
+  Stack.pushFrame(Target.Wasm.get(), AST::InstrView::iterator(), 1);
   for (const auto Window :
        {GC::ExclusiveState::HostReader, GC::ExclusiveState::Stopping}) {
     const ConstModules Modules{Target.Wasm.get(), &Target.Host};
+    Coredump::Request Req;
+    Req.Modules = Modules;
+    Req.Stack = &Stack;
+    Req.PC = Target.Wasm.get()->getFunctionInstances()[3]->getInstrs().begin();
     const AllocationScope Scope(Watching);
-    EXPECT_TRUE(capture(Modules, false, Window));
+    const auto Dump = Coredump::captureModule(Req, Window);
+    ASSERT_TRUE(Dump);
+    CoredumpReader Reader(
+        findCustomSection(*Dump, "corestack"sv)->getContent());
+    EXPECT_EQ(Reader.readByte(), 0U);
+    EXPECT_EQ(Reader.readName(), "main"s);
+    EXPECT_EQ(Reader.readU32(), 1U);
     EXPECT_GT(Scope.getNews(), 0U);
     EXPECT_EQ(Scope.getCallsInWindow(), 0U);
   }
   // Restore. The phases after the preflight call no operator at all.
   const auto Targets = Target.get();
   {
-    auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
     ASSERT_TRUE(Plan);
     const AllocationScope Scope(Watching);
     EXPECT_TRUE(Coredump::Detail::applyPlan(*Plan, Ctrl));
@@ -3645,19 +3673,19 @@ TEST(CoredumpTest, RefusedAfterShutdown) {
         MixedModules Target(State.Conf);
         const auto Targets = Target.get();
         auto &Ctrl = getController();
-        auto Plan = Coredump::Detail::preflightStaged({Targets, Path}, Ctrl);
+        auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
         EXPECT_TRUE(Plan);
         Ctrl.shutdown();
         const auto Applied = Coredump::Detail::applyPlan(*Plan, Ctrl);
         EXPECT_FALSE(Applied);
         EXPECT_EQ(Applied.error(), ErrCode::Value::RuntimeInitFailed);
         EXPECT_FALSE(Plan->Committed);
-        const auto Restored = Coredump::restoreStaged({Targets, Path});
+        const auto Restored = Coredump::restore({Targets, Path});
         EXPECT_FALSE(Restored);
         EXPECT_EQ(Restored.error(), ErrCode::Value::RuntimeInitFailed);
         // The check is before the preflight, which refuses the path.
         const auto Missing =
-            Coredump::restoreStaged({Targets, State.Dir / "missing.core"});
+            Coredump::restore({Targets, State.Dir / "missing.core"});
         EXPECT_FALSE(Missing);
         EXPECT_EQ(Missing.error(), ErrCode::Value::RuntimeInitFailed);
         const auto Dump = capture({&Target.Host});
@@ -3683,6 +3711,8 @@ TEST(CoredumpTest, ShutdownDuringRestore) {
   //
   //   1.  In a grow. The commit window is refused, and nothing is undone.
   //   2.  In the first shrink. The second shrink is refused.
+  //   3.  In a memory grow of Coredump::restore. The table grow after it is
+  //       refused, and the restore gives RestorePartial.
 #if defined(COREDUMP_TEST_MMAP)
   const auto Run = [](bool InShrink) {
     CoredumpState State;
@@ -3694,7 +3724,7 @@ TEST(CoredumpTest, ShutdownDuringRestore) {
     const auto Memories = Target.getMemoryInstances();
     const std::array Targets{&Target};
     auto &Ctrl = getController();
-    auto Plan = Coredump::Detail::preflightStaged(
+    auto Plan = Coredump::Detail::preflight(
         {Targets, writeDump(State, capture({&Source}))}, Ctrl);
     EXPECT_TRUE(Plan);
     // The grow of the last memory is the last one.
@@ -3737,6 +3767,983 @@ TEST(CoredumpTest, ShutdownDuringRestore) {
     EXPECT_FALSE(Res.TimedOut);
     EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
   }
+  // Case 3.
+  const auto Res = Subprocess::runChild(
+      [] {
+        CoredumpState State;
+        ModuleInstance Source("source"), Target("target");
+        fill(addMemory(Source, "m", 3, 4), 0x11);
+        addTable(Source, "t", 3, 4);
+        auto &Memory = addMemory(Target, "m", 1, 4);
+        fill(Memory, 0x5A);
+        auto &Table = addTable(Target, "t", 1, 4);
+        const std::array Targets{&Target};
+        auto &Ctrl = getController();
+        const auto Path = writeDump(State, capture({&Source}));
+        int Calls = 0;
+        OnMap = [&](const void *Addr, int Prot) {
+          if (Prot != PROT_NONE && isInMemory(Memory, Addr)) {
+            ++Calls;
+            Ctrl.shutdown();
+          }
+          return true;
+        };
+        const auto Restored = Coredump::restore({Targets, Path});
+        OnMap = nullptr;
+        EXPECT_EQ(Calls, 1);
+        EXPECT_FALSE(Restored);
+        EXPECT_EQ(Restored.error(), ErrCode::Value::RestorePartial);
+        EXPECT_EQ(Memory.getPageSize(), 3U);
+        EXPECT_TRUE(hasOnly(Memory, 0, 65536, 0x5A));
+        EXPECT_EQ(Table.getSize(), 1U);
+        return 0;
+      },
+      60s);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the test needs its own mmap on 64-bit Linux";
+#endif
+}
+
+// (module
+//   (import "env" "table" (table $t 1 100000 funcref))
+//   (import "env" "memory" (memory $m 1 256))
+//   (import "env" "global" (global $g (mut funcref)))
+//   (elem declare func $f)
+//   (func $f (export "f"))
+//   (func (export "trap") unreachable)
+//   (func (export "grow-table") (param $n i32)
+//     (loop $l
+//       (drop (table.grow $t (ref.func $f) (i32.const 1)))
+//       (table.set $t (i32.const 0) (ref.null func))
+//       (table.set $t (i32.const 0) (ref.func $f))
+//       (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+//   (func (export "grow-memory") (param $n i32) (local $p i32)
+//     (loop $l
+//       (local.set $p (memory.grow (i32.const 1)))
+//       (memory.fill (i32.mul (local.get $p) (i32.const 65536))
+//         (local.get $p) (i32.const 65536))
+//       (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))))
+const std::array<Byte, 207> RacerWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+    0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x30, 0x03, 0x03, 0x65, 0x6e,
+    0x76, 0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x70, 0x01, 0x01, 0xa0,
+    0x8d, 0x06, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72,
+    0x79, 0x02, 0x01, 0x01, 0x80, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x67,
+    0x6c, 0x6f, 0x62, 0x61, 0x6c, 0x03, 0x70, 0x01, 0x03, 0x05, 0x04, 0x00,
+    0x00, 0x01, 0x01, 0x07, 0x27, 0x04, 0x01, 0x66, 0x00, 0x00, 0x04, 0x74,
+    0x72, 0x61, 0x70, 0x00, 0x01, 0x0a, 0x67, 0x72, 0x6f, 0x77, 0x2d, 0x74,
+    0x61, 0x62, 0x6c, 0x65, 0x00, 0x02, 0x0b, 0x67, 0x72, 0x6f, 0x77, 0x2d,
+    0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x00, 0x03, 0x09, 0x05, 0x01, 0x03,
+    0x00, 0x01, 0x00, 0x0a, 0x52, 0x04, 0x02, 0x00, 0x0b, 0x03, 0x00, 0x00,
+    0x0b, 0x22, 0x00, 0x03, 0x40, 0xd2, 0x00, 0x41, 0x01, 0xfc, 0x0f, 0x00,
+    0x1a, 0x41, 0x00, 0xd0, 0x70, 0x26, 0x00, 0x41, 0x00, 0xd2, 0x00, 0x26,
+    0x00, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x0b,
+    0x26, 0x01, 0x01, 0x7f, 0x03, 0x40, 0x41, 0x01, 0x40, 0x00, 0x21, 0x01,
+    0x20, 0x01, 0x41, 0x80, 0x80, 0x04, 0x6c, 0x20, 0x01, 0x41, 0x80, 0x80,
+    0x04, 0xfc, 0x0b, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d,
+    0x00, 0x0b, 0x0b};
+
+// (module
+//   (import "env" "shared" (memory 1 1 shared))
+//   (func (export "trap") unreachable)
+//   (func (export "write") (param $n i32)
+//     (loop $l
+//       (i32.store (i32.const 0) (local.get $n))
+//       (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))))
+const std::array<Byte, 88> SharedWriterWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+    0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x10, 0x01, 0x03,
+    0x65, 0x6e, 0x76, 0x06, 0x73, 0x68, 0x61, 0x72, 0x65, 0x64, 0x02,
+    0x03, 0x01, 0x01, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x10, 0x02,
+    0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00, 0x05, 0x77, 0x72, 0x69,
+    0x74, 0x65, 0x00, 0x01, 0x0a, 0x1b, 0x02, 0x03, 0x00, 0x00, 0x0b,
+    0x15, 0x00, 0x03, 0x40, 0x41, 0x00, 0x20, 0x00, 0x36, 0x02, 0x00,
+    0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x0b};
+
+// (module
+//   (type $s (struct (field i32)))
+//   (global $g (export "g") (mut anyref) (ref.null any))
+//   (func (export "keep")
+//     (global.set $g (struct.new $s (i32.const 7)))
+//     unreachable)
+//   (func (export "clear") (global.set $g (ref.null any))))
+const std::array<Byte, 74> KeepWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+    0x5f, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x01,
+    0x01, 0x06, 0x06, 0x01, 0x6e, 0x01, 0xd0, 0x6e, 0x0b, 0x07, 0x14,
+    0x03, 0x01, 0x67, 0x03, 0x00, 0x04, 0x6b, 0x65, 0x65, 0x70, 0x00,
+    0x00, 0x05, 0x63, 0x6c, 0x65, 0x61, 0x72, 0x00, 0x01, 0x0a, 0x13,
+    0x02, 0x0a, 0x00, 0x41, 0x07, 0xfb, 0x00, 0x00, 0x24, 0x00, 0x00,
+    0x0b, 0x06, 0x00, 0xd0, 0x6e, 0x24, 0x00, 0x0b};
+
+// The module "env" of the racer modules.
+struct RaceHost {
+  RaceHost() : Mod("env") {
+    Table = &addTable(Mod, "table", 1, 100000);
+    Memory = &addMemory(Mod, "memory", 1, 256);
+    Shared = &addMemory(Mod, "shared", 1, 1, true);
+    EXPECT_TRUE(Mod.addHostGlobal(
+        "global",
+        std::make_unique<GlobalInstance>(
+            AST::GlobalType(TypeCode::FuncRef, ValMut::Var), RefVariant())));
+    Global = Mod.getGlobalInstances().back();
+  }
+  ModuleInstance Mod;
+  TableInstance *Table;
+  MemoryInstance *Memory, *Shared;
+  GlobalInstance *Global;
+};
+
+// Run an export with one i32 argument.
+Expect<void> run(Guest &G, std::string_view Name, uint32_t Arg) {
+  const std::array<ValVariant, 1> Args{Arg};
+  const std::array<ValType, 1> Types{ValType(TypeCode::I32)};
+  EXPECTED_TRY(G.VM.execute(Name, Args, Types));
+  return {};
+}
+
+// Whether the export "trap" traps with no other error.
+bool traps(Guest &G) {
+  const auto Res = G.VM.execute("trap"sv);
+  return !Res && Res.error() == ErrCode::Value::Unreachable;
+}
+
+template <typename Fn> bool waitUntil(Fn &&Done) {
+  const auto End = std::chrono::steady_clock::now() + 10s;
+  while (!Done()) {
+    if (std::chrono::steady_clock::now() > End) {
+      return false;
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  return true;
+}
+
+template <typename T> bool isReady(const std::future<T> &F) {
+  return F.wait_for(0s) == std::future_status::ready;
+}
+
+// The automatic dumps in the directory.
+std::vector<std::filesystem::path> findDumps(const std::filesystem::path &Dir) {
+  std::vector<std::filesystem::path> Dumps;
+  for (const auto &Entry : std::filesystem::directory_iterator(Dir)) {
+    if (u8string(Entry.path().filename()).rfind("coredump.", 0) == 0) {
+      Dumps.push_back(Entry.path());
+    }
+  }
+  return Dumps;
+}
+
+Expect<AST::Module> parseDump(Span<const Byte> Content) {
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+  EXPECTED_TRY(auto Mod, Loader::Loader(Conf).parseModule(Content));
+  return std::move(*Mod);
+}
+
+// Read the only dump in the directory and remove it.
+Expect<AST::Module> takeDump(const std::filesystem::path &Dir) {
+  const auto Dumps = findDumps(Dir);
+  EXPECT_EQ(Dumps.size(), 1U);
+  if (Dumps.size() != 1) {
+    return Unexpect(ErrCode::Value::IllegalPath);
+  }
+  auto Content = Loader::Loader::loadFile(Dumps[0]);
+  std::filesystem::remove(Dumps[0]);
+  EXPECTED_TRY(Content);
+  return parseDump(*Content);
+}
+
+// The tags of the entries of the first table of a dump.
+std::vector<std::array<uint32_t, 3>> readTable(const AST::Module &Dump) {
+  const auto *Section = findCustomSection(Dump, "wasmedge.tables"sv);
+  EXPECT_NE(Section, nullptr);
+  const auto &Tables = Dump.getTableSection().getContent();
+  if (Section == nullptr || Tables.empty()) {
+    return {};
+  }
+  CoredumpReader Reader(Section->getContent());
+  EXPECT_EQ(Reader.readU32(), Coredump::kTablesVersion);
+  EXPECT_EQ(Reader.readU32(), Tables.size());
+  Reader.expectType(Tables[0].getTableType());
+  const auto Size = Reader.readU64();
+  EXPECT_EQ(Reader.readU32(), Size);
+  std::vector<std::array<uint32_t, 3>> Refs;
+  for (uint64_t I = 0; I < Size && !Reader.isFailed(); ++I) {
+    Refs.push_back(Reader.readRef());
+  }
+  EXPECT_FALSE(Reader.isFailed());
+  return Refs;
+}
+
+// The reference of the only reference global of a dump.
+std::array<uint32_t, 3> readGlobal(const AST::Module &Dump,
+                                   const AST::GlobalType &Type) {
+  const auto *Section = findCustomSection(Dump, "wasmedge.globals"sv);
+  EXPECT_NE(Section, nullptr);
+  if (Section == nullptr) {
+    return {};
+  }
+  CoredumpReader Reader(Section->getContent());
+  EXPECT_EQ(Reader.readU32(), Coredump::kGlobalsVersion);
+  EXPECT_EQ(Reader.readU32(), 1U);
+  Reader.readU32();
+  Reader.expectType(Type);
+  const auto Ref = Reader.readRef();
+  EXPECT_FALSE(Reader.isFailed());
+  EXPECT_TRUE(Reader.isEnd());
+  return Ref;
+}
+
+// Call a function at each log line that has a text, until the scope ends.
+class LogHook {
+public:
+  LogHook(std::string_view Part, std::function<void()> F)
+      : LogHook(Part, [Call = std::move(F)](std::string_view) { Call(); }) {}
+  LogHook(std::string_view Part, std::function<void(std::string_view)> F) {
+    Log::setLoggingCallback(
+        [Part, Call = std::move(F)](const spdlog::details::log_msg &Msg) {
+          const std::string_view Line(Msg.payload.data(), Msg.payload.size());
+          if (Line.find(Part) != std::string_view::npos) {
+            Call(Line);
+          }
+        });
+  }
+  ~LogHook() { Log::setLoggingCallback(nullptr); }
+  LogHook(const LogHook &) = delete;
+  LogHook &operator=(const LogHook &) = delete;
+};
+
+// Count the cycles that start until the scope ends.
+class CycleCounter {
+public:
+  explicit CycleCounter(std::function<void()> F = {}) {
+    GC::Allocator::Hooks H;
+    H.PreCycle = [this, Call = std::move(F)] {
+      ++Cycles;
+      if (Call) {
+        Call();
+      }
+    };
+    setHooks(std::move(H));
+  }
+  ~CycleCounter() { setHooks({}); }
+  CycleCounter(const CycleCounter &) = delete;
+  CycleCounter &operator=(const CycleCounter &) = delete;
+  std::atomic<int> Cycles{0};
+
+private:
+  // The window keeps the cycles of the workers out.
+  static void setHooks(GC::Allocator::Hooks H) {
+    auto &Ctrl = getController();
+    const auto Window =
+        GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::HostReader);
+    EXPECT_TRUE(Window);
+    Ctrl.getAllocator().setHooks(std::move(H));
+  }
+};
+
+#if WASMEDGE_OS_LINUX
+pid_t getThreadId() noexcept { return static_cast<pid_t>(syscall(SYS_gettid)); }
+
+// Wait until the thread waits in an open call, as a writer of a FIFO with no
+// reader does.
+bool waitInOpen(const std::atomic<pid_t> &Tid) {
+  return waitUntil([&] {
+    if (Tid == 0) {
+      return false;
+    }
+    std::ifstream Status("/proc/self/task/" + std::to_string(Tid.load()) +
+                         "/syscall");
+    long Number = -1;
+    Status >> Number;
+#if defined(SYS_open)
+    if (Number == SYS_open) {
+      return true;
+    }
+#endif
+    return Number == SYS_openat;
+  });
+}
+
+// Read the FIFOs, which lets a writer that waits for a reader go on, until
+// `Done` and the end of the data.
+Bytes drainFifos(Span<const std::filesystem::path> Paths,
+                 const std::function<bool()> &Done) {
+  std::vector<int> Files;
+  for (const auto &Path : Paths) {
+    if (const int File = open(Path.c_str(), O_RDONLY | O_NONBLOCK); File >= 0) {
+      Files.push_back(File);
+    }
+  }
+  Bytes Content;
+  std::vector<char> Buffer(1 << 16);
+  for (bool Last = false; !Last;) {
+    Last = Done();
+    bool Read = false;
+    for (const int File : Files) {
+      ssize_t Size;
+      while ((Size = read(File, Buffer.data(), Buffer.size())) > 0) {
+        Content.insert(Content.end(), Buffer.data(), Buffer.data() + Size);
+        Read = true;
+      }
+    }
+    if (Read) {
+      Last = false;
+    } else if (!Last) {
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+  for (const int File : Files) {
+    close(File);
+  }
+  return Content;
+}
+
+// FIFOs with the names of the automatic dumps of the next ten minutes, in the
+// working directory. A dump waits in the open of its file until `drain`.
+class StalledDumps {
+public:
+  StalledDumps() : First(std::time(nullptr)) {
+    for (auto T = First; T < First + 600; ++T) {
+      EXPECT_EQ(mkfifo(name(T).c_str(), 0600), 0);
+    }
+  }
+  Bytes drain(const std::function<bool()> &Done) const {
+    std::vector<std::filesystem::path> Paths;
+    for (auto T = First; T <= std::time(nullptr); ++T) {
+      Paths.push_back(name(T));
+    }
+    return drainFifos(Paths, Done);
+  }
+
+private:
+  static std::string name(std::time_t T) {
+    return "coredump." + std::to_string(static_cast<uint64_t>(T));
+  }
+  std::time_t First;
+};
+#endif
+
+TEST(CoredumpTest, SnapshotWriteStallsNobody) {
+  // Test a snapshot whose file write stalls. Another thread grows a table of
+  // the snapshot, and then a shutdown runs. Neither waits for the write, and
+  // the file has the table size of the window.
+#if WASMEDGE_OS_LINUX
+  const auto Res = Subprocess::runChild(
+      [] {
+        CoredumpState State;
+        RaceHost Host;
+        Guest Snapped(State.Conf, RacerWasm, &Host.Mod);
+        const auto Path = State.Dir / "stalled.core";
+        EXPECT_EQ(mkfifo(Path.c_str(), 0600), 0);
+        std::atomic<pid_t> Tid{0};
+        auto Snapshot = std::async(std::launch::async, [&] {
+          Tid = getThreadId();
+          return Snapped.VM.snapshot(Path);
+        });
+        if (!waitInOpen(Tid)) {
+          return 1;
+        }
+        auto Others = std::async(std::launch::async, [&] {
+          const bool Grown = Host.Table->growTable(5).has_value();
+          getController().shutdown();
+          return Grown;
+        });
+        EXPECT_EQ(Others.wait_for(10s), std::future_status::ready);
+        const std::array Paths{Path};
+        const auto Content =
+            drainFifos(Paths, [&] { return isReady(Snapshot); });
+        EXPECT_TRUE(Others.get());
+        const auto Written = Snapshot.get();
+        EXPECT_TRUE(Written);
+        const auto Dump = parseDump(Content);
+        EXPECT_TRUE(Dump);
+        if (Dump) {
+          EXPECT_EQ(readTable(*Dump).size(), 1U);
+        }
+        EXPECT_EQ(Host.Table->getSize(), 6U);
+        return 0;
+      },
+      60s);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the test needs a FIFO and the syscall state of Linux";
+#endif
+}
+
+TEST(CoredumpTest, DumpWriteStallsNobody) {
+  // Test an automatic dump whose file write stalls. Another executor grows a
+  // table, which stops each thread with guest code, and runs a cycle.
+#if WASMEDGE_OS_LINUX
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  Guest Other(Configure(), RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  const StalledDumps Stall;
+  std::atomic<pid_t> Tid{0};
+  auto Trap = std::async(std::launch::async, [&] {
+    Tid = getThreadId();
+    return traps(Trapper);
+  });
+  ASSERT_TRUE(waitInOpen(Tid));
+  auto Runs = std::async(std::launch::async, [&] {
+    return run(Other, "grow-table"sv, 100) && getController().collect();
+  });
+  EXPECT_EQ(Runs.wait_for(10s), std::future_status::ready);
+  const auto Content = Stall.drain([&] { return isReady(Trap); });
+  EXPECT_TRUE(Runs.get());
+  EXPECT_TRUE(Trap.get());
+  EXPECT_TRUE(parseDump(Content));
+  EXPECT_EQ(Host.Table->getSize(), 101U);
+#else
+  GTEST_SKIP() << "the test needs a FIFO and the syscall state of Linux";
+#endif
+}
+
+// Trap, and take the dump of the trap. A dump whose state outgrew its
+// reservation each time writes no file and logs the allocation failure, which
+// is legal, and then nothing is returned.
+std::optional<AST::Module> trapAndTake(Guest &G,
+                                       const std::filesystem::path &Dir) {
+  bool Failed = false;
+  {
+    const LogHook Hook(
+        "Failed to generate coredump"sv, [&Failed](std::string_view Line) {
+          Failed = Line.find("allocation failed"sv) != std::string_view::npos;
+        });
+    EXPECT_TRUE(traps(G));
+  }
+  if (findDumps(Dir).empty()) {
+    EXPECT_TRUE(Failed);
+    return std::nullopt;
+  }
+  EXPECT_FALSE(Failed);
+  auto Dump = takeDump(Dir);
+  EXPECT_TRUE(Dump);
+  if (!Dump) {
+    return std::nullopt;
+  }
+  return std::move(*Dump);
+}
+
+TEST(CoredumpTest, DumpRacesTableGrow) {
+  // Test automatic dumps while another executor grows a table of the dumps and
+  // writes its entries. Each dump file has one size of the table, and each
+  // entry is null or a function that the dump cannot name. Best-effort race: no
+  // seam holds the grow in a dump, and a dump that outgrows its reservations
+  // writes no file, so only some dumps need a file.
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  Guest Grower(Configure(), RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  auto Grow = std::async(std::launch::async, [&] {
+    return bool(run(Grower, "grow-table"sv, 2000));
+  });
+  int Written = 0, Missed = 0;
+  for (int I = 0; I < 50 && (I < 5 || !isReady(Grow)); ++I) {
+    const auto Dump = trapAndTake(Trapper, State.Dir);
+    if (!Dump) {
+      ++Missed;
+      continue;
+    }
+    ++Written;
+    const auto Refs = readTable(*Dump);
+    EXPECT_GE(Refs.size(), 1U);
+    EXPECT_LE(Refs.size(), 2001U);
+    for (const auto &Ref : Refs) {
+      EXPECT_TRUE(Ref[0] == Coredump::kRefNull ||
+                  Ref[0] == Coredump::kRefMissing);
+    }
+  }
+  EXPECT_TRUE(Grow.get());
+  EXPECT_EQ(Host.Table->getSize(), 2001U);
+  EXPECT_GT(Written, 0);
+  std::cout << "[          ] " << Missed << " of " << Written + Missed
+            << " dumps wrote no file\n";
+}
+
+TEST(CoredumpTest, DumpRacesSharedMemory) {
+  // Test automatic dumps while another executor writes a shared memory of the
+  // dumps in a loop. Each dump omits the memory. Best-effort race: no seam
+  // holds the writer in a dump.
+  CoredumpState State;
+  State.Conf.addProposal(Proposal::Threads);
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+  RaceHost Host;
+  Guest Trapper(State.Conf, SharedWriterWasm, &Host.Mod);
+  Guest Writer(Conf, SharedWriterWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  auto Write = std::async(std::launch::async, [&] {
+    return bool(run(Writer, "write"sv, 1000000));
+  });
+  for (int I = 0; I < 50 && (I < 5 || !isReady(Write)); ++I) {
+    ASSERT_TRUE(traps(Trapper));
+    const auto Dump = takeDump(State.Dir);
+    ASSERT_TRUE(Dump);
+    const auto &Memories = Dump->getMemorySection().getContent();
+    ASSERT_EQ(Memories.size(), 1U);
+    EXPECT_TRUE(Memories[0].getLimit().isShared());
+    EXPECT_TRUE(Dump->getDataSection().getContent().empty());
+    const auto *Section = findCustomSection(*Dump, "wasmedge.memories"sv);
+    ASSERT_NE(Section, nullptr);
+    CoredumpReader Reader(Section->getContent());
+    EXPECT_EQ(Reader.readU32(), Coredump::kMemoriesVersion);
+    EXPECT_EQ(Reader.readU32(), 1U);
+    EXPECT_EQ(Reader.readU32(), 0U);
+    EXPECT_TRUE(Reader.isEnd());
+  }
+  EXPECT_TRUE(Write.get());
+  EXPECT_TRUE(hasOnly(*Host.Shared, 0, 1, 1));
+  EXPECT_TRUE(hasOnly(*Host.Shared, 1, 4, 0));
+}
+
+TEST(CoredumpTest, DumpSurvivesModuleRelease) {
+  // Test the release of a module of an automatic dump, by another thread after
+  // the windows of the dump and before its file write. The file does not
+  // change.
+#if WASMEDGE_OS_LINUX
+  // (module (func (export "trap") unreachable))
+  const std::array<Byte, 35> ProviderWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01, 0x04, 0x74, 0x72,
+      0x61, 0x70, 0x00, 0x00, 0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b};
+  // (module
+  //   (import "provider" "trap" (func $trap))
+  //   (func (export "run") (call $trap)))
+  const std::array<Byte, 54> ImporterWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x02, 0x11, 0x01, 0x08, 0x70, 0x72, 0x6f, 0x76,
+      0x69, 0x64, 0x65, 0x72, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e,
+      0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+  CoredumpState State;
+  auto Owner = std::make_unique<WasmEdge::VM::VM>(Configure());
+  ASSERT_TRUE(Owner->registerModule("provider"sv, ProviderWasm));
+  const auto *Provider = Owner->getStoreManager().findModule("provider"sv);
+  ASSERT_NE(Provider, nullptr);
+  ASSERT_TRUE(State.VM->registerModule(*Provider));
+  ASSERT_TRUE(State.VM->loadWasm(ImporterWasm));
+  ASSERT_TRUE(State.VM->validate());
+  ASSERT_TRUE(State.VM->instantiate());
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  const StalledDumps Stall;
+  const auto Dump = [&](bool Release) {
+    std::atomic<pid_t> Tid{0};
+    auto Trap = std::async(std::launch::async, [&] {
+      Tid = getThreadId();
+      const auto Res = State.VM->execute("run"sv);
+      return !Res && Res.error() == ErrCode::Value::Unreachable;
+    });
+    EXPECT_TRUE(waitInOpen(Tid));
+    std::future<void> Released;
+    if (Release) {
+      Released = std::async(std::launch::async, [&] { Owner.reset(); });
+      EXPECT_EQ(Released.wait_for(10s), std::future_status::ready);
+    }
+    auto Content = Stall.drain([&] { return isReady(Trap); });
+    EXPECT_TRUE(Trap.get());
+    return Content;
+  };
+  const auto Expected = Dump(false);
+  const auto Dumped = parseDump(Expected);
+  ASSERT_TRUE(Dumped);
+  CoredumpReader Modules(
+      findCustomSection(*Dumped, "coremodules"sv)->getContent());
+  EXPECT_EQ(Modules.readU32(), 2U);
+  EXPECT_EQ(Dump(true), Expected);
+  EXPECT_EQ(Owner, nullptr);
+#else
+  GTEST_SKIP() << "the test needs a FIFO and the syscall state of Linux";
+#endif
+}
+
+TEST(CoredumpTest, DumpServicesTrigger) {
+  // Test a cycle that a thread asks for when an automatic dump starts. It runs
+  // after the dump, with the workers and with no worker. With no worker, the
+  // next allocation runs it at the latest.
+  const auto Check = [](bool Workers) {
+    CoredumpState State;
+    RaceHost Host;
+    Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+    Guest Keeper(Configure(), KeepWasm);
+    const ScopedWorkingDirectory Cwd(State.Dir);
+    auto &Ctrl = getController();
+    const CycleCounter Counter;
+    for (int I = 0; I < 5; ++I) {
+      {
+        const LogHook Hook("Generating coredump"sv,
+                           [&Ctrl] { Ctrl.requestCycle(); });
+        EXPECT_TRUE(traps(Trapper));
+      }
+      if (!Workers) {
+        const auto Res = Keeper.VM.execute("keep"sv);
+        EXPECT_FALSE(Res);
+      }
+      EXPECT_TRUE(waitUntil(
+          [&] { return !Ctrl.isCycleRequested() && Counter.Cycles > I; }));
+    }
+    EXPECT_EQ(Ctrl.getWorkerState() == GC::WorkerState::Running, Workers);
+    return 0;
+  };
+#if !WASMEDGE_OS_WINDOWS && !defined(COREDUMP_TEST_ASAN) &&                    \
+    !defined(COREDUMP_TEST_TSAN)
+  constexpr int kNoLimit = 77;
+  Subprocess::ChildLimits Limits;
+  Limits.Threads = 1;
+  const auto Res = Subprocess::runChild(
+      [&] {
+        try {
+          std::thread([] {}).join();
+          return kNoLimit;
+        } catch (const std::system_error &) {
+        }
+        return Check(false);
+      },
+      60s, Limits);
+  if (Res.ExitCode == kNoLimit) {
+    std::cout << "[          ] no thread limit here, so no case without "
+                 "workers\n";
+  } else {
+    EXPECT_FALSE(Res.TimedOut);
+    EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+  }
+#endif
+  Check(true);
+}
+
+TEST(CoredumpTest, DumpAllocationFailures) {
+  // Test a failure of each allocation of an automatic dump, also one in its
+  // serializer. Each run gives the error of the trap and writes no file.
+  // Another executor that the windows stop goes on, and a later table grow
+  // takes the token.
+  COREDUMP_TEST_NEEDS_FAILING_NEW();
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  Guest Other(Configure(), RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  std::atomic<bool> Stop{false};
+  auto Spin = std::async(std::launch::async, [&] {
+    bool Ran = true;
+    while (!Stop) {
+      Ran = Ran && Other.VM.execute("f"sv);
+    }
+    return Ran;
+  });
+  int64_t Allowed = 0;
+  int SerializeFailures = 0;
+  for (bool Done = false; !Done; ++Allowed) {
+    SCOPED_TRACE(Allowed);
+    {
+      const AllocationScope Scope(NewState{});
+      const LogHook Hook(
+          "coredump"sv, [Allowed, &SerializeFailures](std::string_view Line) {
+            if (Line.find("Generating coredump"sv) != std::string_view::npos) {
+              Allocations.Allowed = Allowed;
+            } else if (Line.find("serialize"sv) != std::string_view::npos) {
+              ++SerializeFailures;
+            }
+          });
+      const bool IsTrapped = traps(Trapper);
+      // The end of the hook allocates too.
+      Allocations.Allowed = -1;
+      ASSERT_TRUE(IsTrapped);
+    }
+    const auto Dumps = findDumps(State.Dir);
+    Done = !Dumps.empty();
+    for (const auto &Path : Dumps) {
+      std::filesystem::remove(Path);
+    }
+    ASSERT_TRUE(Host.Table->growTable(1));
+  }
+  EXPECT_GT(Allowed, 10);
+  EXPECT_GT(SerializeFailures, 0);
+  Stop = true;
+  EXPECT_TRUE(Spin.get());
+}
+
+// Allocations of the reservations of the dumps of this thread, and the table
+// that the first one grows, if any.
+uint64_t ReserveNews = 0;
+TableInstance *TableToGrow = nullptr;
+
+TEST(CoredumpTest, DumpReservesAgain) {
+  // Test an automatic dump whose table grows between its count and its copy.
+  // It reserves again and writes the grown table.
+  COREDUMP_TEST_NEEDS_NEW();
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  NewState Counting;
+  // The dump has a DriverScope from the end of the count to the copy.
+  Counting.OnNew = [] {
+    if (getController().*getMember(DriversTag()) != nullptr) {
+      if (ReserveNews++ == 0 && TableToGrow != nullptr) {
+        EXPECT_TRUE(TableToGrow->growTable(5000));
+      }
+    }
+  };
+  const auto Count = [&](TableInstance *Grown) {
+    ReserveNews = 0;
+    TableToGrow = Grown;
+    {
+      const AllocationScope Scope(Counting);
+      EXPECT_TRUE(traps(Trapper));
+    }
+    TableToGrow = nullptr;
+    auto Dump = takeDump(State.Dir);
+    EXPECT_TRUE(Dump);
+    return std::make_pair(ReserveNews, Dump ? readTable(*Dump).size() : 0);
+  };
+  const auto [Plain, PlainSize] = Count(nullptr);
+  EXPECT_GT(Plain, 0U);
+  EXPECT_EQ(PlainSize, 1U);
+  const auto [Again, Size] = Count(Host.Table);
+  EXPECT_GT(Again, Plain);
+  EXPECT_EQ(Size, 5001U);
+}
+
+TEST(CoredumpTest, DumpToUnwritableDirectory) {
+  // Test an automatic dump in a directory that the process cannot write. The
+  // trap gives its error, and a log line tells why the dump has no file.
+#if !WASMEDGE_OS_LINUX
+  GTEST_SKIP() << "the test needs the permissions of Linux";
+#else
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "root writes each directory";
+  }
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  const auto Dir = State.Dir / "unwritable";
+  ASSERT_TRUE(std::filesystem::create_directories(Dir));
+  std::filesystem::permissions(Dir, std::filesystem::perms::owner_read |
+                                        std::filesystem::perms::owner_exec);
+  {
+    const ScopedWorkingDirectory Cwd(Dir);
+    const LogCapture Log;
+    EXPECT_TRUE(traps(Trapper));
+    EXPECT_TRUE(Log.has("Failed to open the coredump file"));
+  }
+  EXPECT_TRUE(findDumps(Dir).empty());
+  std::filesystem::permissions(Dir, std::filesystem::perms::owner_all);
+#endif
+}
+
+TEST(CoredumpTest, DumpRacesMemoryGrow) {
+  // Test automatic dumps while another executor grows a memory of the dumps by
+  // one page and fills the page. Each dump file has a memory size from before
+  // or after a grow, and the bytes of that size. Best-effort race: the dump
+  // window runs no callback, so no seam holds a thread in it, and a dump that
+  // outgrows its reservations writes no file, so only some dumps need a file.
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  Guest Grower(Configure(), RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  auto Grow = std::async(std::launch::async, [&] {
+    return bool(run(Grower, "grow-memory"sv, 200));
+  });
+  int Written = 0, Missed = 0;
+  for (int I = 0; I < 50 && (I < 5 || !isReady(Grow)); ++I) {
+    const auto Dump = trapAndTake(Trapper, State.Dir);
+    if (!Dump) {
+      ++Missed;
+      continue;
+    }
+    ++Written;
+    const auto &Memories = Dump->getMemorySection().getContent();
+    ASSERT_EQ(Memories.size(), 1U);
+    const uint64_t Size = Memories[0].getLimit().getMin() * 65536;
+    EXPECT_GE(Size, 65536U);
+    EXPECT_LE(Size, 201U * 65536);
+    for (const auto &Seg : Dump->getDataSection().getContent()) {
+      const uint64_t Offset =
+          Seg.getExpr().getInstrs()[0].getNum().get<uint32_t>();
+      const auto &Data = Seg.getData();
+      ASSERT_LE(Offset + Data.size(), Size);
+      for (size_t J = 0; J < Data.size(); ++J) {
+        ASSERT_EQ(Data[J], static_cast<Byte>((Offset + J) / 65536));
+      }
+    }
+  }
+  EXPECT_TRUE(Grow.get());
+  EXPECT_EQ(Host.Memory->getPageSize(), 201U);
+  EXPECT_GT(Written, 0);
+  std::cout << "[          ] " << Missed << " of " << Written + Missed
+            << " dumps wrote no file\n";
+}
+
+TEST(CoredumpTest, DumpRacesHostWriters) {
+  // Test automatic dumps while a host thread writes a reference global and a
+  // table entry of the dumps in a loop. Each dumped reference is the old or the
+  // new one, and ThreadSanitizer finds no race. Best-effort race: no seam.
+  CoredumpState State;
+  RaceHost Host;
+  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  const auto Func = RefVariant::makeFunc(Trapper.get()->findFuncExports("f"));
+  std::atomic<bool> Stop{false};
+  auto Write = std::async(std::launch::async, [&] {
+    bool Written = true;
+    for (uint32_t I = 0; !Stop; ++I) {
+      const GC::MutatorScope Scope;
+      const auto Value = I % 2 ? Func : RefVariant();
+      Written = Written && Host.Table->setRefAddr(0, Value);
+      Host.Global->setValue(Value);
+    }
+    return Written;
+  });
+  const auto IsOldOrNew = [](const std::array<uint32_t, 3> &Ref) {
+    return Ref == std::array<uint32_t, 3>{Coredump::kRefNull, 0, 0} ||
+           Ref == std::array<uint32_t, 3>{Coredump::kRefFunction, 0, 0};
+  };
+  for (int I = 0; I < 20; ++I) {
+    ASSERT_TRUE(traps(Trapper));
+    const auto Dump = takeDump(State.Dir);
+    ASSERT_TRUE(Dump);
+    const auto Refs = readTable(*Dump);
+    ASSERT_EQ(Refs.size(), 1U);
+    EXPECT_TRUE(IsOldOrNew(Refs[0]));
+    EXPECT_TRUE(IsOldOrNew(
+        readGlobal(*Dump, AST::GlobalType(TypeCode::FuncRef, ValMut::Var))));
+  }
+  Stop = true;
+  EXPECT_TRUE(Write.get());
+}
+
+TEST(CoredumpTest, DumpKeepsNoRoot) {
+  // Test an automatic dump of a global whose struct has no other root. While
+  // the file write stalls, another thread clears the global and runs a cycle,
+  // which frees the struct. The file has the struct as a reference that it
+  // cannot name.
+#if WASMEDGE_OS_LINUX
+  CoredumpState State;
+  Guest Keeper(State.Conf, KeepWasm);
+  const ScopedWorkingDirectory Cwd(State.Dir);
+  const StalledDumps Stall;
+  std::atomic<pid_t> Tid{0};
+  auto Trap = std::async(std::launch::async, [&] {
+    Tid = getThreadId();
+    const auto Res = Keeper.VM.execute("keep"sv);
+    return !Res && Res.error() == ErrCode::Value::Unreachable;
+  });
+  ASSERT_TRUE(waitInOpen(Tid));
+  auto &Heap = *Runtime::RefHeap::getGlobal();
+  auto Clear = std::async(std::launch::async, [&] {
+    const auto *Global = Keeper.get()->findGlobalExports("g");
+    const uint64_t Offset = Global->getValue().get<RefVariant>().getOffset();
+    const bool Kept = Offset != 0 && Heap.isLiveObject(Offset);
+    auto &Ctrl = getController();
+    const bool Cleared =
+        Keeper.VM.execute("clear"sv) && Ctrl.collect() && Ctrl.collect();
+    return Kept && Cleared && !Heap.isLiveObject(Offset);
+  });
+  EXPECT_EQ(Clear.wait_for(10s), std::future_status::ready);
+  const auto Content = Stall.drain([&] { return isReady(Trap); });
+  EXPECT_TRUE(Clear.get());
+  EXPECT_TRUE(Trap.get());
+  const auto Dump = parseDump(Content);
+  ASSERT_TRUE(Dump);
+  EXPECT_EQ(readGlobal(*Dump, AST::GlobalType(
+                                  ValType(TypeCode::RefNull, TypeCode::AnyRef),
+                                  ValMut::Var))[0],
+            Coredump::kRefMissing);
+#else
+  GTEST_SKIP() << "the test needs a FIFO and the syscall state of Linux";
+#endif
+}
+
+// The global that a cycle sets, and whether a capture asked for the cycle.
+GlobalInstance *CycleMark = nullptr;
+bool CycleRequested = false;
+
+TEST(CoredumpTest, CaptureDefersCycle) {
+  // Test a cycle that a thread asks for between the windows of a capture that
+  // reserves again. It starts once, after the last window, so the dump does not
+  // have the global that the cycle sets. This thread runs no guest, so a worker
+  // runs the cycle.
+  COREDUMP_TEST_NEEDS_NEW();
+  ASSERT_TRUE(getController().tryStartWorkers(true));
+  ModuleInstance Mod("grower");
+  GrowingTable = &addTable(Mod, "t", 1000, 1 << 20);
+  ASSERT_TRUE(Mod.addHostGlobal(
+      "g", std::make_unique<GlobalInstance>(
+               AST::GlobalType(TypeCode::I32, ValMut::Var), uint32_t(0))));
+  CycleMark = Mod.getGlobalInstances().back();
+  const ConstModules Modules{&Mod};
+  CycleRequested = false;
+  NewState Asking;
+  // The capture has a DriverScope from the end of the numbering to the copy.
+  Asking.OnNew = [] {
+    if (getController().*getMember(DriversTag()) != nullptr &&
+        !std::exchange(CycleRequested, true)) {
+      EXPECT_TRUE(GrowingTable->growTable(1000));
+      getController().requestCycle();
+    }
+  };
+  Expect<AST::Module> Dump;
+  {
+    const CycleCounter Counter([] { CycleMark->setValue(uint32_t(1)); });
+    {
+      const AllocationScope Scope(Asking);
+      Dump = capture(Modules);
+    }
+    EXPECT_TRUE(waitUntil([&] { return Counter.Cycles > 0; }));
+    EXPECT_EQ(Counter.Cycles, 1);
+  }
+  ASSERT_TRUE(Dump);
+  EXPECT_TRUE(CycleRequested);
+  EXPECT_EQ(CycleMark->getValue().get<uint32_t>(), 1U);
+  const auto &Globals = Dump->getGlobalSection().getContent();
+  ASSERT_EQ(Globals.size(), 1U);
+  EXPECT_EQ(Globals[0].getExpr().getInstrs()[0].getNum().get<uint32_t>(), 0U);
+  GrowingTable = nullptr;
+  CycleMark = nullptr;
+}
+
+TEST(CoredumpTest, RestoreDefersCycle) {
+  // Test a cycle that a thread asks for in the first window of a restore. It
+  // starts once, after the window that writes the contents.
+#if defined(COREDUMP_TEST_MMAP)
+  CoredumpState State;
+  ModuleInstance Source("source"), Target("target");
+  fill(addMemory(Source, "m", 3, 4), 0x11);
+  const auto &Watched = addMemory(Target, "m", 1, 4);
+  const std::array Targets{&Target};
+  auto &Ctrl = getController();
+  auto Plan = Coredump::Detail::preflight(
+      {Targets, writeDump(State, capture({&Source}))}, Ctrl);
+  ASSERT_TRUE(Plan);
+  bool Requested = false;
+  OnMap = [&](const void *Addr, int Prot) {
+    if (Prot != PROT_NONE && isInMemory(Watched, Addr) &&
+        !std::exchange(Requested, true)) {
+      Ctrl.requestCycle();
+    }
+    return true;
+  };
+  std::atomic<bool> Committed{false};
+  Expect<void> Res;
+  {
+    const CycleCounter Counter([&] { Committed = Plan->Committed; });
+    Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
+    EXPECT_TRUE(waitUntil([&] { return Counter.Cycles > 0; }));
+    EXPECT_EQ(Counter.Cycles, 1);
+  }
+  OnMap = nullptr;
+  EXPECT_TRUE(Res);
+  EXPECT_TRUE(Requested);
+  EXPECT_TRUE(Committed);
+  EXPECT_TRUE(hasOnly(Watched, 0, 3 * 65536, 0x11));
 #else
   GTEST_SKIP() << "the test needs its own mmap on 64-bit Linux";
 #endif

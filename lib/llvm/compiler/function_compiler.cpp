@@ -3,11 +3,14 @@
 
 #include "compiler/function_compiler.h"
 
+#include "executor/stopstate.h"
+#include "gc/controller.h"
 #include "runtime/instance/function.h"
 #include "runtime/refheap.h"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <limits>
 
@@ -15,20 +18,52 @@ using namespace std::literals;
 
 namespace WasmEdge {
 
+namespace {
+
+/// The references in `Args`, the arguments of a compiled call after the two
+/// contexts.
+std::vector<LLVM::Value> getRefArgs(Span<const LLVM::Value> Args,
+                                    Span<const ValType> Types) noexcept {
+  std::vector<LLVM::Value> Refs;
+  for (size_t I = 0; I < Types.size(); ++I) {
+    if (Types[I].isRefType()) {
+      Refs.push_back(Args[I + 2]);
+    }
+  }
+  return Refs;
+}
+
+/// Number of references that the shadow frames of a function store before the
+/// function gives each reference a slot of its own. Code that uses its
+/// references more than it calls has many instructions for each frame, and then
+/// it keeps them in registers.
+constexpr size_t getSpillBudget(size_t NumInstrs) noexcept {
+  return 64 + 8 * NumInstrs;
+}
+
+/// Number of references that one frame stores again at most. A frame with more
+/// makes the function give each reference a slot of its own.
+constexpr size_t kFrameSpillLimit = 64;
+
+} // namespace
+
 FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                                    LLVM::FunctionCallee F,
+                                   Span<const ValType> Params,
                                    Span<const ValType> Locals,
                                    size_t ReturnArity, bool Interruptible,
                                    bool InstructionCounting, bool GasMeasuring,
                                    bool IsLazyJIT, bool StackCheck) noexcept
     : Context(Context), LLContext(Context.LLContext), ReturnArity(ReturnArity),
-      Interruptible(Interruptible), IsLazyJIT(IsLazyJIT), F(F),
-      Builder(LLContext) {
+      Interruptible(Interruptible), IsLazyJIT(IsLazyJIT),
+      ParamCount(Params.size()), F(F), Builder(LLContext) {
   if (F.Fn) {
     Builder.positionAtEnd(LLVM::BasicBlock::create(LLContext, F.Fn, "entry"));
     ModCtx = Builder.createLoad(Context.ModCtxTy, F.Fn.getFirstParam());
     ExecCtx = Builder.createLoad(Context.ExecCtxTy,
                                  F.Fn.getFirstParam().getNextParam());
+    GCStopFlag =
+        Context.getGCStopFlag(Builder, F.Fn.getFirstParam().getNextParam());
 
     if (ReturnArity > 1) {
       ReturnBuffer = F.Fn.getFirstParam().getNextParam().getNextParam();
@@ -48,19 +83,19 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
     CalleeCtxSlot = Builder.createAlloca(Context.ModCtxPtrTy);
     TmpValues = Builder.createArray(1, LLVM::kValSize);
     TmpValuesSize = 1;
-    for (LLVM::Value Arg = F.Fn.getFirstParam().getNextParam().getNextParam();
-         Arg && Arg.unwrap() != ReturnBuffer.unwrap();
-         Arg = Arg.getNextParam()) {
-      LLVM::Type Ty = Arg.getType();
-      Local.emplace_back(Ty, Builder.createAlloca(Ty));
-    }
-    for (const auto &Type : Locals) {
-      LLVM::Type Ty = toLLVMType(LLContext, Type);
-      Local.emplace_back(Ty, Builder.createAlloca(Ty));
+    for (const auto Types : {Params, Locals}) {
+      for (const auto &Type : Types) {
+        LLVM::Type Ty = toLLVMType(LLContext, Type);
+        if (Type.isRefType()) {
+          RefLocals.push_back(Local.size());
+        }
+        Local.push_back({Type, Ty, Builder.createAlloca(Ty)});
+      }
     }
 
     if (StackCheck) {
       checkStackLimit();
+      InitBlock = Builder.getInsertBlock();
     }
 
     if (LocalInstrCount) {
@@ -73,11 +108,11 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
     for (LLVM::Value Arg = F.Fn.getFirstParam().getNextParam().getNextParam();
          Arg && Arg.unwrap() != ReturnBuffer.unwrap();
          Arg = Arg.getNextParam()) {
-      Builder.createStore(Arg, (LocalIt++)->second);
+      Builder.createStore(Arg, (LocalIt++)->Ptr);
     }
     for (const auto &Type : Locals) {
       Builder.createStore(toLLVMConstantZero(LLContext, Type),
-                          (LocalIt++)->second);
+                          (LocalIt++)->Ptr);
     }
   }
 }
@@ -145,9 +180,13 @@ Expect<void> FunctionCompiler::compile(
   auto RetBB = LLVM::BasicBlock::create(LLContext, F.Fn, "ret");
   Type.first.clear();
   enterBlock(RetBB, {}, {}, {}, std::move(Type));
+  SpillBudget = getSpillBudget(Code.getExpr().getInstrs().size());
+  checkStop(loadStop());
+  checkSafepoint(true);
   EXPECTED_TRY(compile(Code.getExpr().getInstrs()));
   assuming(ControlStack.empty());
   compileReturn();
+  resizeShadowArray();
 
   for (auto &[Error, BB] : TrapBB) {
     Builder.positionAtEnd(BB);
@@ -176,7 +215,8 @@ Expect<void> FunctionCompiler::compile(
 }
 
 Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
-  auto Dispatch = [this](const AST::Instruction &Instr) -> Expect<void> {
+  auto Dispatch = [this,
+                   Instrs](const AST::Instruction &Instr) -> Expect<void> {
     switch (Instr.getOpCode()) {
     // Control instructions (for blocks)
     case OpCode::Block: {
@@ -200,7 +240,6 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
         }
       }
       enterBlock(EndBlock, {}, {}, std::move(Args), std::move(Type));
-      checkStop();
       updateGas();
       return {};
     }
@@ -208,6 +247,12 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
       auto Curr = Builder.getInsertBlock();
       auto Loop = LLVM::BasicBlock::create(LLContext, F.Fn, "loop");
       auto EndLoop = LLVM::BasicBlock::create(LLContext, F.Fn, "loop.end");
+      // Only a call can change the stop state that applies.
+      const bool HasCall = hasCall(Instrs, Instr);
+      StopValues Stop;
+      if (!HasCall) {
+        Stop = loadStop();
+      }
       Builder.createBr(Loop);
 
       Builder.positionAtEnd(Loop);
@@ -232,7 +277,8 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
         }
       }
       enterBlock(Loop, EndLoop, {}, std::move(Args), std::move(Type));
-      checkStop();
+      checkStop(HasCall ? loadStop() : Stop);
+      checkSafepoint(false);
       updateGas();
       return {};
     }
@@ -355,18 +401,20 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_null: {
       const auto Label = Instr.getJump().TargetIndex;
+      const auto Type = Stack.back().Type;
       auto Value = stackPop();
       auto Cond = Builder.createICmpEQ(Value, LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_null.end");
       Builder.createCondBr(Cond, getLabel(Label), Next);
       Builder.positionAtEnd(Next);
-      stackPush(Value);
+      stackPush(Value, Type);
       break;
     }
     case OpCode::Br_on_non_null: {
       const auto Label = Instr.getJump().TargetIndex;
-      auto Cond = Builder.createICmpNE(Stack.back(), LLContext.getInt64(0));
+      auto Cond =
+          Builder.createICmpNE(Stack.back().Value, LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next =
           LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_non_null.end");
@@ -377,7 +425,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_cast:
     case OpCode::Br_on_cast_fail: {
-      auto Ref = Stack.back();
+      auto Ref = Stack.back().Value;
       const auto Label = Instr.getBrCast().Jump.TargetIndex;
       std::array<uint8_t, 16> Buf = {0};
       std::copy_n(Instr.getBrCast().RType2.getRawData().cbegin(), 8,
@@ -490,24 +538,41 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
       return compileRefOp(Instr);
     case OpCode::Local__get: {
       const auto &L = Local[Instr.getTargetIndex()];
-      stackPush(Builder.createLoad(L.first, L.second));
+      stackPush(Builder.createLoad(L.Ty, L.Ptr), L.Type);
       break;
     }
     case OpCode::Local__set:
-      Builder.createStore(stackPop(), Local[Instr.getTargetIndex()].second);
+      storeLocal(Instr.getTargetIndex(), stackPop());
       break;
     case OpCode::Local__tee:
-      Builder.createStore(Stack.back(), Local[Instr.getTargetIndex()].second);
+      storeLocal(Instr.getTargetIndex(), Stack.back().Value);
       break;
     case OpCode::Global__get: {
+      const auto &Type = Context.Globals[Instr.getTargetIndex()];
       const auto G = Context.getGlobal(Builder, ModCtx, Instr.getTargetIndex());
-      stackPush(Builder.createLoad(G.first, G.second));
+      auto Value = Builder.createLoad(G.first, G.second);
+      if (Type.isRefType()) {
+        Value.setOrdering(LLVMAtomicOrderingAcquire);
+        Value.setAlignment(alignof(uint64_t));
+      }
+      stackPush(Value, Type);
       break;
     }
     case OpCode::Global__set:
-      Builder.createStore(
-          stackPop(),
-          Context.getGlobal(Builder, ModCtx, Instr.getTargetIndex()).second);
+      if (Context.Globals[Instr.getTargetIndex()].isRefType()) {
+        Builder.createCall(
+            Context.getIntrinsic<Executable::Intrinsics::kCoherentRefStore>(
+                Builder),
+            {Context.getModuleInst(Builder, ModCtx),
+             LLContext.getInt32(
+                 static_cast<uint32_t>(LLVM::RefSlotKind::Global)),
+             LLContext.getInt32(Instr.getTargetIndex()), LLContext.getInt64(0),
+             stackPop()});
+      } else {
+        Builder.createStore(
+            stackPop(),
+            Context.getGlobal(Builder, ModCtx, Instr.getTargetIndex()).second);
+      }
       break;
 
     // Table Instructions
@@ -520,11 +585,14 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
               Off, Context.getTableSize(Builder, ModCtx, TableIndex))),
           OkBB, getTrapBB(ErrCode::Value::TableOutOfBounds));
       Builder.positionAtEnd(OkBB);
-      stackPush(Builder.createLoad(
+      auto Ref = Builder.createLoad(
           Context.RefTy,
           Builder.createInBoundsGEP1(
               Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
-              Off)));
+              Off));
+      Ref.setOrdering(LLVMAtomicOrderingAcquire);
+      Ref.setAlignment(alignof(uint64_t));
+      stackPush(Ref, Context.TableTypes[TableIndex]);
       break;
     }
     case OpCode::Table__set: {
@@ -537,10 +605,12 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
               Off, Context.getTableSize(Builder, ModCtx, TableIndex))),
           OkBB, getTrapBB(ErrCode::Value::TableOutOfBounds));
       Builder.positionAtEnd(OkBB);
-      Builder.createStore(
-          Ref, Builder.createInBoundsGEP1(
-                   Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
-                   Off));
+      Builder.createCall(
+          Context.getIntrinsic<Executable::Intrinsics::kCoherentRefStore>(
+              Builder),
+          {Context.getModuleInst(Builder, ModCtx),
+           LLContext.getInt32(static_cast<uint32_t>(LLVM::RefSlotKind::Table)),
+           LLContext.getInt32(TableIndex), Off, Ref});
       break;
     }
     case OpCode::Table__init: {
@@ -590,17 +660,19 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     case OpCode::Table__grow: {
       auto NewSize = Builder.createZExt(stackPop(), Context.Int64Ty);
       auto Val = stackPop();
+      const auto Prev = pushShadowFrame();
+      auto Size = Builder.createCall(
+          Context.getIntrinsic(
+              Builder, Executable::Intrinsics::kTableGrow,
+              LLVM::Type::getFunctionType(Context.Int64Ty,
+                                          {Context.Int8PtrTy, Context.Int32Ty,
+                                           Context.RefTy, Context.Int64Ty},
+                                          false)),
+          {Context.getModuleInst(Builder, ModCtx),
+           LLContext.getInt32(Instr.getTargetIndex()), Val, NewSize});
+      popShadowFrame(Prev);
       stackPush(Builder.createTrunc(
-          Builder.createCall(
-              Context.getIntrinsic(Builder, Executable::Intrinsics::kTableGrow,
-                                   LLVM::Type::getFunctionType(
-                                       Context.Int64Ty,
-                                       {Context.Int8PtrTy, Context.Int32Ty,
-                                        Context.RefTy, Context.Int64Ty},
-                                       false)),
-              {Context.getModuleInst(Builder, ModCtx),
-               LLContext.getInt32(Instr.getTargetIndex()), Val, NewSize}),
-          Context.TableAddrTypes[Instr.getTargetIndex()]));
+          Size, Context.TableAddrTypes[Instr.getTargetIndex()]));
       break;
     }
     case OpCode::Table__size: {
@@ -1288,7 +1360,6 @@ void FunctionCompiler::compileTryTableOp(
     Builder.createBr(Block);
     Builder.positionAtEnd(Block);
     enterBlock(EndBlock, {}, {}, std::move(Args), std::move(Type));
-    checkStop();
     updateGas();
     return;
   }
@@ -1339,40 +1410,53 @@ void FunctionCompiler::compileTryTableOp(
       Builder.positionAtEnd(CaseBB);
 
       const size_t StackSizeBefore = Stack.size();
-      uint32_t PayloadNum = 0;
+      Span<const ValType> Payload;
       if (!C->IsAll) {
-        const auto &TagFuncType =
-            Context.CompositeTypes[Context.Tags[C->TagIndex]]->getFuncType();
-        PayloadNum = static_cast<uint32_t>(TagFuncType.getParamTypes().size());
+        Payload = Context.CompositeTypes[Context.Tags[C->TagIndex]]
+                      ->getFuncType()
+                      .getParamTypes();
       }
-      const uint32_t OutNum = PayloadNum + (C->IsRef ? 1U : 0U);
-      LLVM::Value Out = getTmpValues(OutNum);
+      const size_t RefNum =
+          static_cast<size_t>(
+              std::count_if(Payload.begin(), Payload.end(),
+                            [](const ValType &T) { return T.isRefType(); })) +
+          (C->IsRef ? 1U : 0U);
+      LLVM::Value Out = getTmpValues(Payload.size());
+      size_t BufferIndex = 0;
+      const auto Prev = pushShadowFrame(
+          std::vector<LLVM::Value>(RefNum, LLContext.getInt64(0)),
+          &BufferIndex);
+      auto RefBuffer = RefNum > 0
+                           ? ShadowSlots[BufferIndex]
+                           : LLVM::Value::getConstNull(Context.Int64PtrTy);
       Builder.createCall(
-          Context.getIntrinsic(
-              Builder, Executable::Intrinsics::kCatchPop,
-              LLVM::Type::getFunctionType(Context.VoidTy,
-                                          {Context.Int8PtrTy, Context.Int8PtrTy,
-                                           Context.Int32Ty, Context.Int32Ty},
-                                          false)),
+          Context.getIntrinsic<Executable::Intrinsics::kCatchPop>(Builder),
           {Context.getModuleInst(Builder, ModCtx), Out,
            LLContext.getInt32(C->IsAll ? 0 : 1),
-           LLContext.getInt32(C->IsRef ? 1 : 0)});
+           LLContext.getInt32(C->IsRef ? 1 : 0), RefBuffer});
+      popShadowFrame(Prev);
 
-      uint32_t OutIdx = 0;
-      if (!C->IsAll) {
-        const auto &TagFuncType =
-            Context.CompositeTypes[Context.Tags[C->TagIndex]]->getFuncType();
-        for (const auto &PType : TagFuncType.getParamTypes()) {
-          stackPush(Builder.createValuePtrLoad(
-              toLLVMType(LLContext, PType), Out, Context.Int8Ty,
-              static_cast<uint64_t>(OutIdx) * LLVM::kValSize));
-          ++OutIdx;
-        }
+      size_t RefIdx = BufferIndex;
+      const auto LoadRef = [&]() {
+        auto Ref = Builder.createLoad(Context.RefTy, ShadowSlots[RefIdx++]);
+        Ref.setAlignment(alignof(uint64_t));
+        return Ref;
+      };
+      std::vector<LLVM::Value> Values(Payload.size());
+      for (size_t I = 0; I < Payload.size(); ++I) {
+        Values[I] =
+            Payload[I].isRefType()
+                ? LoadRef()
+                : Builder.createValuePtrLoad(
+                      toLLVMType(LLContext, Payload[I]), Out, Context.Int8Ty,
+                      static_cast<uint64_t>(I) * LLVM::kValSize);
+      }
+      const auto Exn = C->IsRef ? LoadRef() : LLVM::Value();
+      for (size_t I = 0; I < Payload.size(); ++I) {
+        stackPush(Values[I], Payload[I]);
       }
       if (C->IsRef) {
-        stackPush(Builder.createValuePtrLoad(Context.RefTy, Out, Context.Int8Ty,
-                                             static_cast<uint64_t>(OutIdx) *
-                                                 LLVM::kValSize));
+        stackPush(Exn, TypeCode::ExnRef);
       }
       endTmpValues();
       setLableJumpPHI(C->LabelIndex);
@@ -1385,7 +1469,6 @@ void FunctionCompiler::compileTryTableOp(
   Builder.positionAtEnd(Block);
   enterBlock(EndBlock, {}, {}, std::move(Args), std::move(Type));
   ControlStack.back().TryDispatchBB = DispatchBB;
-  checkStop();
   updateGas();
 }
 
@@ -1439,6 +1522,20 @@ void FunctionCompiler::compileThrowRefOp() noexcept {
       LLVM::BasicBlock::create(LLContext, F.Fn, "throw_ref.end"));
 }
 
+LLVM::Value FunctionCompiler::getLazyFallback(uint32_t FuncIndex) noexcept {
+  if (Context.LazyJITFallbacks.size() <= FuncIndex) {
+    Context.LazyJITFallbacks.resize(Context.Functions.size());
+  }
+  auto &Fallback = Context.LazyJITFallbacks[FuncIndex];
+  if (!Fallback) {
+    Fallback = Context
+                   .addCallThunk(FuncIndex,
+                                 std::get<0>(Context.Functions[FuncIndex]), "")
+                   .Fn;
+  }
+  return Fallback;
+}
+
 void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   const auto &FuncType =
       Context.CompositeTypes[std::get<0>(Context.Functions[FuncIndex])]
@@ -1451,7 +1548,7 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   Args[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ParamTypes.size(); ++I) {
     const size_t J = ParamTypes.size() - 1 - I;
-    Args[J + 2] = stackPop();
+    Args[J + 2] = stackPop(ParamTypes[J]);
   }
 
   const size_t RetSize = FuncType.getReturnTypes().size();
@@ -1465,7 +1562,9 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   if (IsLazyJIT) {
     bool IsImport = std::get<2>(Context.Functions[FuncIndex]) == nullptr;
     if (IsImport) {
+      const auto Prev = pushShadowFrame();
       Ret = Builder.createCall(Function, Args);
+      popShadowFrame(Prev);
     } else {
       auto FTy = toLLVMType(LLContext, Context.ModCtxPtrTy,
                             Context.ExecCtxPtrTy, FuncType);
@@ -1495,6 +1594,7 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
       Builder.createCondBr(IsNotNull, CallBB, ResolveBB);
 
       Builder.positionAtEnd(ResolveBB);
+      const auto Prev = pushShadowFrame(getRefArgs(Args, ParamTypes));
       auto FPtr = Builder.createCall(
           Context.getIntrinsic(
               Builder, Executable::Intrinsics::kFuncGetFuncSymbol,
@@ -1503,20 +1603,27 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
                                           false)),
           {Context.getModuleInst(Builder, ModCtx),
            LLContext.getInt32(FuncIndex)});
+      popShadowFrame(Prev);
       auto Store = Builder.createStore(FPtr, CacheVar);
       Store.setAlignment(8);
       Store.setOrdering(LLVMAtomicOrderingRelease);
+      auto Target = Builder.createSelect(Builder.createIsNull(FPtr),
+                                         getLazyFallback(FuncIndex), FPtr);
       Builder.createBr(CallBB);
 
       Builder.positionAtEnd(CallBB);
       auto FinalPtr = Builder.createPHI(FTy.getPointerTo());
       FinalPtr.addIncoming(CachedPtr, CheckBB);
-      FinalPtr.addIncoming(FPtr, ResolveBB);
+      FinalPtr.addIncoming(Target, ResolveBB);
 
+      const auto CallPrev = pushShadowFrame();
       Ret = Builder.createCall(LLVM::FunctionCallee(FTy, FinalPtr), Args);
+      popShadowFrame(CallPrev);
     }
   } else {
+    const auto Prev = pushShadowFrame();
     Ret = Builder.createCall(Function, Args);
+    popShadowFrame(Prev);
   }
   // A wasm call keeps its frame, so LLVM cannot turn recursion into a loop that
   // never exhausts the stack.
@@ -1526,13 +1633,14 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   if (RetSize == 0) {
     // nothing to do
   } else if (RetSize > 1) {
-    for (auto Val : Builder.createArrayPtrLoad(
-             toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), Rets,
-             Context.Int8Ty, LLVM::kValSize)) {
-      stackPush(Val);
+    const auto Vals = Builder.createArrayPtrLoad(
+        toLLVMTypeVector(LLContext, FuncType.getReturnTypes()), Rets,
+        Context.Int8Ty, LLVM::kValSize);
+    for (size_t I = 0; I < Vals.size(); ++I) {
+      stackPush(Vals[I], FuncType.getReturnTypes()[I]);
     }
   } else {
-    stackPush(Ret);
+    stackPush(Ret, FuncType.getReturnTypes()[0]);
   }
 
   if (Rets) {
@@ -1648,7 +1756,7 @@ void FunctionCompiler::compileIndirectCallOp(
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
-    ArgsVec[J] = stackPop();
+    ArgsVec[J] = stackPop(FuncType.getParamTypes()[J - 2]);
   }
   LLVM::Value CallRets = nullptr;
   if (RetSize > 1) {
@@ -1687,6 +1795,8 @@ void FunctionCompiler::compileIndirectCallOp(
         Builder.createInBoundsGEP1(
             Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
             Idx64));
+    FuncInstInt.setOrdering(LLVMAtomicOrderingAcquire);
+    FuncInstInt.setAlignment(alignof(uint64_t));
 
     auto FuncInstPtr = compileFuncSlotDecode(FuncInstInt, SlowBB);
     auto LoadField = [&](uint64_t Off, LLVM::Type Ty) {
@@ -1703,6 +1813,8 @@ void FunctionCompiler::compileIndirectCallOp(
         LoadField(FunctionInstance::getTypeIndexOffset(), Context.Int32Ty);
     auto Code =
         LoadField(FunctionInstance::getCompiledCodeOffset(), Context.Int8PtrTy);
+    Code.setOrdering(LLVMAtomicOrderingAcquire);
+    Code.setAlignment(alignof(void *));
     auto Hit = Builder.createAnd(
         Builder.createAnd(Builder.createICmpEQ(DefModule, Context.getModuleInst(
                                                               Builder, ModCtx)),
@@ -1711,10 +1823,12 @@ void FunctionCompiler::compileIndirectCallOp(
     Builder.createCondBr(Builder.createLikely(Hit), FastBB, SlowBB);
 
     Builder.positionAtEnd(FastBB);
+    const auto Prev = pushShadowFrame();
     auto FastRet = Builder.createCall(
         LLVM::FunctionCallee{FTy, Builder.createBitCast(Code, FPtrTy)},
         ArgsVec);
     FastRet.setNoTailCall();
+    popShadowFrame(Prev);
     FastRetsVec = UnpackRets(FastRet);
     if (CallRets) {
       endTmpValues();
@@ -1727,6 +1841,8 @@ void FunctionCompiler::compileIndirectCallOp(
   Builder.positionAtEnd(SlowBB);
   std::vector<LLVM::Value> FPtrRetsVec;
   {
+    const auto Prev =
+        pushShadowFrame(getRefArgs(ArgsVec, FuncType.getParamTypes()));
     auto FPtr = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kTableGetFuncSymbol,
@@ -1737,6 +1853,7 @@ void FunctionCompiler::compileIndirectCallOp(
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), TableIdx, TypeIdx, Idx64,
          CalleeCtxSlot});
+    popShadowFrame(Prev);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -1746,9 +1863,11 @@ void FunctionCompiler::compileIndirectCallOp(
     std::vector<LLVM::Value> SlowArgsVec = ArgsVec;
     SlowArgsVec[0] = Builder.createSelect(Builder.createIsNull(Returned),
                                           F.Fn.getFirstParam(), Returned);
+    const auto CallPrev = pushShadowFrame();
     auto FPtrRet =
         Builder.createCall(LLVM::FunctionCallee{FTy, FPtr}, SlowArgsVec);
     FPtrRet.setNoTailCall();
+    popShadowFrame(CallPrev);
     FPtrRetsVec = UnpackRets(FPtrRet);
     if (CallRets) {
       endTmpValues();
@@ -1766,6 +1885,7 @@ void FunctionCompiler::compileIndirectCallOp(
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
+    const auto Prev = pushShadowFrame();
     Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kCallIndirect,
@@ -1776,6 +1896,7 @@ void FunctionCompiler::compileIndirectCallOp(
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), TableIdx, TypeIdx, Idx64, Args,
          Rets});
+    popShadowFrame(Prev);
 
     if (RetSize == 0) {
       // nothing to do
@@ -1796,7 +1917,7 @@ void FunctionCompiler::compileIndirectCallOp(
     PHIRet.addIncoming(FastRetsVec[I], FastBB);
     PHIRet.addIncoming(FPtrRetsVec[I], NotNullBB);
     PHIRet.addIncoming(RetsVec[I], IsNullBB);
-    stackPush(PHIRet);
+    stackPush(PHIRet, FuncType.getReturnTypes()[I]);
   }
 
   checkPendingException();
@@ -1815,7 +1936,7 @@ void FunctionCompiler::compileReturnCallOp(
   Args[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ParamTypes.size(); ++I) {
     const size_t J = ParamTypes.size() - 1 - I;
-    Args[J + 2] = stackPop();
+    Args[J + 2] = stackPop(ParamTypes[J]);
   }
 
   if (FuncType.getReturnTypes().size() > 1) {
@@ -1852,8 +1973,12 @@ void FunctionCompiler::compileReturnCallOp(
                 Context.RefTy, {Context.Int8PtrTy, Context.Int32Ty}, false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(FuncIndex)});
+    auto Refs = getRefArgs(Args, ParamTypes);
+    Refs.push_back(Ref);
+    const auto Prev = pushShadowSlots(Refs);
     auto FPtr = createRefGetFuncSymbol(
         FTy, std::get<0>(Context.Functions[FuncIndex]), Ref);
+    popShadowFrame(Prev);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -1899,6 +2024,7 @@ void FunctionCompiler::compileReturnCallOp(
       Builder.createCondBr(IsNotNull, CallBB, ResolveBB);
 
       Builder.positionAtEnd(ResolveBB);
+      const auto Prev = pushShadowSlots(getRefArgs(Args, ParamTypes));
       auto FPtr = Builder.createCall(
           Context.getIntrinsic(
               Builder, Executable::Intrinsics::kFuncGetFuncSymbol,
@@ -1907,15 +2033,18 @@ void FunctionCompiler::compileReturnCallOp(
                                           false)),
           {Context.getModuleInst(Builder, ModCtx),
            LLContext.getInt32(FuncIndex)});
+      popShadowFrame(Prev);
       auto Store = Builder.createStore(FPtr, CacheVar);
       Store.setAlignment(8);
       Store.setOrdering(LLVMAtomicOrderingRelease);
+      auto Target = Builder.createSelect(Builder.createIsNull(FPtr),
+                                         getLazyFallback(FuncIndex), FPtr);
       Builder.createBr(CallBB);
 
       Builder.positionAtEnd(CallBB);
       auto FinalPtr = Builder.createPHI(FTy.getPointerTo());
       FinalPtr.addIncoming(CachedPtr, CheckBB);
-      FinalPtr.addIncoming(FPtr, ResolveBB);
+      FinalPtr.addIncoming(Target, ResolveBB);
 
       Ret = Builder.createCall(LLVM::FunctionCallee(FTy, FinalPtr), Args);
     }
@@ -1945,7 +2074,7 @@ void FunctionCompiler::compileReturnIndirectCallOp(
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
-    ArgsVec[J] = stackPop();
+    ArgsVec[J] = stackPop(FuncType.getParamTypes()[J - 2]);
   }
 
   if (RetSize > 1) {
@@ -1953,6 +2082,8 @@ void FunctionCompiler::compileReturnIndirectCallOp(
   }
 
   {
+    const auto Prev =
+        pushShadowSlots(getRefArgs(ArgsVec, FuncType.getParamTypes()));
     auto FPtr = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kTableGetFuncSymbol,
@@ -1963,6 +2094,7 @@ void FunctionCompiler::compileReturnIndirectCallOp(
                                         false)),
         {Context.getModuleInst(Builder, ModCtx), LLContext.getInt32(TableIndex),
          LLContext.getInt32(FuncTypeIndex), Idx64, CalleeCtxSlot});
+    popShadowFrame(Prev);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -2047,7 +2179,7 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
-    ArgsVec[J] = stackPop();
+    ArgsVec[J] = stackPop(FuncType.getParamTypes()[J - 2]);
   }
 
   LLVM::Value CallRets = nullptr;
@@ -2061,7 +2193,11 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   std::vector<LLVM::Value> FPtrRetsVec;
   FPtrRetsVec.reserve(RetSize);
   {
+    auto Refs = getRefArgs(ArgsVec, FuncType.getParamTypes());
+    Refs.push_back(Ref);
+    const auto Prev = pushShadowFrame(Refs);
     auto FPtr = createRefGetFuncSymbol(FTy, TypeIndex, Ref);
+    popShadowFrame(Prev);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -2071,9 +2207,11 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     std::vector<LLVM::Value> SlowArgsVec = ArgsVec;
     SlowArgsVec[0] = Builder.createSelect(Builder.createIsNull(Returned),
                                           F.Fn.getFirstParam(), Returned);
+    const auto CallPrev = pushShadowFrame();
     auto FPtrRet =
         Builder.createCall(LLVM::FunctionCallee{FTy, FPtr}, SlowArgsVec);
     FPtrRet.setNoTailCall();
+    popShadowFrame(CallPrev);
     if (RetSize == 0) {
       // nothing to do
     } else if (RetSize == 1) {
@@ -2101,7 +2239,9 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
+    const auto Prev = pushShadowFrame(std::array{Ref});
     createCallRef(TypeIndex, Ref, Args, Rets);
+    popShadowFrame(Prev);
 
     if (RetSize == 0) {
       // nothing to do
@@ -2121,7 +2261,7 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     auto PHIRet = Builder.createPHI(FPtrRetsVec[I].getType());
     PHIRet.addIncoming(FPtrRetsVec[I], NotNullBB);
     PHIRet.addIncoming(RetsVec[I], IsNullBB);
-    stackPush(PHIRet);
+    stackPush(PHIRet, FuncType.getReturnTypes()[I]);
   }
 
   checkPendingException();
@@ -2152,7 +2292,7 @@ void FunctionCompiler::compileReturnCallRefOp(
   ArgsVec[1] = F.Fn.getFirstParam().getNextParam();
   for (size_t I = 0; I < ArgSize; ++I) {
     const size_t J = ArgSize - I + 1;
-    ArgsVec[J] = stackPop();
+    ArgsVec[J] = stackPop(FuncType.getParamTypes()[J - 2]);
   }
 
   if (RetSize > 1) {
@@ -2160,7 +2300,11 @@ void FunctionCompiler::compileReturnCallRefOp(
   }
 
   {
+    auto Refs = getRefArgs(ArgsVec, FuncType.getParamTypes());
+    Refs.push_back(Ref);
+    const auto Prev = pushShadowSlots(Refs);
     auto FPtr = createRefGetFuncSymbol(FTy, TypeIndex, Ref);
+    popShadowFrame(Prev);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -2198,7 +2342,9 @@ void FunctionCompiler::compileReturnCallRefOp(
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
+    const auto Prev = pushShadowSlots(std::array{Ref});
     createCallRef(TypeIndex, Ref, Args, Rets);
+    popShadowFrame(Prev);
 
     if (RetSize == 1) {
       auto Ret = Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty);
@@ -2215,11 +2361,10 @@ void FunctionCompiler::enterBlock(
     LLVM::BasicBlock JumpBlock, LLVM::BasicBlock NextBlock,
     LLVM::BasicBlock ElseBlock, std::vector<LLVM::Value> Args,
     std::pair<std::vector<ValType>, std::vector<ValType>> Type,
-    std::vector<std::tuple<std::vector<LLVM::Value>, LLVM::BasicBlock>>
-        ReturnPHI) noexcept {
+    std::vector<Incoming> ReturnPHI) noexcept {
   assuming(Type.first.size() == Args.size());
-  for (auto &Value : Args) {
-    stackPush(Value);
+  for (size_t I = 0; I < Args.size(); ++I) {
+    stackPush(Args[I], Type.first[I]);
   }
   const auto Unreachable = isUnreachable();
   ControlStack.emplace_back(Stack.size() - Args.size(), Unreachable, JumpBlock,
@@ -2238,9 +2383,9 @@ FunctionCompiler::Control FunctionCompiler::leaveBlock() noexcept {
       std::vector<LLVM::Value> Rets(ReturnType.size());
       for (size_t I = 0; I < Rets.size(); ++I) {
         const size_t J = Rets.size() - 1 - I;
-        Rets[J] = stackPop();
+        Rets[J] = stackPop(ReturnType[J]);
       }
-      Entry.ReturnPHI.emplace_back(std::move(Rets), Builder.getInsertBlock());
+      Entry.ReturnPHI.push_back({std::move(Rets), Builder.getInsertBlock()});
     }
     Builder.createBr(NextBlock);
   } else {
@@ -2252,39 +2397,263 @@ FunctionCompiler::Control FunctionCompiler::leaveBlock() noexcept {
   return Entry;
 }
 
-void FunctionCompiler::checkStop() noexcept {
+bool FunctionCompiler::hasCall(AST::InstrView Instrs,
+                               const AST::Instruction &Loop) noexcept {
+  const auto Begin = static_cast<size_t>(&Loop - Instrs.data());
+  NextCall = std::max(NextCall, Begin);
+  while (NextCall < Instrs.size()) {
+    const auto Code = Instrs[NextCall].getOpCode();
+    if (Code == OpCode::Call || Code == OpCode::Call_indirect ||
+        Code == OpCode::Call_ref) {
+      break;
+    }
+    ++NextCall;
+  }
+  return NextCall < Begin + Loop.getJumpEnd();
+}
+
+FunctionCompiler::StopValues FunctionCompiler::loadStop() noexcept {
+  using Executor::StopState;
+  if (!Interruptible) {
+    return {};
+  }
+  const auto GetField =
+      [this,
+       State = Context.getStop(Builder, F.Fn.getFirstParam().getNextParam())](
+          uint64_t Offset, LLVM::Type Ty) {
+        return Builder.createBitCast(
+            Builder.createInBoundsGEP1(Context.Int8Ty, State,
+                                       LLContext.getInt64(Offset)),
+            Ty.getPointerTo());
+      };
+  StopValues Stop;
+  Stop.Flag = GetField(offsetof(StopState, Flag), Context.Int32Ty);
+  Stop.Generation = Builder.createLoad(
+      Context.Int64PtrTy,
+      GetField(offsetof(StopState, Generation), Context.Int64PtrTy));
+  Stop.Start = Builder.createLoad(
+      Context.Int64Ty,
+      GetField(offsetof(StopState, StartGeneration), Context.Int64Ty));
+  return Stop;
+}
+
+void FunctionCompiler::checkStop(const StopValues &Stop) noexcept {
   if (!Interruptible) {
     return;
   }
+  auto Flag = Builder.createLoad(Context.Int32Ty, Stop.Flag);
+  Flag.setOrdering(LLVMAtomicOrderingMonotonic);
+  Flag.setAlignment(4);
+  auto Generation = Builder.createLoad(Context.Int64Ty, Stop.Generation);
+  Generation.setOrdering(LLVMAtomicOrderingMonotonic);
+  Generation.setAlignment(8);
   auto NotStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "NotStop");
-  auto MaybeStopBB = LLVM::BasicBlock::create(LLContext, F.Fn, "MaybeStop");
-  auto StopTokenPtr = Context.getStopToken(Builder, ExecCtx);
-
-  // Fast path: read the token. It is almost always zero, and a load does not
-  // take the cache line exclusively the way an exchange does. The load is
-  // atomic (monotonic), so it is not hoisted out of the loop.
-  auto Loaded = Builder.createLoad(Context.Int32Ty, StopTokenPtr);
-  Loaded.setOrdering(LLVMAtomicOrderingMonotonic);
-  Loaded.setAlignment(4);
-  auto NotRequested =
-      Builder.createLikely(Builder.createICmpEQ(Loaded, LLContext.getInt32(0)));
-  Builder.createCondBr(NotRequested, NotStopBB, MaybeStopBB);
-
-  // Slow path: a stop was requested. Consume it with the exchange, so that
-  // exactly one checker takes each request.
-  Builder.positionAtEnd(MaybeStopBB);
-  auto StopToken = Builder.createAtomicRMW(LLVMAtomicRMWBinOpXchg, StopTokenPtr,
-                                           LLContext.getInt32(0),
-                                           LLVMAtomicOrderingMonotonic);
-#if LLVM_VERSION_MAJOR < 13
-#else
-  StopToken.setAlignment(32);
-#endif
-  auto NotStop = Builder.createICmpEQ(StopToken, LLContext.getInt32(0));
+  auto NotStop = Builder.createLikely(
+      Builder.createAnd(Builder.createICmpEQ(Flag, LLContext.getInt32(0)),
+                        Builder.createICmpEQ(Generation, Stop.Start)));
   Builder.createCondBr(NotStop, NotStopBB,
                        getTrapBB(ErrCode::Value::Interrupted));
-
   Builder.positionAtEnd(NotStopBB);
+}
+
+void FunctionCompiler::checkSafepoint(bool IsEntry) noexcept {
+  auto Flag = Builder.createLoad(Context.Int32Ty, GCStopFlag);
+  Flag.setOrdering(LLVMAtomicOrderingMonotonic);
+  Flag.setAlignment(4);
+  auto ParkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "gcsp.park");
+  auto ContBB = LLVM::BasicBlock::create(LLContext, F.Fn, "gcsp.cont");
+  Builder.createCondBr(
+      Builder.createLikely(Builder.createICmpEQ(Flag, LLContext.getInt32(0))),
+      ContBB, ParkBB);
+  Builder.positionAtEnd(ParkBB);
+  LLVM::Value Prev;
+  if (IsEntry) {
+    std::vector<LLVM::Value> Params;
+    auto Param = F.Fn.getFirstParam().getNextParam();
+    for (size_t I = 0; I < ParamCount; ++I) {
+      Param = Param.getNextParam();
+      if (Local[I].Type.isRefType()) {
+        Params.push_back(Param);
+      }
+    }
+    Prev = pushShadowSlots(Params);
+  } else {
+    Prev = pushShadowFrame();
+  }
+  Builder
+      .createCall(
+          Context.getIntrinsic<Executable::Intrinsics::kGCSafepoint>(Builder),
+          {})
+      .addCallSiteAttribute(Context.Cold);
+  popShadowFrame(Prev);
+  Builder.createBr(ContBB);
+  Builder.positionAtEnd(ContBB);
+}
+
+LLVM::Value FunctionCompiler::pushShadowFrame(Span<const LLVM::Value> Refs,
+                                              size_t *RefsIndex) noexcept {
+  const size_t Depth = getRefDepth();
+  const size_t Kept = RefLocals.size() + Depth;
+  if (Kept + Refs.size() == 0) {
+    return nullptr;
+  }
+  if (!HasHomeSlots && (Kept > SpillBudget || Kept > kFrameSpillLimit)) {
+    HasHomeSlots = true;
+    addShadowSlots(RefLocals.size());
+    for (size_t I = 0; I < RefLocals.size(); ++I) {
+      for (auto User : Local[RefLocals[I]].Ptr.getUsers()) {
+        if (User.isAStoreInst()) {
+          LLVM::Builder At(LLContext);
+          At.positionAfter(User);
+          storeShadowSlot(At, I, User.getOperand(0));
+        }
+      }
+    }
+    RootSlots = ShadowSlots.size();
+  }
+  size_t Index = Kept;
+  if (HasHomeSlots) {
+    const auto End = Unrooted.lower_bound(Depth);
+    for (auto It = Unrooted.begin(); It != End; ++It) {
+      rootRef(RefStack[*It]);
+    }
+    Unrooted.erase(Unrooted.begin(), End);
+    Index = RootSlots;
+  } else {
+    SpillBudget -= Kept;
+    addShadowSlots(Kept);
+    for (size_t I = 0; I < RefLocals.size(); ++I) {
+      const auto &L = Local[RefLocals[I]];
+      storeShadowSlot(Builder, I, Builder.createLoad(L.Ty, L.Ptr));
+    }
+    for (size_t I = 0; I < Depth; ++I) {
+      storeShadowSlot(Builder, RefLocals.size() + I, RefStack[I]);
+    }
+  }
+  addShadowSlots(Index + Refs.size());
+  for (size_t I = 0; I < Refs.size(); ++I) {
+    storeShadowSlot(Builder, Index + I, Refs[I]);
+  }
+  if (RefsIndex) {
+    *RefsIndex = Index;
+  }
+  return publishShadowFrame(Index + Refs.size());
+}
+
+void FunctionCompiler::rootRef(LLVM::Value Value) noexcept {
+  std::vector<LLVM::Value> Work{Value};
+  while (!Work.empty()) {
+    auto Ref = Work.back();
+    Work.pop_back();
+    if (Ref.isConstant()) {
+      continue;
+    }
+    const auto It = RefRoots.find(Ref.unwrap());
+    assuming(It != RefRoots.end());
+    auto &Root = It->second;
+    if (Root.IsRooted) {
+      continue;
+    }
+    Root.IsRooted = true;
+    if (Root.IsMerge) {
+      for (unsigned int I = 0; I < Ref.countIncoming(); ++I) {
+        Work.push_back(Ref.getIncomingValue(I));
+      }
+    } else {
+      addShadowSlots(RootSlots + 1);
+      LLVM::Builder PushBuilder(LLContext);
+      PushBuilder.positionAfter(Root.Block, Root.Last);
+      storeShadowSlot(PushBuilder, RootSlots++, Ref);
+    }
+  }
+}
+
+LLVM::Value
+FunctionCompiler::pushShadowSlots(Span<const LLVM::Value> Refs) noexcept {
+  if (Refs.empty()) {
+    return nullptr;
+  }
+  addShadowSlots(Refs.size());
+  for (size_t I = 0; I < Refs.size(); ++I) {
+    storeShadowSlot(Builder, I, Refs[I]);
+  }
+  return publishShadowFrame(Refs.size());
+}
+
+void FunctionCompiler::addShadowSlots(size_t Count) noexcept {
+  LLVM::Builder EntryBuilder(LLContext);
+  EntryBuilder.positionBefore(TmpValues);
+  if (!ShadowFrame) {
+    ShadowHead = Context.getShadowHead(EntryBuilder, ExecCtx);
+    ShadowFrame = EntryBuilder.createAlloca(Context.ShadowFrameTy);
+    ShadowFrame.setAlignment(alignof(GC::ShadowFrame));
+    ShadowArray = EntryBuilder.createAlloca(Context.RefTy);
+    for (uint32_t I = 0; I < ShadowFields.size(); ++I) {
+      ShadowFields[I] = EntryBuilder.createInBoundsGEP2(
+          Context.ShadowFrameTy, ShadowFrame, LLContext.getInt64(0),
+          LLContext.getInt32(I));
+    }
+  }
+  while (ShadowSlots.size() < Count) {
+    ShadowSlots.push_back(EntryBuilder.createInBoundsGEP1(
+        Context.Int8Ty, ShadowArray,
+        LLContext.getInt64(ShadowSlots.size() * sizeof(uint64_t))));
+  }
+}
+
+void FunctionCompiler::resizeShadowArray() noexcept {
+  if (!ShadowFrame) {
+    return;
+  }
+  LLVM::Builder EntryBuilder(LLContext);
+  EntryBuilder.positionBefore(ShadowArray);
+  auto Array = EntryBuilder.createArrayAlloca(
+      Context.RefTy, LLContext.getInt64(ShadowSlots.size()));
+  Array.setAlignment(alignof(uint64_t));
+  ShadowArray.replaceAllUsesWith(Array);
+  ShadowArray.eraseFromParent();
+  ShadowArray = Array;
+  LLVM::Builder InitBuilder(LLContext);
+  if (InitBlock) {
+    InitBuilder.positionAfter(InitBlock, nullptr);
+  } else {
+    InitBuilder.positionBefore(TmpValues);
+  }
+  InitBuilder.createStore(Array, ShadowFields[2]);
+  if (HasHomeSlots) {
+    // A memset of a large array calls the C library, which an AOT file cannot
+    // link.
+    for (auto &Slot : ShadowSlots) {
+      InitBuilder.createStore(LLContext.getInt64(0), Slot)
+          .setAlignment(alignof(uint64_t));
+    }
+  }
+}
+
+void FunctionCompiler::storeShadowSlot(LLVM::Builder &At, size_t Index,
+                                       LLVM::Value Ref) noexcept {
+  At.createStore(Ref, ShadowSlots[Index]).setAlignment(alignof(uint64_t));
+}
+
+LLVM::Value FunctionCompiler::publishShadowFrame(size_t Count) noexcept {
+  auto Prev = Builder.createLoad(Context.Int8PtrTy, ShadowHead);
+  Builder.createStore(Prev, ShadowFields[0]);
+  Builder.createStore(LLContext.getInt32(static_cast<uint32_t>(Count)),
+                      ShadowFields[1]);
+  storeShadowHead(Builder.createBitCast(ShadowFrame, Context.Int8PtrTy));
+  return Prev;
+}
+
+void FunctionCompiler::popShadowFrame(LLVM::Value Prev) noexcept {
+  if (Prev) {
+    storeShadowHead(Prev);
+  }
+}
+
+void FunctionCompiler::storeShadowHead(LLVM::Value Frame) noexcept {
+  auto Store = Builder.createStore(Frame, ShadowHead);
+  Store.setAlignment(alignof(void *));
+  Store.setOrdering(LLVMAtomicOrderingRelease);
 }
 
 void FunctionCompiler::checkPendingException() noexcept {
@@ -2313,10 +2682,8 @@ bool FunctionCompiler::isUnreachable() const noexcept {
   }
 }
 
-void FunctionCompiler::buildPHI(
-    Span<const ValType> RetType,
-    Span<const std::tuple<std::vector<LLVM::Value>, LLVM::BasicBlock>>
-        Incomings) noexcept {
+void FunctionCompiler::buildPHI(Span<const ValType> RetType,
+                                Span<const Incoming> Incomings) noexcept {
   if (LLVM::isVoidReturn(RetType)) {
     return;
   }
@@ -2328,21 +2695,24 @@ void FunctionCompiler::buildPHI(
       Nodes.push_back(LLVM::Value::getUndef(Type));
     }
   } else if (Incomings.size() == 1) {
-    Nodes = std::move(std::get<0>(Incomings.front()));
+    Nodes = Incomings.front().Values;
   } else {
     const auto &Types = toLLVMTypeVector(LLContext, RetType);
     Nodes.reserve(Types.size());
     for (size_t I = 0; I < Types.size(); ++I) {
       auto PHIRet = Builder.createPHI(Types[I]);
-      for (auto &[Value, BB] : Incomings) {
-        assuming(Value.size() == Types.size());
-        PHIRet.addIncoming(Value[I], BB);
+      for (const auto &In : Incomings) {
+        assuming(In.Values.size() == Types.size());
+        PHIRet.addIncoming(In.Values[I], In.Block);
+      }
+      if (RetType[I].isRefType()) {
+        RefRoots[PHIRet.unwrap()].IsMerge = true;
       }
       Nodes.push_back(PHIRet);
     }
   }
-  for (auto &Val : Nodes) {
-    stackPush(Val);
+  for (size_t I = 0; I < Nodes.size(); ++I) {
+    stackPush(Nodes[I], RetType[I]);
   }
 }
 
@@ -2353,22 +2723,22 @@ void FunctionCompiler::setLableJumpPHI(unsigned int Index) noexcept {
     std::vector<LLVM::Value> Args(Entry.Type.first.size());
     for (size_t I = 0; I < Args.size(); ++I) {
       const size_t J = Args.size() - 1 - I;
-      Args[J] = stackPop();
+      Args[J] = stackPop(Entry.Type.first[J]);
     }
     for (size_t I = 0; I < Args.size(); ++I) {
       Entry.Args[I].addIncoming(Args[I], Builder.getInsertBlock());
-      stackPush(Args[I]);
+      stackPush(Args[I], Entry.Type.first[I]);
     }
   } else if (!Entry.Type.second.empty()) { // has return value
     std::vector<LLVM::Value> Rets(Entry.Type.second.size());
     for (size_t I = 0; I < Rets.size(); ++I) {
       const size_t J = Rets.size() - 1 - I;
-      Rets[J] = stackPop();
+      Rets[J] = stackPop(Entry.Type.second[J]);
     }
     for (size_t I = 0; I < Rets.size(); ++I) {
-      stackPush(Rets[I]);
+      stackPush(Rets[I], Entry.Type.second[I]);
     }
-    Entry.ReturnPHI.emplace_back(std::move(Rets), Builder.getInsertBlock());
+    Entry.ReturnPHI.push_back({std::move(Rets), Builder.getInsertBlock()});
   }
 }
 
@@ -2388,13 +2758,69 @@ LLVM::BasicBlock FunctionCompiler::getEHDispatchTarget() noexcept {
   return UnwindBB;
 }
 
+void FunctionCompiler::storeLocal(uint32_t Index, LLVM::Value Value) noexcept {
+  const auto &L = Local[Index];
+  Builder.createStore(Value, L.Ptr);
+  if (HasHomeSlots && L.Type.isRefType()) {
+    const auto Slot = static_cast<size_t>(
+        std::lower_bound(RefLocals.begin(), RefLocals.end(), Index) -
+        RefLocals.begin());
+    storeShadowSlot(Builder, Slot, Value);
+  }
+}
+
 LLVM::Value FunctionCompiler::stackPop() noexcept {
   assuming(!ControlStack.empty() || !Stack.empty());
   assuming(ControlStack.empty() ||
            Stack.size() > ControlStack.back().StackSize);
-  auto Value = Stack.back();
+  auto Value = Stack.back().Value;
   Stack.pop_back();
   return Value;
+}
+
+LLVM::Value
+FunctionCompiler::stackPop([[maybe_unused]] const ValType &Type) noexcept {
+  assert(Stack.back().Type.isRefType() == Type.isRefType());
+  return stackPop();
+}
+
+size_t FunctionCompiler::getRefDepth() const noexcept {
+  return Stack.empty() ? 0 : Stack.back().RefDepth;
+}
+
+void FunctionCompiler::stackPush(LLVM::Value Value,
+                                 const ValType &Type) noexcept {
+  size_t Depth = getRefDepth();
+  // A constant is null or an i31, which need no root.
+  if (Type.isRefType() && !Value.isConstant()) {
+    RefStack.resize(Depth);
+    RefStack.push_back(Value);
+    auto [It, IsNew] = RefRoots.try_emplace(Value.unwrap());
+    if (IsNew) {
+      It->second.Block = Builder.getInsertBlock();
+      It->second.Last = It->second.Block.getLastInstruction();
+    }
+    Unrooted.erase(Unrooted.lower_bound(Depth), Unrooted.end());
+    if (!It->second.IsRooted) {
+      Unrooted.insert(Depth);
+    }
+    ++Depth;
+  }
+  Stack.push_back({Value, Type, Depth});
+}
+
+void FunctionCompiler::stackPush(LLVM::Value Value) noexcept {
+  const auto Ty = Value.getType();
+  if (Ty.isVectorTy()) {
+    stackPush(Value, TypeCode::V128);
+  } else if (Ty.isFloatTy()) {
+    stackPush(Value, TypeCode::F32);
+  } else if (Ty.isDoubleTy()) {
+    stackPush(Value, TypeCode::F64);
+  } else {
+    stackPush(Value,
+              Ty.getIntegerBitWidth() == 64 ? TypeCode::I64 : TypeCode::I32);
+  }
 }
 
 LLVM::Value FunctionCompiler::switchEndian(LLVM::Value Value) {

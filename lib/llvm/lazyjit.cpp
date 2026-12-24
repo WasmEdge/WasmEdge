@@ -88,10 +88,10 @@ void upgradeToCompiled(
   // The function instances are owned mutable by the module instance; the
   // accessor only adds constness. Upgrading them to compiled mode is the
   // purpose of this engine. Non-wasm functions are declined by
-  // unsafeUpgradeToCompiled itself.
+  // publishCompiled itself.
   auto *FuncInst = const_cast<Runtime::Instance::FunctionInstance *>(
       FuncInsts[GlobalFuncIdx]);
-  FuncInst->unsafeUpgradeToCompiled(JITLib.createCodeSymbol(Address));
+  FuncInst->publishCompiled(JITLib.createCodeSymbol(Address));
 }
 
 // True while someone outside the engine still holds the AST module and could

@@ -5,15 +5,18 @@
 #include "llvm/compiler.h"
 
 #include "llvm.h"
+#include "wiretypes.h"
 
 #include "aot/version.h"
 #include "system/allocator.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
 
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -28,6 +31,9 @@ inline constexpr const bool kForceDivCheck = true;
 
 // Size of a ValVariant
 inline constexpr const uint32_t kValSize = sizeof(WasmEdge::ValVariant);
+
+LLVM::Type toLLVMType(LLVM::Context LLContext,
+                      const WasmEdge::ValType &ValType) noexcept;
 
 struct Compiler::CompileContext {
   LLVM::Context LLContext;
@@ -66,6 +72,8 @@ struct Compiler::CompileContext {
   LLVM::Type ModCtxPtrTy;
   LLVM::Type ExecCtxTy;
   LLVM::Type ExecCtxPtrTy;
+  /// Layout of `GC::ShadowFrame`.
+  LLVM::Type ShadowFrameTy;
   LLVM::Type IntrinsicsTableTy;
   LLVM::Type IntrinsicsTablePtrTy;
   LLVM::Message SubtargetFeatures;
@@ -82,10 +90,14 @@ struct Compiler::CompileContext {
                          const WasmEdge::AST::CodeSegment *>>
       Functions;
   std::vector<LLVM::Value> LazyJITCacheVars;
+  /// Functions that call a function through the runtime, for a lazy call that
+  /// finds no code.
+  std::vector<LLVM::Value> LazyJITFallbacks;
   uint32_t ImportCount = 0;
   std::vector<LLVM::Type> MemoryAddrTypes;
   std::vector<LLVM::Type> TableAddrTypes;
-  std::vector<LLVM::Type> Globals;
+  std::vector<ValType> TableTypes;
+  std::vector<ValType> Globals;
   std::vector<uint32_t> Tags;
   LLVM::Value IntrinsicsTable;
   LLVM::FunctionCallee Trap;
@@ -155,10 +167,14 @@ struct Compiler::CompileContext {
                             LLVM::Value ModCtx) noexcept {
     return Builder.createExtractValue(ModCtx, 5);
   }
+  /// Define a function with the type `TypeIdx` that calls the function
+  /// `FuncIndex` of the module through the runtime.
+  LLVM::FunctionCallee addCallThunk(uint32_t FuncIndex, uint32_t TypeIdx,
+                                    const char *Name) noexcept;
   std::pair<LLVM::Type, LLVM::Value> getGlobal(LLVM::Builder &Builder,
                                                LLVM::Value ModCtx,
                                                uint32_t Index) noexcept {
-    auto Ty = Globals[Index];
+    auto Ty = toLLVMType(LLContext, Globals[Index]);
     auto Array = Builder.createExtractValue(ModCtx, 4);
     auto VPtr = Builder.createLoad(
         Int128PtrTy, Builder.createInBoundsGEP1(Int128PtrTy, Array,
@@ -197,9 +213,13 @@ struct Compiler::CompileContext {
                           LLVM::Value ExecCtx) noexcept {
     return Builder.createExtractValue(ExecCtx, 3);
   }
-  LLVM::Value getStopToken(LLVM::Builder &Builder,
-                           LLVM::Value ExecCtx) noexcept {
-    return Builder.createExtractValue(ExecCtx, 4);
+  /// Load the address of the stop state that applies now. The field can change
+  /// in a call, so this takes the address of the context.
+  LLVM::Value getStop(LLVM::Builder &Builder, LLVM::Value ExecCtxPtr) noexcept {
+    return Builder.createLoad(
+        Int8PtrTy,
+        Builder.createInBoundsGEP2(ExecCtxTy, ExecCtxPtr, LLContext.getInt64(0),
+                                   LLContext.getInt32(4)));
   }
   LLVM::Value getStackLimit(LLVM::Builder &Builder,
                             LLVM::Value ExecCtx) noexcept {
@@ -207,6 +227,48 @@ struct Compiler::CompileContext {
   }
   LLVM::Value getRefHeap(LLVM::Builder &Builder, LLVM::Value ExecCtx) noexcept {
     return Builder.createExtractValue(ExecCtx, 7);
+  }
+  /// Address of the head of the list of the shadow frames of the thread.
+  LLVM::Value getShadowHead(LLVM::Builder &Builder,
+                            LLVM::Value ExecCtx) noexcept {
+    return Builder.createExtractValue(ExecCtx, 8);
+  }
+  /// Load the address of the word that a safepoint poll reads. It is the same
+  /// for each compiled function that the thread runs.
+  LLVM::Value getGCStopFlag(LLVM::Builder &Builder,
+                            LLVM::Value ExecCtxPtr) noexcept {
+    auto Flag = Builder.createLoad(
+        Int32PtrTy,
+        Builder.createInBoundsGEP2(ExecCtxTy, ExecCtxPtr, LLContext.getInt64(0),
+                                   LLContext.getInt32(9)));
+    Flag.setMetadata(LLContext, LLVM::Core::InvariantGroup,
+                     LLVM::Metadata(LLContext, {}));
+    return Flag;
+  }
+  template <typename T> LLVM::Type getWireType() const noexcept {
+    if constexpr (std::is_void_v<T>) {
+      return VoidTy;
+    } else if constexpr (std::is_same_v<T, uint32_t>) {
+      return Int32Ty;
+    } else if constexpr (std::is_same_v<T, uint64_t>) {
+      return Int64Ty;
+    } else {
+      static_assert(std::is_pointer_v<T>);
+      return Int8PtrTy;
+    }
+  }
+  template <typename RetT, typename... ArgsT>
+  LLVM::Type getWireFunctionType(RetT (*)(ArgsT...)) const noexcept {
+    return LLVM::Type::getFunctionType(
+        getWireType<RetT>(),
+        std::array<LLVM::Type, sizeof...(ArgsT)>{getWireType<ArgsT>()...});
+  }
+  /// Get an intrinsic that has a row in the table of the wire types.
+  template <Executable::Intrinsics Index>
+  LLVM::FunctionCallee getIntrinsic(LLVM::Builder &Builder) noexcept {
+    using Wire = typename IntrinsicWire<Index>::Type;
+    return getIntrinsic(Builder, Index,
+                        getWireFunctionType(static_cast<Wire *>(nullptr)));
   }
   LLVM::FunctionCallee getIntrinsic(LLVM::Builder &Builder,
                                     Executable::Intrinsics Index,
@@ -245,6 +307,13 @@ struct Compiler::CompileContext {
                              "version");
     return Version;
   }
+  /// Add the exported marker of code that can join a collection. Only its
+  /// presence has a meaning.
+  void addGCCapableGlobal() noexcept {
+    LLModule.get().addGlobal(Int32Ty, true, LLVMExternalLinkage,
+                             LLVM::Value::getConstInt(Int32Ty, UINT32_C(1)),
+                             "gc.capable");
+  }
   void finalizeIntrinsicsTable() noexcept {
     if (auto Table = LLModule.get().getNamedGlobal("intrinsics")) {
       Table.setInitializer(LLVM::Value::getConstNull(IntrinsicsTablePtrTy));
@@ -276,8 +345,6 @@ struct Compiler::CompileContext {
 };
 
 bool isVoidReturn(WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
-LLVM::Type toLLVMType(LLVM::Context LLContext,
-                      const WasmEdge::ValType &ValType) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const WasmEdge::AST::FunctionType &FuncType) noexcept;

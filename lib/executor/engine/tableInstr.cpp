@@ -132,18 +132,15 @@ Executor::runTableCopyOp(Runtime::StackManager &StackMgr,
 Expect<void>
 Executor::runTableGrowOp(Runtime::StackManager &StackMgr,
                          Runtime::Instance::TableInstance &TabInst) {
-  // Pop N for the growing size and Val for the initial reference value.
+  // Pop N for the growing size. The initial reference value stays on the
+  // stack until the grow returns, because the grow can wait for a cycle.
   const auto AddrType = TabInst.getTableType().getLimit().getAddrType();
   uint64_t N = extractAddr(StackMgr.pop<ValVariant>(), AddrType);
-  RefVariant Ref = StackMgr.pop<RefVariant>();
+  const auto Res = TabInst.growTable(N, StackMgr.peekTop<RefVariant>());
+  StackMgr.dropTop(1);
 
-  // Grow size and push result.
-  const uint64_t CurrSize = TabInst.getSize();
-  if (TabInst.growTable(N, Ref)) {
-    pushAddr(StackMgr, CurrSize, AddrType);
-  } else {
-    pushAddr(StackMgr, static_cast<uint64_t>(-1), AddrType);
-  }
+  // Push the old size, or -1.
+  pushAddr(StackMgr, Res ? *Res : static_cast<uint64_t>(-1), AddrType);
   return {};
 }
 

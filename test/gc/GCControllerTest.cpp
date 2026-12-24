@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -314,7 +315,7 @@ TEST(GCControllerTest, CandidateRuleChecksUpperBytes) {
   GC_TEST_ENV(E);
   std::vector<ValVariant> Stack;
   const auto R = E.Ctrl->registerStack(Stack);
-  for (const size_t Dirty : {0, 8, 12, 15}) {
+  for (const size_t Dirty : std::array<size_t, 5>{0, 4, 8, 12, 15}) {
     SCOPED_TRACE(Dirty);
     const auto Ref = newNode(E, 1);
     Stack.assign(1, makeCleanVal(Ref));
@@ -646,17 +647,19 @@ TEST(GCControllerTest, ShutdownRefusesWindows) {
   EXPECT_EQ(C.currentMutatorState(), GC::MutatorState::Running);
 }
 
-TEST(GCControllerTest, CycleRequestNeedsOpenGate) {
-  // Test that only a controller with an open gate keeps a request.
+TEST(GCControllerTest, CycleRequestStays) {
+  // Test that a request stays across a call of `collect`, and that a poll runs
+  // the requested cycle.
   GC_TEST_ENV(E);
   EXPECT_FALSE(E.Ctrl->isCycleRequested());
   E.Ctrl->requestCycle();
   EXPECT_TRUE(E.Ctrl->isCycleRequested());
-
-  Env Closed(GC::CycleAdmission::Closed);
-  ASSERT_TRUE(Closed.Ctrl);
-  Closed.Ctrl->requestCycle();
-  EXPECT_FALSE(Closed.Ctrl->isCycleRequested());
+  EXPECT_TRUE(E.Ctrl->collect());
+  EXPECT_TRUE(E.Ctrl->isCycleRequested());
+  std::vector<ValVariant> Stack;
+  const auto Reg = E.Ctrl->registerStack(Stack);
+  E.Ctrl->gcSafepoint();
+  EXPECT_FALSE(E.Ctrl->isCycleRequested());
 }
 
 TEST(GCControllerTest, WorkerStartStates) {
@@ -711,7 +714,7 @@ TEST(GCControllerTest, RacingWorkerStarts) {
 /// `Resource` and check a retry. The body of a child.
 int startUnderLimit(decltype(RLIMIT_AS) Resource) {
   // A heap in chunk mode fits in a small address space.
-  Env E(GC::CycleAdmission::Open, HeapMode::Chunk);
+  Env E(HeapMode::Chunk);
   if (!E.Ctrl) {
     return 2;
   }
@@ -788,6 +791,83 @@ TEST(GCControllerTest, PartialWorkerStartRollsBack) {
 #else
   GTEST_SKIP() << "the address space limit needs Linux";
 #endif
+}
+
+TEST(GCControllerTest, NestedExecutorAuxRoots) {
+  // Test a host callback that enters a second registration on the same thread,
+  // as a nested executor does. A struct in its auxiliary roots survives a
+  // cycle in the nested call, and is freed after it. The auxiliary roots of
+  // the outer registration stay roots.
+  GC_TEST_ENV(E);
+  auto &C = *E.Ctrl;
+  std::vector<ValVariant> Outer, Inner;
+  auto R1 = C.registerStack(Outer);
+  const auto OuterRef = newNode(E, 1);
+  R1.getAuxRoots().push_back(OuterRef);
+  RefVariant InnerRef;
+  {
+    const GC::CallbackScope Callback(R1);
+    const GC::NativeScope Native(C);
+    auto R2 = C.registerStack(Inner);
+    EXPECT_TRUE(R2.getAuxRoots().empty());
+    InnerRef = newNode(E, 2);
+    R2.getAuxRoots().push_back(InnerRef);
+    EXPECT_TRUE(C.collect());
+    EXPECT_TRUE(E.isLive(OuterRef));
+    EXPECT_TRUE(E.isLive(InnerRef));
+  }
+  EXPECT_EQ(R1.getAuxRoots().size(), 1U);
+  EXPECT_TRUE(C.collect());
+  EXPECT_TRUE(E.isLive(OuterRef));
+  EXPECT_FALSE(E.isLive(InnerRef));
+  R1.getAuxRoots().clear();
+  EXPECT_TRUE(C.collect());
+  EXPECT_FALSE(E.isLive(OuterRef));
+}
+
+TEST(GCControllerTest, NestedUnwindKeepsPayload) {
+  // Test an outer registration with a pending exception, whose host callback
+  // enters a nested registration that throws another exception and catches it
+  // to its stack. Both payloads survive a cycle in the nested call. After it,
+  // the outer record is the current one again and keeps its payload.
+  GC_TEST_ENV(E);
+  auto &C = *E.Ctrl;
+  const AST::SubType Func(
+      AST::FunctionType({ValType(TypeCode::RefNull, TypeCode::AnyRef)}, {}));
+  Runtime::Instance::TagInstance Tag(AST::TagType(0, &Func), &Func);
+  std::vector<ValVariant> Outer, Inner;
+  GC::PendingExnRecord Default;
+  GC::PendingExnRecord *Current = &Default;
+  auto R1 = C.registerStack(Outer, &Current);
+  const auto OuterRef = newNode(E, 1);
+  const ValVariant OuterVals[] = {OuterRef};
+  Current->set(Tag, 0, OuterVals);
+  RefVariant InnerRef;
+  {
+    const GC::CallbackScope Callback(R1);
+    const GC::NativeScope Native(C);
+    auto R2 = C.registerStack(Inner, &Current);
+    EXPECT_EQ(Current, &R2.getPendingExn());
+    InnerRef = newNode(E, 2);
+    const ValVariant InnerVals[] = {InnerRef};
+    Current->set(Tag, 0, InnerVals);
+    EXPECT_TRUE(C.collect());
+    EXPECT_TRUE(E.isLive(InnerRef));
+    Current->clear();
+    Inner.push_back(makeCleanVal(InnerRef));
+    EXPECT_TRUE(C.collect());
+    EXPECT_TRUE(E.isLive(OuterRef));
+    EXPECT_TRUE(E.isLive(InnerRef));
+    Inner.clear();
+  }
+  EXPECT_EQ(Current, &R1.getPendingExn());
+  EXPECT_EQ(Current->Tag, &Tag);
+  EXPECT_TRUE(C.collect());
+  EXPECT_TRUE(E.isLive(OuterRef));
+  EXPECT_FALSE(E.isLive(InnerRef));
+  Current->clear();
+  EXPECT_TRUE(C.collect());
+  EXPECT_FALSE(E.isLive(OuterRef));
 }
 
 } // namespace

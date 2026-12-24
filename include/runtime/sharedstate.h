@@ -22,6 +22,8 @@
 #include "common/defines.h"
 #include "common/types.h"
 #include "runtime/typetable.h"
+#include "system/coderange.h"
+#include "system/dispatch.h"
 
 #include <atomic>
 #include <cstddef>
@@ -122,22 +124,36 @@ struct StatePrefix {
 struct SharedState {
   SharedState(uint64_t Fingerprint, uint64_t Digest,
               const AllocationDomain &Alloc,
-              GC::ThreadRecord &(*GetThread)() noexcept) noexcept
+              GC::ThreadRecord &(*GetThread)() noexcept,
+              ThreadDispatch *(*GetDispatch)() noexcept,
+              ThreadDispatch *(*EnterCompiled)(uint32_t *) noexcept) noexcept
       : Prefix{static_cast<uint32_t>(sizeof(SharedState)), SharedABIVersion,
                Fingerprint},
-        LayoutDigest(Digest), Domain(Alloc), GetThreadRecord(GetThread) {}
+        LayoutDigest(Digest), Domain(Alloc), GetThreadRecord(GetThread),
+        GetDispatch(GetDispatch), EnterCompiled(EnterCompiled) {}
 
   StatePrefix Prefix;
   uint64_t LayoutDigest;
   AllocationDomain Domain;
   /// Get the record of the calling thread, which the owner of the state has.
   GC::ThreadRecord &(*GetThreadRecord)() noexcept;
+  /// Get the dispatch record of the calling thread, which the owner of the
+  /// state has, or null.
+  ThreadDispatch *(*GetDispatch)() noexcept;
+  /// Prepare the calling thread for a compiled entry with the fault handlers
+  /// of the owner. Returns null and writes the error code on a failure.
+  ThreadDispatch *(*EnterCompiled)(uint32_t *Error) noexcept;
+  /// The intrinsics table that every copy writes into the executables that it
+  /// admits, or null until the first copy binds its own.
+  std::atomic<const void *> Intrinsics{nullptr};
   /// The heap with its controller, or null until `RefHeap::tryGetGlobal`
   /// creates both. Does not change afterwards.
   std::atomic<RefHeap *> Heap{nullptr};
   /// Last id of a load of plug-in modules.
   std::atomic<uint64_t> LastLoadId{0};
   CanonicalTypeTable Types;
+  /// The ranges of guest code.
+  CodeRangeTable CodeRanges;
 };
 
 /// How a runtime copy got its state.
@@ -168,6 +184,17 @@ WASMEDGE_EXPORT const void *getBoundState() noexcept;
 /// The state of this runtime copy. The first call makes the copy use its own
 /// state, if it did not attach before.
 WASMEDGE_EXPORT SharedState &getSharedState() noexcept;
+
+/// The intrinsics table of the state. Binds `Own` first if the state has none.
+/// `Own` can be null.
+WASMEDGE_EXPORT const void *bindIntrinsics(const void *Own) noexcept;
+
+/// Keep the image of this runtime copy in the process until it exits. Returns
+/// false if that is not possible.
+#if !defined(_MSC_VER)
+[[gnu::visibility("hidden")]]
+#endif
+bool keepOwnImage() noexcept;
 
 } // namespace Runtime
 } // namespace WasmEdge

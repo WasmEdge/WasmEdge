@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "executor/executor.h"
+
+#include "../../llvm/compiler/wiretypes.h"
+
+#include "runtime/refslot.h"
 #include "system/fault.h"
 
 #include <cstdint>
@@ -11,8 +15,6 @@
 namespace WasmEdge {
 namespace Executor {
 
-thread_local Executor *Executor::This = nullptr;
-thread_local Runtime::StackManager *Executor::CurrentStack = nullptr;
 thread_local Executor::ExecutorContext Executor::ExecutionContext;
 thread_local std::array<StackTraceEntry, 256> Executor::StackTrace;
 thread_local size_t Executor::StackTraceSize = 0;
@@ -43,6 +45,9 @@ template <typename T> struct ProxyWire {
   using type = T;
   static T decode(T Value) noexcept { return Value; }
 };
+template <> struct ProxyWire<void> {
+  using type = void;
+};
 
 template <typename T, typename WireT> struct ProxyWordWire {
   static_assert(sizeof(T) == sizeof(WireT));
@@ -68,9 +73,19 @@ template <> struct ProxyWire<bool> {
 template <typename RetT, typename... ArgsT>
 struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
                                                         ArgsT...) noexcept> {
-  template <Expect<RetT> (Executor::*Func)(Runtime::StackManager &,
+  template <Executable::Intrinsics Index,
+            Expect<RetT> (Executor::*Func)(Runtime::StackManager &,
                                            ArgsT...) noexcept>
   static auto proxy(typename ProxyWire<ArgsT>::type... Args) {
+    using Listed = typename LLVM::IntrinsicWire<Index>::Type;
+    static_assert(
+        std::is_same_v<Listed, typename ProxyWire<RetT>::type(
+                                   typename ProxyWire<ArgsT>::type...)> ||
+            (std::is_void_v<Listed> &&
+             Index < Executable::Intrinsics::kCatchPop),
+        "The proxy does not have the type of the wire table");
+    auto *Cached = ExecutionContext.Dispatch;
+    auto &D = likely(Cached != nullptr) ? *Cached : *getDispatch();
 #if defined(__s390x__)
     // Required on s390x: materializing args prevents runtime failures in
     // release builds.
@@ -83,11 +98,11 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
         return std::forward<decltype(A)>(A);
       }
     };
-    Expect<RetT> Res = (This->*Func)(
-        *CurrentStack, ProxyWire<ArgsT>::decode(Materialize(Args))...);
+    Expect<RetT> Res = (D.This->*Func)(
+        *D.Stack, ProxyWire<ArgsT>::decode(Materialize(Args))...);
 #else
     Expect<RetT> Res =
-        (This->*Func)(*CurrentStack, ProxyWire<ArgsT>::decode(Args)...);
+        (D.This->*Func)(*D.Stack, ProxyWire<ArgsT>::decode(Args)...);
 #endif
     if (unlikely(!Res)) {
       Fault::emitFault(Res.error());
@@ -109,13 +124,14 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
 const Executable::IntrinsicsTable Executor::Intrinsics = {
 #if defined(_MSC_VER) && !defined(__clang__)
 #define ENTRY(NAME, FUNC)                                                      \
-  reinterpret_cast<void *>(&Executor::ProxyHelper<                             \
-                           decltype(&Executor::FUNC)>::proxy<&Executor::FUNC>)
+  reinterpret_cast<void *>(                                                    \
+      &Executor::ProxyHelper<decltype(&Executor::FUNC)>::proxy<                \
+          Executable::Intrinsics::NAME, &Executor::FUNC>)
 #else
 #define ENTRY(NAME, FUNC)                                                      \
   [uint8_t(Executable::Intrinsics::NAME)] = reinterpret_cast<void *>(          \
       &Executor::ProxyHelper<decltype(&Executor::FUNC)>::proxy<                \
-          &Executor::FUNC>)
+          Executable::Intrinsics::NAME, &Executor::FUNC>)
 #endif
     ENTRY(kTrap, proxyTrap),
     ENTRY(kCall, proxyCall),
@@ -155,6 +171,8 @@ const Executable::IntrinsicsTable Executor::Intrinsics = {
     ENTRY(kThrow, proxyThrow),
     ENTRY(kThrowRef, proxyThrowRef),
     ENTRY(kCatchPop, proxyCatchPop),
+    ENTRY(kGCSafepoint, proxyGCSafepoint),
+    ENTRY(kCoherentRefStore, proxyCoherentRefStore),
 #undef ENTRY
 };
 
@@ -168,17 +186,45 @@ Expect<void> Executor::proxyTrap(Runtime::StackManager &,
 }
 
 Expect<void>
+Executor::proxyGCSafepoint(Runtime::StackManager &StackMgr) noexcept {
+  StackMgr.pollSafepoint();
+  return {};
+}
+
+Expect<void> Executor::proxyCoherentRefStore(
+    Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
+    const uint32_t Kind, const uint32_t Index, const uint64_t Offset,
+    const RefVariant Ref) noexcept {
+  switch (static_cast<LLVM::RefSlotKind>(Kind)) {
+  case LLVM::RefSlotKind::Global: {
+    auto *GlobInst = getGlobInstByIdx(ModInst, Index);
+    assuming(GlobInst && Offset == 0);
+    GlobInst->setValue(Ref);
+    return {};
+  }
+  case LLVM::RefSlotKind::Table: {
+    auto *TabInst = getTabInstByIdx(ModInst, Index);
+    assuming(TabInst && Offset < TabInst->getSize());
+    return TabInst->setRefAddr(Offset, Ref);
+  }
+  default:
+    assumingUnreachable();
+  }
+}
+
+Expect<void>
 Executor::proxyCall(Runtime::StackManager &StackMgr,
                     const Runtime::Instance::ModuleInstance *ModInst,
                     const uint32_t FuncIdx, const ValVariant *Args,
                     ValVariant *Rets) noexcept {
   const auto *FuncInst = getFuncInstByIdx(ModInst, FuncIdx);
   assuming(FuncInst);
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
+  // A cycle from here on finds the arguments on the stack.
   const auto &FuncType = FuncInst->getFuncType();
   const auto &ParamTypes = FuncType.getParamTypes();
   pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
              ParamTypes);
+  EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -219,12 +265,12 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
+  // A cycle from here on finds the arguments on the stack.
   const auto &FuncType = FuncInst->getFuncType();
   const auto &ParamTypes = FuncType.getParamTypes();
   pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
              ParamTypes);
+  EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -249,12 +295,12 @@ Executor::proxyCallRef(Runtime::StackManager &StackMgr,
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
+  // A cycle from here on finds the arguments on the stack.
   const auto &FuncType = FuncInst->getFuncType();
   const auto &ParamTypes = FuncType.getParamTypes();
   pushValues(StackMgr, Span<const ValVariant>(Args, ParamTypes.size()),
              ParamTypes);
+  EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   auto Instrs = FuncInst->getInstrs();
   auto Res =
@@ -288,6 +334,7 @@ Executor::proxyStructNew(Runtime::StackManager &StackMgr,
 #ifndef NDEBUG
   StackMgr.checkWrittenSlots();
 #endif
+  StackMgr.getRegistration().getController().autoCollect();
   auto Res = structNew(ModInst, TypeIdx, StackMgr.getTopSpan(N));
   StackMgr.dropTop(N);
   return Res;
@@ -328,23 +375,30 @@ Executor::proxyArrayNew(Runtime::StackManager &StackMgr,
 #ifndef NDEBUG
   StackMgr.checkWrittenSlots();
 #endif
+  StackMgr.getRegistration().getController().autoCollect();
   auto Res =
       arrayNew(ModInst, TypeIdx, Length, Init, StackMgr.getTopSpan(ArgSize));
   StackMgr.dropTop(ArgSize);
   return Res;
 }
 
-Expect<RefVariant> Executor::proxyArrayNewData(
-    Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
-    const uint32_t TypeIdx, const uint32_t DataIdx, const uint32_t Start,
-    const uint32_t Length) noexcept {
+Expect<RefVariant>
+Executor::proxyArrayNewData(Runtime::StackManager &StackMgr,
+                            const Runtime::Instance::ModuleInstance *ModInst,
+                            const uint32_t TypeIdx, const uint32_t DataIdx,
+                            const uint32_t Start,
+                            const uint32_t Length) noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   return arrayNewData(ModInst, TypeIdx, DataIdx, Start, Length);
 }
 
-Expect<RefVariant> Executor::proxyArrayNewElem(
-    Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
-    const uint32_t TypeIdx, const uint32_t ElemIdx, const uint32_t Start,
-    const uint32_t Length) noexcept {
+Expect<RefVariant>
+Executor::proxyArrayNewElem(Runtime::StackManager &StackMgr,
+                            const Runtime::Instance::ModuleInstance *ModInst,
+                            const uint32_t TypeIdx, const uint32_t ElemIdx,
+                            const uint32_t Start,
+                            const uint32_t Length) noexcept {
+  StackMgr.getRegistration().getController().autoCollect();
   return arrayNewElem(ModInst, TypeIdx, ElemIdx, Start, Length);
 }
 
@@ -461,16 +515,19 @@ Expect<void> Executor::proxyTableCopy(
 }
 
 Expect<uint64_t>
-Executor::proxyTableGrow(Runtime::StackManager &,
+Executor::proxyTableGrow(Runtime::StackManager &StackMgr,
                          const Runtime::Instance::ModuleInstance *ModInst,
                          const uint32_t TableIdx, const RefVariant Val,
                          const uint64_t NewSize) noexcept {
   auto *TabInst = getTabInstByIdx(ModInst, TableIdx);
   assuming(TabInst);
   const auto AddrType = TabInst->getTableType().getLimit().getAddrType();
-  const uint64_t CurrTableSize = TabInst->getSize();
-  if (likely(TabInst->growTable(NewSize, Val))) {
-    return CurrTableSize;
+  // The grow can wait for a cycle, which finds the value on the stack.
+  StackMgr.push(Val);
+  const auto Res = TabInst->growTable(NewSize, StackMgr.peekTop<RefVariant>());
+  StackMgr.dropTop(1);
+  if (likely(Res)) {
+    return *Res;
   } else {
     switch (AddrType) {
     case AddressType::I32:
@@ -569,18 +626,22 @@ Executor::proxyMemAtomicNotify(Runtime::StackManager &,
   return atomicNotify(*MemInst, Offset, Count);
 }
 
-Expect<uint64_t> Executor::proxyMemAtomicWait(
-    Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
-    const uint32_t MemIdx, const uint64_t Offset, const uint64_t Expected,
-    const int64_t Timeout, const uint32_t BitWidth) noexcept {
+Expect<uint64_t>
+Executor::proxyMemAtomicWait(Runtime::StackManager &StackMgr,
+                             const Runtime::Instance::ModuleInstance *ModInst,
+                             const uint32_t MemIdx, const uint64_t Offset,
+                             const uint64_t Expected, const int64_t Timeout,
+                             const uint32_t BitWidth) noexcept {
   auto *MemInst = getMemInstByIdx(ModInst, MemIdx);
   assuming(MemInst);
 
   if (BitWidth == 64) {
-    return atomicWait<uint64_t>(*MemInst, Offset, Expected, Timeout);
+    return atomicWait<uint64_t>(*MemInst, Offset, Expected, Timeout,
+                                StackMgr.getInvocation().getCurrentStop());
   } else if (BitWidth == 32) {
     return atomicWait<uint32_t>(*MemInst, Offset,
-                                static_cast<uint32_t>(Expected), Timeout);
+                                static_cast<uint32_t>(Expected), Timeout,
+                                StackMgr.getInvocation().getCurrentStop());
   }
   assumingUnreachable();
 }
@@ -614,7 +675,8 @@ Expect<void *> Executor::proxyTableGetFuncSymbol(
 
   EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
-  if (unlikely(!FuncInst->isCompiledFunction())) {
+  const auto *Code = FuncInst->loadCompiled();
+  if (unlikely(Code == nullptr)) {
     return nullptr;
   }
   if (FuncInst->getModule() != ModInst) {
@@ -622,7 +684,7 @@ Expect<void *> Executor::proxyTableGetFuncSymbol(
         &const_cast<Runtime::Instance::ModuleInstance *>(FuncInst->getModule())
              ->ModCtx;
   }
-  return FuncInst->getSymbol().get();
+  return const_cast<void *>(Code);
 }
 
 Expect<void *> Executor::proxyRefGetFuncSymbol(
@@ -638,17 +700,12 @@ Expect<void *> Executor::proxyRefGetFuncSymbol(
                                    *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
-  if (likely(FuncInst->isCompiledFunction())) {
-    if (FuncInst->getModule() != ModInst) {
-      *CalleeCtxOut = &const_cast<Runtime::Instance::ModuleInstance *>(
-                           FuncInst->getModule())
-                           ->ModCtx;
-    }
-    return FuncInst->getSymbol().get();
+  const auto *Code = FuncInst->loadCompiled();
+  if (unlikely(Code == nullptr)) {
+    EXPECTED_TRY(checkLazyCompilation(FuncInst));
+    Code = FuncInst->loadCompiled();
   }
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
-  if (unlikely(!FuncInst->isCompiledFunction())) {
+  if (unlikely(Code == nullptr)) {
     return nullptr;
   }
   if (FuncInst->getModule() != ModInst) {
@@ -656,7 +713,7 @@ Expect<void *> Executor::proxyRefGetFuncSymbol(
         &const_cast<Runtime::Instance::ModuleInstance *>(FuncInst->getModule())
              ->ModCtx;
   }
-  return FuncInst->getSymbol().get();
+  return const_cast<void *>(Code);
 }
 
 Expect<void *> Executor::proxyFuncGetFuncSymbol(
@@ -664,15 +721,12 @@ Expect<void *> Executor::proxyFuncGetFuncSymbol(
     const uint32_t FuncIdx) noexcept {
   const auto *FuncInst = getFuncInstByIdx(ModInst, FuncIdx);
   assuming(FuncInst);
-  if (likely(FuncInst->isCompiledFunction())) {
-    return FuncInst->getSymbol().get();
+  const auto *Code = FuncInst->loadCompiled();
+  if (unlikely(Code == nullptr)) {
+    EXPECTED_TRY(checkLazyCompilation(FuncInst));
+    Code = FuncInst->loadCompiled();
   }
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
-  if (unlikely(!FuncInst->isCompiledFunction())) {
-    return nullptr;
-  }
-  return FuncInst->getSymbol().get();
+  return const_cast<void *>(Code);
 }
 
 Expect<void>
@@ -702,14 +756,19 @@ Expect<void>
 Executor::proxyCatchPop(Runtime::StackManager &,
                         const Runtime::Instance::ModuleInstance *ModInst,
                         ValVariant *Out, const uint32_t PopPayload,
-                        const uint32_t NeedRef) noexcept {
+                        const uint32_t NeedRef, uint64_t *RefBuffer) noexcept {
   auto &Pending = getPendingExn();
   auto *TagInst = Pending.Tag;
   assuming(TagInst);
-  uint32_t Idx = 0;
+  uint32_t RefIdx = 0;
   if (PopPayload != 0) {
-    Idx = TagInst->getTagType().getAssocValSize();
-    std::copy_n(Pending.Payload.begin(), Idx, Out);
+    for (size_t I = 0; I < Pending.Payload.size(); ++I) {
+      if (Pending.RefMap[I]) {
+        RefBuffer[RefIdx++] = Pending.Payload[I].get<RefVariant>().getOffset();
+      } else {
+        Out[I] = Pending.Payload[I];
+      }
+    }
   }
   if (NeedRef != 0) {
     auto Exn = RefVariant::makeException(Pending.ExnOffset);
@@ -723,7 +782,7 @@ Executor::proxyCatchPop(Runtime::StackManager &,
       }
       Exn = RefVariant::makeException(*Res);
     }
-    Out[Idx] = Exn;
+    RefBuffer[RefIdx] = Exn.getOffset();
   }
   Pending.clear();
   return {};

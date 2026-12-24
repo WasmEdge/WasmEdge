@@ -57,6 +57,8 @@ public:
     return {};
   }
 
+  bool isGCCapable() noexcept override { return Binary && GCCapable; }
+
   std::vector<Symbol<Wrapper>> getTypes(size_t) noexcept override {
     std::vector<Symbol<Wrapper>> Result;
     if (Binary) {
@@ -110,6 +112,7 @@ private:
   uint64_t IntrinsicsAddress = 0;
   std::vector<uintptr_t> TypesAddress;
   std::vector<uintptr_t> CodesAddress;
+  bool GCCapable = false;
   bool Registered = false;
 #if WASMEDGE_OS_LINUX
   void *EHFrameAddress = nullptr;

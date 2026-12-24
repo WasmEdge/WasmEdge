@@ -15,17 +15,25 @@ Four terms are used in the whole document:
 - The host is the program that uses WasmEdge, with its host functions and
   plug-ins.
 
-This version of the runtime prepares the collector, but it does not start a
-collection. The memory of an object stays in use until the process exits. If the
-reference heap is full, an allocation fails with the error `RefHeapFull`. Follow
-the rules in this document now, because a version that frees objects depends on
-them.
-
 ## The collector and its threads
 
 The process has one reference heap and one collector, and all VMs and executors
 use them. No option turns the collector off. The GC proposal in the
 configuration only tells which modules the runtime accepts.
+
+A collection frees each object that no reference reaches. The collector reads
+the value stacks of the threads that run Wasm code, and it does not know the
+type of each value. So a 64-bit number on a value stack that has the same bits
+as a reference to a live object keeps this object. The object stays until the
+stack slot gets another value.
+
+### When a collection runs
+
+A collection starts in two cases. When Wasm code makes an object, a collection
+runs first if 1 s or more passed since the start of the last collection. When an
+allocation finds no free memory, a collection runs, and the allocation tries
+again. No timer starts a collection. So if the Wasm code stops making objects,
+no more collection runs, and unused objects keep their memory.
 
 ### The start of the reference heap
 
@@ -94,6 +102,11 @@ two releases. Release only what the same executor or VM retained, and only one
 time for each retention. The runtime cannot always detect a violation, because a
 release that is too much can end another retention of the same object.
 
+After the last retention of an object ends, use the reference only with the
+release functions. Any other use is undefined, and the runtime does not always
+detect it. There is one exception: if a host function releases a reference, it
+can use this reference until it returns.
+
 Each reference has a number that is different for the next object in the same
 place of the reference heap. So the release of a stale reference, which is a
 reference to an object that is already freed, does not release another object.
@@ -128,6 +141,14 @@ release by a host function in a nested call. In the second one, it writes a
 borrowed reference and then deletes the owner, such as a `WasmEdge_Async`. A C++
 host function can avoid both with `CallingFrame::writeResultRoot`, which keeps
 the result from that time on.
+
+A host function runs in the native state of its thread, and a collection can run
+at any time in that state. An object that the thread makes in the native state
+has no mark of a live object (it is white), and nothing keeps it until the code
+stores it in a root. A local C++ variable is not a root. So a C++ host function
+that makes an object must first return to the running state with a nested
+registration (`GC::Controller::registerStack`). There it makes the object and
+calls `CallingFrame::writeResultRoot` for it at once.
 
 ### Functions before and after a host function
 
@@ -215,10 +236,7 @@ The C++ functions `VM::stop` and `Executor::stop` stop all calls of one VM or
 executor that started before the stop, also these inner calls. They do not stop
 a call on another VM or executor. The C API has no such function.
 
-Compiled code is less exact. The compiled code of one VM or executor shares one
-stop signal, and the first code that reads the signal stops. So a cancel or a
-stop can end only one compiled execution, and this can be another one than the
-caller wants. Compiled code sees the signal only if it was compiled with the
+Compiled code sees a cancel or a stop only if it was compiled with the
 interruptible option.
 
 ### Waits
@@ -236,10 +254,7 @@ another VM or executor. They do not wait for a synchronous call on another
 thread, so make sure that no such call runs.
 
 The wait has no end if a host function never returns, or if compiled code
-without the interruptible option loops forever. If two or more executions loop
-in compiled code, only one of them sees the stop, so first call
-`WasmEdge_AsyncCancel` and `WasmEdge_AsyncWaitFor` in turns for each handle
-until the wait gives true.
+without the interruptible option loops forever.
 
 `WasmEdge_VMCleanup` also waits for the asynchronous executions, but it does not
 stop them. So it waits without end for an execution that never ends. An
@@ -258,11 +273,12 @@ asynchronous executions.
 ### Exit of the process
 
 At a normal exit, the runtime stops the threads of the collector. The exit can
-wait for a collection or a table growth in progress. Such an operation waits for
-each thread that runs Wasm code to reach a point where it can pause. A thread
-that never gets there can block the exit. `_exit` and `quick_exit` wait for
-nothing. On Windows, the exit of a process that uses the shared library also
-waits for nothing.
+wait for a collection, a table growth, a restore, or the copy of a snapshot or
+an automatic coredump in progress. A collection, a growth, and the copy of a
+coredump wait for each thread that runs Wasm code to reach a point where it can
+pause. A thread that never gets there can block the exit. `_exit` and
+`quick_exit` wait for nothing. On Windows, the exit of a process that uses the
+shared library also waits for nothing.
 
 Do not call `exit` in a host function if the exit ends the VM or the executor
 that runs this function. This is the case for a C++ object with static storage
@@ -353,23 +369,86 @@ library with its own copy of the runtime, the embedder does it:
 A copy that was used before the attach has its own state, and it can never
 attach. Copies that exchange no objects need no attach.
 
+## Compiled code
+
+### Compiled files in two copies
+
+A native shared library from the AOT compiler is loaded only once in a process.
+The first copy of the runtime that loads it keeps it. If an independent copy
+loads the same file later, the load fails with the error of an AOT version
+mismatch. Load the file in the copy that loaded it first, or compile it again to
+another file. A Wasm file with an AOT section and JIT code do not have this
+limit.
+
+### Signal handlers
+
+At the first run of compiled code, the runtime installs its handlers of
+`SIGSEGV`, `SIGBUS`, and `SIGFPE`. From then on, the runtime owns these
+signals. A handler of the embedder that is installed later must call the action
+that it replaced, for each signal that is not its own. The runtime calls the
+handler that was installed before it in the same way. It does not apply the
+saved signal mask, `SA_ONSTACK`, or `SA_RESETHAND` of that handler.
+
+A handler that calls the runtime must pass the `siginfo_t` and the context that
+it got, and must return directly after the call. On macOS the runtime changes
+that context and returns, and the trap continues when the handler of the
+embedder returns. So a return from the runtime does not mean that the fault was
+not handled.
+
+Independent copies of the runtime install their handlers without a lock. So a
+copy must not install its handlers while another copy, or other code, changes
+the handler of one of these signals. One safe order is: one thread installs the
+handlers of the embedder, then runs one compiled function in each independent
+copy, and only then starts other threads.
+
+A fault in compiled Wasm code is a trap. A fault in a runtime function or in a
+host function goes to the handler that was installed before the runtime. So a
+Wasm recursion can end the process if the stack runs out in a runtime function.
+
+A `SIGSEGV`, `SIGBUS`, or `SIGFPE` that a process or a thread sends is not a
+trap and goes to the handler that was installed before the runtime. On macOS the
+system does not always tell a sent signal from a fault, so a `SIGSEGV` or
+`SIGBUS` that is sent to a thread in compiled code can give a trap there.
+
+### Alternate signal stacks
+
+The handlers run on an alternate signal stack. At the first run of compiled code
+on a thread, the runtime gives the thread its own alternate stack if it has
+none. It keeps an alternate stack that the embedder installed. If that stack is
+smaller than 16 KiB, or smaller than the minimum of the platform, each run of
+compiled code on the thread fails with an error. Do not change or turn off the
+alternate stack of a thread after it ran compiled code.
+
 ## Coredumps and snapshots
 
 Only the C++ configuration and the command line options can turn coredumps on,
 and only the interpreter writes them. If coredumps are on, the thread with a
-trap copies the tables, the memories, and the globals of the modules on its
-stack. The other threads continue to run during the copy. So while the module
-runs, code on another thread must not grow one of these tables or memories,
-write a memory that is not shared, or write a numeric global. This applies to
-host code and to Wasm code. A violation can crash the process.
+trap stops each other thread that runs Wasm code, and copies the tables, the
+memories, and the globals of the modules on its stack. Native code on the other
+threads, such as a host function or a plug-in, does not stop. So while a module
+runs, native code on another thread must not write, grow, or shrink a memory of
+the module that is not shared, or write a numeric global of the module. This
+holds in every VM and store that shares the memory or the global. A violation
+can crash the process. Native code can write a table entry or a reference
+global, and the dump can then have a mix of old and new values.
 `RuntimeConfigure::setEnableCoredump` in `include/common/configure.h` has the
 exact rules. They also apply to the options `--enable-coredump` and
 `--coredump-for-wasmgdb`.
+
+The dump omits the bytes of a shared memory, and it names the omitted memories
+in the custom section `wasmedge.memories`. A restore refuses a dump with an
+omitted memory. A reader that ignores custom sections, such as wasmgdb, sees an
+omitted memory as zero bytes.
 
 The C++ functions `VM::snapshot` and `VM::restore` copy the state of the modules
 of a VM. Before the call, stop each thread that runs or changes these modules or
 something that they import. The lock of the VM does not stop a thread of another
 VM. After a restore, do not use a pointer into a memory or a table from before.
+
+A restore can fail with the error `RestorePartial` after it grew a table or a
+memory. The table or the memory then keeps the larger size, which is a valid
+state, and the module stays usable. The log names each such table and memory.
+Compare their sizes with the dump after this error.
 
 ## The WebAssembly C API
 

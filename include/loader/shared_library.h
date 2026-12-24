@@ -37,7 +37,10 @@ public:
 
   SharedLibrary() noexcept = default;
   ~SharedLibrary() noexcept override { unload(); }
-  Expect<void> load(const std::filesystem::path &Path) noexcept;
+  /// Load the library at `Path`. With `IsGuestCode`, the library is compiled
+  /// Wasm code, and its executable segments are registered as guest code.
+  Expect<void> load(const std::filesystem::path &Path,
+                    bool IsGuestCode = false) noexcept;
   void unload() noexcept;
   /// Drop the native handle. The file stays loaded until the process exits, and
   /// this object finds no symbol any more. Symbols from before stay valid.
@@ -48,6 +51,10 @@ public:
 
   Symbol<const IntrinsicsTable *> getIntrinsics() noexcept override {
     return get<const IntrinsicsTable *>("intrinsics");
+  }
+
+  bool isGCCapable() noexcept override {
+    return static_cast<bool>(get<const uint32_t>("gc.capable"));
   }
 
   std::vector<Symbol<Wrapper>> getTypes(size_t Size) noexcept override {
@@ -113,6 +120,8 @@ public:
 
 private:
   void *getSymbolAddr(const char *Name) const noexcept;
+  /// Register the executable segments of the loaded image as guest code.
+  Expect<void> addCodeRanges() noexcept;
   NativeHandle Handle{};
 };
 

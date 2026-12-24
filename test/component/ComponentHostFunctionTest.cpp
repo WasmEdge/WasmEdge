@@ -695,7 +695,8 @@ const std::array<WasmEdge::Byte, 1730> HostAsyncWasm{
 TEST(ComponentHostFunctionTest, SyncCallThroughComponent) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostSyncWasm);
 
   std::vector<ComponentValVariant> Params{ComponentValVariant{uint32_t(5)}};
@@ -715,7 +716,8 @@ TEST(ComponentHostFunctionTest, SyncCallThroughComponent) {
 TEST(ComponentHostFunctionTest, Utf16StringReachesHostAsUtf8) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   // A guest that stores its strings as UTF-16 calls `repeat` with one:
   //   (component
   //     (import "host" (instance $h
@@ -833,7 +835,8 @@ TEST(ComponentHostFunctionTest, ImportFuncTypeMismatchFails) {
       0x79, 0x01, 0x02, 0x09, 0x05, 0x00, 0x02, 0x00, 0x01, 0x01, 0x09, 0x04,
       0x01, 0x01, 0x02, 0x00};
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   VM.getStoreManager().registerInstance(Host.get());
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
@@ -845,7 +848,8 @@ TEST(ComponentHostFunctionTest, ImportFuncTypeMismatchFails) {
 TEST(ComponentHostFunctionTest, InvokeChecksArgumentCount) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostSyncWasm);
 
   std::vector<ComponentValVariant> Params{ComponentValVariant{uint32_t(5)},
@@ -860,7 +864,8 @@ TEST(ComponentHostFunctionTest, InvokeChecksArgumentCount) {
 TEST(ComponentHostFunctionTest, InvokeChecksArgumentTypes) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostSyncWasm);
 
   // The value would lower, but the claimed type is not the declared one.
@@ -874,7 +879,8 @@ TEST(ComponentHostFunctionTest, InvokeChecksArgumentTypes) {
 TEST(ComponentHostFunctionTest, InvokeChecksHostFunctionValues) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostSyncWasm);
 
   std::vector<ComponentValVariant> Params{ComponentValVariant{uint32_t(5)},
@@ -929,7 +935,8 @@ TEST(ComponentHostFunctionTest, SyncCallNestsOnCallerStack) {
       0x03, 0x72, 0x75, 0x6e, 0x01, 0x01, 0x00};
   Runtime::Instance::ComponentInstance Host("host");
   Host.addHostFunc("turn", std::make_unique<Turn>());
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, Wasm);
   // The second call counts the first: no call got an OS thread of its own.
   auto Run = VM.execute("run");
@@ -992,7 +999,8 @@ TEST(ComponentHostFunctionTest, EntryLocksCountForHostFunction) {
   Host.addHostFunc("sleep", std::make_unique<LockedSleep>(Report));
   const auto Invoke = [&](Span<const uint8_t> Wasm, std::string_view Func,
                           ComponentValVariant Param, ComponentTypeCode Type) {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     loadWithHost(VM, Host, Wasm);
     const std::vector<ComponentValVariant> Params{std::move(Param)};
     const std::vector<ComponentValType> Types{ComponentValType(Type)};
@@ -1024,7 +1032,8 @@ runAsyncHost(VM::ComponentVM &VM, std::string_view Func, uint64_t HowLongNs) {
 TEST(ComponentHostFunctionTest, AsyncExportSyncLower) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostAsyncWasm);
   const auto T0 = std::chrono::steady_clock::now();
   auto Res = runAsyncHost(VM, "run-sync-lower", 20'000'000);
@@ -1036,7 +1045,8 @@ TEST(ComponentHostFunctionTest, AsyncExportSyncLower) {
 TEST(ComponentHostFunctionTest, SyncExportSyncLower) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostAsyncWasm);
   const auto T0 = std::chrono::steady_clock::now();
   auto Res = runAsyncHost(VM, "run-sync-export", 20'000'000);
@@ -1048,7 +1058,8 @@ TEST(ComponentHostFunctionTest, SyncExportSyncLower) {
 TEST(ComponentHostFunctionTest, AsyncLowerBlocksThenDeliversEvent) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostAsyncWasm);
   const auto T0 = std::chrono::steady_clock::now();
   auto Res = runAsyncHost(VM, "run-async-lower", 20'000'000);
@@ -1062,7 +1073,8 @@ TEST(ComponentHostFunctionTest, AsyncLowerBlocksThenDeliversEvent) {
 TEST(ComponentHostFunctionTest, SubtaskCancelInterruptsSleep) {
   // The provider outlives the VM whose instances import from it.
   auto Host = newHostInstance();
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, HostAsyncWasm);
   // The cancel returns CANCELLED_BEFORE_RETURNED before the five seconds the
   // sleep would take.
@@ -1094,7 +1106,8 @@ TEST(ComponentHostFunctionTest, TwoAsyncCallsOverlap) {
   // arrive only when the calls overlap.
   Runtime::Instance::ComponentInstance Host("host");
   Host.addHostFunc("sleep", std::make_unique<Meet>());
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, HostAsyncWasm);
 
   std::vector<ComponentValVariant> Params{ComponentValVariant{uint64_t(2)}};
@@ -1357,7 +1370,8 @@ TEST(ComponentHostFunctionTest, ResourceHandlesRoundTripThroughGuest) {
   EXPECT_EQ(*Host.getTypeResource(CounterIdx),
             Host.findTypeResource("counter"));
 
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   //   (component
   //     (import "host" (instance $h
   //       (export "counter" (type $ct (sub resource)))
@@ -1518,7 +1532,8 @@ TEST(ComponentHostFunctionTest, LentHandleGoesWithCallerInstance) {
       0x75, 0x6e, 0x08, 0x06, 0x01, 0x00, 0x00, 0x03, 0x00, 0x01, 0x0b, 0x09,
       0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x03, 0x00};
   {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     loadWithHost(VM, *Host, Wasm);
     ASSERT_TRUE(VM.execute("run"));
   }
@@ -1593,7 +1608,8 @@ TEST(ComponentHostFunctionTest, HostOwnedStreamsAndFutures) {
   Host.addHostFunc("produce", std::make_unique<Produce>());
   Host.addHostFunc("consume", std::make_unique<Consume>());
   for (uint32_t Chunk : {4u, 5u, 64u}) {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     //   (component
     //     (import "host" (instance $h
     //       (export "produce" (func (result (stream u8))))
@@ -1885,7 +1901,8 @@ TEST(ComponentHostFunctionTest, HostReadsBytesOfNamedU8Stream) {
       0x02, 0x03, 0x72, 0x75, 0x6e, 0x08, 0x07, 0x01, 0x00, 0x00, 0x07, 0x01,
       0x06, 0x04, 0x0b, 0x09, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x01,
       0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, Wasm);
   auto Res = VM.execute("run");
   ASSERT_TRUE(Res);
@@ -1997,7 +2014,8 @@ TEST(ComponentHostFunctionTest, HostStreamValuesReachGuest) {
   Runtime::Instance::ComponentInstance Host("host");
   Host.addHostFunc("produce", std::make_unique<ProduceValue>(
                                   ComponentValVariant{uint32_t(42)}));
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, HostStreamU32Wasm);
   std::vector<ComponentValVariant> Params;
   std::vector<ComponentValType> Types;
@@ -2011,7 +2029,8 @@ TEST(ComponentHostFunctionTest, HostStreamValuesCheckedByElementType) {
   Runtime::Instance::ComponentInstance Host("host");
   Host.addHostFunc("produce", std::make_unique<ProduceValue>(
                                   ComponentValVariant{std::string("42")}));
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, HostStreamU32Wasm);
   std::vector<ComponentValVariant> Params;
   std::vector<ComponentValType> Types;
@@ -2509,9 +2528,11 @@ const std::array<WasmEdge::Byte, 543> StreamsWasm{
 TEST(ComponentHostFunctionTest, TrapLeavesOtherTreeTasksParked) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM Parking(componentConf());
+  auto ParkingOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &Parking = *ParkingOwner;
   loadWithHost(Parking, *Host, ParkWasm);
-  VM::ComponentVM Trapping(componentConf());
+  auto TrappingOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &Trapping = *TrappingOwner;
   loadWithHost(Trapping, *Host, CallsWasm);
   // The task of `park` resolves and stays parked in the host.
   ASSERT_TRUE(Parking.execute("park"));
@@ -2527,7 +2548,8 @@ TEST(ComponentHostFunctionTest, TrapLeavesOtherTreeTasksParked) {
 TEST(ComponentHostFunctionTest, InstanceGoneBetweenEntriesTakesTasks) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, ParkWasm);
   // Two resolved tasks stay parked in their store; the store goes with them.
   ASSERT_TRUE(VM.execute("suspend"));
@@ -2540,7 +2562,8 @@ TEST(ComponentHostFunctionTest, InstanceGoneBetweenEntriesTakesTasks) {
 TEST(ComponentHostFunctionTest, StreamMovesToStoreHoldingEnd) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, StreamsWasm);
   ASSERT_TRUE(VM.execute("give"));
   ASSERT_NE(Sig.Held, 0u);
@@ -2559,7 +2582,8 @@ TEST(ComponentHostFunctionTest, AbortedHostTaskStillDropsItsEnds) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
   {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     loadWithHost(VM, *Host, StreamsWasm);
     ASSERT_TRUE(VM.execute("keep"));
   }
@@ -2573,7 +2597,8 @@ TEST(ComponentHostFunctionTest, AbortedHostTaskStillDropsItsEnds) {
 TEST(ComponentHostFunctionTest, HostResultMustNameReadableEnd) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, CallsWasm);
   auto Res = VM.execute("bad");
   ASSERT_FALSE(Res);
@@ -2583,7 +2608,8 @@ TEST(ComponentHostFunctionTest, HostResultMustNameReadableEnd) {
 TEST(ComponentHostFunctionTest, EntryFromThreadOfSameStoreRejected) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, CallsWasm);
   Sig.Target = VM.getActiveComponent()->findFunction("inner");
   ASSERT_TRUE(VM.execute("outer"));
@@ -2595,9 +2621,11 @@ TEST(ComponentHostFunctionTest, EntryFromThreadOfSameStoreRejected) {
 TEST(ComponentHostFunctionTest, EntryFromStackIntoOtherStoreRejected) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, CallsWasm);
-  VM::ComponentVM Other(componentConf());
+  auto OtherOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &Other = *OtherOwner;
   loadWithHost(Other, *Host, CallsWasm);
   // The two stores share nothing but the host: taking the second from within
   // the entry of the first would lock them out of order.
@@ -2610,7 +2638,8 @@ TEST(ComponentHostFunctionTest, EntryFromStackIntoOtherStoreRejected) {
 TEST(ComponentHostFunctionTest, EntriesOfOneStoreSerializeAcrossThreads) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, CallsWasm);
   std::atomic<uint32_t> Passed = 0;
   std::vector<std::thread> Embedders;
@@ -2633,7 +2662,8 @@ TEST(ComponentHostFunctionTest, EntriesOfOneStoreSerializeAcrossThreads) {
 TEST(ComponentHostFunctionTest, CancelledSubtaskWakesHostAsCancelled) {
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   //   (component
   //     (import "host" (instance $h
   //       (export "wait-forever" (func async))))
@@ -2722,7 +2752,8 @@ TEST(ComponentHostFunctionTest, CancelledSubtaskWakesHostAsCancelled) {
 }
 
 TEST(ComponentHostFunctionTest, PromoteHandsOverOnlyToReadyThread) {
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   //   (component
   //     (core module $Table (table (export "tab") 2 funcref))
   //     (core instance $table (instantiate $Table))
@@ -3009,7 +3040,8 @@ TEST(ComponentHostFunctionTest, AbortedHostCopyDropsItsEnd) {
       0x00, 0x00, 0x05, 0x00, 0x03, 0x0b, 0x15, 0x02, 0x00, 0x05, 0x73, 0x74,
       0x61, 0x72, 0x74, 0x01, 0x02, 0x00, 0x00, 0x05, 0x77, 0x72, 0x69, 0x74,
       0x65, 0x01, 0x03, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, Wasm);
   // The failing task traps the store of the host, which aborts the reader.
   auto Started = VM.execute("start");
@@ -3128,7 +3160,8 @@ TEST(ComponentHostFunctionTest, StreamEndInTransitGoesWithItsStore) {
       0x00, 0x02, 0x06, 0x0a, 0x01, 0x00, 0x00, 0x01, 0x02, 0x04, 0x6c, 0x65,
       0x61, 0x6b, 0x08, 0x08, 0x01, 0x00, 0x00, 0x03, 0x01, 0x03, 0x00, 0x03,
       0x0b, 0x0a, 0x01, 0x00, 0x04, 0x6c, 0x65, 0x61, 0x6b, 0x01, 0x01, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, Host, Wasm);
   // The string of the result is out of bounds, so the reader lifted before
   // it is discarded in transit.
@@ -3247,7 +3280,8 @@ TEST(ComponentHostFunctionTest, AbortedCallerCancelsGatedCallee) {
       0x01, 0x00};
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   VM.getStoreManager().registerInstance(Host.get());
   ASSERT_TRUE(VM.registerComponent("p", ProviderWasm));
   ASSERT_TRUE(VM.loadWasm(CallerWasm));
@@ -3386,7 +3420,8 @@ TEST(ComponentHostFunctionTest, SyncCallSkipsCallParkedInHost) {
       0x07, 0x00};
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, Wasm);
   ASSERT_TRUE(VM.execute("start"));
   // The host of `x` is ready but runs on the stack of `x`, a call of another
@@ -3503,7 +3538,8 @@ TEST(ComponentHostFunctionTest, SyncCallWaitsOnlyForRunnableStacks) {
       0x75, 0x6e, 0x01, 0x03, 0x00};
   Signals Sig;
   auto Host = newSignalHost(Sig);
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   loadWithHost(VM, *Host, Wasm);
   // The sleep of `x` ends long before the wait of `run`, but `run` may not
   // resume its stack: the loop of `run` sleeps until its own wait ends.
@@ -3615,7 +3651,8 @@ TEST(ComponentHostFunctionTest, LastThreadExitLeavesTaskUnresolved) {
       0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x63, 0x05, 0x00, 0x06, 0x08, 0x01,
       0x01, 0x00, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x0b, 0x09, 0x01, 0x00, 0x03,
       0x72, 0x75, 0x6e, 0x01, 0x00, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -3723,7 +3760,8 @@ TEST(ComponentHostFunctionTest, NestedCallsExhaustStack) {
       0x64, 0x72, 0x6f, 0x70, 0x01, 0x03, 0x00};
   // Both nest on the stack of their caller, which has an end.
   for (const char *Name : {"call", "drop"}) {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -3810,7 +3848,8 @@ TEST(ComponentHostFunctionTest, EverySyncCallRunsItsLoop) {
       0x01, 0x6b, 0x05, 0x08, 0x01, 0x00, 0x02, 0x01, 0x01, 0x6b, 0x01, 0x01,
       0x06, 0x08, 0x01, 0x01, 0x00, 0x02, 0x03, 0x72, 0x75, 0x6e, 0x0b, 0x09,
       0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x02, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4037,7 +4076,8 @@ TEST(ComponentHostFunctionTest, NamedSwitchRunsSyncCallLoops) {
       0x01, 0x00, 0x00, 0x01, 0x67, 0x05, 0x08, 0x01, 0x00, 0x01, 0x01, 0x01,
       0x67, 0x01, 0x00, 0x06, 0x08, 0x01, 0x01, 0x00, 0x01, 0x03, 0x72, 0x75,
       0x6e, 0x0b, 0x09, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x01, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4157,7 +4197,8 @@ TEST(ComponentHostFunctionTest, SyncCallSkipsGatedTask) {
       0x69, 0x6e, 0x63, 0x01, 0x00, 0x01, 0x68, 0x01, 0x01, 0x01, 0x67, 0x01,
       0x02, 0x06, 0x08, 0x01, 0x01, 0x00, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x0b,
       0x09, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x03, 0x00};
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4238,7 +4279,8 @@ TEST(ComponentHostFunctionTest, ReturnedStreamEndLeavesGuestTable) {
       0x6e, 0x64, 0x2d, 0x64, 0x72, 0x6f, 0x70, 0x01, 0x01, 0x00, 0x00, 0x04,
       0x74, 0x61, 0x6b, 0x65, 0x01, 0x02, 0x00};
   {
-    VM::ComponentVM VM(componentConf());
+    auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -4253,7 +4295,8 @@ TEST(ComponentHostFunctionTest, ReturnedStreamEndLeavesGuestTable) {
     EXPECT_EQ(Again.error(), ErrCode::Value::ComponentUnknownHandle);
   }
   // The end it returned is no handle of the instance any more.
-  VM::ComponentVM VM(componentConf());
+  auto VMOwner = std::make_unique<VM::ComponentVM>(componentConf());
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());

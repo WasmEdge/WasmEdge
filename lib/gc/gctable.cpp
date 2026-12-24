@@ -29,14 +29,16 @@ Buffer allocateRefs(const uint64_t Count) noexcept {
 
 } // namespace
 
-Expect<uint64_t>
-TableInstance::growTableExclusive(const uint64_t Count,
-                                  const RefVariant &Val) noexcept {
+Expect<uint64_t> TableInstance::growTable(const uint64_t Count,
+                                          const RefVariant &Val) noexcept {
   if (Count == 0) {
     return getSize();
   }
   Record.prepareStore(Span<const RefVariant>(&Val, 1));
   EXPECTED_TRY(auto *Ctrl, Record.getController());
+  if (Ctrl->isShutDown()) {
+    return Unexpect(ErrCode::Value::RuntimeInitFailed);
+  }
   while (true) {
     if (!checkGrow(Count)) {
       return Unexpect(ErrCode::Value::TableOutOfBounds);
@@ -92,11 +94,27 @@ void TableInstance::shrinkTableHeld(const GC::ExclusiveWindow &,
                                     const uint64_t NewSize) noexcept {
   assuming(NewSize <= getSize());
   const auto Entries = Record.lockExclusive();
+  Record.shadeRemoved(Span<const RefVariant>(
+      DataPtr + NewSize, static_cast<size_t>(getSize() - NewSize)));
   setLiveSize(NewSize);
 }
 
-Expect<void> TableInstance::exchangeRefAddr(const uint64_t Addr,
-                                            const RefVariant &Val) noexcept {
+bool TableInstance::shrinkTable(const uint64_t Count) noexcept {
+  auto Ctrl = Record.getController();
+  if (!Ctrl) {
+    return false;
+  }
+  const auto Window =
+      GC::ExclusiveWindow::enter(**Ctrl, GC::ExclusiveState::Grow);
+  if (!Window || Count > getSize()) {
+    return false;
+  }
+  shrinkTableHeld(*Window, getSize() - Count);
+  return true;
+}
+
+Expect<void> TableInstance::setRefAddr(const uint64_t Addr,
+                                       const RefVariant &Val) noexcept {
   if (Addr >= getSize()) {
     spdlog::error(ErrCode::Value::TableOutOfBounds);
     spdlog::error(ErrInfo::InfoBoundary(Addr, 1, getSize()));

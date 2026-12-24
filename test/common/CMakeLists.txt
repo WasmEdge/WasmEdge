@@ -4,6 +4,7 @@
 wasmedge_add_executable(wasmedgeCommonTests
   BitTest.cpp
   ByteswapTest.cpp
+  CodeRangeTest.cpp
   DenseEnumMapTest.cpp
   ErrInfoTest.cpp
   ExpectedAssignmentTest.cpp

@@ -17,6 +17,7 @@
 #include "validator/validator.h"
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <type_traits>
@@ -422,10 +423,11 @@ Async<CallResult> VM::asyncRunWasmFile(const std::filesystem::path &Path,
                                        Span<const ValVariant> Params,
                                        Span<const ValType> ParamTypes) {
   return launchCall(Prod, ExecutorEngine, Mutex, Params, ParamTypes, [&]() {
-    return [this, Path = Path, Func = std::string(Func)](
+    return [this, OwnPath = Path, OwnFunc = std::string(Func)](
                const Executor::LaunchArgs &Args, Executor::AsyncCall &Call) {
       const WriteLock Lock(Mutex);
-      return unsafeRunWasmFile(Path, Func, Args.Params, Args.ParamTypes, &Call);
+      return unsafeRunWasmFile(OwnPath, OwnFunc, Args.Params, Args.ParamTypes,
+                               &Call);
     };
   });
 }
@@ -435,11 +437,11 @@ Async<CallResult> VM::asyncRunWasmFile(Span<const Byte> Code,
                                        Span<const ValVariant> Params,
                                        Span<const ValType> ParamTypes) {
   return launchCall(Prod, ExecutorEngine, Mutex, Params, ParamTypes, [&]() {
-    return [this, Code = std::vector<Byte>(Code.begin(), Code.end()),
-            Func = std::string(Func)](const Executor::LaunchArgs &Args,
-                                      Executor::AsyncCall &Call) {
+    return [this, OwnCode = std::vector<Byte>(Code.begin(), Code.end()),
+            OwnFunc = std::string(Func)](const Executor::LaunchArgs &Args,
+                                         Executor::AsyncCall &Call) {
       const WriteLock Lock(Mutex);
-      return unsafeRunWasmFile(Span<const Byte>(Code), Func, Args.Params,
+      return unsafeRunWasmFile(Span<const Byte>(OwnCode), OwnFunc, Args.Params,
                                Args.ParamTypes, &Call);
     };
   });
@@ -450,12 +452,12 @@ Async<CallResult> VM::asyncRunWasmFile(const AST::Module &Module,
                                        Span<const ValVariant> Params,
                                        Span<const ValType> ParamTypes) {
   return launchCall(Prod, ExecutorEngine, Mutex, Params, ParamTypes, [&]() {
-    return [this, Module = std::make_unique<AST::Module>(Module),
-            Func = std::string(Func)](const Executor::LaunchArgs &Args,
-                                      Executor::AsyncCall &Call) {
+    return [this, OwnModule = std::make_unique<AST::Module>(Module),
+            OwnFunc = std::string(Func)](const Executor::LaunchArgs &Args,
+                                         Executor::AsyncCall &Call) {
       const WriteLock Lock(Mutex);
-      return unsafeRunWasmFile(*Module, Func, Args.Params, Args.ParamTypes,
-                               &Call);
+      return unsafeRunWasmFile(*OwnModule, OwnFunc, Args.Params,
+                               Args.ParamTypes, &Call);
     };
   });
 }
@@ -640,6 +642,8 @@ VM::unsafeExecute(const Runtime::Instance::ModuleInstance *ModInst,
 #ifdef WASMEDGE_USE_LLVM
   // Lazy JIT: compile the function on-demand if needed.
   if (LazyEngine) {
+    std::optional<GC::NativeScope> Native;
+    GC::enterNative(Native);
     EXPECTED_TRY(LazyEngine->compileOnDemand(FuncInst));
   }
 #endif
@@ -668,10 +672,10 @@ Async<CallResult> VM::asyncExecute(std::string_view Func,
                                    Span<const ValVariant> Params,
                                    Span<const ValType> ParamTypes) {
   return launchCall(Prod, ExecutorEngine, Mutex, Params, ParamTypes, [&]() {
-    return [this, Func = std::string(Func)](const Executor::LaunchArgs &Args,
-                                            Executor::AsyncCall &Call) {
+    return [this, OwnFunc = std::string(Func)](const Executor::LaunchArgs &Args,
+                                               Executor::AsyncCall &Call) {
       const ReadLock Lock(Mutex);
-      return unsafeExecute(Func, Args.Params, Args.ParamTypes, &Call);
+      return unsafeExecute(OwnFunc, Args.Params, Args.ParamTypes, &Call);
     };
   });
 }
@@ -681,10 +685,11 @@ Async<CallResult> VM::asyncExecute(std::string_view ModName,
                                    Span<const ValVariant> Params,
                                    Span<const ValType> ParamTypes) {
   return launchCall(Prod, ExecutorEngine, Mutex, Params, ParamTypes, [&]() {
-    return [this, ModName = std::string(ModName), Func = std::string(Func)](
+    return [this, OwnName = std::string(ModName), OwnFunc = std::string(Func)](
                const Executor::LaunchArgs &Args, Executor::AsyncCall &Call) {
       const ReadLock Lock(Mutex);
-      return unsafeExecute(ModName, Func, Args.Params, Args.ParamTypes, &Call);
+      return unsafeExecute(OwnName, OwnFunc, Args.Params, Args.ParamTypes,
+                           &Call);
     };
   });
 }

@@ -370,7 +370,7 @@ FunctionCompiler::compileVectorOp(const AST::Instruction &Instr) noexcept {
     compileVectorCompareOp(Context.Doublex2Ty, LLVMRealOGE, Context.Int64x2Ty);
     break;
   case OpCode::V128__not:
-    Stack.back() = Builder.createNot(Stack.back());
+    stackPush(Builder.createNot(stackPop()));
     break;
   case OpCode::V128__and: {
     auto RHS = stackPop();
@@ -899,12 +899,11 @@ FunctionCompiler::compileVectorOp(const AST::Instruction &Instr) noexcept {
 
 void FunctionCompiler::compileExtractLaneOp(LLVM::Type VectorTy,
                                             unsigned Index) noexcept {
-  auto Vector = Builder.createBitCast(Stack.back(), VectorTy);
+  auto Vector = Builder.createBitCast(stackPop(), VectorTy);
   if constexpr (Endian::native == Endian::big) {
     Index = VectorTy.getVectorSize() - Index - 1;
   }
-  Stack.back() =
-      Builder.createExtractElement(Vector, LLContext.getInt64(Index));
+  stackPush(Builder.createExtractElement(Vector, LLContext.getInt64(Index)));
 }
 
 void FunctionCompiler::compileExtractLaneOp(LLVM::Type VectorTy, unsigned Index,
@@ -912,9 +911,9 @@ void FunctionCompiler::compileExtractLaneOp(LLVM::Type VectorTy, unsigned Index,
                                             bool Signed) noexcept {
   compileExtractLaneOp(VectorTy, Index);
   if (Signed) {
-    Stack.back() = Builder.createSExt(Stack.back(), ExtendTy);
+    stackPush(Builder.createSExt(stackPop(), ExtendTy));
   } else {
-    Stack.back() = Builder.createZExt(Stack.back(), ExtendTy);
+    stackPush(Builder.createZExt(stackPop(), ExtendTy));
   }
 }
 
@@ -927,24 +926,24 @@ void FunctionCompiler::compileLoadLaneOp(unsigned MemoryIndex, uint64_t Offset,
   if constexpr (Endian::native == Endian::big) {
     Index = VectorTy.getVectorSize() - 1 - Index;
   }
-  auto Value = Stack.back();
-  Stack.back() = Builder.createBitCast(
+  auto Value = stackPop();
+  stackPush(Builder.createBitCast(
       Builder.createInsertElement(Builder.createBitCast(Vector, VectorTy),
                                   Value, LLContext.getInt64(Index)),
-      Context.Int64x2Ty);
+      Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileReplaceLaneOp(LLVM::Type VectorTy,
                                             unsigned Index) noexcept {
   auto Value = Builder.createTrunc(stackPop(), VectorTy.getElementType());
-  auto Vector = Stack.back();
+  auto Vector = stackPop();
   if constexpr (Endian::native == Endian::big) {
     Index = VectorTy.getVectorSize() - Index - 1;
   }
-  Stack.back() = Builder.createBitCast(
+  stackPush(Builder.createBitCast(
       Builder.createInsertElement(Builder.createBitCast(Vector, VectorTy),
                                   Value, LLContext.getInt64(Index)),
-      Context.Int64x2Ty);
+      Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileSplatLoadOp(unsigned MemoryIndex, uint64_t Offset,
@@ -958,24 +957,24 @@ void FunctionCompiler::compileSplatOp(LLVM::Type VectorTy) noexcept {
   auto Undef = LLVM::Value::getUndef(VectorTy);
   auto Zeros = LLVM::Value::getConstNull(
       LLVM::Type::getVectorType(Context.Int32Ty, VectorTy.getVectorSize()));
-  auto Value = Builder.createTrunc(Stack.back(), VectorTy.getElementType());
+  auto Value = Builder.createTrunc(stackPop(), VectorTy.getElementType());
   auto Vector =
       Builder.createInsertElement(Undef, Value, LLContext.getInt64(0));
   Vector = Builder.createShuffleVector(Vector, Undef, Zeros);
 
-  Stack.back() = Builder.createBitCast(Vector, Context.Int64x2Ty);
+  stackPush(Builder.createBitCast(Vector, Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileStoreLaneOp(uint32_t MemoryIndex, uint64_t Offset,
                                           uint32_t Alignment, uint8_t Index,
                                           LLVM::Type LoadTy,
                                           LLVM::Type VectorTy) noexcept {
-  auto Vector = Stack.back();
+  auto Vector = stackPop();
   if constexpr (Endian::native == Endian::big) {
     Index = static_cast<uint8_t>(VectorTy.getVectorSize() - Index - 1);
   }
-  Stack.back() = Builder.createExtractElement(
-      Builder.createBitCast(Vector, VectorTy), LLContext.getInt64(Index));
+  stackPush(Builder.createExtractElement(
+      Builder.createBitCast(Vector, VectorTy), LLContext.getInt64(Index)));
   compileStoreOp(MemoryIndex, Offset, Alignment, LoadTy);
 }
 
@@ -1196,7 +1195,7 @@ void FunctionCompiler::compileVectorExtend(LLVM::Type FromTy, bool Signed,
     Low = !Low;
   }
   std::iota(Mask.begin(), Mask.end(), Low ? 0 : Count / 2);
-  auto R = Builder.createBitCast(Stack.back(), FromTy);
+  auto R = Builder.createBitCast(stackPop(), FromTy);
   if (Signed) {
     R = Builder.createSExt(R, ExtTy);
   } else {
@@ -1205,7 +1204,7 @@ void FunctionCompiler::compileVectorExtend(LLVM::Type FromTy, bool Signed,
   R = Builder.createShuffleVector(
       R, LLVM::Value::getUndef(ExtTy),
       LLVM::Value::getConstVector32(LLContext, Mask));
-  Stack.back() = Builder.createBitCast(R, Context.Int64x2Ty);
+  stackPush(Builder.createBitCast(R, Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileVectorExtMul(LLVM::Type FromTy, bool Signed,
@@ -1309,7 +1308,7 @@ void FunctionCompiler::compileVectorLoadOp(unsigned MemoryIndex,
                                            uint64_t Offset, unsigned Alignment,
                                            LLVM::Type LoadTy) noexcept {
   compileLoadOp(MemoryIndex, Offset, Alignment, LoadTy);
-  Stack.back() = Builder.createBitCast(Stack.back(), Context.Int64x2Ty);
+  stackPush(Builder.createBitCast(stackPop(), Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileVectorLoadOp(unsigned MemoryIndex,
@@ -1318,7 +1317,7 @@ void FunctionCompiler::compileVectorLoadOp(unsigned MemoryIndex,
                                            LLVM::Type ExtendTy,
                                            bool Signed) noexcept {
   compileLoadOp(MemoryIndex, Offset, Alignment, LoadTy, ExtendTy, Signed);
-  Stack.back() = Builder.createBitCast(Stack.back(), Context.Int64x2Ty);
+  stackPush(Builder.createBitCast(stackPop(), Context.Int64x2Ty));
 }
 
 void FunctionCompiler::compileVectorLShr(LLVM::Type VectorTy) noexcept {

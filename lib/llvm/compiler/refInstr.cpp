@@ -12,7 +12,7 @@ Expect<void>
 FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   switch (Instr.getOpCode()) {
   case OpCode::Ref__null: {
-    stackPush(LLContext.getInt64(0));
+    stackPush(LLContext.getInt64(0), Instr.getValType());
     break;
   }
   case OpCode::Ref__is_null:
@@ -22,12 +22,14 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     break;
   case OpCode::Ref__func:
     stackPush(Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kRefFunc,
-            LLVM::Type::getFunctionType(
-                Context.RefTy, {Context.Int8PtrTy, Context.Int32Ty}, false)),
-        {Context.getModuleInst(Builder, ModCtx),
-         LLContext.getInt32(Instr.getTargetIndex())}));
+                  Context.getIntrinsic(
+                      Builder, Executable::Intrinsics::kRefFunc,
+                      LLVM::Type::getFunctionType(
+                          Context.RefTy, {Context.Int8PtrTy, Context.Int32Ty},
+                          false)),
+                  {Context.getModuleInst(Builder, ModCtx),
+                   LLContext.getInt32(Instr.getTargetIndex())}),
+              TypeCode::FuncRef);
     break;
   case OpCode::Ref__eq: {
     LLVM::Value RHS = stackPop();
@@ -39,7 +41,7 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   case OpCode::Ref__as_non_null: {
     auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "ref_as_non_null.ok");
     auto IsNotNull = Builder.createLikely(
-        Builder.createICmpNE(Stack.back(), LLContext.getInt64(0)));
+        Builder.createICmpNE(Stack.back().Value, LLContext.getInt64(0)));
     Builder.createCondBr(IsNotNull, Next,
                          getTrapBB(ErrCode::Value::CastNullToNonNull));
     Builder.positionAtEnd(Next);
@@ -65,7 +67,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     } else {
       ArgSize = 0;
     }
-    stackPush(Builder.createCall(
+    const auto Prev = pushShadowFrame();
+    auto Ref = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kStructNew,
             LLVM::Type::getFunctionType(Context.RefTy,
@@ -74,7 +77,9 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                                         false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(Instr.getTargetIndex()), Args,
-         LLContext.getInt32(static_cast<uint32_t>(ArgSize))}));
+         LLContext.getInt32(static_cast<uint32_t>(ArgSize))});
+    popShadowFrame(Prev);
+    stackPush(Ref, ValType(TypeCode::Ref, Instr.getTargetIndex()));
     if (Instr.getOpCode() == OpCode::Struct__new) {
       endTmpValues();
     }
@@ -111,7 +116,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     const auto ResultType =
         StorageType.isPackType() ? ValType(TypeCode::I32) : StorageType;
     stackPush(Builder.createValuePtrLoad(toLLVMType(LLContext, ResultType), Ret,
-                                         Context.Int8Ty));
+                                         Context.Int8Ty),
+              ResultType);
     endTmpValues();
     break;
   }
@@ -139,7 +145,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     auto Val = stackPop();
     LLVM::Value Arg = getTmpValues(1);
     Builder.createValuePtrStore(Val, Arg, Context.Int8Ty);
-    stackPush(Builder.createCall(
+    const auto Prev = pushShadowFrame();
+    auto Ref = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kArrayNew,
             LLVM::Type::getFunctionType(Context.RefTy,
@@ -149,14 +156,17 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                                         false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(Instr.getTargetIndex()), Length, Arg,
-         LLContext.getInt32(1)}));
+         LLContext.getInt32(1)});
+    popShadowFrame(Prev);
+    stackPush(Ref, ValType(TypeCode::Ref, Instr.getTargetIndex()));
     endTmpValues();
     break;
   }
   case OpCode::Array__new_default: {
     auto Length = stackPop();
     LLVM::Value Arg = LLVM::Value::getConstPointerNull(Context.Int8PtrTy);
-    stackPush(Builder.createCall(
+    const auto Prev = pushShadowFrame();
+    auto Ref = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kArrayNew,
             LLVM::Type::getFunctionType(Context.RefTy,
@@ -166,7 +176,9 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                                         false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(Instr.getTargetIndex()), Length, Arg,
-         LLContext.getInt32(0)}));
+         LLContext.getInt32(0)});
+    popShadowFrame(Prev);
+    stackPush(Ref, ValType(TypeCode::Ref, Instr.getTargetIndex()));
     break;
   }
   case OpCode::Array__new_fixed: {
@@ -177,7 +189,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     }
     LLVM::Value Args = getTmpValues(ArgSize);
     Builder.createArrayPtrStore(ArgsVec, Args, Context.Int8Ty, LLVM::kValSize);
-    stackPush(Builder.createCall(
+    const auto Prev = pushShadowFrame();
+    auto Ref = Builder.createCall(
         Context.getIntrinsic(
             Builder, Executable::Intrinsics::kArrayNew,
             LLVM::Type::getFunctionType(Context.RefTy,
@@ -187,7 +200,9 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                                         false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(Instr.getTargetIndex()),
-         LLContext.getInt32(ArgSize), Args, LLContext.getInt32(ArgSize)}));
+         LLContext.getInt32(ArgSize), Args, LLContext.getInt32(ArgSize)});
+    popShadowFrame(Prev);
+    stackPush(Ref, ValType(TypeCode::Ref, Instr.getTargetIndex()));
     endTmpValues();
     break;
   }
@@ -195,7 +210,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   case OpCode::Array__new_elem: {
     auto Length = stackPop();
     auto Start = stackPop();
-    stackPush(Builder.createCall(
+    const auto Prev = pushShadowFrame();
+    auto Ref = Builder.createCall(
         Context.getIntrinsic(
             Builder,
             ((Instr.getOpCode() == OpCode::Array__new_data)
@@ -208,7 +224,9 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                                         false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(Instr.getTargetIndex()),
-         LLContext.getInt32(Instr.getSourceIndex()), Start, Length}));
+         LLContext.getInt32(Instr.getSourceIndex()), Start, Length});
+    popShadowFrame(Prev);
+    stackPush(Ref, ValType(TypeCode::Ref, Instr.getTargetIndex()));
     break;
   }
   case OpCode::Array__get:
@@ -240,7 +258,8 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     const auto ResultType =
         StorageType.isPackType() ? ValType(TypeCode::I32) : StorageType;
     stackPush(Builder.createValuePtrLoad(toLLVMType(LLContext, ResultType), Ret,
-                                         Context.Int8Ty));
+                                         Context.Int8Ty),
+              ResultType);
     endTmpValues();
     break;
   }
@@ -363,12 +382,14 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
                               Context.Int64x2Ty),
         LLContext.getInt64(0));
     stackPush(Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kRefCast,
-            LLVM::Type::getFunctionType(
-                Context.RefTy,
-                {Context.Int8PtrTy, Context.RefTy, Context.Int64Ty}, false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, VType}));
+                  Context.getIntrinsic(
+                      Builder, Executable::Intrinsics::kRefCast,
+                      LLVM::Type::getFunctionType(
+                          Context.RefTy,
+                          {Context.Int8PtrTy, Context.RefTy, Context.Int64Ty},
+                          false)),
+                  {Context.getModuleInst(Builder, ModCtx), Ref, VType}),
+              Instr.getValType());
     break;
   }
   case OpCode::Any__convert_extern:
@@ -377,9 +398,11 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     break;
   case OpCode::Ref__i31:
     stackPush(Builder.createZExt(
-        Builder.createOr(Builder.createShl(stackPop(), LLContext.getInt32(1)),
-                         LLContext.getInt32(RefVariant::kI31Tag)),
-        Context.RefTy));
+                  Builder.createOr(
+                      Builder.createShl(stackPop(), LLContext.getInt32(1)),
+                      LLContext.getInt32(RefVariant::kI31Tag)),
+                  Context.RefTy),
+              TypeCode::I31Ref);
     break;
   case OpCode::I31__get_s:
   case OpCode::I31__get_u: {
@@ -406,9 +429,10 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   case OpCode::Select:
   case OpCode::Select_t: {
     auto Cond = Builder.createICmpNE(stackPop(), LLContext.getInt32(0));
+    const auto Type = Stack.back().Type;
     auto False = stackPop();
     auto True = stackPop();
-    stackPush(Builder.createSelect(Cond, True, False));
+    stackPush(Builder.createSelect(Cond, True, False), Type);
     break;
   }
 

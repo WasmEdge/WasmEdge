@@ -482,8 +482,8 @@ TEST_F(LinkerTest, LoadsAndExecutesNativeLibrary) {
     ASSERT_TRUE(static_cast<bool>(Flags));
     EXPECT_EQ(*Flags & llvm::object::SymbolRef::SF_Undefined, 0U);
   }
-  for (const char *Name :
-       {"f0", "version", "intrinsics", "wasm.code", "wasm.size"}) {
+  for (const char *Name : {"f0", "version", "intrinsics", "gc.capable",
+                           "wasm.code", "wasm.size"}) {
     EXPECT_TRUE(DynamicSymbols.count(Name)) << Name;
   }
 
@@ -542,8 +542,8 @@ TEST_F(LinkerTest, LoadsAndExecutesNativeLibrary) {
     EXPECT_EQ(*Flags & llvm::object::SymbolRef::SF_Undefined, 0U);
     Symbols.emplace(Name->str());
   }
-  for (const char *Name :
-       {"_f0", "_version", "_intrinsics", "_wasm.code", "_wasm.size"}) {
+  for (const char *Name : {"_f0", "_version", "_intrinsics", "_gc.capable",
+                           "_wasm.code", "_wasm.size"}) {
     EXPECT_TRUE(Symbols.count(Name)) << Name;
   }
   const auto Bytes = readFile(Output);
@@ -607,6 +607,7 @@ TEST_F(LinkerTest, LoadsAndExecutesNativeLibrary) {
   EXPECT_TRUE(Library->get<const WasmEdge::Executable::IntrinsicsTable *>(
       "intrinsics"));
   EXPECT_TRUE(Library->get<WasmEdge::Executable::Wrapper>("f0"));
+  EXPECT_TRUE(Library->isGCCapable());
   EXPECT_TRUE(Library->get<uint8_t>("wasm.code"));
   EXPECT_TRUE(Library->get<uint32_t>("wasm.size"));
   EXPECT_EQ(execute(Output), 7U);
@@ -1058,6 +1059,37 @@ TEST_F(LinkerTest, ForeignObject) {
   }
 }
 
+// Whether the dynamic library `Binary` exports `Name`.
+bool exportsSymbol(const llvm::object::ObjectFile &Binary,
+                   const std::string &Name) {
+  if (const auto *ELF =
+          llvm::dyn_cast<llvm::object::ELFObjectFileBase>(&Binary)) {
+    for (const auto &Symbol : ELF->getDynamicSymbolIterators()) {
+      auto Found = Symbol.getName();
+      if (Found && Found->str() == Name) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (const auto *PE = llvm::dyn_cast<llvm::object::COFFObjectFile>(&Binary)) {
+    for (const auto &Export : PE->export_directories()) {
+      llvm::StringRef Found;
+      if (!Export.getSymbolName(Found) && Found.str() == Name) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const auto &Symbol : Binary.symbols()) {
+    auto Found = Symbol.getName();
+    if (Found && Found->str() == "_" + Name) {
+      return true;
+    }
+  }
+  return false;
+}
+
 TEST_F(LinkerTest, LinksCrossTargetObjects) {
   struct Case {
     const char *Triple;
@@ -1099,6 +1131,7 @@ TEST_F(LinkerTest, LinksCrossTargetObjects) {
     const bool COFF = Test.Format == ObjectFormat::COFF;
     const std::string Directives =
         COFF ? "/EXPORT:version,DATA /EXPORT:intrinsics,DATA "
+               "/EXPORT:gc.capable,DATA "
                "/EXPORT:wasm.code,DATA /EXPORT:wasm.size,DATA"
              : "";
     const auto Object = makeObject(Triple, false, COFF, "f0", Directives, false,
@@ -1136,6 +1169,7 @@ TEST_F(LinkerTest, LinksCrossTargetObjects) {
           const auto Metadata = parseAOTMetadata(Output);
           EXPECT_EQ(Metadata.Version, WasmEdge::AOT::kBinaryVersion);
           expectHostAOTHeader(Metadata.OS, Metadata.Arch);
+          EXPECT_TRUE(Metadata.GCCapable);
           EXPECT_EQ(Metadata.Codes.size(), 1U);
           EXPECT_EQ(
               std::count_if(Metadata.Sections.begin(), Metadata.Sections.end(),
@@ -1158,6 +1192,7 @@ TEST_F(LinkerTest, LinksCrossTargetObjects) {
       EXPECT_EQ(Binary->isCOFF(), COFF);
       EXPECT_EQ(Binary->isELF(), Test.Format == ObjectFormat::ELF);
       EXPECT_EQ(Binary->getArch(), Triple.getArch());
+      EXPECT_TRUE(exportsSymbol(*Binary, "gc.capable"));
     }
   }
   // ARM objects carry the float ABI of one host, so no case covers them.

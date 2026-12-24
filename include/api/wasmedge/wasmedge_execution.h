@@ -365,8 +365,11 @@ WasmEdge_ExecutorAsyncInvoke(WasmEdge_ExecutorContext *Cxt,
 /// one. Release only what this executor retained. The runtime cannot always
 /// detect another value.
 ///
-/// A host function can release a reference that it returns or still uses. The
-/// object stays valid until the host function returns.
+/// After the last retention of an object ends, the value can be used only with
+/// the release functions. Any other use is undefined, and the runtime does not
+/// always detect it. The exception is a host function that still runs: it can
+/// release a reference that it returns or still uses. The object stays valid
+/// until the host function returns.
 ///
 /// This function is thread-safe.
 ///
@@ -417,10 +420,7 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ExecutorReleaseAllRefs(
 /// thread, so the caller must make sure that none runs.
 ///
 /// The wait has no end if a host function never returns, or if compiled code
-/// without the interruptible option loops forever. If two or more executions
-/// loop in compiled code, only one of them sees the stop, so first call
-/// `WasmEdge_AsyncCancel` and `WasmEdge_AsyncWaitFor` in turns for each handle
-/// until the wait gives true.
+/// without the interruptible option loops forever.
 ///
 /// This function is not supported in the finalizer of a module instance, and in
 /// a host function that this executor runs. There it logs an error and does not
@@ -595,12 +595,8 @@ WasmEdge_AsyncWaitFor(const WasmEdge_Async *Cxt,
 /// started on it, but only the C++ API has such a stop. This function does
 /// nothing if the result is ready.
 ///
-/// This is not exact for compiled code. A loop of compiled code sees a stop
-/// only if it was compiled with the option of
-/// `WasmEdge_ConfigureCompilerSetInterruptible`, and all compiled code of a VM
-/// or an executor shares one stop signal. The first code that reads the signal
-/// stops, so this function can stop another execution of the same VM or
-/// executor instead.
+/// A loop of compiled code sees the cancel only if it was compiled with the
+/// option of `WasmEdge_ConfigureCompilerSetInterruptible`.
 ///
 /// \param Cxt the WasmEdge_Async.
 WASMEDGE_CAPI_EXPORT void

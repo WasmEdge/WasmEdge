@@ -34,6 +34,7 @@
 
 #include "../common/allocfail.h"
 #include "../common/subprocess.h"
+#include "../common/workdir.h"
 
 #include <gtest/gtest.h>
 
@@ -46,6 +47,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -143,10 +146,10 @@ private:
 class Task {
 public:
   explicit Task(std::function<void()> F) {
-    std::thread([F = std::move(F), Ended = Ended]() mutable {
-      F();
-      F = nullptr;
-      Ended->set();
+    std::thread([Body = std::move(F), End = Ended]() mutable {
+      Body();
+      Body = nullptr;
+      End->set();
     }).detach();
   }
   // Wait for the end of the function and of what it owns.
@@ -341,15 +344,15 @@ public:
   explicit HeldCleanup(
       std::shared_ptr<AsyncRig> R, std::function<void()> OnPending = [] {})
       : Rig(std::move(R)) {
-    Rig->OnRun = [OnPending = std::move(OnPending), Pending = Pending,
-                  Leave = Leave, &On = *Rig] {
+    Rig->OnRun = [Body = std::move(OnPending), IsPending = Pending,
+                  MayLeave = Leave, &On = *Rig] {
       EXPECT_TRUE(On.waitForCleanup());
-      OnPending();
-      Pending->set();
-      EXPECT_TRUE(Leave->wait());
+      Body();
+      IsPending->set();
+      EXPECT_TRUE(MayLeave->wait());
     };
     Rig->TestVM.asyncExecute("call");
-    Cleanup.emplace([Rig = Rig] { Rig->TestVM.cleanup(); });
+    Cleanup.emplace([Owner = Rig] { Owner->TestVM.cleanup(); });
     EXPECT_TRUE(Pending->wait());
   }
   ~HeldCleanup() { Leave->set(); }
@@ -812,6 +815,189 @@ TEST(VMTest, JITMode) {
 }
 #endif
 
+/// A host module "host" with a table "t" of two function references, a
+/// shared memory "m" of one page, and a function "wait" that calls `OnWait`.
+struct SegmentHost {
+  SegmentHost() {
+    EXPECT_TRUE(Mod.addHostTable(
+        "t", std::make_unique<Runtime::Instance::TableInstance>(
+                 AST::TableType(TypeCode::FuncRef, 2))));
+    EXPECT_TRUE(Mod.addHostMemory(
+        "m", std::make_unique<Runtime::Instance::MemoryInstance>(
+                 AST::MemoryType(1, 1, true))));
+    EXPECT_TRUE(Mod.addHostFunc("wait", std::make_unique<Wait>(OnWait)));
+  }
+
+  /// The function of the entry `Idx`, after a store gives one.
+  const Runtime::Instance::FunctionInstance *waitForFunc(uint32_t Idx) {
+    const auto Deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < Deadline) {
+      const auto Ref = Mod.findTableExports("t")->loadRef(Idx);
+      if (Ref && !Ref->isNull()) {
+        return Ref->getFuncInst();
+      }
+      std::this_thread::yield();
+    }
+    return nullptr;
+  }
+
+  class Wait : public Runtime::HostFunction<Wait> {
+  public:
+    explicit Wait(const std::function<void()> &F) noexcept : Func(F) {}
+    Expect<void> body(const Runtime::CallingFrame &) {
+      Func();
+      return {};
+    }
+
+  private:
+    const std::function<void()> &Func;
+  };
+
+  std::function<void()> OnWait = [] {};
+  Runtime::Instance::ModuleInstance Mod{"host"};
+};
+
+TEST(VMTest, EarlyCallOfActiveSegment) {
+  // Test a function that an early active segment puts into an imported table,
+  // and that another thread calls while a later segment fails. The function
+  // waits in a host function until the failed instantiation returned. It reads
+  // the global that the module set before the segments, and returns.
+  // (module
+  //   (import "host" "t" (table 2 funcref))
+  //   (import "host" "wait" (func $wait))
+  //   (memory 1)
+  //   (global $g (mut i32) (i32.const 42))
+  //   (func $f (result i32) (call $wait) (global.get $g))
+  //   (elem (i32.const 0) func $f)
+  //   (data (i32.const 65536) "x"))
+  const std::array<Byte, 94> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+      0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x18, 0x02, 0x04, 0x68, 0x6f,
+      0x73, 0x74, 0x01, 0x74, 0x01, 0x70, 0x00, 0x02, 0x04, 0x68, 0x6f, 0x73,
+      0x74, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01,
+      0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x2a,
+      0x0b, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x01, 0x0c, 0x01,
+      0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0x10, 0x00, 0x23, 0x00, 0x0b, 0x0b,
+      0x09, 0x01, 0x00, 0x41, 0x80, 0x80, 0x04, 0x0b, 0x01, 0x78};
+  SegmentHost Host;
+  std::atomic<bool> Entered{false}, Go{false};
+  Host.OnWait = [&] {
+    Entered.store(true);
+    while (!Go.load()) {
+      std::this_thread::yield();
+    }
+  };
+  VM::VM Machine(Configure{});
+  ASSERT_TRUE(Machine.registerModule(Host.Mod));
+  ASSERT_TRUE(Machine.loadWasm(Wasm));
+  ASSERT_TRUE(Machine.validate());
+  std::thread Caller([&] {
+    const auto *Func = Host.waitForFunc(0);
+    ASSERT_NE(Func, nullptr);
+    Executor::Executor Ex(Configure{});
+    const auto Res = Ex.invoke(Func, {}, {});
+    ASSERT_TRUE(Res);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 42U);
+  });
+  EXPECT_FALSE(Machine.instantiate());
+  while (!Entered.load()) {
+    std::this_thread::yield();
+  }
+  Go.store(true);
+  Caller.join();
+}
+
+TEST(VMTest, EarlyCallThroughTable) {
+  // Test a function that the later of two active segments puts into an
+  // imported table, called from another thread as soon as it is there, in the
+  // interpreter and in compiled code. It calls through the entry that the
+  // earlier segment wrote and gets the result of that function. Best-effort
+  // race: no seam is between the store and the call.
+  // (module
+  //   (import "host" "t" (table 2 funcref))
+  //   (type $r (func (result i32)))
+  //   (func $a (result i32) (i32.const 11))
+  //   (func $b (result i32) (call_indirect (type $r) (i32.const 0)))
+  //   (elem (i32.const 0) func $a)
+  //   (elem (i32.const 1) func $b))
+  const std::array<Byte, 65> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x02, 0x0c, 0x01, 0x04, 0x68, 0x6f, 0x73,
+      0x74, 0x01, 0x74, 0x01, 0x70, 0x00, 0x02, 0x03, 0x03, 0x02, 0x00,
+      0x00, 0x09, 0x0d, 0x02, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x00,
+      0x41, 0x01, 0x0b, 0x01, 0x01, 0x0a, 0x0e, 0x02, 0x04, 0x00, 0x41,
+      0x0b, 0x0b, 0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+  std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(Mode == RunMode::JIT ? "JIT" : "interpreter");
+    for (int Run = 0; Run < 20; ++Run) {
+      SegmentHost Host;
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM Machine(Conf);
+      ASSERT_TRUE(Machine.registerModule(Host.Mod));
+      ASSERT_TRUE(Machine.loadWasm(Wasm));
+      ASSERT_TRUE(Machine.validate());
+      std::thread Caller([&] {
+        const auto *Func = Host.waitForFunc(1);
+        ASSERT_NE(Func, nullptr);
+        Executor::Executor Ex(Conf);
+        const auto Res = Ex.invoke(Func, {}, {});
+        ASSERT_TRUE(Res);
+        EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 11U);
+      });
+      EXPECT_TRUE(Machine.instantiate());
+      Caller.join();
+    }
+  }
+}
+
+TEST(VMTest, FailedSegmentBytesAreVisible) {
+  // Test two active segments of a shared memory, of which the second fails its
+  // bounds check. Another thread waits on a mutex that the test releases after
+  // the failed instantiation, and then reads the bytes of the first segment.
+  // (module
+  //   (import "host" "m" (memory 1 1 shared))
+  //   (data (i32.const 0)
+  //   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") (data
+  //   (i32.const 65536) "x"))
+  const std::array<Byte, 105> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x0c, 0x01, 0x04,
+      0x68, 0x6f, 0x73, 0x74, 0x01, 0x6d, 0x02, 0x03, 0x01, 0x01, 0x0c, 0x01,
+      0x02, 0x0b, 0x4e, 0x02, 0x00, 0x41, 0x00, 0x0b, 0x40, 0x30, 0x31, 0x32,
+      0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65,
+      0x66, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61,
+      0x62, 0x63, 0x64, 0x65, 0x66, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36,
+      0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x30, 0x31, 0x32,
+      0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65,
+      0x66, 0x00, 0x41, 0x80, 0x80, 0x04, 0x0b, 0x01, 0x78};
+  SegmentHost Host;
+  Configure Conf;
+  Conf.addProposal(Proposal::Threads);
+  VM::VM Machine(Conf);
+  ASSERT_TRUE(Machine.registerModule(Host.Mod));
+  ASSERT_TRUE(Machine.loadWasm(Wasm));
+  ASSERT_TRUE(Machine.validate());
+  std::mutex Mtx;
+  std::unique_lock Lock(Mtx);
+  std::thread Reader([&] {
+    const std::lock_guard Guard(Mtx);
+    const auto Bytes = Host.Mod.findMemoryExports("m")->getBytes(0, 64);
+    ASSERT_TRUE(Bytes);
+    const std::string_view Expected = "0123456789abcdef";
+    for (uint32_t I = 0; I < 64; ++I) {
+      EXPECT_EQ(static_cast<char>((*Bytes)[I]), Expected[I % 16]) << I;
+    }
+  });
+  EXPECT_FALSE(Machine.instantiate());
+  Lock.unlock();
+  Reader.join();
+}
+
 TEST(VMTest, MultipleVM) {
   WasmEdge::Configure Conf;
   WasmEdge::VM::VM VM1(Conf);
@@ -985,7 +1171,7 @@ TEST(VMTest, SnapshotRoundTrip) {
 
 TEST(VMTest, StaleFunctionTraps) {
   // Test a struct field with a function of a deleted module. A call of it
-  // traps.
+  // traps, in the interpreter, in AOT code, and in JIT code.
   //
   //   1.  While the module is there, the call gives the result.
   //   2.  After the delete of the module.
@@ -1012,48 +1198,80 @@ TEST(VMTest, StaleFunctionTraps) {
       0x23, 0x04, 0x04, 0x00, 0x41, 0x01, 0x0b, 0x07, 0x00, 0xd2, 0x00, 0xfb,
       0x00, 0x01, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x24, 0x00, 0x0b, 0x0d, 0x00,
       0x23, 0x00, 0xfb, 0x16, 0x01, 0xfb, 0x02, 0x01, 0x00, 0x14, 0x00, 0x0b};
-  Configure Conf;
-  VM::VM TestVM(Conf);
-  const auto GetWord = [&TestVM](std::string_view Module,
-                                 std::string_view Name) {
-    return TestVM.getStoreManager()
-        .findModule(Module)
-        ->findFuncExports(Name)
-        ->getHeapOffset();
-  };
-  const auto ExpectTrap = [&TestVM] {
+  std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(RunMode::AOT);
+  Modes.push_back(RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<uint32_t>(Mode));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    VM::VM TestVM(Conf);
+    std::vector<Byte> Code(Wasm.begin(), Wasm.end());
+#ifdef WASMEDGE_USE_LLVM
+    if (Mode == RunMode::AOT) {
+      const ScopedWorkDir Dir("wasmedge-vm-stale-function");
+      const auto Path = Dir.get() / "stale.wasm";
+      auto Module = TestVM.getLoader().parseModule(Code);
+      ASSERT_TRUE(Module);
+      ASSERT_TRUE(TestVM.getValidator().validate(**Module));
+      auto Data = LLVM::Compiler(Conf).compile(
+          **Module, LLVM::Compiler::Consumer::CodeGen);
+      ASSERT_TRUE(Data);
+      ASSERT_TRUE(LLVM::CodeGen(Conf).codegen(Code, std::move(*Data), Path));
+      const auto Compiled = Loader::Loader::loadFile(Path);
+      ASSERT_TRUE(Compiled);
+      Code = *Compiled;
+    }
+#endif
+    const auto GetWord = [&TestVM](std::string_view Module,
+                                   std::string_view Name) {
+      return TestVM.getStoreManager()
+          .findModule(Module)
+          ->findFuncExports(Name)
+          ->getHeapOffset();
+    };
+    const auto ExpectTrap = [&TestVM] {
+      const auto Res = TestVM.execute("keeper", "call");
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::AccessNullFunc);
+    };
+    ASSERT_TRUE(TestVM.registerModule("keeper", Code));
+    ASSERT_TRUE(TestVM.registerModule("old", Code));
+    const uint64_t Old = GetWord("old", "f");
+    const auto Struct = TestVM.execute("old", "make");
+    ASSERT_TRUE(Struct);
+    ASSERT_TRUE(TestVM.execute("keeper", "keep",
+                               std::array<ValVariant, 1>{(*Struct)[0].first},
+                               std::array<ValType, 1>{(*Struct)[0].second}));
+
+    EXPECT_EQ(TestVM.getStoreManager()
+                  .findModule("keeper")
+                  ->findFuncExports("call")
+                  ->isCompiledFunction(),
+              Mode != RunMode::Interpreter);
+
+    // 1.
     const auto Res = TestVM.execute("keeper", "call");
-    ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::AccessNullFunc);
-  };
-  ASSERT_TRUE(TestVM.registerModule("keeper", Wasm));
-  ASSERT_TRUE(TestVM.registerModule("old", Wasm));
-  const uint64_t Old = GetWord("old", "f");
-  const auto Struct = TestVM.execute("old", "make");
-  ASSERT_TRUE(Struct);
-  ASSERT_TRUE(TestVM.execute("keeper", "keep",
-                             std::array<ValVariant, 1>{(*Struct)[0].first},
-                             std::array<ValType, 1>{(*Struct)[0].second}));
+    ASSERT_TRUE(Res);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 1U);
 
-  // 1.
-  const auto Res = TestVM.execute("keeper", "call");
-  ASSERT_TRUE(Res);
-  EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 1U);
+    // 2.
+    ASSERT_TRUE(TestVM.unregisterModule("old"));
+    ExpectTrap();
 
-  // 2.
-  ASSERT_TRUE(TestVM.unregisterModule("old"));
-  ExpectTrap();
-
-  // 3.
-  ASSERT_TRUE(TestVM.registerModule("new", Wasm));
-  const auto HasSlot = [&](std::string_view Name) {
-    const uint64_t Word = GetWord("new", Name);
-    EXPECT_NE(Word, Old);
-    return Runtime::RefHeap::getSlotOffset(Word) ==
-           Runtime::RefHeap::getSlotOffset(Old);
-  };
-  EXPECT_NE(HasSlot("f"), HasSlot("call"));
-  ExpectTrap();
+    // 3.
+    ASSERT_TRUE(TestVM.registerModule("new", Code));
+    const auto HasSlot = [&](std::string_view Name) {
+      const uint64_t Word = GetWord("new", Name);
+      EXPECT_NE(Word, Old);
+      return Runtime::RefHeap::getSlotOffset(Word) ==
+             Runtime::RefHeap::getSlotOffset(Old);
+    };
+    EXPECT_NE(HasSlot("f"), HasSlot("call"));
+    ExpectTrap();
+  }
 }
 
 // S2 commit 8, which adds the collection of modules, turns this test on.
@@ -1733,7 +1951,7 @@ TEST(VMTest, LaunchOnClosingProducer) {
       EXPECT_TRUE(Ready->wait());
     }
     const auto Freed = Rig->HostFreed;
-    Task End([Rig = std::move(Rig)]() mutable { Rig.reset(); });
+    Task End([Owner = std::move(Rig)]() mutable { Owner.reset(); });
     ASSERT_TRUE(End.waitForEnd());
     EXPECT_TRUE(*Freed);
     for (const auto &Call : *Calls) {
@@ -1839,7 +2057,7 @@ TEST(VMTest, DestroyVMWithParkedWorker) {
     StopProbe Probe(Rig->TestVM);
     const auto Call = Rig->TestVM.asyncExecute("call");
     EXPECT_TRUE(waitForWorkerLock(Rig->TestVM));
-    Task End([Rig = std::move(Rig)]() mutable { Rig.reset(); });
+    Task End([Owner = std::move(Rig)]() mutable { Owner.reset(); });
     EXPECT_TRUE(Probe.waitForStop());
     EXPECT_TRUE(End.isBlocked());
     Leave->set();
@@ -1874,7 +2092,7 @@ TEST(VMTest, DestroyRacesWorkerStart) {
       const auto Freed = Rig->HostFreed;
       const auto Call = Rig->TestVM.asyncExecute("loop");
       Call.waitFor(std::chrono::microseconds(I));
-      Task End([Rig = std::move(Rig)]() mutable { Rig.reset(); });
+      Task End([Owner = std::move(Rig)]() mutable { Owner.reset(); });
       ASSERT_TRUE(End.waitForEnd());
       ExpectStopped(Call);
       EXPECT_TRUE(*Freed);
@@ -1887,7 +2105,7 @@ TEST(VMTest, DestroyRacesWorkerStart) {
       const auto Call = Ex->asyncInvoke(Module.find("loop"), {}, {});
       Module.Inst->terminate();
       Call.waitFor(std::chrono::microseconds(I));
-      Task End([Ex = std::move(Ex)]() mutable { Ex.reset(); });
+      Task End([Owner = std::move(Ex)]() mutable { Owner.reset(); });
       ASSERT_TRUE(End.waitForEnd());
       ExpectStopped(Call);
       EXPECT_TRUE(*Module.Freed);
@@ -2586,6 +2804,146 @@ TEST(VMTest, WaitUnderVMLock) {
 #endif
 }
 
+TEST(VMTest, StructOutlivesModule) {
+  // Test a struct that a module makes in its start function and stores in a
+  // global of another module. The struct outlives the delete of its module,
+  // and a cycle after the global drops it frees it.
+  // (module
+  //   (type $S (struct (field i32)))
+  //   (global (export "g") (mut anyref) (ref.null any))
+  //   (func (export "get") (result i32)
+  //     (struct.get $S 0 (ref.cast (ref $S) (global.get 0))))
+  //   (func (export "clear") (global.set 0 (ref.null any))))
+  const std::array<Byte, 78> HolderWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x03, 0x03,
+      0x02, 0x01, 0x02, 0x06, 0x06, 0x01, 0x6e, 0x01, 0xd0, 0x6e, 0x0b, 0x07,
+      0x13, 0x03, 0x01, 0x67, 0x03, 0x00, 0x03, 0x67, 0x65, 0x74, 0x00, 0x00,
+      0x05, 0x63, 0x6c, 0x65, 0x61, 0x72, 0x00, 0x01, 0x0a, 0x14, 0x02, 0x0b,
+      0x00, 0x23, 0x00, 0xfb, 0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b, 0x06,
+      0x00, 0xd0, 0x6e, 0x24, 0x00, 0x0b};
+  // (module
+  //   (type $S (struct (field i32)))
+  //   (import "B" "g" (global (mut anyref)))
+  //   (start $s)
+  //   (func $s (global.set 0 (struct.new $S (i32.const 42)))))
+  const std::array<Byte, 48> MakerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x5f,
+      0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x02, 0x08, 0x01, 0x01, 0x42, 0x01,
+      0x67, 0x03, 0x6e, 0x01, 0x03, 0x02, 0x01, 0x01, 0x08, 0x01, 0x00, 0x0a,
+      0x0b, 0x01, 0x09, 0x00, 0x41, 0x2a, 0xfb, 0x00, 0x00, 0x24, 0x00, 0x0b};
+  VM::VM Machine(Configure{});
+  ASSERT_TRUE(Machine.registerModule("B", HolderWasm));
+  ASSERT_TRUE(Machine.registerModule("A", MakerWasm));
+  const auto *Holder = Machine.getStoreManager().findModule("B");
+  ASSERT_NE(Holder, nullptr);
+  const auto *Global = Holder->findGlobalExports("g");
+  ASSERT_NE(Global, nullptr);
+  const uint64_t Offset = Global->getValue().get<RefVariant>().getOffset();
+  ASSERT_NE(Offset, 0U);
+  ASSERT_TRUE(Machine.unregisterModule("A"));
+
+  auto &Heap = *Runtime::RefHeap::getGlobal();
+  auto &Ctrl = *Heap.getController();
+  EXPECT_TRUE(Ctrl.collect());
+  EXPECT_TRUE(Ctrl.collect());
+  EXPECT_TRUE(Heap.isLiveObject(Offset));
+  const auto Got = Machine.execute("B", "get");
+  ASSERT_TRUE(Got);
+  EXPECT_EQ((*Got)[0].first.get<uint32_t>(), 42U);
+
+  ASSERT_TRUE(Machine.execute("B", "clear"));
+  EXPECT_TRUE(Ctrl.collect());
+  EXPECT_TRUE(Ctrl.collect());
+  EXPECT_FALSE(Heap.isLiveObject(Offset));
+}
+
+TEST(VMTest, SnapshotRacesTableGrow) {
+  // Test snapshots while another VM grows a table of the snapshots and writes
+  // its entries. Each snapshot file has one size of the table, and each entry
+  // is null or a function that the snapshot cannot name. Best-effort race: no
+  // seam holds the grow in a snapshot, and a snapshot that outgrows its
+  // reservations fails with no file, so only some snapshots need a file.
+  // (module
+  //   (import "env" "table" (table $t 1 100000 funcref))
+  //   (elem declare func $f)
+  //   (func $f)
+  //   (func (export "grow") (param $n i32)
+  //     (loop $l
+  //       (drop (table.grow $t (ref.func $f) (i32.const 1)))
+  //       (table.set $t (i32.const 0) (ref.null func))
+  //       (table.set $t (i32.const 0) (ref.func $f))
+  //       (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))))
+  const std::array<WasmEdge::Byte, 101> GrowWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+      0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x12, 0x01, 0x03, 0x65, 0x6e,
+      0x76, 0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x70, 0x01, 0x01, 0xa0,
+      0x8d, 0x06, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x08, 0x01, 0x04, 0x67,
+      0x72, 0x6f, 0x77, 0x00, 0x01, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00,
+      0x0a, 0x27, 0x02, 0x02, 0x00, 0x0b, 0x22, 0x00, 0x03, 0x40, 0xd2, 0x00,
+      0x41, 0x01, 0xfc, 0x0f, 0x00, 0x1a, 0x41, 0x00, 0xd0, 0x70, 0x26, 0x00,
+      0x41, 0x00, 0xd2, 0x00, 0x26, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22,
+      0x00, 0x0d, 0x00, 0x0b, 0x0b};
+  Runtime::Instance::ModuleInstance Host("env");
+  ASSERT_TRUE(Host.addHostTable(
+      "table", std::make_unique<Runtime::Instance::TableInstance>(
+                   AST::TableType(TypeCode::FuncRef, 1, 100000))));
+  auto &Table = *Host.getTableInstances()[0];
+  VM::VM Snapped{Configure{}}, Grower{Configure{}};
+  for (auto *Machine : {&Snapped, &Grower}) {
+    ASSERT_TRUE(Machine->registerModule(Host));
+    ASSERT_TRUE(Machine->loadWasm(GrowWasm));
+    ASSERT_TRUE(Machine->validate());
+    ASSERT_TRUE(Machine->instantiate());
+  }
+  const auto Dir =
+      std::filesystem::temp_directory_path() / "wasmedge-vmtest-snapshot-race";
+  std::error_code Error;
+  std::filesystem::remove_all(Dir, Error);
+  ASSERT_TRUE(std::filesystem::create_directories(Dir, Error));
+  auto Grow = std::async(std::launch::async, [&] {
+    const std::array<ValVariant, 1> Args{uint32_t(2000)};
+    const std::array<ValType, 1> Types{ValType(TypeCode::I32)};
+    return Grower.execute("grow", Args, Types).has_value();
+  });
+  int Written = 0, Missed = 0;
+  for (int I = 0; I < 50 && (I < 5 || Grow.wait_for(std::chrono::seconds(0)) !=
+                                          std::future_status::ready);
+       ++I) {
+    const auto Path = Dir / ("snapshot-" + std::to_string(I) + ".core");
+    if (const auto Res = Snapped.snapshot(Path); !Res) {
+      EXPECT_EQ(Res.error(), ErrCode::Value::CoredumpAllocationFailed);
+      EXPECT_FALSE(std::filesystem::exists(Path));
+      ++Missed;
+      continue;
+    }
+    ++Written;
+    const auto Dump = Loader::Loader(Configure{}).parseModule(Path);
+    ASSERT_TRUE(Dump);
+    const auto &Tables = (*Dump)->getTableSection().getContent();
+    ASSERT_EQ(Tables.size(), 1U);
+    const uint64_t Size = Tables[0].getTableType().getLimit().getMin();
+    EXPECT_GE(Size, 1U);
+    EXPECT_LE(Size, 2001U);
+    for (const auto &Section : (*Dump)->getCustomSections()) {
+      if (Section.getName() != "wasmedge.tables") {
+        continue;
+      }
+      // The entries are the last bytes: a null is 0, and a missing one is 2.
+      const auto &Content = Section.getContent();
+      ASSERT_GE(Content.size(), Size);
+      EXPECT_TRUE(std::all_of(Content.end() - static_cast<ptrdiff_t>(Size),
+                              Content.end(),
+                              [](Byte B) { return B == 0 || B == 2; }));
+    }
+  }
+  EXPECT_TRUE(Grow.get());
+  EXPECT_EQ(Table.getSize(), 2001U);
+  EXPECT_GT(Written, 0);
+  std::cout << "[          ] " << Missed << " of " << Written + Missed
+            << " snapshots wrote no file\n";
+  std::filesystem::remove_all(Dir, Error);
+}
 } // namespace
 
 GTEST_API_ int main(int argc, char **argv) {

@@ -25,8 +25,6 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <limits>
-#include <map>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -110,106 +108,6 @@ void serializeValue(const Loader::Serializer &Ser, const ValVariant &Val,
   }
 }
 
-/// The index spaces of a coredump file. The runtime shares the entities between
-/// the importing and the exporting module instances, therefore the entities are
-/// deduplicated by their addresses and referred by the `coreinstances` section.
-class IndexSpaces {
-public:
-  void addModule(const ModuleInstance *Mod) noexcept {
-    if (Mod == nullptr || ModuleIdx.find(Mod) != ModuleIdx.end()) {
-      return;
-    }
-    ModuleIdx.emplace(Mod, static_cast<uint32_t>(Modules.size()));
-    Modules.push_back(Mod);
-    auto &TabIdxVec = InstanceTables.emplace_back();
-    for (const auto *Tab : Mod->getTableInstances()) {
-      TabIdxVec.push_back(add(Tab, Tables, TableIdx));
-      TableModules.emplace(Tab, Mod);
-    }
-    auto &MemIdxVec = InstanceMemories.emplace_back();
-    for (const auto *Mem : Mod->getMemoryInstances()) {
-      MemIdxVec.push_back(add(Mem, Memories, MemoryIdx));
-    }
-    auto &GlobIdxVec = InstanceGlobals.emplace_back();
-    for (const auto *Glob : Mod->getGlobalInstances()) {
-      GlobIdxVec.push_back(add(Glob, Globals, GlobalIdx));
-      GlobalModules.emplace(Glob, Mod);
-    }
-  }
-
-  uint32_t getModuleIdx(const ModuleInstance *Mod) const noexcept {
-    const auto Iter = ModuleIdx.find(Mod);
-    return Iter == ModuleIdx.end() ? 0U : Iter->second;
-  }
-
-  Span<const ModuleInstance *const> getModules() const noexcept {
-    return Modules;
-  }
-  Span<const MemoryInstance *const> getMemories() const noexcept {
-    return Memories;
-  }
-  Span<const GlobalInstance *const> getGlobals() const noexcept {
-    return Globals;
-  }
-  Span<const TableInstance *const> getTables() const noexcept { return Tables; }
-  const ModuleInstance *getTypeModule(const TableInstance *Tab) const noexcept {
-    if (const auto *Mod = Tab->getModule()) {
-      return Mod;
-    }
-    const auto It = TableModules.find(Tab);
-    return It == TableModules.end() ? nullptr : It->second;
-  }
-  const ModuleInstance *
-  getTypeModule(const GlobalInstance *Glob) const noexcept {
-    if (const auto *Mod = Glob->getModule()) {
-      return Mod;
-    }
-    const auto It = GlobalModules.find(Glob);
-    return It == GlobalModules.end() ? nullptr : It->second;
-  }
-  const std::vector<std::vector<uint32_t>> &getInstanceTables() const noexcept {
-    return InstanceTables;
-  }
-  const std::vector<std::vector<uint32_t>> &
-  getInstanceMemories() const noexcept {
-    return InstanceMemories;
-  }
-  const std::vector<std::vector<uint32_t>> &
-  getInstanceGlobals() const noexcept {
-    return InstanceGlobals;
-  }
-
-private:
-  template <typename T>
-  static uint32_t add(const T *Entity, std::vector<const T *> &Vec,
-                      std::unordered_map<const T *, uint32_t> &Idx) noexcept {
-    const auto Iter = Idx.find(Entity);
-    if (Iter != Idx.end()) {
-      return Iter->second;
-    }
-    const auto NewIdx = static_cast<uint32_t>(Vec.size());
-    Idx.emplace(Entity, NewIdx);
-    Vec.push_back(Entity);
-    return NewIdx;
-  }
-
-  std::vector<const ModuleInstance *> Modules;
-  std::unordered_map<const TableInstance *, const ModuleInstance *>
-      TableModules;
-  std::unordered_map<const GlobalInstance *, const ModuleInstance *>
-      GlobalModules;
-  std::vector<const TableInstance *> Tables;
-  std::unordered_map<const TableInstance *, uint32_t> TableIdx;
-  std::vector<std::vector<uint32_t>> InstanceTables;
-  std::vector<const MemoryInstance *> Memories;
-  std::vector<const GlobalInstance *> Globals;
-  std::unordered_map<const ModuleInstance *, uint32_t> ModuleIdx;
-  std::unordered_map<const MemoryInstance *, uint32_t> MemoryIdx;
-  std::unordered_map<const GlobalInstance *, uint32_t> GlobalIdx;
-  std::vector<std::vector<uint32_t>> InstanceMemories;
-  std::vector<std::vector<uint32_t>> InstanceGlobals;
-};
-
 ValType toTopRefType(const ValType &Type, const ModuleInstance *Mod) noexcept {
   switch (Type.getHeapTypeCode()) {
   case TypeCode::FuncRef:
@@ -232,480 +130,6 @@ ValType toTopRefType(const ValType &Type, const ModuleInstance *Mod) noexcept {
   default:
     return ValType(TypeCode::AnyRef);
   }
-}
-
-class FunctionIndexer {
-public:
-  explicit FunctionIndexer(const IndexSpaces &Spaces) noexcept {
-    const auto Modules = Spaces.getModules();
-    for (uint32_t InstanceIdx = 0; InstanceIdx < Modules.size();
-         ++InstanceIdx) {
-      const auto *Mod = Modules[InstanceIdx];
-      const auto Functions = Mod->getFunctionInstances();
-      for (uint32_t I = 0; I < Functions.size(); ++I) {
-        const auto *Func = Functions[I];
-        if (Func == nullptr) {
-          continue;
-        }
-        const auto [It, Inserted] =
-            Indices.emplace(Func, std::make_pair(InstanceIdx, I));
-        if (!Inserted && Func->getModule() == Mod &&
-            Modules[It->second.first] != Mod) {
-          It->second = {InstanceIdx, I};
-        }
-      }
-    }
-  }
-
-  std::optional<std::pair<uint32_t, uint32_t>>
-  lookup(const RefVariant &Ref) const noexcept {
-    const auto It = Indices.find(retrieveFuncRef(Ref));
-    if (It == Indices.end()) {
-      return std::nullopt;
-    }
-    return It->second;
-  }
-
-private:
-  std::unordered_map<const FunctionInstance *, std::pair<uint32_t, uint32_t>>
-      Indices;
-};
-
-void serializeRef(const Loader::Serializer &Ser, const RefVariant &Ref,
-                  const FunctionIndexer &Indexer,
-                  std::vector<Byte> &Out) noexcept {
-  if (Ref.isNull()) {
-    Out.push_back(kRefNull);
-  } else if (const auto Index = Indexer.lookup(Ref)) {
-    Out.push_back(kRefFunction);
-    Ser.serializeU32(Index->first, Out);
-    Ser.serializeU32(Index->second, Out);
-  } else {
-    Out.push_back(kRefMissing);
-  }
-}
-
-/// Resolve an instruction pointer back to the function which contains it.
-class FunctionResolver {
-public:
-  void addModule(const ModuleInstance *Mod) noexcept {
-    if (Mod == nullptr || Ranges.find(Mod) != Ranges.end()) {
-      return;
-    }
-    auto &Map = Ranges[Mod];
-    const auto FuncInsts = Mod->getFunctionInstances();
-    for (uint32_t I = 0; I < FuncInsts.size(); ++I) {
-      const auto *Func = FuncInsts[I];
-      if (Func == nullptr || !Func->isWasmFunction()) {
-        continue;
-      }
-      const auto Instrs = Func->getInstrs();
-      if (Instrs.begin() == Instrs.end()) {
-        continue;
-      }
-      Map.emplace(Instrs.begin(), std::make_pair(I, Func));
-      Map.emplace(Instrs.end(), std::make_pair(UINT32_MAX, nullptr));
-    }
-  }
-
-  /// Return the index and the instance of the function containing `It`.
-  std::pair<uint32_t, const FunctionInstance *>
-  resolve(const ModuleInstance *Mod,
-          AST::InstrView::iterator It) const noexcept {
-    const auto ModIter = Ranges.find(Mod);
-    if (ModIter == Ranges.end() || It == nullptr) {
-      return {0U, nullptr};
-    }
-    const auto &Map = ModIter->second;
-    auto Iter = Map.upper_bound(It);
-    if (Iter == Map.begin()) {
-      return {0U, nullptr};
-    }
-    --Iter;
-    if (Iter->second.second == nullptr) {
-      return {0U, nullptr};
-    }
-    return Iter->second;
-  }
-
-private:
-  std::unordered_map<const ModuleInstance *,
-                     std::map<AST::InstrView::iterator,
-                              std::pair<uint32_t, const FunctionInstance *>>>
-      Ranges;
-};
-
-/// The description of one wasm stack frame in the coredump.
-struct FrameInfo {
-  uint32_t InstanceIdx = 0;
-  uint32_t FuncIdx = 0;
-  uint32_t CodeOffset = 0;
-  const FunctionInstance *Func = nullptr;
-  Span<const StackManager::Value> Locals;
-  Span<const StackManager::Value> Stack;
-};
-
-/// Collect the wasm frames from the youngest one to the oldest one.
-std::vector<FrameInfo>
-collectFrames(const StackManager &StackMgr, AST::InstrView::iterator PC,
-              const IndexSpaces &Spaces,
-              const FunctionResolver &Resolver) noexcept {
-  const auto Frames = StackMgr.getFramesSpan();
-  const auto ValueStack = StackMgr.getValueSpan();
-  const auto FrameNum = Frames.size();
-  std::vector<FrameInfo> Result;
-  if (FrameNum == 0) {
-    return Result;
-  }
-  Result.reserve(FrameNum);
-  for (size_t Idx = FrameNum; Idx > 0; Idx--) {
-    const auto &Frame = Frames[Idx - 1];
-    // The bottom frame is a dummy frame pushed before entering a function.
-    if (Frame.Module == nullptr) {
-      continue;
-    }
-    FrameInfo Info;
-    Info.InstanceIdx = Spaces.getModuleIdx(Frame.Module);
-    // The `From` of the callee frame points to the call instruction in this
-    // frame, and the innermost frame is executing the trapping instruction.
-    const auto *const It = (Idx < FrameNum) ? Frames[Idx].From : PC;
-    std::tie(Info.FuncIdx, Info.Func) = Resolver.resolve(Frame.Module, It);
-    if (Info.Func != nullptr) {
-      // The code offset is relative to the start of the function body.
-      Info.CodeOffset = It->getOffset() - Info.Func->getInstrs()[0].getOffset();
-    }
-
-    // The locals of this frame are the values below its stack base, and its
-    // operand stack ends where the locals of the callee frame begin.
-    const auto ValueNum = static_cast<uint32_t>(ValueStack.size());
-    const uint32_t LocalStart =
-        Frame.VPos >= Frame.Locals ? Frame.VPos - Frame.Locals : 0U;
-    const uint32_t StackEnd = (Idx < FrameNum)
-                                  ? (Frames[Idx].VPos >= Frames[Idx].Locals
-                                         ? Frames[Idx].VPos - Frames[Idx].Locals
-                                         : 0U)
-                                  : ValueNum;
-    if (Frame.VPos <= ValueNum && LocalStart <= Frame.VPos) {
-      Info.Locals = ValueStack.subspan(LocalStart, Frame.VPos - LocalStart);
-    }
-    if (StackEnd <= ValueNum && Frame.VPos <= StackEnd) {
-      Info.Stack = ValueStack.subspan(Frame.VPos, StackEnd - Frame.VPos);
-    }
-    Result.push_back(Info);
-  }
-  return Result;
-}
-
-/// Collect the value types of the parameters and the locals of a function.
-std::vector<ValType> collectLocalTypes(const FunctionInstance *Func) noexcept {
-  std::vector<ValType> Types;
-  if (Func == nullptr) {
-    return Types;
-  }
-  const auto &Params = Func->getFuncType().getParamTypes();
-  Types.insert(Types.end(), Params.begin(), Params.end());
-  for (const auto &[Count, Type] : Func->getLocals()) {
-    Types.insert(Types.end(), Count, Type);
-  }
-  return Types;
-}
-
-/// `core ::= customsec(process-info)`
-/// `process-info ::= 0x0 executable-name:name`
-AST::CustomSection createCore(const Loader::Serializer &Ser,
-                              std::string_view ExecutableName) noexcept {
-  AST::CustomSection Core;
-  Core.setName("core");
-  auto &Content = Core.getContent();
-  Content.push_back(0x00);
-  serializeName(Ser, ExecutableName, Content);
-  return Core;
-}
-
-/// `coremodules ::= customsec(vec(coremodule))`
-/// `coremodule ::= 0x0 module-name:name`
-AST::CustomSection createCoreModules(const Loader::Serializer &Ser,
-                                     const IndexSpaces &Spaces) noexcept {
-  AST::CustomSection CoreModules;
-  CoreModules.setName("coremodules");
-  auto &Content = CoreModules.getContent();
-  const auto Modules = Spaces.getModules();
-  Ser.serializeU32(static_cast<uint32_t>(Modules.size()), Content);
-  for (const auto *Mod : Modules) {
-    Content.push_back(0x00);
-    serializeName(Ser, Mod->getModuleName(), Content);
-  }
-  return CoreModules;
-}
-
-/// `coreinstances ::= customsec(vec(coreinstance))`
-/// `coreinstance ::= 0x0 moduleidx:u32 memories:vec(u32) globals:vec(u32)`
-AST::CustomSection createCoreInstances(const Loader::Serializer &Ser,
-                                       const IndexSpaces &Spaces) noexcept {
-  AST::CustomSection CoreInstances;
-  CoreInstances.setName("coreinstances");
-  auto &Content = CoreInstances.getContent();
-  const auto &Memories = Spaces.getInstanceMemories();
-  const auto &Globals = Spaces.getInstanceGlobals();
-  Ser.serializeU32(static_cast<uint32_t>(Memories.size()), Content);
-  for (uint32_t I = 0; I < Memories.size(); ++I) {
-    Content.push_back(0x00);
-    Ser.serializeU32(I, Content);
-    Ser.serializeU32(static_cast<uint32_t>(Memories[I].size()), Content);
-    for (const auto Idx : Memories[I]) {
-      Ser.serializeU32(Idx, Content);
-    }
-    Ser.serializeU32(static_cast<uint32_t>(Globals[I].size()), Content);
-    for (const auto Idx : Globals[I]) {
-      Ser.serializeU32(Idx, Content);
-    }
-  }
-  return CoreInstances;
-}
-
-/// `corestack ::= customsec(thread-info vec(frame))`
-/// `thread-info ::= 0x0 thread-name:name`
-/// `frame ::= 0x0 instanceidx:u32 funcidx:u32 codeoffset:u32 locals:vec(value)
-///            stack:vec(value)`
-///
-/// The parser of wasmgdb reads the sizes of both vectors before the values and
-/// never reads the content of the operand stack vector, therefore the wasmgdb
-/// mode deliberately deviates from the grammar above and emits an empty
-/// operand stack. Such a coredump is only readable by wasmgdb, which is why
-/// this layout is selected by a dedicated option.
-AST::CustomSection createCoreStack(const Loader::Serializer &Ser,
-                                   Span<const FrameInfo> Frames,
-                                   bool ForWasmgdb) noexcept {
-  AST::CustomSection CoreStack;
-  CoreStack.setName("corestack");
-  auto &Content = CoreStack.getContent();
-  Content.push_back(0x00);
-  serializeName(Ser, "main"sv, Content);
-  Ser.serializeU32(static_cast<uint32_t>(Frames.size()), Content);
-  for (const auto &Frame : Frames) {
-    Content.push_back(0x00);
-    Ser.serializeU32(Frame.InstanceIdx, Content);
-    Ser.serializeU32(Frame.FuncIdx, Content);
-    Ser.serializeU32(Frame.CodeOffset, Content);
-
-    const auto LocalTypes = collectLocalTypes(Frame.Func);
-    const auto LocalNum = std::min(Frame.Locals.size(), LocalTypes.size());
-    const auto StackNum = ForWasmgdb ? 0U : Frame.Stack.size();
-    Ser.serializeU32(static_cast<uint32_t>(LocalNum), Content);
-    if (ForWasmgdb) {
-      Ser.serializeU32(static_cast<uint32_t>(StackNum), Content);
-    }
-    for (size_t I = 0; I < LocalNum; ++I) {
-      serializeValue(Ser, Frame.Locals[I], LocalTypes[I], ForWasmgdb, Content);
-    }
-    if (!ForWasmgdb) {
-      // The operand stack of the interpreter holds untyped values, the type of
-      // an entry cannot be recovered without replaying the validation of the
-      // function body. The depth is preserved and the entries are reported as
-      // missing values, which the format reserves for this purpose.
-      Ser.serializeU32(static_cast<uint32_t>(StackNum), Content);
-      for (size_t I = 0; I < StackNum; ++I) {
-        Content.push_back(ValueMissing);
-      }
-    }
-  }
-  return CoreStack;
-}
-
-AST::CustomSection
-createWasmEdgeTables(const Loader::Serializer &Ser, const IndexSpaces &Spaces,
-                     const std::optional<FunctionIndexer> &Indexer) noexcept {
-  AST::CustomSection Section;
-  Section.setName("wasmedge.tables");
-  auto &Out = Section.getContent();
-  Ser.serializeU32(kTablesVersion, Out);
-  Ser.serializeU32(static_cast<uint32_t>(Spaces.getTables().size()), Out);
-  for (const auto *Tab : Spaces.getTables()) {
-    const auto Size = Tab->getSize();
-    const auto Refs = Tab->getRefs(0, Size);
-    assuming(Refs);
-    Ser.serializeType(Tab->getTableType(), Out);
-    Ser.serializeU64(Size, Out);
-    Ser.serializeU32(static_cast<uint32_t>(Refs->size()), Out);
-    for (const auto &Ref : *Refs) {
-      assuming(Indexer);
-      serializeRef(Ser, Ref, *Indexer, Out);
-    }
-  }
-  return Section;
-}
-
-AST::CustomSection createWasmEdgeInstances(const Loader::Serializer &Ser,
-                                           const IndexSpaces &Spaces) noexcept {
-  AST::CustomSection Section;
-  Section.setName("wasmedge.instances");
-  auto &Out = Section.getContent();
-  Ser.serializeU32(kInstancesVersion, Out);
-  const auto Modules = Spaces.getModules();
-  const auto &Tables = Spaces.getInstanceTables();
-  assuming(Tables.size() == Modules.size());
-  Ser.serializeU32(static_cast<uint32_t>(Modules.size()), Out);
-  for (uint32_t I = 0; I < Modules.size(); ++I) {
-    Ser.serializeU32(static_cast<uint32_t>(Tables[I].size()), Out);
-    for (const auto Idx : Tables[I]) {
-      Ser.serializeU32(Idx, Out);
-    }
-    const auto Data = Modules[I]->getOwnedDataInstances();
-    Ser.serializeU32(static_cast<uint32_t>(Data.size()), Out);
-    for (const auto *Seg : Data) {
-      Out.push_back(Seg->isDropped());
-    }
-    const auto Elems = Modules[I]->getElemInstances();
-    Ser.serializeU32(static_cast<uint32_t>(Elems.size()), Out);
-    for (const auto *Seg : Elems) {
-      Out.push_back(Seg->isDropped());
-    }
-  }
-  return Section;
-}
-
-AST::CustomSection
-createWasmEdgeGlobals(const Loader::Serializer &Ser, const IndexSpaces &Spaces,
-                      const std::optional<FunctionIndexer> &Indexer) noexcept {
-  AST::CustomSection Section;
-  Section.setName("wasmedge.globals");
-  auto &Out = Section.getContent();
-  Ser.serializeU32(kGlobalsVersion, Out);
-  const auto Globals = Spaces.getGlobals();
-  const auto IsRef = [](const auto *Glob) {
-    return Glob->getGlobalType().getValType().isRefType();
-  };
-  Ser.serializeU32(static_cast<uint32_t>(
-                       std::count_if(Globals.begin(), Globals.end(), IsRef)),
-                   Out);
-  for (uint32_t I = 0; I < Globals.size(); ++I) {
-    if (IsRef(Globals[I])) {
-      assuming(Indexer);
-      Ser.serializeU32(I, Out);
-      Ser.serializeType(Globals[I]->getGlobalType(), Out);
-      serializeRef(Ser, Globals[I]->getValue().get<RefVariant>(), *Indexer,
-                   Out);
-    }
-  }
-  return Section;
-}
-
-AST::TableSection createTable(const IndexSpaces &Spaces) noexcept {
-  AST::TableSection Tables;
-  for (const auto *Tab : Spaces.getTables()) {
-    auto &Seg = Tables.getContent().emplace_back();
-    const auto &Type = Tab->getTableType();
-    Seg.getTableType() = AST::TableType(
-        toTopRefType(Type.getRefType(), Spaces.getTypeModule(Tab)),
-        Type.getLimit());
-  }
-  return Tables;
-}
-
-AST::MemorySection createMemory(const IndexSpaces &Spaces) noexcept {
-  AST::MemorySection Memory;
-  auto &Content = Memory.getContent();
-  for (const auto *Mem : Spaces.getMemories()) {
-    Content.push_back(Mem->getMemoryType());
-  }
-  return Memory;
-}
-
-/// The content of every linear memory is dumped into the data section. The
-/// parser of wasmgdb only reads the first data segment, therefore the whole
-/// memory is dumped as a single segment in the wasmgdb mode. Otherwise the runs
-/// of zeros are skipped to keep the coredump small.
-AST::DataSection createData(const IndexSpaces &Spaces,
-                            bool ForWasmgdb) noexcept {
-  static constexpr const uint64_t ChunkSize = UINT64_C(4096);
-  AST::DataSection Data;
-  auto &Content = Data.getContent();
-  const auto Memories = Spaces.getMemories();
-  for (uint32_t I = 0; I < Memories.size(); ++I) {
-    const auto *Mem = Memories[I];
-    const auto Size = Mem->getSize();
-    const auto Bytes = Mem->getBytes(0, Size);
-    assuming(Bytes);
-    const auto &Limit = Mem->getMemoryType().getLimit();
-    auto AddSegment = [&](uint64_t Offset, Span<const Byte> Chunk) {
-      AST::DataSegment Seg;
-      Seg.setMode(AST::DataSegment::DataMode::Active);
-      Seg.setIdx(I);
-      AST::Instruction OffsetInstr(Limit.is64() ? OpCode::I64__const
-                                                : OpCode::I32__const);
-      OffsetInstr.setNum(Limit.is64()
-                             ? ValVariant(Offset)
-                             : ValVariant(static_cast<uint32_t>(Offset)));
-      Seg.getExpr().getInstrs() = {OffsetInstr, AST::Instruction(OpCode::End)};
-      Seg.getData().assign(Chunk.begin(), Chunk.end());
-      Content.push_back(std::move(Seg));
-    };
-    if (ForWasmgdb) {
-      AddSegment(0, *Bytes);
-      continue;
-    }
-    for (uint64_t Begin = 0; Begin < Size; Begin += ChunkSize) {
-      const auto End = std::min(Begin + ChunkSize, Size);
-      const auto Chunk = Bytes->subspan(Begin, End - Begin);
-      auto *const First =
-          std::find_if(Chunk.begin(), Chunk.end(), [](Byte B) { return B; });
-      if (First == Chunk.end()) {
-        continue;
-      }
-      const auto Last =
-          std::find_if(Chunk.rbegin(), Chunk.rend(), [](Byte B) { return B; });
-      const auto Start = static_cast<uint64_t>(First - Chunk.begin());
-      const auto Stop = static_cast<uint64_t>(Chunk.rend() - Last);
-      AddSegment(Begin + Start, Chunk.subspan(Start, Stop - Start));
-    }
-  }
-  return Data;
-}
-
-/// The globals are dumped as constant and non-mutable globals holding their
-/// current values.
-AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
-                                 bool ForWasmgdb) noexcept {
-  AST::GlobalSection Globals;
-  auto &Content = Globals.getContent();
-  for (const auto *Glob : Spaces.getGlobals()) {
-    const auto &OriginalType = Glob->getGlobalType().getValType();
-    const auto Type =
-        !ForWasmgdb && OriginalType.isRefType()
-            ? toTopRefType(OriginalType, Spaces.getTypeModule(Glob))
-            : OriginalType;
-    AST::GlobalSegment Seg;
-    Seg.getGlobalType() = AST::GlobalType(Type, ValMut::Const);
-    AST::Instruction Init(OpCode::Ref__null);
-    switch (Type.getCode()) {
-    case TypeCode::I32:
-      Init = AST::Instruction(OpCode::I32__const);
-      Init.setNum(Glob->getValue());
-      break;
-    case TypeCode::I64:
-      Init = AST::Instruction(OpCode::I64__const);
-      Init.setNum(Glob->getValue());
-      break;
-    case TypeCode::F32:
-      Init = AST::Instruction(OpCode::F32__const);
-      Init.setNum(Glob->getValue());
-      break;
-    case TypeCode::F64:
-      Init = AST::Instruction(OpCode::F64__const);
-      Init.setNum(Glob->getValue());
-      break;
-    case TypeCode::V128:
-      Init = AST::Instruction(OpCode::V128__const);
-      Init.setNum(Glob->getValue());
-      break;
-    default:
-      Init.setValType(Type);
-      break;
-    }
-    Seg.getExpr().getInstrs() = {Init, AST::Instruction(OpCode::End)};
-    Content.push_back(std::move(Seg));
-  }
-  return Globals;
 }
 
 /// \name Windowed capture.
@@ -768,20 +192,24 @@ struct CapturedState {
   std::vector<Local> Locals;
 };
 
+/// Size of the memory range of one data segment at most.
+static inline constexpr const uint64_t kChunkSize = UINT64_C(4096);
+/// Table entries that a reservation has in addition to its margin.
+static inline constexpr const size_t kRefSlack = 64;
+
 /// Call `F` with the offset and the bytes of each data segment of a memory.
 /// Has the same segments as createData.
 template <typename Fn>
 void forEachSegment(const MemoryInstance &Mem, bool ForWasmgdb, Fn &&F) {
-  static constexpr const uint64_t ChunkSize = UINT64_C(4096);
   const Byte *const Data = Mem.getDataPtr();
   const uint64_t Size = Mem.getSize();
   if (ForWasmgdb) {
     F(UINT64_C(0), Data, static_cast<size_t>(Size));
     return;
   }
-  for (uint64_t Begin = 0; Begin < Size; Begin += ChunkSize) {
+  for (uint64_t Begin = 0; Begin < Size; Begin += kChunkSize) {
     uint64_t Start = Begin;
-    uint64_t Stop = std::min(Begin + ChunkSize, Size);
+    uint64_t Stop = std::min(Begin + kChunkSize, Size);
     while (Start < Stop && Data[Start] == 0) {
       ++Start;
     }
@@ -860,25 +288,29 @@ public:
   }
 
   /// Free the earlier storage, and make room for the last counts and a margin.
+  /// The margin also has room for a grow of a table by a few entries, or of a
+  /// memory by a page, between the windows. A larger grow still needs another
+  /// reservation, and after kMaxCaptures of them the capture fails.
   void reserve() {
     Out = CapturedState();
     Tmp = Scratch();
-    const auto Reserve = [](auto &Rows, size_t Count) {
-      Rows.reserve(Count + Count / 8);
+    const auto Reserve = [](auto &Rows, size_t Count, size_t Slack = 0) {
+      Rows.reserve(Count + Count / 8 + Slack);
     };
     Reserve(Out.Names, Need.Names);
     Reserve(Out.Modules, Modules.size());
     Reserve(Out.Drops, Need.Drops);
     Reserve(Out.Memories, Memories.Entries.size());
     Reserve(Out.OmittedMemories, Memories.Entries.size());
-    Reserve(Out.Segments, Need.Segments);
-    Reserve(Out.Bytes, Need.Bytes);
+    Reserve(Out.Segments, Need.Segments,
+            static_cast<size_t>(MemoryInstance::kPageSize / kChunkSize));
+    Reserve(Out.Bytes, Need.Bytes, MemoryInstance::kPageSize);
     Reserve(Out.Globals, Globals.Entries.size());
     Reserve(Out.Frames, Frames.size());
     Reserve(Out.Locals, Need.Locals);
     if (!ForWasmgdb) {
       Reserve(Out.Tables, Tables.Entries.size());
-      Reserve(Out.Refs, Need.Refs);
+      Reserve(Out.Refs, Need.Refs, kRefSlack);
       Reserve(Tmp.Functions, Need.Functions);
     }
     if (!Frames.empty()) {
@@ -1139,8 +571,7 @@ private:
     return &*Row;
   }
 
-  /// Copy the frames from the youngest one to the oldest one. Has the same
-  /// ranges of the values as collectFrames.
+  /// Copy the frames from the youngest one to the oldest one.
   void copyFrames() noexcept {
     const auto GetStart = [](const StackManager::Frame &Frame) noexcept {
       return Frame.VPos >= Frame.Locals ? Frame.VPos - Frame.Locals : 0U;
@@ -1302,6 +733,17 @@ public:
     return Section;
   }
 
+  /// `corestack ::= customsec(thread-info vec(frame))`
+  /// `thread-info ::= 0x0 thread-name:name`
+  /// `frame ::= 0x0 instanceidx:u32 funcidx:u32 codeoffset:u32
+  /// locals:vec(value)
+  ///            stack:vec(value)`
+  ///
+  /// The parser of wasmgdb reads the sizes of both vectors before the values
+  /// and never reads the content of the operand stack vector, therefore the
+  /// wasmgdb mode deliberately deviates from the grammar above and emits an
+  /// empty operand stack. Such a coredump is only readable by wasmgdb, which is
+  /// why this layout is selected by a dedicated option.
   AST::CustomSection createCoreStack() const {
     size_t Size = 1 + 2 * kMaxU32 + "main"sv.size() +
                   State.Frames.size() * (1 + 5 * kMaxU32) +
@@ -1443,7 +885,8 @@ AST::DataSection createData(const CapturedState &State) {
   for (const auto &Segment : State.Segments) {
     const bool Is64 = State.Memories[Segment.Memory].getLimit().is64();
     AST::Instruction Offset(Is64 ? OpCode::I64__const : OpCode::I32__const);
-    Offset.setNum(static_cast<uint128_t>(Segment.Offset));
+    Offset.setNum(Is64 ? ValVariant(Segment.Offset)
+                       : ValVariant(static_cast<uint32_t>(Segment.Offset)));
     auto &Seg = Content.emplace_back();
     Seg.setMode(AST::DataSegment::DataMode::Active);
     Seg.setIdx(Segment.Memory);
@@ -1546,105 +989,32 @@ Expect<AST::Module> captureModule(const Request &Req,
   }
 }
 
-Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept {
-  std::vector<const ModuleInstance *> Modules;
-  for (const auto &Frame : StackMgr.getFramesSpan()) {
-    Modules.push_back(Frame.Module);
-  }
-  Modules.push_back(StackMgr.getModule());
-  Request Req;
-  Req.Modules = Modules;
-  Req.Stack = &StackMgr;
-  Req.PC = PC;
-  Req.ForWasmgdb = ForWasmgdb;
-  return generate(Req);
+namespace {
+
+/// Log the error of a dump, and return it.
+Unexpected<ErrCode> failDump(ErrCode Error) noexcept {
+  spdlog::error("Failed to generate coredump: {}"sv, Error);
+  return Unexpect(Error);
 }
 
-Expect<std::filesystem::path> generate(const Request &Req) noexcept {
-  spdlog::info("Generating coredump..."sv);
-
-  IndexSpaces Spaces;
-  for (const auto *Mod : Req.Modules) {
-    Spaces.addModule(Mod);
-  }
-  if (Req.Modules.empty()) {
-    spdlog::error("Failed to generate coredump: no module instance found."sv);
-    return Unexpect(ErrCode::Value::IllegalPath);
-  }
-  if (Req.Stack != nullptr) {
-    for (const auto &Frame : Req.Stack->getFramesSpan()) {
-      Spaces.addModule(Frame.Module);
-    }
-    Spaces.addModule(Req.Stack->getModule());
-  }
-  if (Spaces.getModules().empty()) {
-    spdlog::error("Failed to generate coredump: no module instance found."sv);
-    return Unexpect(ErrCode::Value::IllegalPath);
-  }
-
-  std::vector<FrameInfo> Frames;
-  if (Req.Stack != nullptr) {
-    FunctionResolver Resolver;
-    for (const auto *Mod : Spaces.getModules()) {
-      Resolver.addModule(Mod);
-    }
-    Frames = collectFrames(*Req.Stack, Req.PC, Spaces, Resolver);
-  }
-
+/// Serialize the dump and write it to the file `Out`, or to a file in the
+/// working directory if it is empty. Leaves no file if the write fails.
+Expect<std::filesystem::path> writeDump(const AST::Module &Module,
+                                        const std::filesystem::path &Out) {
   const Loader::Serializer Ser;
-  AST::Module Module;
-  auto &Magic = Module.getMagic();
-  Magic.assign({0x00, 0x61, 0x73, 0x6D});
-  // The version must be 1 to be supported by wasmgdb.
-  auto &Version = Module.getVersion();
-  Version.assign({0x01, 0x00, 0x00, 0x00});
-
-  auto &CustomSections = Module.getCustomSections();
-  CustomSections.push_back(
-      createCore(Ser, Spaces.getModules().front()->getModuleName()));
-  CustomSections.push_back(createCoreModules(Ser, Spaces));
-  CustomSections.push_back(createCoreInstances(Ser, Spaces));
-  CustomSections.push_back(createCoreStack(Ser, Frames, Req.ForWasmgdb));
-  if (!Req.ForWasmgdb) {
-    std::optional<FunctionIndexer> Indexer;
-    if (!Spaces.getTables().empty() ||
-        std::any_of(Spaces.getGlobals().begin(), Spaces.getGlobals().end(),
-                    [](const auto *Glob) {
-                      return Glob->getGlobalType().getValType().isRefType();
-                    })) {
-      Indexer.emplace(Spaces);
-    }
-    CustomSections.push_back(createWasmEdgeTables(Ser, Spaces, Indexer));
-    CustomSections.push_back(createWasmEdgeInstances(Ser, Spaces));
-    CustomSections.push_back(createWasmEdgeGlobals(Ser, Spaces, Indexer));
-    Module.getTableSection() = createTable(Spaces);
-  }
-  Module.getMemorySection() = createMemory(Spaces);
-  Module.getGlobalSection() = createGlobals(Spaces, Req.ForWasmgdb);
-  Module.getDataSection() = createData(Spaces, Req.ForWasmgdb);
-  // The serializer emits the sections ordered by their start offsets, assign
-  // the offsets of a well-formed module to keep the section order valid.
-  Module.getTableSection().setStartOffset(1);
-  Module.getMemorySection().setStartOffset(2);
-  Module.getGlobalSection().setStartOffset(3);
-  Module.getDataSection().setStartOffset(4);
-  for (auto &Sec : CustomSections) {
-    Sec.setStartOffset(5);
-  }
-
   auto Res = Ser.serializeModule(Module);
   if (!Res) {
     spdlog::error("Failed to serialize coredump."sv);
+    if (Res.error() == ErrCode::Value::RuntimeError) {
+      return Unexpect(ErrCode::Value::CoredumpAllocationFailed);
+    }
     return Unexpect(Res);
   }
-
   const std::filesystem::path Path =
-      Req.Path.empty()
+      Out.empty()
           ? u8path("coredump." +
                    std::to_string(static_cast<uint64_t>(std::time(nullptr))))
-          : Req.Path;
+          : Out;
   const auto Name = u8string(Path);
   std::ofstream File(Path, std::ios::out | std::ios::binary);
   if (!File.is_open()) {
@@ -1655,11 +1025,62 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept {
              static_cast<std::streamsize>(Res->size()));
   File.close();
   if (File.fail()) {
+    std::error_code Error;
+    std::filesystem::remove(Path, Error);
     spdlog::error("Failed to write the coredump file {}."sv, Name);
     return Unexpect(ErrCode::Value::IllegalPath);
   }
   spdlog::info("Coredump generated at {}."sv, Name);
   return Path;
+}
+
+/// Capture the state in a window of the kind `Window`, and then write it with
+/// no window, in a NativeScope.
+Expect<std::filesystem::path> dump(const Request &Req,
+                                   GC::ExclusiveState Window) noexcept {
+  try {
+    const auto Module = captureModule(Req, Window);
+    if (!Module) {
+      return failDump(Module.error());
+    }
+    std::optional<GC::NativeScope> Native;
+    GC::enterNative(Native);
+    return writeDump(*Module, Req.Path);
+  } catch (const std::bad_alloc &) {
+    return failDump(ErrCode::Value::CoredumpAllocationFailed);
+  } catch (const std::length_error &) {
+    return failDump(ErrCode::Value::CoredumpAllocationFailed);
+  }
+}
+
+} // namespace
+
+Expect<std::filesystem::path>
+generateCoredump(const Runtime::StackManager &StackMgr,
+                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept {
+  spdlog::info("Generating coredump..."sv);
+  try {
+    std::vector<const ModuleInstance *> Modules;
+    for (const auto &Frame : StackMgr.getFramesSpan()) {
+      Modules.push_back(Frame.Module);
+    }
+    Modules.push_back(StackMgr.getModule());
+    Request Req;
+    Req.Modules = Modules;
+    Req.Stack = &StackMgr;
+    Req.PC = PC;
+    Req.ForWasmgdb = ForWasmgdb;
+    return dump(Req, GC::ExclusiveState::Stopping);
+  } catch (const std::bad_alloc &) {
+    return failDump(ErrCode::Value::CoredumpAllocationFailed);
+  } catch (const std::length_error &) {
+    return failDump(ErrCode::Value::CoredumpAllocationFailed);
+  }
+}
+
+Expect<std::filesystem::path> generate(const Request &Req) noexcept {
+  spdlog::info("Generating coredump..."sv);
+  return dump(Req, GC::ExclusiveState::HostReader);
 }
 
 } // namespace Coredump

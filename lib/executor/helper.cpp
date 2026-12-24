@@ -4,7 +4,6 @@
 #include "executor/executor.h"
 
 #include "common/spdlog.h"
-#include "runtime/storemgr.h"
 #include "system/fault.h"
 #include "system/stacktrace.h"
 
@@ -16,7 +15,6 @@
 #include <new>
 #include <optional>
 #include <shared_mutex>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -103,8 +101,6 @@ Expect<void> CallingFrame::writeResultRoot(uint32_t Index,
 
 namespace Executor {
 
-thread_local StopState *Executor::CurrentStop = nullptr;
-
 void Executor::reloadStop() noexcept {
   if (auto *const Running = GC::getThreadRecord().Invocations) {
     Running->reloadStop();
@@ -123,32 +119,41 @@ void Executor::endInvocations(GC::ThreadRecord &Thread,
 }
 
 Expect<void> Executor::InvocationScope::start(
-    const Producer &P, StopState *Launched,
+    Runtime::StackManager &StackMgr, const Producer &P, StopState *Launched,
     const Runtime::Component::Thread *Task) noexcept {
-  auto *const Started =
-      new (std::nothrow) Invocation(P, Outer, Launched, Task, CurrentStop);
+  auto *const Started = new (std::nothrow)
+      Invocation(P, Outer, Launched, Task, &ExecutionContext.Stop);
   if (unlikely(Started == nullptr)) {
     return Unexpect(ErrCode::Value::AllocationFailed);
   }
   Thread.Invocations = Started;
   Started->reloadStop();
+  StackMgr.setInvocation(*Started);
   return {};
 }
 
-Executor::SavedThreadLocal::SavedThreadLocal(
-    Executor &Ex, Runtime::StackManager &StackMgr,
-    [[maybe_unused]] const Runtime::Instance::FunctionInstance &Func) noexcept {
-  // Prepare the execution context.
-  SavedThis = This;
-  This = &Ex;
-
-  SavedExecutionContext = ExecutionContext;
-  ExecutionContext.StopToken = &Ex.Prod.getStopToken();
+Executor::SavedThreadLocal::SavedThreadLocal(Executor &Ex,
+                                             Runtime::StackManager &StackMgr,
+                                             ThreadDispatch &D,
+                                             GC::ThreadRecord &Thread) noexcept
+    : Dispatch(D), SavedThis(D.This), SavedStack(D.Stack),
+      SavedContext(D.Context), SavedUnwind(D.Unwind), SavedShadow(D.Shadow),
+      SavedStackLimit(D.StackLimit),
+      SavedActive(D.Active.load(std::memory_order_relaxed)),
+      SavedExecutionContext(ExecutionContext),
+      ShadowHead(StackMgr.getRegistration().getShadowHead()),
+      SavedShadowHead(ShadowHead.load(std::memory_order_relaxed)),
+      Running(StackMgr.getInvocation()),
+      SavedSlot(Running.bindSlot(&ExecutionContext.Stop)) {
   if (auto *Heap = Runtime::RefHeap::getGlobal()) {
     ExecutionContext.Heap = &Heap->getDescriptor();
   }
   ExecutionContext.PendingExnTagAddr =
       reinterpret_cast<void *const *>(&getPendingExn().Tag);
+  ExecutionContext.ShadowHead = &ShadowHead;
+  ExecutionContext.Dispatch = &D;
+  ExecutionContext.GCStopFlag =
+      &StackMgr.getRegistration().getController().getPollWord();
   if (Ex.Stat) {
     ExecutionContext.InstrCount = &Ex.Stat->getInstrCountRef();
     ExecutionContext.CostTable = Ex.Stat->getCostTable().data();
@@ -188,27 +193,44 @@ Executor::SavedThreadLocal::SavedThreadLocal(
     uintptr_t Limit = StackBudget < SP
                           ? SP - static_cast<uintptr_t>(StackBudget)
                           : static_cast<uintptr_t>(0);
-    const auto [Low, High] = getThreadStackBounds();
+    const uintptr_t Low = D.StackLow;
+    const uintptr_t High = D.StackHigh;
     const bool OnThreadStack = Low < SP && SP <= High;
     if (OnThreadStack) {
       Limit = std::max(Limit, Low + StackMargin);
     }
-    const auto Outer = reinterpret_cast<uintptr_t>(ExecutionContext.StackLimit);
+    const uintptr_t Outer = D.StackLimit;
     if (OnThreadStack ? Low < Outer && Outer <= High
                       : Outer <= SP + StackMargin) {
       Limit = std::max(Limit, Outer);
     }
     ExecutionContext.StackLimit = reinterpret_cast<uint8_t *>(Limit);
+    D.StackLimit = Limit;
+    if (!OnThreadStack) {
+      Allocation = D.addAllocation(Limit, reinterpret_cast<uintptr_t>(this));
+    }
   }
 
-  SavedCurrentStack = CurrentStack;
-  CurrentStack = &StackMgr;
+  D.This = &Ex;
+  D.Stack = &StackMgr;
+  D.Context = &ExecutionContext;
+  D.Unwind = Thread.PendingExn;
+  D.Shadow = &ShadowHead;
+  D.Active.store(true, std::memory_order_relaxed);
 }
 
 Executor::SavedThreadLocal::~SavedThreadLocal() noexcept {
-  CurrentStack = SavedCurrentStack;
   ExecutionContext = SavedExecutionContext;
-  This = SavedThis;
+  Running.bindSlot(SavedSlot);
+  restoreShadowHead();
+  Dispatch.Active.store(SavedActive, std::memory_order_relaxed);
+  Dispatch.removeAllocation(Allocation);
+  Dispatch.This = SavedThis;
+  Dispatch.Stack = SavedStack;
+  Dispatch.Context = SavedContext;
+  Dispatch.Unwind = SavedUnwind;
+  Dispatch.Shadow = SavedShadow;
+  Dispatch.StackLimit = SavedStackLimit;
 }
 
 Expect<void>
@@ -256,10 +278,13 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
   // RetIt: the return position when the entered function returns.
 
   // Check whether interruption occurred.
-  if (unlikely(CurrentStop->isStopped())) {
+  if (unlikely(StackMgr.getInvocation().getCurrentStop().isStopped())) {
     spdlog::error(ErrCode::Value::Interrupted);
     return Unexpect(ErrCode::Value::Interrupted);
   }
+
+  // One load of the code decides between the compiled and the interpreted path.
+  const auto *Compiled = Func.loadCompiled();
 
   // Bound the interpreter's heap stack, counting the frame and locals about to
   // be pushed; a tail call reuses the frame.
@@ -269,7 +294,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       StackSizeLimit = RuntimeConfigure::DefaultInterpreterStackSize;
     }
     const uint64_t LocalBytes =
-        Func.isWasmFunction()
+        Compiled == nullptr && Func.isWasmFunction()
             ? static_cast<uint64_t>(Func.getLocalNum()) * sizeof(ValVariant)
             : UINT64_C(0);
     const uint64_t StackSizeNeeded =
@@ -387,7 +412,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     // its resume point, so step it forward one instruction for `runCallOp`.
     const AST::InstrView::iterator Continuation = StackMgr.popFrame();
     return IsTailCall ? Continuation + 1 : Continuation;
-  } else if (Func.isCompiledFunction()) {
+  } else if (Compiled != nullptr) {
     // Compiled function case: Execute the function and jump to the
     // continuation.
 
@@ -400,45 +425,52 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        IsNativeEntry     // For native entry
     );
 
-    StackMgr.pollSafepoint();
-
     // Prepare arguments.
     Span<ValVariant> Args = StackMgr.getTopSpan(ArgsN);
     std::vector<ValVariant> Rets(RetsN);
-    SavedThreadLocal Saved(*this, StackMgr, Func);
+    auto Dispatch = enterCompiled();
+    if (unlikely(!Dispatch)) {
+      spdlog::error(Dispatch.error());
+      return Unexpect(Dispatch);
+    }
     auto &Thread = GC::getThreadRecord();
+    SavedThreadLocal Saved(*this, StackMgr, **Dispatch, Thread);
     auto *const Running = Thread.Invocations;
 
     ErrCode Err;
     try {
       // Get symbol and execute the function.
-      Fault FaultHandler;
+      Fault FaultHandler(**Dispatch);
+      struct Leave {
+        SavedThreadLocal &Saved;
+        Runtime::StackManager &StackMgr;
+      } LeaveData{Saved, StackMgr};
+      FaultHandler.setLeaveNative(
+          [](void *Data) noexcept {
+            auto &L = *static_cast<Leave *>(Data);
+            L.StackMgr.getRegistration().recover();
+            L.Saved.restoreShadowHead();
+          },
+          &LeaveData);
       uint32_t Code = PREPARE_FAULT(FaultHandler);
       if (Code != 0) {
-        StackMgr.getRegistration().recover();
+        FaultHandler.recover();
+        Saved.restoreShadowHead();
         endInvocations(Thread, Running);
         Running->getScope().recover();
-        auto InnerStackTrace = FaultHandler.stacktrace();
-        {
-          std::array<void *, 256> Buffer;
-          auto OuterStackTrace = stackTrace(Buffer);
-          while (!OuterStackTrace.empty() && !InnerStackTrace.empty() &&
-                 InnerStackTrace[InnerStackTrace.size() - 1] ==
-                     OuterStackTrace[OuterStackTrace.size() - 1]) {
-            InnerStackTrace = InnerStackTrace.first(InnerStackTrace.size() - 1);
-            OuterStackTrace = OuterStackTrace.first(OuterStackTrace.size() - 1);
-          }
+        if (auto *Unwind = (*Dispatch)->Unwind) {
+          Unwind->clear();
         }
-        auto LiveModules = collectLiveModules(StackMgr);
         StackTraceSize =
-            compiledStackTrace(LiveModules, InnerStackTrace, StackTrace).size();
+            compiledStackTrace(StackMgr, (*Dispatch)->Diagnostics, StackTrace)
+                .size();
         Err = ErrCode(static_cast<ErrCategory>(Code >> 24), Code);
       } else {
         auto &Wrapper = FuncType.getSymbol();
         Wrapper(
             &const_cast<Runtime::Instance::ModuleInstance *>(Func.getModule())
                  ->ModCtx,
-            &ExecutionContext, Func.getSymbol().get(), Args.data(),
+            &ExecutionContext, const_cast<void *>(Compiled), Args.data(),
             Rets.data());
       }
     } catch (const ErrCode &E) {
@@ -516,58 +548,12 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
   }
 }
 
-std::vector<const Runtime::Instance::ModuleInstance *>
-Executor::collectLiveModules(
-    const Runtime::StackManager &StackMgr) const noexcept {
-  std::vector<const Runtime::Instance::ModuleInstance *> Modules;
-  std::unordered_set<const Runtime::Instance::ModuleInstance *> Seen;
-  auto AddModule = [&](const Runtime::Instance::ModuleInstance *M) {
-    if (M != nullptr && Seen.insert(M).second) {
-      Modules.push_back(M);
-    }
-  };
-
-  for (const auto &Frame : StackMgr.getFramesSpan()) {
-    AddModule(Frame.Module);
-  }
-
-  std::unordered_set<Runtime::StoreManager *> Stores;
-  auto GatherStores = [&](const Runtime::Instance::ModuleInstance *M) {
-    if (M == nullptr) {
-      return;
-    }
-    std::shared_lock Lock(M->Mutex);
-    for (const auto &Entry : M->LinkedStore) {
-      Stores.insert(Entry.first.first);
-    }
-  };
-
-  const size_t SeedCount = Modules.size();
-  for (size_t I = 0; I < SeedCount; ++I) {
-    GatherStores(Modules[I]);
-    for (const auto *Func : Modules[I]->getFunctionInstances()) {
-      if (Func != nullptr) {
-        GatherStores(Func->getModule());
-      }
-    }
-  }
-
-  for (auto *Store : Stores) {
-    Store->getModuleList([&AddModule](const auto &NamedMod) {
-      for (const auto &Entry : NamedMod) {
-        AddModule(Entry.second);
-      }
-    });
-  }
-  return Modules;
-}
-
 Expect<void>
 Executor::branchToLabel(Runtime::StackManager &StackMgr,
                         const AST::Instruction::JumpDescriptor &JumpDesc,
                         AST::InstrView::iterator &PC) noexcept {
   // Check whether interruption occurred.
-  if (unlikely(CurrentStop->isStopped())) {
+  if (unlikely(StackMgr.getInvocation().getCurrentStop().isStopped())) {
     spdlog::error(ErrCode::Value::Interrupted);
     return Unexpect(ErrCode::Value::Interrupted);
   }

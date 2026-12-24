@@ -47,9 +47,13 @@
 #include "runtime/instance/tag.h"
 #include "runtime/refheap.h"
 #include "runtime/sharedstate.h"
+#include "runtime/stackmgr.h"
 #include "runtime/storemgr.h"
 #include "runtime/typetable.h"
 #include "system/allocator.h"
+#include "system/coderange.h"
+#include "system/dispatch.h"
+#include "system/fault.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -181,7 +185,8 @@ struct LayoutDigest {
                     offsetof(T, TypeIdx));
     WASMEDGE_LAYOUT(Runtime::Instance::FunctionInstance,
                     offsetof(T, CompiledCode), offsetof(T, Data),
-                    offsetof(T, HostTypeId), offsetof(T, HeapOffset));
+                    offsetof(T, Published), offsetof(T, HostTypeId),
+                    offsetof(T, HeapOffset));
     WASMEDGE_LAYOUT(Runtime::Instance::FunctionInstance::WasmFunction,
                     offsetof(T, Locals), offsetof(T, LocalNum),
                     offsetof(T, Instrs));
@@ -228,8 +233,30 @@ struct LayoutDigest {
                     offsetof(T, Version), offsetof(T, Fingerprint));
     WASMEDGE_LAYOUT(Runtime::SharedState, offsetof(T, Prefix),
                     offsetof(T, LayoutDigest), offsetof(T, Domain),
-                    offsetof(T, GetThreadRecord), offsetof(T, Heap),
-                    offsetof(T, LastLoadId), offsetof(T, Types));
+                    offsetof(T, GetThreadRecord), offsetof(T, GetDispatch),
+                    offsetof(T, EnterCompiled), offsetof(T, Intrinsics),
+                    offsetof(T, Heap), offsetof(T, LastLoadId),
+                    offsetof(T, Types), offsetof(T, CodeRanges));
+    WASMEDGE_LAYOUT(
+        ThreadDispatch, offsetof(T, This), offsetof(T, Stack),
+        offsetof(T, Context), offsetof(T, Unwind), offsetof(T, Target),
+        offsetof(T, Active), offsetof(T, StackLow), offsetof(T, StackHigh),
+        offsetof(T, GuardLow), offsetof(T, GuardHigh), offsetof(T, StackLimit),
+        offsetof(T, AltStack), offsetof(T, AltStackSize),
+        offsetof(T, NeedsStackReset), offsetof(T, IsStackBroken),
+        offsetof(T, Shadow), offsetof(T, AllocationCount),
+        offsetof(T, Allocations), offsetof(T, Diagnostics));
+    WASMEDGE_LAYOUT(RecordAllocation, offsetof(T, Begin), offsetof(T, End));
+    WASMEDGE_LAYOUT(DiagnosticBuffer, offsetof(T, Code), offsetof(T, PC),
+                    offsetof(T, Count), offsetof(T, PCOnly),
+                    offsetof(T, Records));
+    WASMEDGE_LAYOUT(DiagnosticRecord, offsetof(T, Address));
+    WASMEDGE_LAYOUT(CodeRangeTable, offsetof(T, Mutex), offsetof(T, Count),
+                    offsetof(T, Chunks), offsetof(T, FreeHead),
+                    offsetof(T, Live));
+    WASMEDGE_LAYOUT(CodeRangeTable::Record, offsetof(T, Start),
+                    offsetof(T, End), offsetof(T, Sequence),
+                    offsetof(T, NextFree));
     WASMEDGE_LAYOUT(
         Runtime::RefHeap, offsetof(T, Mode), offsetof(T, DataBase),
         offsetof(T, ObjectBase), offsetof(T, NoAccess), offsetof(T, DataTable),
@@ -272,19 +299,21 @@ struct LayoutDigest {
   /// The collector, the records of a thread, and the state of an invocation.
   static constexpr uint64_t getCollector(uint64_t H) noexcept {
     WASMEDGE_LAYOUT(
-        GC::Controller, offsetof(T, Gate), offsetof(T, Alloc),
+        GC::Controller, offsetof(T, Heap), offsetof(T, Alloc),
         offsetof(T, RegistryMtx), offsetof(T, ResumeCV), offsetof(T, StoppedCV),
-        offsetof(T, StopFlag), offsetof(T, Stopper), offsetof(T, RunningCount),
+        offsetof(T, PollWord), offsetof(T, Stopper), offsetof(T, RunningCount),
         offsetof(T, Records), offsetof(T, ControllerMtx), offsetof(T, TokenCV),
         offsetof(T, ShutdownCV), offsetof(T, Token), offsetof(T, TokenOwner),
         offsetof(T, ActiveCoordinators), offsetof(T, NextTicket),
         offsetof(T, ServedTicket), offsetof(T, Drivers), offsetof(T, ShutDown),
-        offsetof(T, CycleRequested), offsetof(T, NextAutoCycle),
-        offsetof(T, WorkerStartMtx), offsetof(T, Workers), offsetof(T, Pool));
-    WASMEDGE_LAYOUT(GC::Controller::MutatorRecord, offsetof(T, Tid),
-                    offsetof(T, State), offsetof(T, Top),
-                    offsetof(T, Callbacks), offsetof(T, LastRelease),
-                    offsetof(T, Prev), offsetof(T, Next));
+        offsetof(T, NextAutoCycle), offsetof(T, WorkerStartMtx),
+        offsetof(T, Workers), offsetof(T, Pool));
+    WASMEDGE_LAYOUT(
+        GC::Controller::MutatorRecord, offsetof(T, Tid), offsetof(T, State),
+        offsetof(T, Top), offsetof(T, Callbacks), offsetof(T, LastRelease),
+        offsetof(T, ShadowHead), offsetof(T, Prev), offsetof(T, Next));
+    WASMEDGE_LAYOUT(GC::ShadowFrame, offsetof(T, Prev), offsetof(T, Count),
+                    offsetof(T, Slots));
     WASMEDGE_LAYOUT(GC::Controller::WorkerPool, offsetof(T, Signals),
                     offsetof(T, Threads));
     WASMEDGE_LAYOUT(
@@ -345,23 +374,27 @@ struct LayoutDigest {
                     offsetof(T, Generation), offsetof(T, Owner));
     WASMEDGE_LAYOUT(Executor::Invocation, offsetof(T, Outer), offsetof(T, Own),
                     offsetof(T, Launched), offsetof(T, Task),
-                    offsetof(T, State), offsetof(T, Scope));
+                    offsetof(T, State), offsetof(T, Scope), offsetof(T, Slot),
+                    offsetof(T, Current));
     WASMEDGE_LAYOUT(Executor::Producer, offsetof(T, State));
     WASMEDGE_LAYOUT(Executor::Producer::SharedState, offsetof(T, LaunchMutex),
-                    offsetof(T, LaunchCond), offsetof(T, ActiveInvocations),
-                    offsetof(T, AsyncCalls), offsetof(T, Closing),
-                    offsetof(T, CleanupPending), offsetof(T, Generation),
-                    offsetof(T, StopToken), offsetof(T, CleanupMutex),
+                    offsetof(T, LaunchCond), offsetof(T, AsyncCalls),
+                    offsetof(T, Closing), offsetof(T, CleanupPending),
+                    offsetof(T, Generation), offsetof(T, CleanupMutex),
                     offsetof(T, WaitMutex), offsetof(T, Waits));
     WASMEDGE_LAYOUT(Executor::Executor, offsetof(T, Conf), offsetof(T, Stat),
                     offsetof(T, Prod), offsetof(T, HostFuncHelper),
                     offsetof(T, LazyCompilationHandler));
-    H = mixTypes<Configure, Statistics::Statistics>(H);
+    H = mixTypes<Configure, Statistics::Statistics, Fault>(H);
+    WASMEDGE_LAYOUT(Runtime::StackManager, offsetof(T, ValueStack),
+                    offsetof(T, FrameStack), offsetof(T, Reg),
+                    offsetof(T, Running), Runtime::StackManager::IsChecked);
     WASMEDGE_LAYOUT(Executor::Executor::ExecutorContext,
                     offsetof(T, InstrCount), offsetof(T, CostTable),
-                    offsetof(T, Gas), offsetof(T, GasLimit),
-                    offsetof(T, StopToken), offsetof(T, PendingExnTagAddr),
-                    offsetof(T, StackLimit), offsetof(T, Heap));
+                    offsetof(T, Gas), offsetof(T, GasLimit), offsetof(T, Stop),
+                    offsetof(T, PendingExnTagAddr), offsetof(T, StackLimit),
+                    offsetof(T, Heap), offsetof(T, ShadowHead),
+                    offsetof(T, GCStopFlag));
     return H;
   }
 

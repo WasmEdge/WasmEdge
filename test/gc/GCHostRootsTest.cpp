@@ -16,6 +16,7 @@
 
 #include "../common/allocfail.h"
 #include "gchelpers.h"
+#include "gcmodule.h"
 
 #include "common/configure.h"
 #include "common/types.h"
@@ -35,6 +36,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -52,7 +54,6 @@ using GC::RootKind;
 using GC::RootReservation;
 using Runtime::Instance::ExceptionInstance;
 
-const ValType kAnyRef(TypeCode::RefNull, TypeCode::AnyRef);
 constexpr RootKind kKinds[] = {RootKind::Host, RootKind::Scoped,
                                RootKind::Operation, RootKind::AsyncResult};
 
@@ -719,6 +720,539 @@ TEST(GCHostRootsTest, ExecutorRetainsObjects) {
   EXPECT_EQ(Count(), 3U);
   Exec.reset();
   EXPECT_EQ(Count(), 0U);
+}
+
+// (module
+//   (type $Node (struct (field (mut i32)) (field (mut anyref))))
+//   (import "host" "make" (func $make (result anyref)))
+//   (import "host" "collect" (func $collect))
+//   (import "host" "call" (func $call (result anyref)))
+//   (import "host" "release" (func $release))
+//   (global $g (export "g") (mut anyref) (ref.null any))
+//   (func (export "reuse") (result i32)
+//     (call $make) (drop) (i32.const 7) (call $collect))
+//   (func (export "kept") (result i32)
+//     (call $make) (call $collect) (ref.is_null))
+//   (func (export "node") (param i32) (result anyref)
+//     (struct.new $Node (local.get 0) (ref.null any)))
+//   (func (export "nodes") (result anyref anyref anyref)
+//     (struct.new $Node (i32.const 1) (ref.null any))
+//     (struct.new $Node (i32.const 2) (ref.null any))
+//     (struct.new $Node (i32.const 3) (ref.null any)))
+//   (func (export "swap") (param i32)
+//     (global.set $g (struct.new $Node (local.get 0) (ref.null any))))
+//   (func (export "result") (result i32)
+//     (call $call) (call $release)
+//     (struct.get $Node 0 (ref.cast (ref $Node))))
+//   (func (export "late") (result anyref) (call $call))
+//   (func (export "collect") (call $collect)))
+const std::array<Byte, 280> HostRootsWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x21, 0x07, 0x5f,
+    0x02, 0x7f, 0x01, 0x6e, 0x01, 0x60, 0x00, 0x01, 0x6e, 0x60, 0x00, 0x00,
+    0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60, 0x00, 0x03,
+    0x6e, 0x6e, 0x6e, 0x60, 0x01, 0x7f, 0x00, 0x02, 0x37, 0x04, 0x04, 0x68,
+    0x6f, 0x73, 0x74, 0x04, 0x6d, 0x61, 0x6b, 0x65, 0x00, 0x01, 0x04, 0x68,
+    0x6f, 0x73, 0x74, 0x07, 0x63, 0x6f, 0x6c, 0x6c, 0x65, 0x63, 0x74, 0x00,
+    0x02, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00,
+    0x01, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x07, 0x72, 0x65, 0x6c, 0x65, 0x61,
+    0x73, 0x65, 0x00, 0x02, 0x03, 0x09, 0x08, 0x03, 0x03, 0x04, 0x05, 0x06,
+    0x03, 0x01, 0x02, 0x06, 0x06, 0x01, 0x6e, 0x01, 0xd0, 0x6e, 0x0b, 0x07,
+    0x44, 0x09, 0x01, 0x67, 0x03, 0x00, 0x05, 0x72, 0x65, 0x75, 0x73, 0x65,
+    0x00, 0x04, 0x04, 0x6b, 0x65, 0x70, 0x74, 0x00, 0x05, 0x04, 0x6e, 0x6f,
+    0x64, 0x65, 0x00, 0x06, 0x05, 0x6e, 0x6f, 0x64, 0x65, 0x73, 0x00, 0x07,
+    0x04, 0x73, 0x77, 0x61, 0x70, 0x00, 0x08, 0x06, 0x72, 0x65, 0x73, 0x75,
+    0x6c, 0x74, 0x00, 0x09, 0x04, 0x6c, 0x61, 0x74, 0x65, 0x00, 0x0a, 0x07,
+    0x63, 0x6f, 0x6c, 0x6c, 0x65, 0x63, 0x74, 0x00, 0x0b, 0x0a, 0x59, 0x08,
+    0x09, 0x00, 0x10, 0x00, 0x1a, 0x41, 0x07, 0x10, 0x01, 0x0b, 0x07, 0x00,
+    0x10, 0x00, 0x10, 0x01, 0xd1, 0x0b, 0x09, 0x00, 0x20, 0x00, 0xd0, 0x6e,
+    0xfb, 0x00, 0x00, 0x0b, 0x17, 0x00, 0x41, 0x01, 0xd0, 0x6e, 0xfb, 0x00,
+    0x00, 0x41, 0x02, 0xd0, 0x6e, 0xfb, 0x00, 0x00, 0x41, 0x03, 0xd0, 0x6e,
+    0xfb, 0x00, 0x00, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0xd0, 0x6e, 0xfb, 0x00,
+    0x00, 0x24, 0x00, 0x0b, 0x0d, 0x00, 0x10, 0x02, 0x10, 0x03, 0xfb, 0x16,
+    0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x02, 0x0b, 0x04,
+    0x00, 0x10, 0x01, 0x0b};
+
+TEST(GCHostRootsTest, ReusedSlotFreesStruct) {
+  // Test a struct whose only reference is on the value stack, across a call
+  // that collects.
+  //
+  //   1.  The slot was popped and reused for an `i32`. The cycle frees it.
+  //   2.  The slot still holds it. It survives, and the next cycle after the
+  //       function returns frees it.
+  forEachEngine([](Engine E) {
+    ShadowRunner S(E);
+    ASSERT_NE(S.R.instantiate(HostRootsWasm), nullptr);
+    std::optional<bool> Kept;
+    S.AfterCollect = [&] { Kept = isLiveInProcess(S.Made.getOffset()); };
+
+    // 1.
+    S.Made = newProcessNode(1);
+    EXPECT_EQ(S.R.call("reuse"), 7U);
+    ASSERT_TRUE(Kept.has_value());
+    EXPECT_FALSE(*Kept);
+
+    // 2.
+    Kept.reset();
+    S.Made = newProcessNode(2);
+    EXPECT_EQ(S.R.call("kept"), 0U);
+    ASSERT_TRUE(Kept.has_value());
+    EXPECT_TRUE(*Kept);
+    EXPECT_TRUE(getProcessController().collect());
+    EXPECT_FALSE(isLiveInProcess(S.Made.getOffset()));
+  });
+}
+
+TEST(GCHostRootsTest, ProposalOffHoldsStruct) {
+  // Test an executor with the GC proposal off, whose table holds a struct as
+  // an externref. Collections that an executor with the proposal runs keep the
+  // struct until the table drops it.
+  // (module
+  //   (import "host" "extern" (func $extern (result externref)))
+  //   (table (export "t") 1 externref)
+  //   (func (export "hold") (table.set 0 (i32.const 0) (call $extern)))
+  //   (func (export "free") (table.set 0 (i32.const 0) (ref.null extern))))
+  const std::array<Byte, 88> ExternWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x01, 0x6f, 0x60, 0x00, 0x00, 0x02, 0x0f, 0x01, 0x04,
+      0x68, 0x6f, 0x73, 0x74, 0x06, 0x65, 0x78, 0x74, 0x65, 0x72, 0x6e,
+      0x00, 0x00, 0x03, 0x03, 0x02, 0x01, 0x01, 0x04, 0x04, 0x01, 0x6f,
+      0x00, 0x01, 0x07, 0x13, 0x03, 0x01, 0x74, 0x01, 0x00, 0x04, 0x68,
+      0x6f, 0x6c, 0x64, 0x00, 0x01, 0x04, 0x66, 0x72, 0x65, 0x65, 0x00,
+      0x02, 0x0a, 0x13, 0x02, 0x08, 0x00, 0x41, 0x00, 0x10, 0x00, 0x26,
+      0x00, 0x0b, 0x08, 0x00, 0x41, 0x00, 0xd0, 0x6f, 0x26, 0x00, 0x0b};
+  forEachEngine([&](Engine E) {
+    Configure NoGC;
+    NoGC.removeProposal(Proposal::GC);
+    ShadowRunner Holder(E, NoGC);
+    ASSERT_NE(Holder.R.instantiate(ExternWasm), nullptr);
+    ShadowRunner Collector(E);
+    ASSERT_NE(Collector.R.instantiate(HostRootsWasm), nullptr);
+    Holder.Made = newProcessNode(5);
+    ASSERT_TRUE(Holder.R.invoke("hold"));
+    for (int I = 0; I < 2; ++I) {
+      ASSERT_TRUE(Collector.R.invoke("collect"));
+      EXPECT_TRUE(isLiveInProcess(Holder.Made.getOffset()));
+    }
+    ASSERT_TRUE(Holder.R.invoke("free"));
+    ASSERT_TRUE(Collector.R.invoke("collect"));
+    EXPECT_FALSE(isLiveInProcess(Holder.Made.getOffset()));
+  });
+}
+
+TEST(GCHostRootsTest, RetainedGetterDuringMarking) {
+  // Test a retained read of a table entry while a cycle marks. Another thread
+  // then replaces the entry. The struct survives that cycle and the next one,
+  // and is freed after its release.
+  ShadowRunner S(Engine::Interpreter);
+  auto &R = S.R;
+  auto *Inst = R.instantiate(HostRootsWasm);
+  ASSERT_NE(Inst, nullptr);
+  auto *Glob = Inst->findGlobalExports("g");
+  ASSERT_NE(Glob, nullptr);
+  auto &Ex = R.getExecutor();
+  ASSERT_TRUE(R.invoke("swap", {ValVariant(8U)}));
+  RefVariant Read;
+  {
+    HeldCycle Held;
+    Held.start();
+    const auto Got = Ex.getValueRetained(*Glob);
+    ASSERT_TRUE(Got);
+    Read = Got->get<RefVariant>();
+    std::thread([&] {
+      ASSERT_TRUE(R.invoke("swap", {ValVariant(9U)}));
+    }).join();
+  }
+  EXPECT_TRUE(isLiveInProcess(Read.getOffset()));
+  EXPECT_EQ(getProcessValue(Read), 8U);
+  EXPECT_TRUE(getProcessController().collect());
+  EXPECT_TRUE(isLiveInProcess(Read.getOffset()));
+  EXPECT_TRUE(Ex.releaseRef(Read));
+  EXPECT_TRUE(getProcessController().collect());
+  EXPECT_FALSE(isLiveInProcess(Read.getOffset()));
+}
+
+TEST(GCHostRootsTest, RootHandoffInHandshake) {
+  // Test a thread in a NativeScope that moves a struct from one root to another
+  // while a cycle takes its first handshake. The cycle lets the thread go on
+  // before it stops the mutators. The struct survives, and is freed after the
+  // new root ends. Best-effort race: no seam is inside the handshake.
+  //
+  //   1.  From a scoped root to a host root.
+  //   2.  From a host root to a scoped root, by `releaseAllRefs`.
+  //   3.  From a scoped root to the root of an async result.
+  GC_TEST_ENV(E);
+  for (int Case = 1; Case <= 3; ++Case) {
+    SCOPED_TRACE(Case);
+    for (int Run = 0; Run < 20; ++Run) {
+      const int Producer = 0;
+      const auto Node = newNode(E, 1);
+      const RootKind From = Case == 2 ? RootKind::Host : RootKind::Scoped;
+      const RootKind To = Case == 1   ? RootKind::Host
+                          : Case == 2 ? RootKind::Scoped
+                                      : RootKind::AsyncResult;
+      std::optional<RootReservation> Old =
+          reserveRoots(E, From, &Producer, {Node});
+      Old->commit();
+      std::optional<RootReservation> New;
+      std::atomic<bool> Inserted{false}, Go{false};
+      std::thread Mover([&] {
+        std::vector<ValVariant> Stack;
+        GC::Registration Reg(*E.Ctrl, Stack, nullptr);
+        const GC::NativeScope Native(*E.Ctrl);
+        New = reserveRoots(E, To, &Producer, {Node});
+        New->commit();
+        Inserted.store(true);
+        waitFor([&] { return Go.load(); });
+        endRoots(E, From, &Producer, Old);
+      });
+      waitFor([&] { return Inserted.load(); });
+      GC::Allocator::Hooks H;
+      H.PreCycle = [&] { Go.store(true); };
+      E.alloc().setHooks(std::move(H));
+      EXPECT_TRUE(E.Ctrl->collect());
+      E.alloc().setHooks({});
+      Mover.join();
+      EXPECT_TRUE(E.isLive(Node));
+      EXPECT_TRUE(E.Ctrl->collect());
+      EXPECT_TRUE(E.isLive(Node));
+      endRoots(E, To, &Producer, New);
+      EXPECT_TRUE(E.Ctrl->collect());
+      EXPECT_FALSE(E.isLive(Node));
+    }
+  }
+  EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
+}
+
+TEST(GCHostRootsTest, ResultHeldInPostHostHook) {
+  // Test a host function that returns a struct from a nested call. Its root
+  // from the nested call ends, and the post-host hook waits until a cycle
+  // passed its first handshake. The struct reaches the caller, and is freed
+  // after the call.
+  forEachEngine([](Engine E) {
+    ShadowRunner S(E);
+    ASSERT_NE(S.R.instantiate(HostRootsWasm), nullptr);
+    auto &Ex = S.R.getExecutor();
+    const uint64_t Start = getSettledBytes();
+    bool Armed = false;
+    S.Call = [&] {
+      auto Res = S.R.invoke("node", {ValVariant(9U)});
+      EXPECT_TRUE(Res);
+      const auto Ref = Res ? (*Res)[0].first.get<RefVariant>() : RefVariant();
+      EXPECT_TRUE(Ex.releaseRef(Ref));
+      Armed = true;
+      return Ref;
+    };
+    ASSERT_TRUE(Ex.registerPostHostFunction(&S, [&](void *) {
+      if (std::exchange(Armed, false)) {
+        S.Held.start();
+      }
+    }));
+    EXPECT_EQ(S.R.call("result"), 9U);
+    EXPECT_EQ(getSettledBytes(), Start);
+  });
+}
+
+TEST(GCHostRootsTest, NestedCallbackRoots) {
+  // Test two threads, each in a callback in a callback. Each ends the producer
+  // of a host root in its inner callback: the one on this thread while a cycle
+  // traces, after the cycle marked the root. Each struct stays until the inner
+  // callback of its thread ends.
+  GC_TEST_ENV(E);
+  const int Mine = 0, Theirs = 0;
+  const auto MyNode = newNode(E, 1), TheirNode = newNode(E, 2);
+  reserveRoots(E, RootKind::Host, &Mine, {MyNode}).commit();
+  reserveRoots(E, RootKind::Host, &Theirs, {TheirNode}).commit();
+  std::atomic<int> Step{0};
+  std::thread Other([&] {
+    std::vector<ValVariant> Stack;
+    GC::Registration Reg(*E.Ctrl, Stack, nullptr);
+    {
+      const GC::CallbackScope Outer(Reg);
+      const GC::CallbackScope Inner(Reg);
+      E.alloc().releaseAllRefs(&Theirs);
+      const GC::NativeScope Native(*E.Ctrl);
+      Step.store(1);
+      waitFor([&] { return Step.load() == 2; });
+    }
+  });
+  std::vector<ValVariant> Stack;
+  GC::Registration Reg(*E.Ctrl, Stack, nullptr);
+  {
+    const GC::CallbackScope Outer(Reg);
+    {
+      const GC::CallbackScope Inner(Reg);
+      waitFor([&] { return Step.load() == 1; });
+      collectWhileTracing(E, [&] { E.alloc().releaseAllRefs(&Mine); });
+      EXPECT_TRUE(E.isLive(MyNode));
+      EXPECT_TRUE(E.Ctrl->collect());
+      EXPECT_TRUE(E.isLive(MyNode));
+      EXPECT_TRUE(E.isLive(TheirNode));
+      Step.store(2);
+      Other.join();
+      EXPECT_TRUE(E.Ctrl->collect());
+      EXPECT_TRUE(E.isLive(MyNode));
+      EXPECT_FALSE(E.isLive(TheirNode));
+    }
+    EXPECT_TRUE(E.Ctrl->collect());
+    EXPECT_FALSE(E.isLive(MyNode));
+  }
+}
+
+TEST(GCHostRootsTest, DeferredReleaseIsScanned) {
+  // Test a host function that writes a retained struct as its result, releases
+  // its root, and returns while a cycle marks. The caller reads the struct,
+  // which is freed after the call.
+  forEachEngine([](Engine E) {
+    ShadowRunner S(E);
+    ASSERT_NE(S.R.instantiate(HostRootsWasm), nullptr);
+    auto &Ex = S.R.getExecutor();
+    const uint64_t Start = getSettledBytes();
+    S.Call = [&] {
+      const auto Ref = newProcessNode(4);
+      const RefVariant Refs[] = {Ref};
+      EXPECT_TRUE(Ex.retainRefs(Refs));
+      EXPECT_TRUE(Ex.releaseRef(Ref));
+      S.Held.start();
+      return Ref;
+    };
+    EXPECT_EQ(S.R.call("result"), 4U);
+    EXPECT_EQ(getSettledBytes(), Start);
+  });
+}
+
+TEST(GCHostRootsTest, ResultCopyHoldsObjects) {
+  // Test the copy of three struct results by `Executor::invoke`, and retained
+  // reads of a global that the guest replaces, while another thread collects
+  // in a loop. Every struct is live when the host gets it. Best-effort race: no
+  // seam is between the pop of the results and the commit of their roots.
+  forEachEngine([](Engine E) {
+    ShadowRunner S(E);
+    auto &R = S.R;
+    auto *Inst = R.instantiate(HostRootsWasm);
+    ASSERT_NE(Inst, nullptr);
+    auto *Glob = Inst->findGlobalExports("g");
+    ASSERT_NE(Glob, nullptr);
+    auto &Ex = R.getExecutor();
+    const uint64_t Start = getSettledBytes();
+    std::atomic<bool> Done{false};
+    std::thread Collector([&] {
+      while (!Done.load()) {
+        EXPECT_TRUE(getProcessController().collect());
+      }
+    });
+    ThreadGuard Guard(Collector, &Done);
+    for (uint32_t Run = 0; Run < 200; ++Run) {
+      auto Res = R.invoke("nodes");
+      ASSERT_TRUE(Res);
+      ASSERT_EQ(Res->size(), 3U);
+      for (uint32_t I = 0; I < 3; ++I) {
+        const auto Ref = (*Res)[I].first.get<RefVariant>();
+        EXPECT_TRUE(isLiveInProcess(Ref.getOffset()));
+        EXPECT_EQ(getProcessValue(Ref), I + 1);
+        EXPECT_TRUE(Ex.releaseRef(Ref));
+      }
+      ASSERT_TRUE(R.invoke("swap", {ValVariant(Run)}));
+      const auto Got = Ex.getValueRetained(*Glob);
+      ASSERT_TRUE(Got);
+      const auto Ref = Got->get<RefVariant>();
+      EXPECT_TRUE(isLiveInProcess(Ref.getOffset()));
+      EXPECT_EQ(getProcessValue(Ref), Run);
+      EXPECT_TRUE(Ex.releaseRef(Ref));
+    }
+    Guard.finish();
+    ASSERT_TRUE(R.invoke("swap", {ValVariant(0U)}));
+    EXPECT_EQ(getSettledBytes(), Start + 64U);
+  });
+}
+
+TEST(GCHostRootsTest, RootIndexWalkIsBounded) {
+  // Test a cycle after one million host roots and their release. The walk of
+  // the root index covers each bucket that the roots used, so this test
+  // records the time of a cycle before and after, and checks that no root
+  // stays.
+  constexpr uint32_t kRoots = 1U << 20;
+  GC_TEST_ENV(E);
+  const auto Time = [&E] {
+    auto Best = std::chrono::steady_clock::duration::max();
+    for (int I = 0; I < 5; ++I) {
+      const auto T0 = std::chrono::steady_clock::now();
+      EXPECT_TRUE(E.Ctrl->collect());
+      Best = std::min(Best, std::chrono::steady_clock::now() - T0);
+    }
+    return std::chrono::duration_cast<std::chrono::microseconds>(Best).count();
+  };
+  const int Producer = 0;
+  const auto Node = newNode(E, 1);
+  const auto Before = Time();
+  reserveRoots(E, RootKind::Host, &Producer,
+               std::vector<RefVariant>(kRoots, Node))
+      .commit();
+  EXPECT_EQ(E.alloc().getRootCount(RootKind::Host, &Producer), kRoots);
+  E.alloc().releaseAllRefs(&Producer);
+  EXPECT_EQ(E.alloc().getRootCount(RootKind::Host, &Producer), 0U);
+  const auto After = Time();
+  EXPECT_FALSE(E.isLive(Node));
+  RecordProperty("CycleMicrosBefore", std::to_string(Before));
+  RecordProperty("CycleMicrosAfter", std::to_string(After));
+}
+
+TEST(GCHostRootsTest, GuardedLoadThenRetain) {
+  // Test a guarded load of a table entry, then a writer that replaces the
+  // entry and a cycle that frees the old struct, then a retained read. The read
+  // gives the new struct with a root.
+  //
+  //   1.  A host function holds the guard on a latch, and the test thread
+  //       writes and collects.
+  //   2.  The test thread does each step.
+  // (module
+  //   (import "host" "call" (func $call (result anyref)))
+  //   (table (export "t") 1 anyref)
+  //   (func (export "late") (result anyref) (call $call)))
+  const std::array<Byte, 62> GuardedWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x6e, 0x02, 0x0d, 0x01, 0x04, 0x68, 0x6f, 0x73,
+      0x74, 0x04, 0x63, 0x61, 0x6c, 0x6c, 0x00, 0x00, 0x03, 0x02, 0x01,
+      0x00, 0x04, 0x04, 0x01, 0x6e, 0x00, 0x01, 0x07, 0x0c, 0x02, 0x01,
+      0x74, 0x01, 0x00, 0x04, 0x6c, 0x61, 0x74, 0x65, 0x00, 0x01, 0x0a,
+      0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+  ShadowRunner S(Engine::Interpreter);
+  auto *Inst = S.R.instantiate(GuardedWasm);
+  ASSERT_NE(Inst, nullptr);
+  auto *Tab = Inst->findTableExports("t");
+  ASSERT_NE(Tab, nullptr);
+  auto &Ex = S.R.getExecutor();
+  const auto Check = [&](RefVariant Old, RefVariant New, RefVariant Got) {
+    EXPECT_TRUE(Got.isSameRef(New));
+    EXPECT_FALSE(isLiveInProcess(Old.getOffset()));
+    EXPECT_TRUE(getProcessController().collect());
+    EXPECT_TRUE(isLiveInProcess(New.getOffset()));
+    EXPECT_TRUE(Ex.releaseRef(New));
+    ASSERT_TRUE(Tab->setRefAddr(0, RefVariant()));
+    EXPECT_TRUE(getProcessController().collect());
+    EXPECT_FALSE(isLiveInProcess(New.getOffset()));
+  };
+
+  // 1.
+  {
+    const auto Old = newProcessNode(1);
+    ASSERT_TRUE(Tab->setRefAddr(0, Old));
+    std::atomic<bool> Loaded{false}, Go{false};
+    RefVariant Seen, Got;
+    S.Call = [&] {
+      {
+        const auto Guard = Tab->readLock();
+        Seen = Guard.load(0);
+        Loaded.store(true);
+        waitFor([&] { return Go.load(); });
+      }
+      auto Res = Ex.getRefRetained(*Tab, 0);
+      EXPECT_TRUE(Res);
+      Got = Res ? *Res : RefVariant();
+      return RefVariant();
+    };
+    std::thread Caller([&] { EXPECT_TRUE(S.R.invoke("late")); });
+    ThreadGuard CallerGuard(Caller, &Go);
+    waitFor([&] { return Loaded.load(); });
+    const auto New = newProcessNode(2);
+    ASSERT_TRUE(Tab->setRefAddr(0, New));
+    EXPECT_TRUE(getProcessController().collect());
+    CallerGuard.finish();
+    EXPECT_TRUE(Seen.isSameRef(Old));
+    Check(Old, New, Got);
+  }
+
+  // 2.
+  {
+    const auto Old = newProcessNode(3);
+    ASSERT_TRUE(Tab->setRefAddr(0, Old));
+    EXPECT_TRUE(Tab->readLock().load(0).isSameRef(Old));
+    const auto New = newProcessNode(4);
+    ASSERT_TRUE(Tab->setRefAddr(0, New));
+    EXPECT_TRUE(getProcessController().collect());
+    auto Res = Ex.getRefRetained(*Tab, 0);
+    ASSERT_TRUE(Res);
+    Check(Old, New, *Res);
+  }
+}
+
+TEST(GCHostRootsTest, UnreadHandleFreesResult) {
+  // Test the struct result of an async call whose handle nobody reads. The
+  // handle keeps it, and a cycle after the delete of the handle frees it.
+  //
+  //   1.  The delete comes after the worker finished. The teardown of the
+  //       producer waits for the worker, which holds the result for a short
+  //       time after the handle is ready.
+  //   2.  The delete comes while the worker waits in a host function. The
+  //       teardown of the producer waits for the worker, and then a cycle
+  //       frees the result.
+  forEachEngine([](Engine E) {
+    // 1.
+    {
+      ShadowRunner S(E);
+      auto &R = S.R;
+      auto *Inst = R.instantiate(HostRootsWasm);
+      ASSERT_NE(Inst, nullptr);
+      const uint64_t Start = getSettledBytes();
+      {
+        const ValVariant Args[] = {ValVariant(3U)};
+        const ValType Types[] = {ValType(TypeCode::I32)};
+        auto Handle = R.getExecutor().asyncInvoke(Inst->findFuncExports("node"),
+                                                  Args, Types);
+        Handle.wait();
+        R.getExecutor().getProducer().beginTeardown();
+        EXPECT_EQ(getSettledBytes(), Start + 64U);
+      }
+      EXPECT_EQ(getSettledBytes(), Start);
+    }
+
+    // 2.
+    {
+      ShadowRunner S(E);
+      auto *Inst = S.R.instantiate(HostRootsWasm);
+      ASSERT_NE(Inst, nullptr);
+      const uint64_t Start = getSettledBytes();
+      std::atomic<bool> Entered{false}, Go{false};
+      S.Call = [&] {
+        Entered.store(true);
+        waitFor([&] { return Go.load(); });
+        return newProcessNode(6);
+      };
+      {
+        auto Handle = S.R.getExecutor().asyncInvoke(
+            Inst->findFuncExports("late"), {}, {});
+        waitFor([&] { return Entered.load(); });
+      }
+      Go.store(true);
+      S.R.getExecutor().getProducer().beginTeardown();
+      EXPECT_EQ(getSettledBytes(), Start);
+    }
+  });
+}
+
+TEST(GCHostRootsTest, ReleaseInHostCallIsDeferred) {
+  // Test a host function that releases the root of a struct that only its
+  // executor holds, and then runs a cycle. The struct stays until the host
+  // function returns, and the next cycle frees it.
+  forEachEngine([](Engine E) {
+    ShadowRunner S(E);
+    ASSERT_NE(S.R.instantiate(HostRootsWasm), nullptr);
+    auto &Ex = S.R.getExecutor();
+    S.Made = newProcessNode(3);
+    const RefVariant Refs[] = {S.Made};
+    ASSERT_TRUE(Ex.retainRefs(Refs));
+    std::optional<bool> Kept;
+    S.Call = [&] {
+      EXPECT_TRUE(Ex.releaseRef(S.Made));
+      EXPECT_TRUE(getProcessController().collect());
+      Kept = isLiveInProcess(S.Made.getOffset());
+      return RefVariant();
+    };
+    EXPECT_TRUE(S.R.invoke("late"));
+    ASSERT_TRUE(Kept.has_value());
+    EXPECT_TRUE(*Kept);
+    EXPECT_TRUE(getProcessController().collect());
+    EXPECT_FALSE(isLiveInProcess(S.Made.getOffset()));
+  });
 }
 
 } // namespace

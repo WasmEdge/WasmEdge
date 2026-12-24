@@ -73,6 +73,21 @@ if(CMAKE_SYSTEM_NAME MATCHES "Linux" AND
   )
 endif()
 
+# A library that takes the include directories of another target, but does not
+# link it, gets no system mark for the headers of the dependencies.
+function(wasmedge_mark_plugin_dependencies target)
+  foreach(dependency IN ITEMS spdlog::spdlog fmt::fmt)
+    if(TARGET ${dependency})
+      target_include_directories(${target}
+        SYSTEM PRIVATE
+        $<TARGET_PROPERTY:${dependency},INTERFACE_INCLUDE_DIRECTORIES>
+      )
+    endif()
+  endforeach()
+endfunction()
+
+wasmedge_mark_plugin_dependencies(wasmedgePluginTestComponentCPP)
+
 # A library with its own static copy of the runtime. It exports only what the
 # tests call, so its other symbols bind to this copy.
 function(wasmedge_add_runtime_copy target)
@@ -156,6 +171,7 @@ function(wasmedge_add_loader_plugin target)
     $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
     ${PROJECT_BINARY_DIR}/include/api
   )
+  wasmedge_mark_plugin_dependencies(${target})
   target_link_libraries(${target} PRIVATE ${ARG_LIBRARIES})
   if(WASMEDGE_LINK_PLUGINS_STATIC)
     target_link_libraries(${target} PRIVATE wasmedgeCAPI)
@@ -291,6 +307,7 @@ wasmedge_add_executable(wasmedgePluginCPPTests
   PluginCPPTest.cpp
   PluginResourceTableTest.cpp
   RuntimeAttachTest.cpp
+  ../../llvm/sigactionwrap.cpp
 )
 
 # The tests load these libraries by path.
@@ -329,6 +346,7 @@ target_include_directories(wasmedgePluginCPPTests
 target_link_libraries(wasmedgePluginCPPTests
   PRIVATE
   ${GTEST_BOTH_LIBRARIES}
+  ${CMAKE_DL_LIBS}
 )
 
 # Link to the WasmEdge library
@@ -380,10 +398,23 @@ else()
     PRIVATE
     wasmedge_shared
   )
-  target_link_libraries(wasmedgePluginCPPTests
-    PRIVATE
-    wasmedge_shared
-  )
+  if(WIN32)
+    # The tests use classes that wasmedge.dll does not export. So this program
+    # has its own copy of the runtime, and the plug-ins attach to it.
+    target_compile_definitions(wasmedgePluginCPPTests
+      PRIVATE
+      WASMEDGE_COMPILE_LIBRARY
+    )
+    target_link_libraries(wasmedgePluginCPPTests
+      PRIVATE
+      wasmedgeCAPI
+    )
+  else()
+    target_link_libraries(wasmedgePluginCPPTests
+      PRIVATE
+      wasmedge_shared
+    )
+  endif()
 endif()
 
 # The directory of the WasmEdge library, for the default plug-in paths.

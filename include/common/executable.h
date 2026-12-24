@@ -17,6 +17,7 @@
 #include "common/defines.h"
 #include "common/symbol.h"
 #include "common/types.h"
+#include "system/coderange.h"
 
 #include <cstdint>
 #include <memory>
@@ -78,11 +79,17 @@ public:
     kThrow,
     kThrowRef,
     kCatchPop,
+    kGCSafepoint,
+    kCoherentRefStore,
     kIntrinsicMax,
   };
   using IntrinsicsTable = void * [uint32_t(Intrinsics::kIntrinsicMax)];
 
   virtual Symbol<const IntrinsicsTable *> getIntrinsics() noexcept = 0;
+
+  /// Whether the code has the marker `gc.capable`. Code without it cannot join
+  /// a collection and must not run.
+  virtual bool isGCCapable() noexcept = 0;
 
   virtual std::vector<Symbol<Wrapper>> getTypes(size_t Size) noexcept = 0;
 
@@ -93,6 +100,10 @@ protected:
   template <typename T> Symbol<T> createSymbol(T *Pointer) const noexcept {
     return Symbol<T>(shared_from_this(), Pointer);
   }
+
+  /// The ranges of the eager code of this executable. A derived class registers
+  /// them after the code is executable, and retires them before it unmaps it.
+  CodeRangeRecords CodeRanges;
 };
 
 } // namespace WasmEdge

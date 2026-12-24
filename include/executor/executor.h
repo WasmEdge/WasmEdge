@@ -29,6 +29,7 @@
 #include "runtime/matcher.h"
 #include "runtime/stackmgr.h"
 #include "runtime/storemgr.h"
+#include "system/dispatch.h"
 #include "system/stacktrace.h"
 
 #include <atomic>
@@ -324,9 +325,8 @@ public:
   /// nested invocation of another executor in one of them runs until it
   /// returns, and then the outer one stops.
   ///
-  /// Compiled code is less exact. It sees a stop only if it was compiled with
-  /// the interruptible option. All compiled code of an executor shares one stop
-  /// signal, and only the first code that reads the signal stops.
+  /// Compiled code sees a stop only if it was compiled with the interruptible
+  /// option.
   void stop() noexcept { Prod.raiseStop(); }
 
   Producer &getProducer() noexcept { return Prod; }
@@ -428,12 +428,6 @@ private:
                         const Runtime::Instance::ModuleInstance *Caller,
                         Span<ValVariant> Args, Span<ValVariant> Rets);
 
-  /// Live module instances whose compiled code may be on the native stack at
-  /// fault time: the current frame-stack modules plus every instance in a store
-  /// reachable through their linked-module back-links. Rebuilt on each fault.
-  std::vector<const Runtime::Instance::ModuleInstance *>
-  collectLiveModules(const Runtime::StackManager &StackMgr) const noexcept;
-
   /// Helper function for branching to label.
   Expect<void> branchToLabel(Runtime::StackManager &StackMgr,
                              const AST::Instruction::JumpDescriptor &JumpDesc,
@@ -517,10 +511,11 @@ private:
 
   /// \name Helper Functions for atomic operations.
   /// @{
+  /// `Stop` is the stop state of the invocation that waits.
   template <typename T>
   Expect<uint64_t> atomicWait(Runtime::Instance::MemoryInstance &MemInst,
                               uint64_t Address, EndianValue<T> Expected,
-                              int64_t Timeout) noexcept;
+                              int64_t Timeout, StopState &Stop) noexcept;
   Expect<uint64_t> atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
                                 uint64_t Address, uint64_t Count) noexcept;
   /// @}
@@ -1255,10 +1250,24 @@ public:
                           const uint32_t Num) noexcept;
   Expect<void> proxyThrowRef(Runtime::StackManager &StackMgr,
                              const RefVariant Ref) noexcept;
+  /// Take the pending exception for a catch clause. With `PopPayload`, each
+  /// numeric value of the payload goes to its cell of `Out`, and each
+  /// reference to the next slot of `RefBuffer`. With `NeedRef`, the exception
+  /// goes to the slot after them. The caller roots `RefBuffer`, whose slots
+  /// are null, until it took the references. The exception stays pending
+  /// until all are written. A failed allocation of the exception ends it and
+  /// returns the error.
   Expect<void> proxyCatchPop(Runtime::StackManager &StackMgr,
                              const Runtime::Instance::ModuleInstance *ModInst,
                              ValVariant *Out, const uint32_t PopPayload,
-                             const uint32_t NeedRef) noexcept;
+                             const uint32_t NeedRef,
+                             uint64_t *RefBuffer) noexcept;
+  Expect<void> proxyGCSafepoint(Runtime::StackManager &StackMgr) noexcept;
+  Expect<void>
+  proxyCoherentRefStore(Runtime::StackManager &StackMgr,
+                        const Runtime::Instance::ModuleInstance *ModInst,
+                        const uint32_t Kind, const uint32_t Index,
+                        const uint64_t Offset, const RefVariant Ref) noexcept;
   /// @}
 
   /// Callbacks for compiled modules
@@ -1267,16 +1276,28 @@ public:
   template <typename FuncPtr> struct ProxyHelper;
 
 private:
-  /// Execution context for compiled functions.
+  /// Execution context for compiled functions. An entry of compiled code gives
+  /// each field back at its end, and an invocation gives `Stop` back. So only a
+  /// call can change a field for the compiled code that makes it, and only
+  /// `Stop`.
   struct ExecutorContext {
     std::atomic_uint64_t *InstrCount;
     uint64_t *CostTable;
     std::atomic_uint64_t *Gas;
     uint64_t GasLimit;
-    std::atomic_uint32_t *StopToken;
+    /// Stop state for the guest code that this runtime copy runs on the thread.
+    /// `Invocation` sets and clears it, so it is not null while that code runs.
+    StopState *Stop;
     void *const *PendingExnTagAddr;
     uint8_t *StackLimit;
     const Runtime::RefHeapDescriptor *Heap;
+    /// See `Registration::getShadowHead`.
+    std::atomic<GC::ShadowFrame *> *ShadowHead;
+    /// See `Controller::getPollWord`.
+    const std::atomic<uint32_t> *GCStopFlag;
+    /// The dispatch record of the thread while a compiled entry of this runtime
+    /// copy runs on it, or null. The proxies read it. Compiled code does not.
+    ThreadDispatch *Dispatch;
   };
 
   /// Compiled code reads this struct by field index through the mirrored
@@ -1290,28 +1311,53 @@ private:
   static_assert(offsetof(ExecutorContext, Gas) <
                 offsetof(ExecutorContext, GasLimit));
   static_assert(offsetof(ExecutorContext, GasLimit) <
-                offsetof(ExecutorContext, StopToken));
-  static_assert(offsetof(ExecutorContext, StopToken) <
+                offsetof(ExecutorContext, Stop));
+  static_assert(offsetof(ExecutorContext, Stop) <
                 offsetof(ExecutorContext, PendingExnTagAddr));
   static_assert(offsetof(ExecutorContext, PendingExnTagAddr) <
                 offsetof(ExecutorContext, StackLimit));
   static_assert(offsetof(ExecutorContext, StackLimit) <
                 offsetof(ExecutorContext, Heap));
+  static_assert(offsetof(ExecutorContext, Heap) <
+                offsetof(ExecutorContext, ShadowHead));
+  static_assert(offsetof(ExecutorContext, ShadowHead) <
+                offsetof(ExecutorContext, GCStopFlag));
 
-  /// Restores thread local VM reference after overwriting it.
+  /// Sets the dispatch record and the execution context of a compiled entry,
+  /// and restores both at its end. For the entry, the invocation of the stack
+  /// writes its stop state to the context of this runtime copy. `D` and
+  /// `Thread` are the records of the calling thread.
   struct SavedThreadLocal {
     SavedThreadLocal(Executor &Ex, Runtime::StackManager &StackMgr,
-                     [[maybe_unused]] const Runtime::Instance::FunctionInstance
-                         &Func) noexcept;
+                     ThreadDispatch &D, GC::ThreadRecord &Thread) noexcept;
 
     SavedThreadLocal(const SavedThreadLocal &) = delete;
     SavedThreadLocal(SavedThreadLocal &&) = delete;
 
     ~SavedThreadLocal() noexcept;
 
-    Executor *SavedThis;
-    Runtime::StackManager *SavedCurrentStack;
+    /// Drop the shadow frames of this entry. Call this first after a jump that
+    /// skipped the frames.
+    void restoreShadowHead() noexcept {
+      ShadowHead.store(SavedShadowHead, std::memory_order_release);
+    }
+
+    ThreadDispatch &Dispatch;
+    Executor *const SavedThis;
+    Runtime::StackManager *const SavedStack;
+    void *const SavedContext;
+    GC::PendingExnRecord *const SavedUnwind;
+    std::atomic<GC::ShadowFrame *> *const SavedShadow;
+    const uintptr_t SavedStackLimit;
+    const bool SavedActive;
     ExecutorContext SavedExecutionContext;
+    std::atomic<GC::ShadowFrame *> &ShadowHead;
+    GC::ShadowFrame *const SavedShadowHead;
+    /// The entry of the stack of this entry in the record-allocation array, if
+    /// the stack is not the one of the thread.
+    uint32_t Allocation = kMaxShadowRecords;
+    Invocation &Running;
+    StopState **const SavedSlot;
   };
 
   /// RAII span of an invocation or an instantiation on the thread.
@@ -1323,10 +1369,12 @@ private:
     InvocationScope(const InvocationScope &) = delete;
     InvocationScope &operator=(const InvocationScope &) = delete;
 
-    /// Make an invocation of `P` the innermost one of the thread. Call this
-    /// once, before guest code runs. See `Invocation` for the others.
+    /// Make an invocation of `P` the innermost one of the thread, and the one
+    /// of `StackMgr`. Call this once, before guest code runs. See `Invocation`
+    /// for the others.
     Expect<void>
-    start(const Producer &P, StopState *Launched,
+    start(Runtime::StackManager &StackMgr, const Producer &P,
+          StopState *Launched,
           const Runtime::Component::Thread *Task = nullptr) noexcept;
 
   private:
@@ -1345,14 +1393,7 @@ private:
   /// thread calls this before guest code continues after a park.
   static void reloadStop() noexcept;
 
-  /// Stop state for the guest code that this runtime copy runs on the thread.
-  /// `Invocation` sets and clears it, so it is never null while that code runs.
-  static thread_local StopState *CurrentStop;
-  /// Pointer to current object.
-  static thread_local Executor *This;
-  /// Stack passed into compiled functions
-  static thread_local Runtime::StackManager *CurrentStack;
-  /// Execution context for compiled functions
+  /// Execution context of this runtime copy for compiled functions.
   static thread_local ExecutorContext ExecutionContext;
   /// Pending exception passing across the compiled and the native-entered
   /// frames: the record of the innermost stack registration of the thread. Only
@@ -1376,16 +1417,16 @@ private:
   std::function<Expect<void>(const Runtime::Instance::FunctionInstance *)>
       LazyCompilationHandler;
 
-  /// Helper function for triggering lazy compilation.
-  /// XXX: Calling checkLazyCompilation in one thread while another thread calls
-  /// unsafeUpgradeToCompiled on the same FuncInst could result in a race
-  /// condition if checking FuncInst->isCompiledFunction() directly here. As a
-  /// temporary workaround, checks for compilation state are deferred to the
-  /// LazyCompilationHandler, which must serialize them against compiled-state
-  /// upgrades (the lazy JIT engine does so under its internal lock).
+  /// Helper function for triggering lazy compilation. The
+  /// LazyCompilationHandler serializes its check of the compiled state against
+  /// `publishCompiled` (the lazy JIT engine does so under its internal lock).
+  /// The handler runs in a NativeScope, whose end is a safepoint. So the caller
+  /// has its references in roots and holds no short lock.
   Expect<void> checkLazyCompilation(
       const Runtime::Instance::FunctionInstance *FuncInst) const noexcept {
     if (unlikely(LazyCompilationHandler != nullptr)) {
+      std::optional<GC::NativeScope> Native;
+      GC::enterNative(Native);
       return LazyCompilationHandler(FuncInst);
     }
     return {};

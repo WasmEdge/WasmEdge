@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-//===-- wasmedge/test/llvm/legacyloops.h - Loops for the legacy stop ------===//
+//===-- wasmedge/test/llvm/legacyloops.h - Compiled loops -----------------===//
 //
 // Part of the WasmEdge Project.
 //
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// Compiled loops with no host call, and the check that one stop of their
-/// executor ends exactly one of them.
+/// Compiled loops with no host call.
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
@@ -137,34 +136,6 @@ private:
   std::atomic<uint32_t> &Exit;
   Async<Expect<std::vector<std::pair<ValVariant, ValType>>>> Call;
 };
-
-/// Check that a stop of `Ex` ends exactly one of two compiled loops of `Mod`,
-/// an instance of `LegacyWasm`. Which one takes the token is a race.
-inline void
-expectStopEndsOneLoop(Executor::Executor &Ex,
-                      const Runtime::Instance::ModuleInstance &Mod) {
-  LegacyLoop First(Ex, Mod, 0);
-  LegacyLoop Second(Ex, Mod, 8);
-  ASSERT_TRUE(First.passesCheck());
-  ASSERT_TRUE(Second.passesCheck());
-
-  Ex.stop();
-  const auto Deadline = std::chrono::steady_clock::now() + LegacyLoop::Limit;
-  while (!First.isDone() && !Second.isDone()) {
-    ASSERT_LT(std::chrono::steady_clock::now(), Deadline)
-        << "the stop ended no loop";
-    std::this_thread::yield();
-  }
-  auto &Stopped = First.isDone() ? First : Second;
-  auto &Other = First.isDone() ? Second : First;
-  const auto Res = Stopped.getResult();
-  ASSERT_FALSE(Res);
-  EXPECT_EQ(Res.error(), ErrCode::Value::Interrupted);
-  ASSERT_TRUE(Other.passesCheck()) << "the stop ended both loops";
-
-  Other.release();
-  EXPECT_TRUE(Other.getResult());
-}
 
 } // namespace LegacyTest
 } // namespace WasmEdge

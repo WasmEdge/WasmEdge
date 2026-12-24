@@ -86,9 +86,11 @@ public:
     return std::forward<Fn>(F)(Guard.getRefs());
   }
 
-  /// Clear references in element instance.
+  /// Clear references in element instance, and shade them. The calling thread
+  /// is a running mutator, or no cycle marks.
   void clear() noexcept {
     const auto Lock = Record.lockExclusive();
+    Record.shadeRemoved(Refs);
     Refs.clear();
     Dropped = true;
   }

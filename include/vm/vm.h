@@ -266,7 +266,9 @@ public:
   /// selects the default coredump filename. Externally registered modules are
   /// included only through state imported by a VM-owned module. Before the
   /// call, the caller stops each thread that runs or changes these modules or
-  /// something that they import.
+  /// something that they import. Another thread can still grow a table that
+  /// they share, or write its entries, and the snapshot then has the old or the
+  /// new ones. No such thread waits for the file write.
   Expect<std::filesystem::path>
   snapshot(const std::filesystem::path &Path = {});
   /// Restore the same ordered VM-owned module set. Restoring dropped segments

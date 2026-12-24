@@ -264,9 +264,9 @@ void FunctionCompiler::compileLoadOp(unsigned MemoryIndex, uint64_t Offset,
                                      bool Signed) noexcept {
   compileLoadOp(MemoryIndex, Offset, Alignment, LoadTy);
   if (Signed) {
-    Stack.back() = Builder.createSExt(Stack.back(), ExtendTy);
+    stackPush(Builder.createSExt(stackPop(), ExtendTy));
   } else {
-    Stack.back() = Builder.createZExt(Stack.back(), ExtendTy);
+    stackPush(Builder.createZExt(stackPop(), ExtendTy));
   }
 }
 

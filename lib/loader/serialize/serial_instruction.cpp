@@ -7,9 +7,8 @@ namespace WasmEdge {
 namespace Loader {
 
 // Serialize instruction. See "include/loader/serialize.h".
-void Serializer::serializeInstruction(
-    const AST::Instruction &Instr,
-    std::vector<uint8_t> &OutVec) const noexcept {
+void Serializer::serializeInstruction(const AST::Instruction &Instr,
+                                      std::vector<uint8_t> &OutVec) const {
   auto serializeMemImmediate = [this, &Instr, &OutVec]() {
     // The alignment flag form is required exactly when the memory index is
     // not zero.

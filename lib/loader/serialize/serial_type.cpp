@@ -7,8 +7,8 @@ namespace WasmEdge {
 namespace Loader {
 
 // Serialize heap type. See "include/loader/serialize.h".
-void Serializer::serializeHeapType(
-    const ValType &Type, std::vector<uint8_t> &OutVec) const noexcept {
+void Serializer::serializeHeapType(const ValType &Type,
+                                   std::vector<uint8_t> &OutVec) const {
   TypeCode Code = Type.getHeapTypeCode();
   switch (Code) {
   case TypeCode::ExternRef:
@@ -35,7 +35,7 @@ void Serializer::serializeHeapType(
 
 // Serialize reference type. See "include/loader/serialize.h".
 void Serializer::serializeRefType(const ValType &Type,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   TypeCode Code = Type.getCode();
   switch (Code) {
   case TypeCode::Ref:
@@ -55,7 +55,7 @@ void Serializer::serializeRefType(const ValType &Type,
 
 // Serialize value type. See "include/loader/serialize.h".
 void Serializer::serializeValType(const ValType &Type,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   TypeCode Code = Type.getCode();
   switch (Code) {
   case TypeCode::I32:
@@ -77,7 +77,7 @@ void Serializer::serializeValType(const ValType &Type,
 
 // Serialize limit. See "include/loader/serialize.h".
 void Serializer::serializeLimit(const AST::Limit &Lim,
-                                std::vector<uint8_t> &OutVec) const noexcept {
+                                std::vector<uint8_t> &OutVec) const {
   // Limit: 0x00 + min:u32
   //       |0x01 + min:u32 + max:u32
   //       |0x02 + min:u32 (shared, invalid)
@@ -107,7 +107,7 @@ void Serializer::serializeLimit(const AST::Limit &Lim,
 
 // Serialize sub type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::SubType &SType,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Sub type: vec(typeidx). A final sub type with no super types is
   // canonically a bare composite type.
   if (SType.getSuperTypeIndices().size() > 0 || !SType.isFinal()) {
@@ -151,7 +151,7 @@ void Serializer::serializeType(const AST::SubType &SType,
 
 // Serialize function type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::FunctionType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Function type: paramtypes:vec(valtype) + returntypes:vec(valtype).
   assuming(Type.getParamTypes().size() <= UINT32_MAX);
   assuming(Type.getReturnTypes().size() <= UINT32_MAX);
@@ -169,7 +169,7 @@ void Serializer::serializeType(const AST::FunctionType &Type,
 
 // Serialize table type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::TableType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Table type: elemtype:reftype + limit.
   serializeRefType(Type.getRefType(), OutVec);
   serializeLimit(Type.getLimit(), OutVec);
@@ -177,14 +177,14 @@ void Serializer::serializeType(const AST::TableType &Type,
 
 // Serialize memory type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::MemoryType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Memory type: limit.
   serializeLimit(Type.getLimit(), OutVec);
 }
 
 // Serialize global type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::GlobalType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Global type: valtype + valmut.
   serializeValType(Type.getValType(), OutVec);
   OutVec.push_back(static_cast<uint8_t>(Type.getValMut()));
@@ -192,7 +192,7 @@ void Serializer::serializeType(const AST::GlobalType &Type,
 
 // Serialize field type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::FieldType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Field type: storage type + valmut
   serializeValType(Type.getStorageType(), OutVec);
   OutVec.push_back(static_cast<uint8_t>(Type.getValMut()));
@@ -200,7 +200,7 @@ void Serializer::serializeType(const AST::FieldType &Type,
 
 // Serialize tag type. See "include/loader/serialize.h".
 void Serializer::serializeType(const AST::TagType &Type,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Tag type: 0x00 + typeIdx
   OutVec.push_back(0x00U);
   serializeU32(Type.getTypeIdx(), OutVec);

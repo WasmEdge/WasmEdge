@@ -12,10 +12,14 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "../common/logcapture.h"
+#include "../common/subprocess.h"
+
 #include "aot/version.h"
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "executor/executor.h"
+#include "experimental/scope.hpp"
 #include "loader/loader.h"
 #include "runtime/refheap.h"
 #include "validator/validator.h"
@@ -32,10 +36,12 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <random>
@@ -43,6 +49,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -176,66 +183,65 @@ std::vector<WasmEdge::Byte> setUniversalVersion(Span<const WasmEdge::Byte> In,
   return Out;
 }
 
+Configure getConfigure(CompilerConfigure::OutputFormat Format) {
+  Configure Conf;
+  Conf.addProposal(Proposal::GC);
+  Conf.getCompilerConfigure().setOutputFormat(Format);
+  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+  return Conf;
+}
+
+// Compile `Wasm` to the file `Path`.
+Expect<void> compileFile(Span<const WasmEdge::Byte> Wasm,
+                         CompilerConfigure::OutputFormat Format,
+                         const std::filesystem::path &Path,
+                         bool NativeLinker = false) {
+  Configure Conf = getConfigure(Format);
+  Conf.getCompilerConfigure().setNativeLinker(NativeLinker);
+  EXPECTED_TRY(auto Mod, Loader::Loader(Conf).parseModule(Wasm));
+  EXPECTED_TRY(Validator::Validator(Conf).validate(*Mod));
+  EXPECTED_TRY(auto Data, LLVM::Compiler(Conf).compile(
+                              *Mod, LLVM::Compiler::Consumer::CodeGen));
+  return LLVM::CodeGen(Conf).codegen(Wasm, std::move(Data), Path);
+}
+
+// Load `Path` and check that its export "f" gives 42. Gives whether the code
+// ran compiled, or the error of the load.
+Expect<bool> runsCompiled(const std::filesystem::path &Path) {
+  const Configure Conf = getConfigure(CompilerConfigure::OutputFormat::Wasm);
+  Loader::Loader Loader(Conf, &Executor::Executor::Intrinsics);
+  EXPECTED_TRY(auto Mod, Loader.parseModule(Path));
+  EXPECTED_TRY(Validator::Validator(Conf).validate(*Mod));
+  Executor::Executor ExecEngine(Conf);
+  Runtime::StoreManager Store;
+  EXPECTED_TRY(auto Inst, ExecEngine.instantiateModule(Store, *Mod));
+  const auto *Func = Inst->findFuncExports("f");
+  if (Func == nullptr) {
+    return Unexpect(ErrCode::Value::FuncNotFound);
+  }
+  EXPECTED_TRY(auto Returns, ExecEngine.invoke(Func, {}, {}));
+  EXPECT_EQ(Returns[0].first.get<uint32_t>(), 42U);
+  return Func->isCompiledFunction();
+}
+
 // Check the AOT version `Expected` of the universal wasm of `Wasm`, and that
 // its export "f" runs compiled, and interpreted with a rejected version.
 void checkUniversalVersion(Span<const WasmEdge::Byte> Wasm, uint32_t Expected,
                            bool NativeLinker) {
   SCOPED_TRACE(NativeLinker ? "native linker" : "default linker");
-  Configure Conf;
-  Conf.getCompilerConfigure().setNativeLinker(NativeLinker);
-  Conf.addProposal(Proposal::GC);
-  Conf.getCompilerConfigure().setOutputFormat(
-      CompilerConfigure::OutputFormat::Wasm);
-  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
-  Loader::Loader Loader(Conf);
-  Validator::Validator Validator(Conf);
-  LLVM::Compiler Compiler(Conf);
-  LLVM::CodeGen CodeGen(Conf);
-  auto Mod = Loader.parseModule(Wasm);
-  ASSERT_TRUE(Mod);
-  ASSERT_TRUE(Validator.validate(**Mod));
-  auto Data = Compiler.compile(**Mod, LLVM::Compiler::Consumer::CodeGen);
-  ASSERT_TRUE(Data);
   const ScopedTempFile Artifact("AOTVersionTest", ".wasm");
   const auto &Path = Artifact.get();
-  ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Path));
+  ASSERT_TRUE(compileFile(Wasm, CompilerConfigure::OutputFormat::Wasm, Path,
+                          NativeLinker));
   const auto Universal = readFile(Path);
   uint32_t Found = 0;
   setUniversalVersion(Universal, 0, &Found);
   EXPECT_EQ(Found, Expected) << std::hex << Found;
 
-  auto RunsCompiled = [&](Span<const WasmEdge::Byte> Code) {
-    writeFile(Path, Code);
-    Loader::Loader L(Conf, &Executor::Executor::Intrinsics);
-    auto M = L.parseModule(Path);
-    EXPECT_TRUE(M);
-    if (!M) {
-      return false;
-    }
-    EXPECT_TRUE(Validator.validate(**M));
-    Executor::Executor ExecEngine(Conf);
-    Runtime::StoreManager Store;
-    auto Inst = ExecEngine.instantiateModule(Store, **M);
-    EXPECT_TRUE(Inst);
-    if (!Inst) {
-      return false;
-    }
-    const auto *Func = (*Inst)->findFuncExports("f");
-    if (Func == nullptr) {
-      ADD_FAILURE() << "the module has no export \"f\"";
-      return false;
-    }
-    auto R = ExecEngine.invoke(Func, {}, {});
-    EXPECT_TRUE(R);
-    if (R) {
-      EXPECT_EQ((*R)[0].first.get<uint32_t>(), 42U);
-    }
-    return Func->isCompiledFunction();
-  };
-  EXPECT_TRUE(RunsCompiled(Universal));
+  EXPECT_EQ(runsCompiled(Path), true);
   for (const uint32_t Version : getRejectedVersions()) {
-    EXPECT_FALSE(RunsCompiled(setUniversalVersion(Universal, Version)))
-        << std::hex << Version;
+    writeFile(Path, setUniversalVersion(Universal, Version));
+    EXPECT_EQ(runsCompiled(Path), false) << std::hex << Version;
   }
 }
 
@@ -357,43 +363,11 @@ bool setNativeVersion(std::vector<WasmEdge::Byte> &Data, uint32_t Version) {
 void checkNativeVersion(Span<const WasmEdge::Byte> Wasm, uint32_t Expected,
                         bool NativeLinker) {
   SCOPED_TRACE(NativeLinker ? "native linker" : "default linker");
-  Configure Conf;
-  Conf.getCompilerConfigure().setNativeLinker(NativeLinker);
-  Conf.addProposal(Proposal::GC);
-  Conf.getCompilerConfigure().setOutputFormat(
-      CompilerConfigure::OutputFormat::Native);
-  Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
-  Loader::Loader Loader(Conf);
-  Validator::Validator Validator(Conf);
-  LLVM::Compiler Compiler(Conf);
-  LLVM::CodeGen CodeGen(Conf);
-  auto Mod = Loader.parseModule(Wasm);
-  ASSERT_TRUE(Mod);
-  ASSERT_TRUE(Validator.validate(**Mod));
-  auto Data = Compiler.compile(**Mod, LLVM::Compiler::Consumer::CodeGen);
-  ASSERT_TRUE(Data);
   const ScopedTempFile Original("AOTVersionTest", WASMEDGE_LIB_EXTENSION);
-  ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*Data), Original.get()));
+  ASSERT_TRUE(compileFile(Wasm, CompilerConfigure::OutputFormat::Native,
+                          Original.get(), NativeLinker));
   const auto Library = readFile(Original.get());
-
-  Loader::Loader Parser(Conf, &Executor::Executor::Intrinsics);
-  auto Run = [&]() -> Expect<uint32_t> {
-    EXPECTED_TRY(auto M, Parser.parseModule(Original.get()));
-    EXPECTED_TRY(Validator.validate(*M));
-    Executor::Executor ExecEngine(Conf);
-    Runtime::StoreManager Store;
-    EXPECTED_TRY(auto Inst, ExecEngine.instantiateModule(Store, *M));
-    const auto *Func = Inst->findFuncExports("f");
-    if (Func == nullptr) {
-      return Unexpect(ErrCode::Value::FuncNotFound);
-    }
-    EXPECT_TRUE(Func->isCompiledFunction());
-    EXPECTED_TRY(auto R, ExecEngine.invoke(Func, {}, {}));
-    return R[0].first.get<uint32_t>();
-  };
-  auto Result = Run();
-  ASSERT_TRUE(Result);
-  EXPECT_EQ(*Result, 42U);
+  EXPECT_EQ(runsCompiled(Original.get()), true);
   const auto Pos = findNativeVersion(Library);
   ASSERT_TRUE(Pos);
   uint32_t Found = 0;
@@ -404,7 +378,7 @@ void checkNativeVersion(Span<const WasmEdge::Byte> Wasm, uint32_t Expected,
     ASSERT_TRUE(setNativeVersion(Copy, Version));
     const ScopedTempFile Modified("AOTVersionTest", WASMEDGE_LIB_EXTENSION);
     writeFile(Modified.get(), Copy);
-    auto R = Parser.parseModule(Modified.get());
+    auto R = runsCompiled(Modified.get());
     ASSERT_FALSE(R) << std::hex << Version;
     EXPECT_EQ(R.error(), ErrCode::Value::MalformedVersion)
         << std::hex << Version;
@@ -431,6 +405,82 @@ TEST(AOTVersionTest, NativeLibrary) {
         AOT::getBinaryVersion(*Runtime::RefHeap::getGlobalMode()),
         NativeLinker);
   }
+}
+#endif
+
+#if WASMEDGE_OS_LINUX
+TEST(AOTVersionTest, HeapModeNeedsDecode) {
+  // Test files that a process in chunk mode compiled. The process has little
+  // address space, so its heap falls back to that mode.
+  //
+  //   1.  All of them run compiled in chunk mode.
+  //   2.  In flat mode, a file with no call_indirect runs compiled.
+  //   3.  In flat mode, a file with call_indirect does not. The universal wasm
+  //       runs interpreted, and the native library does not load.
+  using OutputFormat = CompilerConfigure::OutputFormat;
+  if (Runtime::RefHeap::getDefaultMode() != Runtime::HeapMode::Flat ||
+      !Subprocess::hasAddressSpaceLimit()) {
+    GTEST_SKIP() << "this host cannot use both heap modes";
+  }
+  // The child gets the directory of its parent from the environment.
+  constexpr const char *Variable = "WASMEDGE_TEST_AOT_DIR";
+  if (std::getenv(Variable) == nullptr) {
+    const auto Unique =
+        std::filesystem::temp_directory_path() /
+        u8path("AOTVersionTest-" + std::to_string(std::random_device{}()));
+    ASSERT_TRUE(std::filesystem::create_directory(Unique));
+    ASSERT_EQ(setenv(Variable, u8string(Unique).c_str(), 1), 0);
+  }
+  const auto Dir = u8path(std::getenv(Variable));
+  cxx20::scope_exit Cleanup([&Dir]() noexcept {
+    std::error_code EC;
+    std::filesystem::remove_all(Dir, EC);
+    unsetenv(Variable);
+  });
+
+  // 1.
+  const auto Child = Subprocess::runChild(
+      [&Dir] {
+        EXPECT_EQ(Runtime::RefHeap::getGlobalMode(), Runtime::HeapMode::Chunk);
+        for (const auto &[File, Wasm, Format] :
+             std::initializer_list<std::tuple<
+                 const char *, Span<const WasmEdge::Byte>, OutputFormat>>{
+                 {"struct.wasm", VersionWasm, OutputFormat::Wasm},
+                 {"struct.so", VersionWasm, OutputFormat::Native},
+                 {"call.wasm", CallIndirectVersionWasm, OutputFormat::Wasm},
+                 {"call.so", CallIndirectVersionWasm, OutputFormat::Native}}) {
+          EXPECT_TRUE(compileFile(Wasm, Format, Dir / File)) << File;
+          EXPECT_EQ(runsCompiled(Dir / File), true) << File;
+        }
+        return 0;
+      },
+      120s, {std::nullopt, UINT64_C(4) << 30});
+  ASSERT_EQ(Child.ExitCode, 0) << Child.Output;
+
+  // 2.
+  ASSERT_EQ(Runtime::RefHeap::getGlobalMode(), Runtime::HeapMode::Flat);
+  EXPECT_EQ(runsCompiled(Dir / "struct.wasm"), true);
+  EXPECT_EQ(runsCompiled(Dir / "struct.so"), true);
+
+  // 3.
+  // The message names the mode, and does not ask for a new compilation.
+  const auto ExpectCause = [](const std::vector<std::string> &Lines) {
+    const auto Text = LogCapture::join(Lines);
+    EXPECT_NE(Text.find("chunk mode"sv), std::string::npos) << Text;
+    EXPECT_EQ(Text.find("Compile the file again"sv), std::string::npos) << Text;
+  };
+  {
+    const LogCapture Log;
+    EXPECT_EQ(runsCompiled(Dir / "call.wasm"), false);
+    EXPECT_EQ(LogCapture::join(Log.Errors), "");
+    EXPECT_EQ(Log.Warnings.size(), 1U);
+    ExpectCause(Log.Warnings);
+  }
+  const LogCapture Log;
+  const auto Native = runsCompiled(Dir / "call.so");
+  ExpectCause(Log.Errors);
+  ASSERT_FALSE(Native);
+  EXPECT_EQ(Native.error(), ErrCode::Value::MalformedVersion);
 }
 #endif
 

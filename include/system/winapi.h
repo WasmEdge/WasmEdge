@@ -1384,8 +1384,10 @@ static inline constexpr const DWORD_ EXCEPTION_ACCESS_VIOLATION_ = 0xC0000005L;
 static inline constexpr const DWORD_ EXCEPTION_INT_DIVIDE_BY_ZERO_ =
     0xC0000094L;
 static inline constexpr const DWORD_ EXCEPTION_INT_OVERFLOW_ = 0xC0000095L;
+static inline constexpr const DWORD_ EXCEPTION_STACK_OVERFLOW_ = 0xC00000FDL;
 static inline constexpr const LONG_ EXCEPTION_CONTINUE_EXECUTION_ =
     static_cast<LONG_>(0xffffffff);
+static inline constexpr const LONG_ EXCEPTION_CONTINUE_SEARCH_ = 0;
 
 using EXCEPTION_RECORD_ = struct _EXCEPTION_RECORD {
   DWORD_ ExceptionCode;
@@ -1418,9 +1420,15 @@ WASMEDGE_WINAPI_SYMBOL_IMPORT WasmEdge::winapi::ULONG_ WASMEDGE_WINAPI_WINAPI_CC
 RemoveVectoredExceptionHandler(WasmEdge::winapi::PVOID_ Handle);
 } // extern "C"
 
+extern "C" {
+WASMEDGE_WINAPI_SYMBOL_IMPORT WasmEdge::winapi::BOOL_ WASMEDGE_WINAPI_WINAPI_CC
+SetThreadStackGuarantee(WasmEdge::winapi::PULONG_ StackSizeInBytes);
+} // extern "C"
+
 namespace WasmEdge::winapi {
 using ::AddVectoredExceptionHandler;
 using ::RemoveVectoredExceptionHandler;
+using ::SetThreadStackGuarantee;
 } // namespace WasmEdge::winapi
 
 namespace WasmEdge::winapi {

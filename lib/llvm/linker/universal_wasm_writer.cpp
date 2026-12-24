@@ -348,11 +348,12 @@ Expect<void> writeAddresses(Writer &Output, const UniversalWasmTables &Tables) {
   return {};
 }
 
-Expect<void> writeHeader(Writer &Output, uint32_t BinaryVersion) {
+Expect<void> writeHeader(Writer &Output, const UniversalWasmTables &Tables) {
   EXPECTED_TRY(Output.writeName("wasmedge"sv));
-  EXPECTED_TRY(Output.writeU32(BinaryVersion));
+  EXPECTED_TRY(Output.writeU32(Tables.BinaryVersion));
   EXPECTED_TRY(Output.writeByte(static_cast<uint8_t>(AOT::kHostOSType)));
-  return Output.writeByte(static_cast<uint8_t>(AOT::kHostArchitecture));
+  EXPECTED_TRY(Output.writeByte(static_cast<uint8_t>(AOT::kHostArchitecture)));
+  return Output.writeByte(Tables.GCCapable ? UINT8_C(1) : UINT8_C(0));
 }
 
 Expect<void> writeSections(Writer &Output,
@@ -385,7 +386,7 @@ Expect<void> writeSections(Writer &Output,
 
 Expect<void> writePayload(Writer &Output, const UniversalWasmTables &Tables,
                           Span<const UniversalWasmSection> Sections) {
-  EXPECTED_TRY(writeHeader(Output, Tables.BinaryVersion));
+  EXPECTED_TRY(writeHeader(Output, Tables));
   EXPECTED_TRY(writeAddresses(Output, Tables));
   return writeSections(Output, Sections);
 }
@@ -519,6 +520,12 @@ UniversalWasmWriter::buildTables(Span<const SemanticAddress> Symbols) {
       }
       HasIntrinsics = true;
       Result.Intrinsics = Address;
+      break;
+    case AOT::SemanticSymbolKind::GCCapable:
+      if (Result.GCCapable) {
+        return writeError("duplicate gc.capable symbol");
+      }
+      Result.GCCapable = true;
       break;
     case AOT::SemanticSymbolKind::Type:
       Types.emplace_back(Semantic->Index, Address);

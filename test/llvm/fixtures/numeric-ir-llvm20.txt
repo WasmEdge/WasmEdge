@@ -1,0 +1,58 @@
+; global.set
+  %0 = load i32, ptr %1, align 4
+  %2 = extractvalue %3 %4, 4
+  %5 = getelementptr inbounds ptr, ptr %2, i64 0
+  %6 = load ptr, ptr %5, align 8, !invariant.group !N
+  store i32 %0, ptr %6, align 4
+  %7 = tail call i1 @llvm.expect.i1(i1 true, i1 true) #N
+  br i1 %7, label %8, label %9
+
+%9:
+  tail call void @trap(i32 1046) #N
+  unreachable
+
+%8:
+  %10 = extractvalue %3 %4, 0
+  %11 = getelementptr inbounds ptr, ptr %10, i64 0
+  %12 = load ptr, ptr %11, align 8, !invariant.group !N
+  %13 = getelementptr inbounds i8, ptr %12, i64 0
+; i32.load
+  %0 = load i32, ptr %1, align 4
+  %2 = zext i32 %0 to i64
+  %3 = add i64 %2, 8
+  %4 = extractvalue %5 %6, 0
+  %7 = getelementptr inbounds ptr, ptr %4, i64 0
+  %8 = load ptr, ptr %7, align 8, !invariant.group !N
+  %9 = getelementptr inbounds i8, ptr %8, i64 %3
+  %10 = load volatile i32, ptr %9, align 1
+  store i32 %10, ptr %1, align 4
+  %11 = tail call i1 @llvm.expect.i1(i1 true, i1 true) #N
+  br i1 %11, label %12, label %13
+
+%12:
+  %14 = extractvalue %5 %6, 0
+  %15 = getelementptr inbounds ptr, ptr %14, i64 0
+  %16 = load ptr, ptr %15, align 8, !invariant.group !N
+  %17 = getelementptr inbounds i8, ptr %16, i64 0
+; call
+  %0 = load i32, ptr %1, align 4
+  %2 = notail call i32 @f0(ptr %3, ptr %4, i32 %0) #N
+  %5 = extractvalue %6 %7, 5
+  %8 = load ptr, ptr %5, align 8
+  %9 = icmp eq ptr %8, null
+  %10 = tail call i1 @llvm.expect.i1(i1 %9, i1 true) #N
+  br i1 %10, label %11, label %12
+
+%11:
+  store i32 %2, ptr %1, align 4
+  %13 = tail call i1 @llvm.expect.i1(i1 true, i1 true) #N
+  br i1 %13, label %14, label %15
+
+%12:
+  ret void
+
+%14:
+  %16 = extractvalue %17 %18, 0
+  %19 = getelementptr inbounds ptr, ptr %16, i64 0
+  %20 = load ptr, ptr %19, align 8, !invariant.group !N
+  %21 = getelementptr inbounds i8, ptr %20, i64 0

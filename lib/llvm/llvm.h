@@ -896,6 +896,20 @@ public:
   Value getNextParam() noexcept { return LLVMGetNextParam(Ref); }
   Value getNextGlobal() noexcept { return LLVMGetNextGlobal(Ref); }
   Value getNextFunction() noexcept { return LLVMGetNextFunction(Ref); }
+  Value getNextInstruction() noexcept { return LLVMGetNextInstruction(Ref); }
+  Value getOperand(unsigned int Index) noexcept {
+    return LLVMGetOperand(Ref, Index);
+  }
+  /// The values that use this value, such as instructions.
+  std::vector<Value> getUsers() const noexcept {
+    std::vector<Value> Users;
+    for (auto Use = LLVMGetFirstUse(Ref); Use; Use = LLVMGetNextUse(Use)) {
+      Users.push_back(LLVMGetUser(Use));
+    }
+    return Users;
+  }
+  bool isPHI() const noexcept { return LLVMIsAPHINode(Ref) != nullptr; }
+  bool isConstant() const noexcept { return LLVMIsConstant(Ref) != 0; }
   bool isDeclaration() const noexcept { return LLVMIsDeclaration(Ref) != 0; }
   unsigned int countBasicBlocks() noexcept { return LLVMCountBasicBlocks(Ref); }
 
@@ -946,6 +960,10 @@ public:
   inline void addDestination(BasicBlock Dest) noexcept;
   inline void addIncoming(Value IncomingValue,
                           BasicBlock IncomingBlocks) noexcept;
+  unsigned int countIncoming() noexcept { return LLVMCountIncoming(Ref); }
+  Value getIncomingValue(unsigned int Index) noexcept {
+    return LLVMGetIncomingValue(Ref, Index);
+  }
   inline void addIncoming(Span<const Value> IncomingValue,
                           Span<const BasicBlock> IncomingBlocks) noexcept;
   void eliminateUnreachableBlocks() noexcept;
@@ -1189,6 +1207,12 @@ public:
     return LLVMAppendBasicBlockInContext(C.unwrap(), F.unwrap(), Name);
   }
   void erase() noexcept { LLVMDeleteBasicBlock(Ref); }
+  Value getFirstInstruction() const noexcept {
+    return LLVMGetFirstInstruction(Ref);
+  }
+  Value getLastInstruction() const noexcept {
+    return LLVMGetLastInstruction(Ref);
+  }
 
 private:
   LLVMBasicBlockRef Ref = nullptr;
@@ -1253,6 +1277,23 @@ public:
   }
   void positionBefore(Value Instr) noexcept {
     LLVMPositionBuilderBefore(Ref, Instr.unwrap());
+  }
+  /// Go to the place after `Instr` of the block `B`, or to the start of the
+  /// block if `Instr` is null, but not before a PHI.
+  void positionAfter(BasicBlock B, Value Instr) noexcept {
+    auto Next = Instr ? Instr.getNextInstruction() : B.getFirstInstruction();
+    while (Next && Next.isPHI()) {
+      Next = Next.getNextInstruction();
+    }
+    if (Next) {
+      positionBefore(Next);
+    } else {
+      positionAtEnd(B);
+    }
+  }
+  /// Go to the place after the instruction `Instr`.
+  void positionAfter(Value Instr) noexcept {
+    positionAfter(LLVMGetInstructionParent(Instr.unwrap()), Instr);
   }
   BasicBlock getInsertBlock() noexcept { return LLVMGetInsertBlock(Ref); }
 

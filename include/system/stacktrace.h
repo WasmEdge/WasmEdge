@@ -16,6 +16,7 @@
 
 #include "common/span.h"
 #include "runtime/stackmgr.h"
+#include "system/dispatch.h"
 
 #include <cstdint>
 #include <utility>
@@ -27,7 +28,8 @@ class ModuleInstance;
 } // namespace Runtime::Instance
 
 /// One frame of a recorded stack trace: the function's defining module and its
-/// index within that module.
+/// index within that module. A frame of compiled code with no symbol has no
+/// module.
 struct StackTraceEntry {
   const Runtime::Instance::ModuleInstance *Module;
   uint32_t FuncIndex;
@@ -43,9 +45,13 @@ Span<const StackTraceEntry>
 interpreterStackTrace(const Runtime::StackManager &StackMgr,
                       Span<StackTraceEntry> Buffer) noexcept;
 
+/// The trace of a fault of compiled code from its diagnostic buffer. The
+/// program counter gives the function that contains it in the code of a module
+/// of the frames of `StackMgr`, or a frame with no symbol. Each shadow record
+/// gives a frame with no symbol.
 Span<const StackTraceEntry>
-compiledStackTrace(Span<const Runtime::Instance::ModuleInstance *const> Modules,
-                   Span<void *const> Stack,
+compiledStackTrace(const Runtime::StackManager &StackMgr,
+                   const DiagnosticBuffer &Diagnostics,
                    Span<StackTraceEntry> Buffer) noexcept;
 
 } // namespace WasmEdge

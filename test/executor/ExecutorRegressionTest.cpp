@@ -14,15 +14,22 @@
 
 #include "segmenthelpers.h"
 
+#include "common/filesystem.h"
 #include "common/nan.h"
 #include "common/spdlog.h"
 #include "common/types.h"
 #include "experimental/bit.hpp"
 #include "gc/allocator.h"
 #include "gc/controller.h"
+#include "loader/loader.h"
 #include "runtime/refheap.h"
 #include "runtime/stackmgr.h"
+#include "validator/validator.h"
 #include "vm/vm.h"
+#ifdef WASMEDGE_USE_LLVM
+#include "llvm/codegen.h"
+#include "llvm/compiler.h"
+#endif
 
 #include <array>
 #include <atomic>
@@ -35,6 +42,8 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <random>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -2927,6 +2936,156 @@ TEST(ExecutorRegressionTest, SegmentDropDuringAllocation) {
   SegmentTest::testSegmentDropDuringAllocation(*Mod);
 }
 
+TEST(ExecutorRegressionTest, OverlappingCopies) {
+  // Test table.copy and array.copy inside one container of eight i31 values,
+  // in each engine. The table copies run through one import of the table, and
+  // through two imports of it.
+  //
+  //   1.  A copy to a lower offset with overlapping ranges.
+  //   2.  A copy to a higher offset with overlapping ranges.
+  //   3.  Copies of length zero at the end succeed and change nothing. One
+  //       past the end traps.
+  // (module
+  //   (table (export "t") 8 anyref))
+  const std::array<Byte, 21> TableWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01,
+      0x6e, 0x00, 0x08, 0x07, 0x05, 0x01, 0x01, 0x74, 0x01, 0x00};
+  // (module
+  //   (type $A (array (mut anyref)))
+  //   (import "T" "t" (table $a 8 anyref))
+  //   (import "T" "t" (table $b 8 anyref))
+  //   (global $arr (mut (ref null $A)) (ref.null $A))
+  //   (func (export "reset") (local $i i32)
+  //     (global.set $arr (array.new_default $A (i32.const 8)))
+  //     (block $d
+  //       (loop $l
+  //         (br_if $d (i32.ge_u (local.get $i) (i32.const 8)))
+  //         (table.set $a (local.get $i) (ref.i31 (local.get $i)))
+  //         (array.set $A (global.get $arr) (local.get $i) (ref.i31 (local.get
+  //         $i))) (local.set $i (i32.add (local.get $i) (i32.const 1))) (br
+  //         $l))))
+  //   (func (export "same") (param i32 i32 i32)
+  //     (table.copy $a $a (local.get 0) (local.get 1) (local.get 2)))
+  //   (func (export "two") (param i32 i32 i32)
+  //     (table.copy $a $b (local.get 0) (local.get 1) (local.get 2)))
+  //   (func (export "array") (param i32 i32 i32)
+  //     (array.copy $A $A (global.get $arr) (local.get 0) (global.get $arr)
+  //       (local.get 1) (local.get 2)))
+  //   (func (export "tget") (param i32) (result i32)
+  //     (i31.get_s (ref.cast (ref i31) (table.get $a (local.get 0)))))
+  //   (func (export "aget") (param i32) (result i32)
+  //     (i31.get_s (ref.cast (ref i31)
+  //       (array.get $A (global.get $arr) (local.get 0))))))
+  const std::array<Byte, 237> CopyWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5e,
+      0x6e, 0x01, 0x60, 0x00, 0x00, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x00, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x02, 0x11, 0x02, 0x01, 0x54, 0x01, 0x74, 0x01,
+      0x6e, 0x00, 0x08, 0x01, 0x54, 0x01, 0x74, 0x01, 0x6e, 0x00, 0x08, 0x03,
+      0x07, 0x06, 0x01, 0x02, 0x02, 0x02, 0x03, 0x03, 0x06, 0x07, 0x01, 0x63,
+      0x00, 0x01, 0xd0, 0x00, 0x0b, 0x07, 0x2c, 0x06, 0x05, 0x72, 0x65, 0x73,
+      0x65, 0x74, 0x00, 0x00, 0x04, 0x73, 0x61, 0x6d, 0x65, 0x00, 0x01, 0x03,
+      0x74, 0x77, 0x6f, 0x00, 0x02, 0x05, 0x61, 0x72, 0x72, 0x61, 0x79, 0x00,
+      0x03, 0x04, 0x74, 0x67, 0x65, 0x74, 0x00, 0x04, 0x04, 0x61, 0x67, 0x65,
+      0x74, 0x00, 0x05, 0x0a, 0x7c, 0x06, 0x34, 0x01, 0x01, 0x7f, 0x41, 0x08,
+      0xfb, 0x07, 0x00, 0x24, 0x00, 0x02, 0x40, 0x03, 0x40, 0x20, 0x00, 0x41,
+      0x08, 0x4f, 0x0d, 0x01, 0x20, 0x00, 0x20, 0x00, 0xfb, 0x1c, 0x26, 0x00,
+      0x23, 0x00, 0x20, 0x00, 0x20, 0x00, 0xfb, 0x1c, 0xfb, 0x0e, 0x00, 0x20,
+      0x00, 0x41, 0x01, 0x6a, 0x21, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x0b, 0x0c,
+      0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0e, 0x00, 0x00, 0x0b,
+      0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfc, 0x0e, 0x00, 0x01,
+      0x0b, 0x10, 0x00, 0x23, 0x00, 0x20, 0x00, 0x23, 0x00, 0x20, 0x01, 0x20,
+      0x02, 0xfb, 0x11, 0x00, 0x00, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x25, 0x00,
+      0xfb, 0x16, 0x6c, 0xfb, 0x1d, 0x0b, 0x0e, 0x00, 0x23, 0x00, 0x20, 0x00,
+      0xfb, 0x0b, 0x00, 0xfb, 0x16, 0x6c, 0xfb, 0x1d, 0x0b};
+  std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(RunMode::AOT);
+  Modes.push_back(RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    VM::VM Machine(Conf);
+    ASSERT_TRUE(Machine.registerModule("T", TableWasm));
+#ifdef WASMEDGE_USE_LLVM
+    const auto Path = std::filesystem::temp_directory_path() /
+                      ("OverlappingCopies" +
+                       std::to_string(std::random_device{}()) + ".wasm");
+    if (Mode == RunMode::AOT) {
+      Conf.getCompilerConfigure().setOutputFormat(
+          CompilerConfigure::OutputFormat::Wasm);
+      Loader::Loader Load(Conf);
+      auto Mod = Load.parseModule(CopyWasm);
+      ASSERT_TRUE(Mod);
+      ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+      auto Data = LLVM::Compiler(Conf).compile(
+          **Mod, LLVM::Compiler::Consumer::CodeGen);
+      ASSERT_TRUE(Data);
+      ASSERT_TRUE(
+          LLVM::CodeGen(Conf).codegen(CopyWasm, std::move(*Data), Path));
+      ASSERT_TRUE(Machine.loadWasm(Path));
+    } else {
+      ASSERT_TRUE(Machine.loadWasm(CopyWasm));
+    }
+#else
+    ASSERT_TRUE(Machine.loadWasm(CopyWasm));
+#endif
+    ASSERT_TRUE(Machine.validate());
+    ASSERT_TRUE(Machine.instantiate());
+#ifdef WASMEDGE_USE_LLVM
+    std::error_code EC;
+    std::filesystem::remove(Path, EC);
+    EXPECT_EQ(Machine.getActiveModule()
+                  ->findFuncExports("same")
+                  ->isCompiledFunction(),
+              Mode != RunMode::Interpreter);
+#endif
+
+    const std::array<ValType, 3> Types{TypeCode::I32, TypeCode::I32,
+                                       TypeCode::I32};
+    const auto Copy = [&](std::string_view Name, uint32_t Dst, uint32_t Src,
+                          uint32_t Len) {
+      const std::array<ValVariant, 3> Args{Dst, Src, Len};
+      return Machine.execute(Name, Args, Types).has_value();
+    };
+    const auto Read = [&](std::string_view Name) {
+      std::vector<uint32_t> Values;
+      for (uint32_t I = 0; I < 8; ++I) {
+        const std::array<ValVariant, 1> Args{I};
+        const std::array<ValType, 1> ArgTypes{TypeCode::I32};
+        const auto Res = Machine.execute(Name, Args, ArgTypes);
+        Values.push_back(Res ? (*Res)[0].first.get<uint32_t>() : UINT32_MAX);
+      }
+      return Values;
+    };
+    const std::vector<uint32_t> Initial{0, 1, 2, 3, 4, 5, 6, 7};
+    for (const auto &[Func, Getter] :
+         {std::pair{"same"sv, "tget"sv}, std::pair{"two"sv, "tget"sv},
+          std::pair{"array"sv, "aget"sv}}) {
+      SCOPED_TRACE(Func);
+      // 1.
+      ASSERT_TRUE(Machine.execute("reset"));
+      EXPECT_TRUE(Copy(Func, 0, 2, 5));
+      EXPECT_EQ(Read(Getter), (std::vector<uint32_t>{2, 3, 4, 5, 6, 5, 6, 7}));
+
+      // 2.
+      ASSERT_TRUE(Machine.execute("reset"));
+      EXPECT_TRUE(Copy(Func, 2, 0, 5));
+      EXPECT_EQ(Read(Getter), (std::vector<uint32_t>{0, 1, 0, 1, 2, 3, 4, 7}));
+
+      // 3.
+      ASSERT_TRUE(Machine.execute("reset"));
+      EXPECT_TRUE(Copy(Func, 8, 0, 0));
+      EXPECT_TRUE(Copy(Func, 0, 8, 0));
+      EXPECT_TRUE(Copy(Func, 8, 8, 0));
+      EXPECT_FALSE(Copy(Func, 9, 0, 0));
+      EXPECT_FALSE(Copy(Func, 0, 9, 0));
+      EXPECT_EQ(Read(Getter), Initial);
+    }
+  }
+}
+
 TEST(ExecutorRegressionTest, InitializerRangeKeepsStructs) {
   // Test the roots of the results of the element initializers. A later
   // initializer finds one root for each earlier result, and the end of the
@@ -2958,7 +3117,7 @@ TEST(ExecutorRegressionTest, InitializerRangeKeepsStructs) {
     ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
     auto &Exprs = (*Mod)->getElementSection().getContent()[0].getInitExprs();
     ASSERT_EQ(Exprs.size(), 4U);
-    for (const size_t I : {1, 3}) {
+    for (const size_t I : std::array<size_t, 2>{1, 3}) {
       AST::Instruction Call(OpCode::Call);
       Call.getTargetIndex() = 0;
       Exprs[I].getInstrs().front() = Call;
@@ -2976,6 +3135,71 @@ TEST(ExecutorRegressionTest, InitializerRangeKeepsStructs) {
     EXPECT_EQ(Count.Counts, (std::vector<size_t>{1, 3}));
     EXPECT_EQ(CountInitRoots::count(Count.Module), 0U);
   }
+}
+
+TEST(ExecutorRegressionTest, InitializerSurvivesPressure) {
+  // Test an active element segment whose second initializer finds the heap
+  // at its limit. The cycle that it runs frees the structs of an earlier
+  // instance and keeps the struct of the first initializer.
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (table (export "t") 2 anyref)
+  //   (elem (i32.const 0) anyref
+  //     (struct.new $s (i32.const 7)) (struct.new $s (i32.const 8))))
+  const std::array<Byte, 50> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
+      0x01, 0x5f, 0x01, 0x7f, 0x00, 0x04, 0x04, 0x01, 0x6e, 0x00,
+      0x02, 0x07, 0x05, 0x01, 0x01, 0x74, 0x01, 0x00, 0x09, 0x14,
+      0x01, 0x06, 0x00, 0x41, 0x00, 0x0b, 0x6e, 0x02, 0x41, 0x07,
+      0xfb, 0x00, 0x00, 0x0b, 0x41, 0x08, 0xfb, 0x00, 0x00, 0x0b};
+  const Configure Conf;
+  auto Mod = Loader::Loader(Conf).parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+  auto &A = Runtime::RefHeap::getGlobal()->getController()->getAllocator();
+  auto &C = A.getController();
+  Runtime::StoreManager Store;
+  Executor::Executor Exec(Conf);
+  const auto getField = [&](const Runtime::Instance::ModuleInstance &Inst,
+                            uint32_t Idx) {
+    const auto Ref = Inst.findTableExports("t")->loadRef(Idx);
+    EXPECT_TRUE(Ref);
+    auto *Header = Runtime::RefHeap::getGlobal()->getHeader(Ref->getOffset());
+    EXPECT_NE(Header, nullptr);
+    uint32_t Value = 0;
+    if (Header != nullptr) {
+      std::memcpy(&Value,
+                  reinterpret_cast<const uint8_t *>(Header) +
+                      sizeof(Runtime::HeapHeader),
+                  sizeof(Value));
+    }
+    return Value;
+  };
+  ASSERT_TRUE(C.collect());
+  const uint64_t Start = A.getLiveBytes();
+  auto First = Exec.instantiateModule(Store, **Mod);
+  ASSERT_TRUE(First);
+  ASSERT_TRUE(C.collect());
+  const uint64_t Size = (A.getLiveBytes() - Start) / 2;
+  ASSERT_GT(Size, 0U);
+  First->reset();
+  A.setHeapLimit(Start + 3 * Size);
+  uint32_t Retries = 0;
+  GC::Allocator::Hooks H;
+  H.PressureRetry = [&] { ++Retries; };
+  A.setHooks(std::move(H));
+  auto Second = Exec.instantiateModule(Store, **Mod);
+  A.setHooks({});
+  A.setHeapLimit(UINT64_MAX);
+  ASSERT_TRUE(Second);
+  EXPECT_GT(Retries, 0U);
+  EXPECT_EQ(getField(**Second, 0), 7U);
+  EXPECT_EQ(getField(**Second, 1), 8U);
+  ASSERT_TRUE(C.collect());
+  EXPECT_EQ(A.getLiveBytes(), Start + 2 * Size);
+  Second->reset();
+  ASSERT_TRUE(C.collect());
+  EXPECT_EQ(A.getLiveBytes(), Start);
 }
 
 TEST(ExecutorRegressionTest, GCModuleRefusedWithProposalOff) {

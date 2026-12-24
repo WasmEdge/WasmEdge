@@ -134,6 +134,22 @@ public:
   /// shade the reference that it replaces. The calling thread is a running
   /// mutator.
   WASMEDGE_EXPORT void storeRef(uint64_t *Slot, RefVariant New) noexcept;
+  /// Copy `Count` references from `Src` to `Dst`, a slot of the container,
+  /// with one coherent load and one store as by `storeRef` for each. Copies
+  /// from the last one to the first if `Dst` is above `Src`, so the two ranges
+  /// can overlap. The calling thread is a running mutator, after
+  /// `prepareImport` or `prepareStore`.
+  WASMEDGE_EXPORT void copyRefs(RefVariant *Dst, const RefVariant *Src,
+                                uint64_t Count) noexcept;
+  /// Store `New` in `Count` slots of the container from `Dst` on, each as by
+  /// `storeRef`. The calling thread is a running mutator, after
+  /// `prepareStore`.
+  WASMEDGE_EXPORT void fillRefs(RefVariant *Dst, RefVariant New,
+                                uint64_t Count) noexcept;
+  /// Shade the references that leave the container, before the slots are
+  /// cleared or out of its size. The calling thread is a running mutator, and
+  /// holds at most the entry lock of this container.
+  WASMEDGE_EXPORT void shadeRemoved(Span<const RefVariant> Refs) const noexcept;
   /// Get the controller that collects the references of the container, or that
   /// of the process if the container is not registered. Fails if the reference
   /// heap cannot start.

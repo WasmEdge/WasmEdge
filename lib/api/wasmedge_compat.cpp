@@ -18,6 +18,7 @@
 #include "wasmedge/wasmedge.h"
 
 #include "ast/type.h"
+#include "gc/controller.h"
 #include "runtime/instance/module.h"
 
 #include <algorithm>
@@ -164,6 +165,7 @@ WasmEdge_ModuleInstanceAddTable_Compat_017(
     WasmEdge_ModuleInstanceContext *Cxt, const WasmEdge_String Name,
     WasmEdge_TableInstanceContext *TableCxt) {
   if (Cxt && TableCxt) {
+    const GC::MutatorScope Mutator;
     static_cast<void>(fromModCxt(Cxt)->addHostTable(
         genStrView(Name), std::unique_ptr<Runtime::Instance::TableInstance>(
                               fromTabCxt(TableCxt))));
@@ -186,6 +188,7 @@ WasmEdge_ModuleInstanceAddGlobal_Compat_017(
     WasmEdge_ModuleInstanceContext *Cxt, const WasmEdge_String Name,
     WasmEdge_GlobalInstanceContext *GlobalCxt) {
   if (Cxt && GlobalCxt) {
+    const GC::MutatorScope Mutator;
     static_cast<void>(fromModCxt(Cxt)->addHostGlobal(
         genStrView(Name), std::unique_ptr<Runtime::Instance::GlobalInstance>(
                               fromGlobCxt(GlobalCxt))));

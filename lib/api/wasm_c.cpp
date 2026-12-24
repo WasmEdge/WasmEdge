@@ -3381,6 +3381,8 @@ void wasm::Global::set(const wasm::Val &val) {
     if (!ref) {
       return;
     }
+    const WasmEdge::GC::MutatorScope mutator(
+        WasmEdge::Span<const WasmEdge::RefVariant>(&*ref, 1));
     global->inst->setValue(WasmEdge::ValVariant(*ref));
     global->keepval = val.copy();
     return;
@@ -3450,7 +3452,12 @@ bool wasm::Table::set(wasm::Table::size_t index, const wasm::Ref *ref) {
     return false;
   }
   const auto val = make_table_value(*inst, ref);
-  return val && inst->setRefAddr(index, *val);
+  if (!val) {
+    return false;
+  }
+  const WasmEdge::GC::MutatorScope mutator(
+      WasmEdge::Span<const WasmEdge::RefVariant>(&*val, 1));
+  return inst->setRefAddr(index, *val).has_value();
 }
 
 wasm::Table::size_t wasm::Table::size() const {
@@ -3471,7 +3478,12 @@ bool wasm::Table::grow(wasm::Table::size_t delta, const wasm::Ref *ref) {
     return false;
   }
   const auto val = make_table_value(*inst, ref);
-  return val && inst->growTable(delta, *val);
+  if (!val) {
+    return false;
+  }
+  const WasmEdge::GC::MutatorScope mutator(
+      WasmEdge::Span<const WasmEdge::RefVariant>(&*val, 1));
+  return inst->growTable(delta, *val).has_value();
 }
 
 // <<<<<<<< wasm::Table functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

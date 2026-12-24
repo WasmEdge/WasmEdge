@@ -41,7 +41,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   Runtime::StackManager StackMgr(*Heap->getController(),
                                  &GC::getThreadRecord().PendingExn);
   InvocationScope Scope;
-  EXPECTED_TRY(Scope.start(Prod, Stop)
+  EXPECTED_TRY(Scope.start(StackMgr, Prod, Stop)
                    .map_error(ReportUnloggedError(ASTNodeAttr::Module)));
 
   // Instantiate Function Types in Module Instance. (TypeSec)

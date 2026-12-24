@@ -3,6 +3,8 @@
 
 wasmedge_add_library(wasmedgeSystem
   allocator.cpp
+  coderange.cpp
+  dispatch.cpp
   fault.cpp
   mmap.cpp
   path.cpp

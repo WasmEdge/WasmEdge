@@ -1,8 +1,48 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-set(OPENSSL_USE_STATIC_LIBS ON)
-find_package(OpenSSL REQUIRED)
+set(OPENSSL_USE_STATIC_LIBS OFF)
+if(UNIX)
+  list(REMOVE_ITEM CMAKE_FIND_LIBRARY_SUFFIXES "${CMAKE_STATIC_LIBRARY_SUFFIX}")
+endif()
+find_package(OpenSSL 3.5 MODULE REQUIRED COMPONENTS Crypto)
+if(NOT OPENSSL_VERSION VERSION_LESS 3.6)
+  message(FATAL_ERROR
+    "wasi_crypto requires OpenSSL 3.5, but found ${OPENSSL_VERSION} in ${OPENSSL_INCLUDE_DIR}. "
+    "Set OPENSSL_ROOT_DIR to an OpenSSL 3.5 installation.")
+endif()
+
+if(WIN32)
+  function(wasmedge_check_crypto_import config)
+    include(CheckCSourceCompiles)
+    set(CMAKE_TRY_COMPILE_CONFIGURATION "${config}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    set(CMAKE_REQUIRED_LIBRARIES OpenSSL::Crypto)
+    unset(WASMEDGE_HAS_CRYPTO_IMPORT CACHE)
+    check_c_source_compiles("
+      __declspec(dllimport) unsigned long OpenSSL_version_num(void);
+      int main(void) { return OpenSSL_version_num() == 0; }
+    " WASMEDGE_HAS_CRYPTO_IMPORT)
+    if(NOT WASMEDGE_HAS_CRYPTO_IMPORT)
+      message(FATAL_ERROR "wasi_crypto requires the OpenSSL DLL import library (${config})")
+    endif()
+  endfunction()
+  if(CMAKE_CONFIGURATION_TYPES)
+    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+      wasmedge_check_crypto_import("${config}")
+    endforeach()
+  else()
+    wasmedge_check_crypto_import("${CMAKE_BUILD_TYPE}")
+  endif()
+else()
+  get_target_property(crypto_type OpenSSL::Crypto TYPE)
+  get_target_property(crypto_library OpenSSL::Crypto IMPORTED_LOCATION)
+  if(crypto_type STREQUAL "STATIC_LIBRARY" OR crypto_library MATCHES "[.]a$")
+    message(FATAL_ERROR
+      "wasi_crypto requires shared libcrypto, but OpenSSL::Crypto selects ${crypto_library}. "
+      "Clear the cached OPENSSL_CRYPTO_LIBRARY or point it to the shared library.")
+  endif()
+endif()
 
 wasmedge_add_library(wasmedgePluginWasiCrypto
   SHARED
@@ -62,6 +102,10 @@ target_include_directories(wasmedgePluginWasiCrypto
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${PROJECT_SOURCE_DIR}/thirdparty
+)
+
+target_include_directories(wasmedgePluginWasiCrypto SYSTEM BEFORE PUBLIC
+  "${OPENSSL_INCLUDE_DIR}"
 )
 
 target_link_libraries(wasmedgePluginWasiCrypto

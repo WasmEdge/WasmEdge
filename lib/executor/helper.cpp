@@ -487,6 +487,14 @@ Executor::collectLiveModules(
         GatherStores(Func->getModule());
       }
     }
+    // A call through an imported table reaches a module that exports no
+    // function to this one.
+    for (const auto *Table : Modules[I]->getTableInstances()) {
+      if (Table != nullptr) {
+        GatherStores(Table->getModule());
+        AddModule(Table->getModule());
+      }
+    }
   }
 
   for (auto *Store : Stores) {

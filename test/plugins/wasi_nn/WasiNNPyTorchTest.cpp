@@ -9,9 +9,16 @@
 
 #include <gtest/gtest.h>
 
+#ifdef WASMEDGE_PLUGIN_WASI_NN_BACKEND_TORCH
+#include <torch/script.h>
+#endif
+
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <initializer_list>
 #include <memory>
+#include <sstream>
 #include <vector>
 
 namespace WasmEdge {
@@ -373,6 +380,98 @@ TEST(WasiNNPyTorchTest, Backend) {
       EXPECT_EQ(SortedIndex[I], CorrectClasses[I]);
     }
   }
+}
+
+TEST(WasiNNPyTorchTest, RepeatedInferenceOnSameContext) {
+  auto NNMod = createModule();
+  ASSERT_TRUE(NNMod);
+
+  Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "memory",
+      std::make_unique<Runtime::Instance::MemoryInstance>(AST::MemoryType(1)));
+  auto *Mem = Mod.findMemoryExports("memory");
+  ASSERT_NE(Mem, nullptr);
+  Runtime::CallingFrame Frame(nullptr, &Mod);
+
+  torch::jit::Module AddOne("AddOne");
+  AddOne.define(R"JIT(
+    def forward(self, x: Tensor) -> Optional[Tensor]:
+      if x.item() < 0:
+        return None
+      return x + 1
+  )JIT");
+  std::ostringstream ModelStream;
+  AddOne.save(ModelStream);
+  const auto Model = ModelStream.str();
+  constexpr uint32_t ModelPtr = 4096;
+  ASSERT_FALSE(Model.empty());
+  ASSERT_LE(Model.size(), 65536U - ModelPtr);
+  std::memcpy(Mem->getPointer<uint8_t *>(ModelPtr), Model.data(), Model.size());
+
+  uint32_t Ptr = 16;
+  writeFatPointer(*Mem, ModelPtr, static_cast<uint32_t>(Model.size()), Ptr);
+  Ptr = 32;
+  writeFatPointer(*Mem, 64, 1, Ptr);
+  writeUInt32(*Mem, static_cast<uint32_t>(TensorType::F32), Ptr);
+  writeFatPointer(*Mem, 68, sizeof(float), Ptr);
+  *Mem->getPointer<uint32_t *>(64) = 1;
+
+  auto Call = [&](const char *Name, std::initializer_list<ValVariant> Args) {
+    std::array<ValVariant, 1> Result = {UINT32_C(0)};
+    auto *Func = NNMod->findFuncExports(Name);
+    EXPECT_NE(Func, nullptr);
+    if (!Func) {
+      return -1;
+    }
+    if (!Func->getHostFunc().run(Frame, Args, Result)) {
+      ADD_FAILURE() << Name << " did not return";
+      return -1;
+    }
+    return Result[0].get<int32_t>();
+  };
+
+  constexpr auto Success = static_cast<int32_t>(ErrNo::Success);
+  constexpr auto InvalidArgument = static_cast<int32_t>(ErrNo::InvalidArgument);
+  ASSERT_EQ(Call("load", {16U, 1U, static_cast<uint32_t>(Backend::PyTorch),
+                          static_cast<uint32_t>(Device::CPU), 0U}),
+            Success);
+  const uint32_t Graph = *Mem->getPointer<uint32_t *>(0);
+  ASSERT_EQ(Call("init_execution_context", {Graph, 4U}), Success);
+  const uint32_t Reused = *Mem->getPointer<uint32_t *>(4);
+
+  auto ExpectOutput = [&](uint32_t Context, float Expected) {
+    *Mem->getPointer<float *>(72) = 0.0F;
+    *Mem->getPointer<uint32_t *>(76) = 0U;
+    ASSERT_EQ(Call("get_output", {Context, 0U, 72U, 4U, 76U}), Success);
+    ASSERT_EQ(*Mem->getPointer<uint32_t *>(76), sizeof(float));
+    const float Actual = *Mem->getPointer<float *>(72);
+    EXPECT_FLOAT_EQ(Actual, Expected);
+  };
+
+  auto Infer = [&](uint32_t Context, float Input, float Expected) {
+    SCOPED_TRACE(::testing::Message()
+                 << "context=" << Context << ", input=" << Input);
+    *Mem->getPointer<float *>(68) = Input;
+    ASSERT_EQ(Call("set_input", {Context, 0U, 32U}), Success);
+    ASSERT_EQ(Call("compute", {Context}), Success);
+    ExpectOutput(Context, Expected);
+  };
+
+  Infer(Reused, 1.0F, 2.0F);
+  Infer(Reused, 10.0F, 11.0F);
+  Infer(Reused, 20.0F, 21.0F);
+  EXPECT_EQ(Call("get_output", {Reused, 1U, 72U, 4U, 76U}), InvalidArgument);
+
+  *Mem->getPointer<float *>(68) = -1.0F;
+  ASSERT_EQ(Call("set_input", {Reused, 0U, 32U}), Success);
+  ASSERT_EQ(Call("compute", {Reused}), InvalidArgument);
+  ExpectOutput(Reused, 21.0F);
+
+  ASSERT_EQ(Call("init_execution_context", {Graph, 8U}), Success);
+  const uint32_t Fresh = *Mem->getPointer<uint32_t *>(8);
+  ASSERT_NE(Fresh, Reused);
+  Infer(Fresh, 10.0F, 11.0F);
 }
 #endif // WASMEDGE_PLUGIN_WASI_NN_BACKEND_TORCH
 

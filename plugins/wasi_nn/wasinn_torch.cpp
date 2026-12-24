@@ -287,7 +287,12 @@ Expect<ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
       return ErrNo::InvalidArgument;
     }
   }
-  return GraphRef.Model->run(CxtRef.TorchInputs, CxtRef.TorchOutputs);
+  std::vector<at::Tensor> Outputs;
+  auto Result = GraphRef.Model->run(CxtRef.TorchInputs, Outputs);
+  if (Result == ErrNo::Success) {
+    CxtRef.TorchOutputs.swap(Outputs);
+  }
+  return Result;
 }
 
 #else

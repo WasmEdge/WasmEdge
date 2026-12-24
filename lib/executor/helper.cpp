@@ -200,7 +200,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        ArgsN,            // Only args, no locals in stack
                        RetsN,            // Returns num
                        IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+                       IsNativeEntry,    // For native entry
+                       true,             // Host or compiled function
+                       &Func             // Function of the frame
     );
 
     // Do the statistics if the statistics turned on.
@@ -270,7 +272,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        ArgsN,            // Only args, no locals in stack
                        RetsN,            // Returns num
                        IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+                       IsNativeEntry,    // For native entry
+                       true,             // Host or compiled function
+                       &Func             // Function of the frame
     );
 
     // Prepare arguments.

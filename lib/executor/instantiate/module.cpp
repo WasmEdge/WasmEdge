@@ -19,7 +19,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
                             Runtime::Instance::ModuleInstance &ModInst,
                             const AST::Module &Mod) {
   // Create the stack manager.
-  Runtime::StackManager StackMgr;
+  Runtime::StackManager StackMgr(Conf.getRuntimeConfigure().isEnableCoredump());
 
   // Instantiate Function Types in Module Instance. (TypeSec)
   for (auto &SubType : Mod.getTypeSection().getContent()) {
@@ -57,7 +57,8 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   instantiate(ModInst, TagSec);
 
   // Push a new frame {ModInst, locals:none}
-  StackMgr.pushFrame(&ModInst, AST::InstrView::iterator(), 0, 0);
+  StackMgr.pushFrame(&ModInst, AST::InstrView::iterator(), 0, 0, false, false,
+                     true);
 
   // Instantiate GlobalSection (GlobalSec)
   const AST::GlobalSection &GlobSec = Mod.getGlobalSection();

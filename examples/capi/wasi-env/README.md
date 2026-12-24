@@ -73,7 +73,7 @@ Then you can build this example with linking the WasmEdge shared library.
 clang set_wasi_env.c -o set_wasi_env.out -lwasmedge
 ```
 
-## (Optional) Build the example WASM from Rust
+## Build the example WASM from Rust
 
 For building the WASM from the rust source, the following steps are required:
 

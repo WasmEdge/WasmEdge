@@ -582,6 +582,312 @@ void Converter::finalizeModule(AST::Module &Mod) {
   }
 }
 
+namespace {
+// The data of one (@custom ...) annotation that is a sibling of a module
+// field. The Custom Annotation Syntax proposal gives the form
+// '(@custom' string place? datastring ')'.
+struct PendingCustomSection {
+  enum class Place : uint8_t { None, BeforeFirst, AfterLast, Before, After };
+
+  std::string Name;
+  std::vector<Byte> Content;
+  Place Where = Place::None;
+  // The section keyword of a Before or an After place.
+  std::string_view Section;
+};
+
+// Skip the whitespace and the comments at Pos of the annotation payload Text.
+size_t skipAnnotationTrivia(std::string_view Text, size_t Pos) {
+  for (;;) {
+    while (Pos < Text.size() &&
+           isWatSpace(static_cast<unsigned char>(Text[Pos]))) {
+      ++Pos;
+    }
+    if (Pos + 1 >= Text.size()) {
+      return Pos;
+    }
+    if (Text[Pos] == ';' && Text[Pos + 1] == ';') {
+      Pos = lineCommentEnd(Text, Pos + 2);
+      continue;
+    }
+    if (Text[Pos] == '(' && Text[Pos + 1] == ';') {
+      bool Closed = false;
+      Pos = blockCommentEnd(Text, Pos + 2, &Closed);
+      if (!Closed) {
+        return Text.size();
+      }
+      continue;
+    }
+    return Pos;
+  }
+}
+
+// Give the position after the string literal that starts at Pos.
+size_t annotationStringEnd(std::string_view Text, size_t Pos) {
+  for (size_t I = Pos + 1; I < Text.size(); ++I) {
+    if (Text[I] == '\\') {
+      ++I;
+    } else if (Text[I] == '"') {
+      return I + 1;
+    }
+  }
+  return Text.size();
+}
+
+// Give the word at Pos, and move Pos past it. A word ends at whitespace, a
+// parenthesis, a quote, or a semicolon.
+std::string_view annotationWord(std::string_view Text, size_t &Pos) {
+  const auto Begin = Pos;
+  while (Pos < Text.size()) {
+    const auto C = static_cast<unsigned char>(Text[Pos]);
+    if (isWatSpace(C) || C == '(' || C == ')' || C == '"' || C == ';') {
+      break;
+    }
+    ++Pos;
+  }
+  return Text.substr(Begin, Pos - Begin);
+}
+
+// Return true if Word is one of the section names of a place.
+bool isCustomSectionName(std::string_view Word) {
+  return Word == "type"sv || Word == "import"sv || Word == "func"sv ||
+         Word == "table"sv || Word == "memory"sv || Word == "global"sv ||
+         Word == "export"sv || Word == "start"sv || Word == "elem"sv ||
+         Word == "code"sv || Word == "data"sv || Word == "datacount"sv;
+}
+
+// Parse the place "(before X)", "(after X)", "(before first)", or
+// "(after last)" at Pos of Text. The caller guarantees Text[Pos] == '('.
+Expect<void> parseCustomPlace(std::string_view Text, size_t &Pos,
+                              PendingCustomSection &Out) {
+  ++Pos; // Consume the '('.
+  Pos = skipAnnotationTrivia(Text, Pos);
+  const auto Dir = annotationWord(Text, Pos);
+  const bool IsBefore = Dir == "before"sv;
+  if (!IsBefore && Dir != "after"sv) {
+    return Unexpect(ErrCode::Value::WatUnexpectedToken);
+  }
+  Pos = skipAnnotationTrivia(Text, Pos);
+  const auto Target = annotationWord(Text, Pos);
+  if (Target == "first"sv && IsBefore) {
+    Out.Where = PendingCustomSection::Place::BeforeFirst;
+  } else if (Target == "last"sv && !IsBefore) {
+    Out.Where = PendingCustomSection::Place::AfterLast;
+  } else if (isCustomSectionName(Target)) {
+    Out.Where = IsBefore ? PendingCustomSection::Place::Before
+                         : PendingCustomSection::Place::After;
+    Out.Section = Target;
+  } else {
+    return Unexpect(ErrCode::Value::WatUnexpectedToken);
+  }
+  Pos = skipAnnotationTrivia(Text, Pos);
+  if (Pos >= Text.size() || Text[Pos] != ')') {
+    return Unexpect(ErrCode::Value::WatUnexpectedToken);
+  }
+  ++Pos;
+  return {};
+}
+
+// Parse the annotation Text of the form "(@custom string place? string*)".
+// Give no value if the annotation id is not "custom".
+Expect<std::optional<PendingCustomSection>>
+parseCustomAnnotation(std::string_view Text) {
+  // Skip the "(@" and read the id, which is idchar+ or a quoted name.
+  size_t Pos = 2;
+  std::string Id;
+  if (Pos < Text.size() && Text[Pos] == '"') {
+    const auto End = annotationStringEnd(Text, Pos);
+    EXPECTED_TRY(auto Decoded, parseString(Text.substr(Pos, End - Pos),
+                                           /*ValidateUTF8=*/false));
+    Id = std::move(Decoded);
+    Pos = End;
+  } else {
+    const auto Begin = Pos;
+    while (Pos < Text.size() &&
+           isIdChar(static_cast<unsigned char>(Text[Pos]))) {
+      ++Pos;
+    }
+    Id = std::string(Text.substr(Begin, Pos - Begin));
+  }
+  if (Id != "custom"sv) {
+    return std::nullopt;
+  }
+
+  PendingCustomSection Out;
+  bool HasName = false;
+  bool HasData = false;
+  bool HasPlace = false;
+  for (;;) {
+    Pos = skipAnnotationTrivia(Text, Pos);
+    if (Pos >= Text.size()) {
+      return Unexpect(ErrCode::Value::WatUnexpectedToken);
+    }
+    const char C = Text[Pos];
+    if (C == ')') {
+      ++Pos;
+      break;
+    }
+    if (C == '"') {
+      const auto End = annotationStringEnd(Text, Pos);
+      EXPECTED_TRY(auto Bytes, parseString(Text.substr(Pos, End - Pos),
+                                           /*ValidateUTF8=*/false));
+      if (!HasName) {
+        Out.Name = std::move(Bytes);
+        HasName = true;
+      } else {
+        Out.Content.insert(Out.Content.end(), Bytes.begin(), Bytes.end());
+        HasData = true;
+      }
+      Pos = End;
+      continue;
+    }
+    if (C == '(') {
+      if (!HasName || HasPlace || HasData) {
+        return Unexpect(ErrCode::Value::WatUnexpectedToken);
+      }
+      EXPECTED_TRY(parseCustomPlace(Text, Pos, Out));
+      HasPlace = true;
+      continue;
+    }
+    return Unexpect(ErrCode::Value::WatUnexpectedToken);
+  }
+  if (!HasName || Pos != Text.size()) {
+    return Unexpect(ErrCode::Value::WatUnexpectedToken);
+  }
+  return Out;
+}
+
+// Return true if the section has content, and so appears in the encoding of
+// the module.
+template <typename T> bool sectionExists(const T &Sec) {
+  return !Sec.getContent().empty();
+}
+bool sectionExists(const AST::StartSection &Sec) {
+  return Sec.getContent().has_value();
+}
+bool sectionExists(const AST::DataCountSection &Sec) {
+  return Sec.getContent().has_value();
+}
+} // namespace
+
+Expect<void> Converter::collectCustomAnnotations(Node Root, AST::Module &Mod) {
+  // The module fields are the children of the (module ...) sexpr. For a bare
+  // field sequence, they are the children of the root.
+  Node Container = Root;
+  for (Cursor RC(Root); RC.valid(); RC.next()) {
+    if (nodeType(RC.node()) == NodeType::Error) {
+      continue;
+    }
+    if (nodeType(RC.node()) == NodeType::Sexpr &&
+        sexprMatch(RC.node(), "module"sv)) {
+      Container = RC.node();
+    }
+    break;
+  }
+
+  // An annotation is an extra of the grammar, so only the leaf walk sees it.
+  // Keep the annotations whose parent is the module field list.
+  std::vector<std::string_view> Texts;
+  Root.forEachLeaf([&](Node Leaf, bool IsAnnotation) {
+    if (!IsAnnotation) {
+      return;
+    }
+    const auto Parent = Leaf.parent();
+    if (Parent.startByte() == Container.startByte() &&
+        Parent.endByte() == Container.endByte()) {
+      Texts.push_back(Leaf.text(Source));
+    }
+  });
+
+  std::vector<PendingCustomSection> Customs;
+  for (const auto Text : Texts) {
+    EXPECTED_TRY(auto Parsed, parseCustomAnnotation(Text));
+    if (Parsed) {
+      Customs.push_back(std::move(*Parsed));
+    }
+  }
+  if (Customs.empty()) {
+    return {};
+  }
+
+  // Give each existing section an even StartOffset and each custom section
+  // the odd offset of its place, in the order of Loader::serializeModule.
+  // The serializer merges the custom sections into the skeleton of the known
+  // sections by StartOffset.
+  struct SectionSlot {
+    AST::Section *Sec;
+    bool Exists;
+    std::string_view Keyword;
+    uint64_t Rank = 0;
+  };
+  SectionSlot Slots[] = {
+      {&Mod.getTypeSection(), sectionExists(Mod.getTypeSection()), "type"sv},
+      {&Mod.getImportSection(), sectionExists(Mod.getImportSection()),
+       "import"sv},
+      {&Mod.getFunctionSection(), sectionExists(Mod.getFunctionSection()),
+       "func"sv},
+      {&Mod.getTableSection(), sectionExists(Mod.getTableSection()), "table"sv},
+      {&Mod.getMemorySection(), sectionExists(Mod.getMemorySection()),
+       "memory"sv},
+      {&Mod.getTagSection(), sectionExists(Mod.getTagSection()), {}},
+      {&Mod.getGlobalSection(), sectionExists(Mod.getGlobalSection()),
+       "global"sv},
+      {&Mod.getExportSection(), sectionExists(Mod.getExportSection()),
+       "export"sv},
+      {&Mod.getStartSection(), sectionExists(Mod.getStartSection()), "start"sv},
+      {&Mod.getElementSection(), sectionExists(Mod.getElementSection()),
+       "elem"sv},
+      {&Mod.getDataCountSection(), sectionExists(Mod.getDataCountSection()),
+       "datacount"sv},
+      {&Mod.getCodeSection(), sectionExists(Mod.getCodeSection()), "code"sv},
+      {&Mod.getDataSection(), sectionExists(Mod.getDataSection()), "data"sv},
+  };
+  uint64_t SectionCount = 0;
+  for (auto &Slot : Slots) {
+    if (Slot.Exists) {
+      Slot.Rank = ++SectionCount;
+      Slot.Sec->setStartOffset(2 * Slot.Rank);
+    }
+  }
+
+  auto &Out = Mod.getCustomSections();
+  for (auto &Custom : Customs) {
+    uint64_t Offset = 0;
+    switch (Custom.Where) {
+    case PendingCustomSection::Place::None:
+    case PendingCustomSection::Place::AfterLast:
+      Offset = 2 * SectionCount + 1;
+      break;
+    case PendingCustomSection::Place::BeforeFirst:
+      Offset = 1;
+      break;
+    case PendingCustomSection::Place::Before:
+    case PendingCustomSection::Place::After: {
+      const SectionSlot *Found = nullptr;
+      for (const auto &Slot : Slots) {
+        if (Slot.Exists && Slot.Keyword == Custom.Section) {
+          Found = &Slot;
+          break;
+        }
+      }
+      if (Found == nullptr) {
+        return Unexpect(ErrCode::Value::WatUnexpectedToken);
+      }
+      Offset = 2 * Found->Rank;
+      Offset += Custom.Where == PendingCustomSection::Place::After ? 1 : 0;
+      Offset -= Custom.Where == PendingCustomSection::Place::Before ? 1 : 0;
+      break;
+    }
+    }
+    AST::CustomSection Sec;
+    Sec.setName(Custom.Name);
+    Sec.getContent() = std::move(Custom.Content);
+    Sec.setStartOffset(Offset);
+    Out.emplace_back(std::move(Sec));
+  }
+  return {};
+}
+
 // module ::= ( module id? modulefield* )
 // This is the main entry. It converts the parse tree into an AST::Module with
 // two passes: the first pass collects the indices, and the second pass builds
@@ -656,6 +962,8 @@ Expect<AST::Module> Converter::convert(const Tree &ParseTree,
   if (HasError) {
     return Unexpect(classifyError(Root, AnnotationStarts));
   }
+
+  EXPECTED_TRY(collectCustomAnnotations(Root, Mod));
 
   return Mod;
 }

@@ -5151,6 +5151,120 @@ TEST(WasiTest, FdSyncDirectory) {
   }
 }
 
+namespace {
+struct ReaddirEntry {
+  std::string Name;
+  __wasi_dircookie_t Next;
+};
+
+std::vector<ReaddirEntry> readdirEntries(WasmEdge::Host::WASI::Environ &Env,
+                                         __wasi_fd_t Fd,
+                                         WasmEdge::Span<uint8_t> Buffer,
+                                         __wasi_dircookie_t Cookie, bool &End) {
+  std::vector<ReaddirEntry> Entries;
+  __wasi_size_t Size = 0;
+  EXPECT_TRUE(Env.fdReaddir(Fd, Buffer, Cookie, Size));
+  End = Size < Buffer.size();
+  std::size_t Offset = 0;
+  while (Offset + sizeof(__wasi_dirent_t) <= Size) {
+    __wasi_dirent_t Dirent;
+    std::memcpy(&Dirent, Buffer.data() + Offset, sizeof(Dirent));
+    Offset += sizeof(Dirent);
+    const auto NameLen = WasmEdge::EndianValue(Dirent.d_namlen).le();
+    if (Offset + NameLen > Size) {
+      break;
+    }
+    Entries.push_back(
+        {std::string(reinterpret_cast<const char *>(Buffer.data() + Offset),
+                     NameLen),
+         WasmEdge::EndianValue(Dirent.d_next).le()});
+    Offset += NameLen;
+  }
+  return Entries;
+}
+
+struct ReaddirRoot {
+  ReaddirRoot()
+      : Path("wasmedge-wasi-readdir-" +
+             std::to_string(
+                 std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(Path);
+  }
+  ~ReaddirRoot() {
+    std::error_code Error;
+    std::filesystem::remove_all(Path, Error);
+  }
+  std::filesystem::path Path;
+};
+} // namespace
+
+TEST(WasiTest, FdReaddirResumesAfterEachEntry) {
+  ReaddirRoot Root;
+  for (const auto Name : {"a"sv, "b"sv, "c"sv}) {
+    std::ofstream File(Root.Path / Name, std::ios::binary);
+    ASSERT_TRUE(File);
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  std::array<uint8_t, 4096> Buffer{};
+  bool End = false;
+
+  // The cookie 0 starts the listing over, so no entry may have it as the
+  // cookie of the entry after it.
+  const auto All = readdirEntries(Env, RootFd, Buffer, 0, End);
+  EXPECT_TRUE(End);
+  ASSERT_GE(All.size(), 3U);
+  for (std::size_t I = 0; I + 1 < All.size(); ++I) {
+    EXPECT_NE(All[I].Next, UINT64_C(0)) << All[I].Name;
+    const auto First = readdirEntries(Env, RootFd, Buffer, 0, End);
+    ASSERT_FALSE(First.empty());
+    EXPECT_EQ(First.front().Name, All.front().Name);
+    const auto Rest = readdirEntries(Env, RootFd, Buffer, All[I].Next, End);
+    ASSERT_FALSE(Rest.empty()) << All[I].Name;
+    EXPECT_EQ(Rest.front().Name, All[I + 1].Name) << All[I].Name;
+  }
+  Env.fini();
+}
+
+#if WASMEDGE_OS_MACOS
+TEST(WasiTest, FdReaddirKeepsPositionAfterUnlink) {
+  ReaddirRoot Root;
+  constexpr int FileCount = 300;
+  for (int I = 0; I < FileCount; ++I) {
+    std::ofstream File(Root.Path / ("file-" + std::to_string(I)),
+                       std::ios::binary);
+    ASSERT_TRUE(File);
+  }
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  std::array<uint8_t, 4096> Buffer{};
+
+  // Remove the entries of each read before the next one, which resumes from
+  // the last whole entry.
+  int Listed = 0;
+  __wasi_dircookie_t Cookie = 0;
+  for (bool End = false; !End;) {
+    const auto Entries = readdirEntries(Env, RootFd, Buffer, Cookie, End);
+    ASSERT_FALSE(Entries.empty());
+    for (const auto &Entry : Entries) {
+      if (Entry.Name != "."sv && Entry.Name != ".."sv) {
+        ++Listed;
+        std::filesystem::remove(Root.Path / Entry.Name);
+      }
+    }
+    Cookie = Entries.back().Next;
+  }
+  Env.fini();
+
+  EXPECT_EQ(Listed, FileCount);
+  EXPECT_TRUE(std::filesystem::is_empty(Root.Path));
+}
+#endif
+
 #if !WASMEDGE_OS_WINDOWS
 TEST(WasiTest, SymbolicLink) {
   WasmEdge::Host::WASI::Environ Env;

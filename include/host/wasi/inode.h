@@ -91,11 +91,13 @@ struct DirHolder {
   DirHolder(DirHolder &&RHS) noexcept {
     using std::swap;
     swap(Dir, RHS.Dir);
+    swap(Start, RHS.Start);
     swap(Cookie, RHS.Cookie);
   }
   DirHolder &operator=(DirHolder &&RHS) noexcept {
     using std::swap;
     swap(Dir, RHS.Dir);
+    swap(Start, RHS.Start);
     swap(Cookie, RHS.Cookie);
     return *this;
   }
@@ -111,6 +113,7 @@ struct DirHolder {
   }
 
   DIR *Dir = nullptr;
+  long Start = 0;
   uint64_t Cookie = 0;
   static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= alignof(__wasi_dirent_t));
   std::vector<uint8_t> Buffer;

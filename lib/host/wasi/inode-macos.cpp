@@ -118,6 +118,7 @@ void DirHolder::reset() noexcept {
   if (unlikely(Dir != nullptr)) {
     closedir(Dir);
     Dir = nullptr;
+    Start = 0;
     Cookie = 0;
   }
 }
@@ -462,11 +463,12 @@ WasiExpect<void> INode::fdReaddir(Span<uint8_t> Buffer,
     } else {
       NewFd.release();
       Dir.emplace(D);
+      Dir.Start = ::telldir(Dir.Dir);
     }
   }
 
   if (Cookie == 0) {
-    ::rewinddir(Dir.Dir);
+    ::seekdir(Dir.Dir, Dir.Start);
   } else if (unlikely(Cookie != Dir.Cookie)) {
     ::seekdir(Dir.Dir, Cookie);
   }

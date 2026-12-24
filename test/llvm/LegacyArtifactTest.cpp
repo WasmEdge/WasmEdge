@@ -183,17 +183,17 @@ public:
     return {};
   }
 
-  /// Load `File` in the AOT mode, or return null if a check refuses it.
-  std::unique_ptr<AST::Module> load(const std::string &File,
-                                    const Origin &Expected) const {
+  /// Load `File` in the AOT mode. Gives null if a check refuses the file, or
+  /// the error of the loader.
+  Expect<std::unique_ptr<AST::Module>> load(const std::string &File,
+                                            const Origin &Expected) const {
     if (const auto Reason = refuse(File, Expected); !Reason.empty()) {
       return nullptr;
     }
     Configure Conf = getConfigure();
     Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
     Loader::Loader LoaderEngine(Conf, &Executor::Executor::Intrinsics);
-    auto Mod = LoaderEngine.parseModule(Dir / u8path(File));
-    return Mod ? std::move(*Mod) : nullptr;
+    return LoaderEngine.parseModule(Dir / u8path(File));
   }
 
 private:
@@ -262,37 +262,9 @@ void openFixtures(std::unique_ptr<FixtureDir> &Dir) {
   Dir = std::move(Opened);
 }
 
-TEST(LegacyArtifactTest, BaselineArtifactStopEndsOneLoop) {
-  // Test that an artifact of the baseline compiler runs, and that one stop ends
-  // exactly one of its two loops.
-  std::unique_ptr<FixtureDir> Dir;
-  openFixtures(Dir);
-  if (!Dir) {
-    return;
-  }
-  for (const auto &[File, Format] : getArtifacts("baseline")) {
-    SCOPED_TRACE(File);
-    const Origin Expected{getProducer(*Dir, File), getTarget(), getHeapMode(),
-                          Format};
-    EXPECT_EQ(Dir->refuse(File, Expected), "");
-    const auto Mod = Dir->load(File, Expected);
-    ASSERT_TRUE(Mod);
-    const Configure Conf = getConfigure();
-    ASSERT_TRUE(Validator::Validator(Conf).validate(*Mod));
-    Executor::Executor Ex(Conf);
-    Runtime::StoreManager Store;
-    const LegacyTest::ModulePtr Inst(
-        (*Ex.instantiateModule(Store, *Mod)).release());
-    const auto Answer = Ex.invoke(Inst->findFuncExports("answer"), {}, {});
-    ASSERT_TRUE(Answer);
-    EXPECT_EQ((*Answer)[0].first.get<uint32_t>(), 42U);
-    LegacyTest::expectStopEndsOneLoop(Ex, *Inst);
-  }
-}
-
-TEST(LegacyArtifactTest, OldVariantsParse) {
-  // Test that the loader takes the compiled code of older compilers with
-  // another ABI. To run the code is undefined.
+TEST(LegacyArtifactTest, OldVariantsAreRefused) {
+  // Test that the compiled code of older compilers never runs. A universal Wasm
+  // file runs in the interpreter, and a native library does not load.
   std::unique_ptr<FixtureDir> Dir;
   openFixtures(Dir);
   if (!Dir) {
@@ -302,8 +274,9 @@ TEST(LegacyArtifactTest, OldVariantsParse) {
   struct Variant {
     std::string Name, Producer, HeapMode;
   };
-  const std::array<Variant, 4> Variants{
-      {{"wide-reference", "", getHeapMode()},
+  const std::array<Variant, 5> Variants{
+      {{"baseline", "", getHeapMode()},
+       {"wide-reference", "", getHeapMode()},
        {"old-proxy", "", getHeapMode()},
        {"narrow-reference", "", getHeapMode()},
        {"pointer-reference", "07d475955d504f07c5da9549c08684588dfe5e73",
@@ -316,12 +289,28 @@ TEST(LegacyArtifactTest, OldVariantsParse) {
                             getTarget(), HeapMode, Format};
       EXPECT_EQ(Dir->refuse(File, Expected), "");
       const auto Mod = Dir->load(File, Expected);
+      if (Format == "native") {
+        ASSERT_FALSE(Mod);
+        EXPECT_EQ(Mod.error(), ErrCode::Value::MalformedVersion);
+        continue;
+      }
       ASSERT_TRUE(Mod);
-      const auto &Segments = Mod->getCodeSection().getContent();
+      ASSERT_TRUE(*Mod);
+      EXPECT_FALSE((*Mod)->getSymbol());
+      const auto &Segments = (*Mod)->getCodeSection().getContent();
       EXPECT_EQ(Segments.size(), 5U);
       for (const auto &Segment : Segments) {
-        EXPECT_TRUE(Segment.getSymbol());
+        EXPECT_FALSE(Segment.getSymbol());
       }
+      const Configure Conf = getConfigure();
+      ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+      Executor::Executor Ex(Conf);
+      Runtime::StoreManager Store;
+      const auto Inst = Ex.instantiateModule(Store, **Mod);
+      ASSERT_TRUE(Inst);
+      const auto Answer = Ex.invoke((*Inst)->findFuncExports("answer"), {}, {});
+      ASSERT_TRUE(Answer);
+      EXPECT_EQ((*Answer)[0].first.get<uint32_t>(), 42U);
     }
   }
 }
@@ -374,13 +363,17 @@ TEST(LegacyArtifactTest, HarnessRefusesUnknownFile) {
                                  std::string_view Reason) {
     const FixtureDir Harness(Dir.get());
     EXPECT_EQ(Harness.refuse(File, Expected), Reason);
-    EXPECT_EQ(Harness.load(File, Expected), nullptr);
+    const auto Mod = Harness.load(File, Expected);
+    ASSERT_TRUE(Mod);
+    EXPECT_EQ(*Mod, nullptr);
   };
   const Origin Known{"p", "t", "flat", "wasm"};
 
   // 1.
   EXPECT_EQ(FixtureDir(Dir.get()).refuse("known.wasm", Known), "");
-  EXPECT_NE(FixtureDir(Dir.get()).load("known.wasm", Known), nullptr);
+  const auto Loaded = FixtureDir(Dir.get()).load("known.wasm", Known);
+  ASSERT_TRUE(Loaded);
+  EXPECT_NE(*Loaded, nullptr);
 
   // 2.
   ExpectRefused("known.wasm", {"q", "t", "flat", "wasm"}, "producer");

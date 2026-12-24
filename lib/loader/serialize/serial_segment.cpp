@@ -10,7 +10,7 @@ namespace Loader {
 
 // Serialize table segment. See "include/loader/serialize.h".
 void Serializer::serializeSegment(const AST::TableSegment &Seg,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Table segment: tabletype
   //               |0x40 + 0x00 + tabletype + expr
   if (!Seg.getExpr().getInstrs().empty()) {
@@ -25,7 +25,7 @@ void Serializer::serializeSegment(const AST::TableSegment &Seg,
 
 // Serialize global segment. See "include/loader/serialize.h".
 void Serializer::serializeSegment(const AST::GlobalSegment &Seg,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Global segment: globaltype + expr.
   serializeType(Seg.getGlobalType(), OutVec);
   serializeExpression(Seg.getExpr(), OutVec);
@@ -33,7 +33,7 @@ void Serializer::serializeSegment(const AST::GlobalSegment &Seg,
 
 // Serialize element segment. See "include/loader/serialize.h".
 void Serializer::serializeSegment(const AST::ElementSegment &Seg,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Element segment: mode:u32 + tableidx:u32 + offset:expr + elemkind:reftype +
   // vec(u32) + vec(expr)
   //
@@ -108,7 +108,7 @@ void Serializer::serializeSegment(const AST::ElementSegment &Seg,
 
 // Serialize code segment. See "include/loader/serialize.h".
 void Serializer::serializeSegment(const AST::CodeSegment &Seg,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Code segment: size:u32 + locals:vec(u32 + valtype) + body:expr.
   assuming(Seg.getLocals().size() <= UINT32_MAX);
   auto OrgSize = OutVec.size();
@@ -125,7 +125,7 @@ void Serializer::serializeSegment(const AST::CodeSegment &Seg,
 
 // Serialize data segment. See "include/loader/serialize.h".
 void Serializer::serializeSegment(const AST::DataSegment &Seg,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Data segment: mode:u32 + memidx:u32 + expr + vec(byte)
   switch (Seg.getMode()) {
   case AST::DataSegment::DataMode::Active:

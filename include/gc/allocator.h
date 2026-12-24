@@ -111,9 +111,8 @@ public:
   /// again, with two cycles at most. The second one frees what became garbage
   /// in the first one, and helps if another thread took the freed room. So the
   /// caller holds no lock that a running thread can wait for, and each
-  /// reference that it still needs is in a root. With a closed gate, the call
-  /// runs no cycle and tries again only once. Fails with RefHeapFull, at once
-  /// if no cycle can help or run.
+  /// reference that it still needs is in a root. Fails with RefHeapFull, at
+  /// once if no cycle can help or run.
   Expect<Runtime::RefHeap::DataReservation> reserve(Runtime::HeapKind Kind,
                                                     uint32_t TypeId,
                                                     uint32_t Length,
@@ -132,6 +131,9 @@ public:
   /// or array. Takes the phase gate.
   void shade(uint64_t Off) noexcept;
   void shadeLocked(uint64_t Off) noexcept;
+  /// Shade each reference that leaves a container. Takes the phase gate in
+  /// batches during the marking phase, and does nothing else.
+  void shadeRefs(Span<const RefVariant> Refs) noexcept;
 
   /// Release one host root of `Producer` that holds the reference `Ref`. Reads
   /// only the word of `Ref`, which can be stale. Returns false if there is no
@@ -162,7 +164,7 @@ public:
                     const Runtime::Instance::ModuleInstance *Owner) noexcept;
   /// Make `Owner` the owner of a container that can hold an object, and
   /// register the container if it is not. No other thread uses the container
-  /// before. With an open gate, the calling thread is a running mutator.
+  /// before. The calling thread is a running mutator.
   WASMEDGE_EXPORT void
   adoptContainer(Runtime::ContainerRecord &R,
                  const Runtime::Instance::ModuleInstance &Owner) noexcept;

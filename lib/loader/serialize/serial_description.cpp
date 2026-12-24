@@ -8,7 +8,7 @@ namespace Loader {
 
 // Serialize import description. See "include/loader/serialize.h".
 void Serializer::serializeDesc(const AST::ImportDesc &Desc,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Import description: modname:vec(byte) + extname:vec(byte) + importdesc
   // Module name: vec(byte).
   serializeU32(static_cast<uint32_t>(Desc.getModuleName().size()), OutVec);
@@ -40,7 +40,7 @@ void Serializer::serializeDesc(const AST::ImportDesc &Desc,
 
 // Serialize export description. See "include/loader/serialize.h".
 void Serializer::serializeDesc(const AST::ExportDesc &Desc,
-                               std::vector<uint8_t> &OutVec) const noexcept {
+                               std::vector<uint8_t> &OutVec) const {
   // Export description: extname:vec(byte) + exportdesc
   // External name: vec(byte).
   serializeU32(static_cast<uint32_t>(Desc.getExternalName().size()), OutVec);

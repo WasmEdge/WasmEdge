@@ -808,11 +808,14 @@ TEST(ThreadTest, FaultHandler) {
   alignas(WasmEdge::Fault) std::array<unsigned char, sizeof(WasmEdge::Fault)>
       Storage;
   Storage.fill(0xff);
-  auto *FaultHandler = new (Storage.data()) WasmEdge::Fault;
+  const auto Dispatch = WasmEdge::enterCompiled();
+  ASSERT_TRUE(Dispatch);
+  auto *const FaultHandler = new (Storage.data()) WasmEdge::Fault(**Dispatch);
   const uint32_t Code = PREPARE_FAULT(*FaultHandler);
   if (Code == 0) {
     WasmEdge::Fault::emitFault(WasmEdge::ErrCode::Value::Unreachable);
   }
+  FaultHandler->recover();
   FaultHandler->~Fault();
   EXPECT_EQ(Code, static_cast<uint32_t>(WasmEdge::ErrCode::Value::Unreachable));
   stack_t Stack;
@@ -923,9 +926,8 @@ TEST(ThreadTest, HandleDeletedBeforeDone) {
     ExpectNoRoots();
   }
 
-  // 2.
+  // 2. The worker of the round before can still hold the result for a moment.
   for (int I = 0; I < 50 && !HasFailure(); ++I) {
-    // The last worker can hold its result for a moment after `get`.
     ExpectNoRoots();
     const auto Call = VM.asyncExecute("id", {&Param, 1}, {&ParamType, 1});
     WaitUntilStarted();

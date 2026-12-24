@@ -77,7 +77,9 @@ public:
   ContainerRecord &getContainerRecord() noexcept { return Record; }
   const ContainerRecord &getContainerRecord() const noexcept { return Record; }
 
-  /// Get size of table.refs
+  /// Get size of table.refs. A grow writes it while it stops every other
+  /// mutator, so a running mutator reads it with no lock. Any other caller
+  /// holds a guard of `readLock`.
   uint64_t getSize() const noexcept {
     // The table size is bound to the limit in the table type.
     return TabType.getLimit().getMin();
@@ -174,21 +176,6 @@ public:
     return Count <= MaxSizeCaped - Min && Count <= SizeLimit - Min;
   }
 
-  /// Grow table with initialization value.
-  bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
-    if (Count == 0) {
-      return true;
-    }
-    if (!checkGrow(Count)) {
-      return false;
-    }
-    Record.prepareStore(Span<const RefVariant>(&Val, 1));
-    return growRefs(Count, Val);
-  }
-  bool growTable(const uint64_t Count) noexcept {
-    return growTable(Count, InitValue);
-  }
-
   /// Grow the table while every other mutator is stopped. Returns the old size.
   /// A grow by zero only reads the size.
   ///
@@ -199,13 +186,18 @@ public:
   ///
   /// Fails and leaves the table unchanged if a limit does not allow the size
   /// (TableOutOfBounds), if the allocation of the buffer failed
-  /// (AllocationFailed), and after the shutdown of the collector.
-  WASMEDGE_EXPORT Expect<uint64_t>
-  growTableExclusive(uint64_t Count, const RefVariant &Val) noexcept;
+  /// (AllocationFailed), and after the shutdown of the collector
+  /// (RuntimeInitFailed).
+  WASMEDGE_EXPORT Expect<uint64_t> growTable(uint64_t Count,
+                                             const RefVariant &Val) noexcept;
+  /// Grow the table with the stored initial value.
+  Expect<uint64_t> growTable(const uint64_t Count) noexcept {
+    return growTable(Count, InitValue);
+  }
 
-  /// Lower the size to `NewSize` and keep the buffer. `Held` is a window of the
-  /// controller of this table. So no cycle marks, and the references that leave
-  /// the table need no barrier.
+  /// Lower the size to `NewSize` and keep the buffer, and shade the references
+  /// that leave the table. `Held` is a window of the controller of this table,
+  /// so no other mutator runs.
   WASMEDGE_EXPORT void shrinkTableHeld(const GC::ExclusiveWindow &Held,
                                        uint64_t NewSize) noexcept;
 
@@ -222,17 +214,14 @@ public:
 
   /// Set the entry `Addr`, and shade the reference that it replaces. The
   /// calling thread is a running mutator.
-  WASMEDGE_EXPORT Expect<void> exchangeRefAddr(uint64_t Addr,
-                                               const RefVariant &Val) noexcept;
+  WASMEDGE_EXPORT Expect<void> setRefAddr(uint64_t Addr,
+                                          const RefVariant &Val) noexcept;
 
-  /// Shrink table.
-  bool shrinkTable(const uint64_t Count) noexcept {
-    if (Count > getSize()) {
-      return false;
-    }
-    setLiveSize(getSize() - Count);
-    return true;
-  }
+  /// Lower the size by `Count` and keep the buffer, while every other mutator
+  /// is stopped. Shades the references that leave the table. The calling
+  /// thread is as for `growTable`. Returns false and changes nothing if the
+  /// table has fewer entries, or after the shutdown of the collector.
+  WASMEDGE_EXPORT bool shrinkTable(uint64_t Count) noexcept;
 
   /// Get slice of Refs[Offset : Offset + Length - 1]. A running mutator can use
   /// it until its next safepoint. Any other caller holds a guard of `readLock`
@@ -249,7 +238,11 @@ public:
     return Span<const RefVariant>(DataPtr + Offset, Length);
   }
 
-  /// Replace the Refs[Dst :] by Slice[Src : Src + Length)
+  /// Replace the Refs[Dst :] by Slice[Src : Src + Length), with one coherent
+  /// load and one store with the barrier for each entry. The slice can be of
+  /// this table, also overlapping. The calling thread is a running mutator. If
+  /// it holds the entry lock of an element segment, it called `prepareImport`
+  /// of this table before.
   Expect<void> setRefs(Span<const RefVariant> Slice, const uint64_t Dst,
                        const uint64_t Src, const uint64_t Length) noexcept {
     // Check the accessing boundary.
@@ -267,17 +260,15 @@ public:
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
 
-    // Copy the references. The slice may be from the same table instance, so
-    // use memmove semantics for the possible overlapping case.
     if (likely(Length > 0)) {
-      Record.prepareStore(Slice.subspan(Src, Length));
-      std::memmove(DataPtr + Dst, Slice.data() + Src,
-                   Length * sizeof(RefVariant));
+      Record.prepareImport();
+      Record.copyRefs(DataPtr + Dst, Slice.data() + Src, Length);
     }
     return {};
   }
 
-  /// Fill the Refs[Offset : Offset + Length - 1] by Val.
+  /// Fill the Refs[Offset : Offset + Length - 1] by Val, with one store with
+  /// the barrier for each entry. The calling thread is a running mutator.
   Expect<void> fillRefs(const RefVariant &Val, const uint64_t Offset,
                         const uint64_t Length) noexcept {
     // Check the accessing boundary.
@@ -287,32 +278,22 @@ public:
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
 
-    // Fill the references.
-    Record.prepareStore(Span<const RefVariant>(&Val, 1));
-    std::fill_n(DataPtr + Offset, Length, Val);
+    if (likely(Length > 0)) {
+      Record.prepareStore(Span<const RefVariant>(&Val, 1));
+      Record.fillRefs(DataPtr + Offset, Val, Length);
+    }
     return {};
   }
 
-  /// Get the elem address.
+  /// Load the entry `Idx` with acquire order. The calling thread is a running
+  /// mutator.
   Expect<RefVariant> getRefAddr(const uint64_t Idx) const noexcept {
     if (Idx >= getSize()) {
       spdlog::error(ErrCode::Value::TableOutOfBounds);
       spdlog::error(ErrInfo::InfoBoundary(Idx, 1, getSize()));
       return Unexpect(ErrCode::Value::TableOutOfBounds);
     }
-    return DataPtr[Idx];
-  }
-
-  /// Set the elem address.
-  Expect<void> setRefAddr(const uint64_t Idx, const RefVariant &Val) {
-    if (Idx >= getSize()) {
-      spdlog::error(ErrCode::Value::TableOutOfBounds);
-      spdlog::error(ErrInfo::InfoBoundary(Idx, 1, getSize()));
-      return Unexpect(ErrCode::Value::TableOutOfBounds);
-    }
-    Record.prepareStore(Span<const RefVariant>(&Val, 1));
-    DataPtr[Idx] = Val;
-    return {};
+    return RefSlot::loadRef(DataPtr[Idx]);
   }
 
 private:

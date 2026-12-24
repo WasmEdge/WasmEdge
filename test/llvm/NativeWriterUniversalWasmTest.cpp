@@ -560,7 +560,10 @@ TEST_F(NativeWriterUniversalWasmTest, SemanticSymbols) {
     EXPECT_EQ(readULEB(Bytes, Offset, End), 8U);
     Offset += 8;
     readULEB(Bytes, Offset, End);
+    // The system, the architecture, and no marker of the collector.
     Offset += 2;
+    ASSERT_LT(Offset, End);
+    EXPECT_EQ(Bytes[Offset++], 0U);
     EXPECT_EQ(readULEB(Bytes, Offset, End), 0x200U);
     EXPECT_EQ(readULEB(Bytes, Offset, End), 0x201U);
     EXPECT_EQ(readULEB(Bytes, Offset, End), 0U);
@@ -600,10 +603,17 @@ TEST_F(NativeWriterUniversalWasmTest, BuildsDenseTablesFromSemanticAddresses) {
   ASSERT_TRUE(Tables) << Tables.error().Message;
   EXPECT_EQ(Tables->Version, 0x1U);
   EXPECT_EQ(Tables->Intrinsics, 0x2U);
+  EXPECT_FALSE(Tables->GCCapable);
   EXPECT_EQ(Tables->Types, (std::vector<uint64_t>{0x10, 0x11}));
   EXPECT_EQ(Tables->Codes, (std::vector<uint64_t>{0x30, 0x40}));
 
-  const std::array<std::pair<SemanticAddress, std::string_view>, 4> Malformed{{
+  Complete.push_back({"gc.capable", 0x3});
+  Tables = UniversalWasmWriter::buildTables(Complete);
+  ASSERT_TRUE(Tables) << Tables.error().Message;
+  EXPECT_TRUE(Tables->GCCapable);
+
+  const std::array<std::pair<SemanticAddress, std::string_view>, 5> Malformed{{
+      {{"gc.capable", 0x4}, "duplicate gc.capable symbol"},
       {{"f4", 0x41}, "duplicate code index"},
       {{"t0", 0x12}, "duplicate type index"},
       {{"f6", 0x60}, "missing code table entry"},
@@ -965,7 +975,7 @@ TEST_F(NativeWriterUniversalWasmTest, COFFPData) {
     readULEB(Bytes, Offset, End);
     Offset += readULEB(Bytes, Offset, End);
     readULEB(Bytes, Offset, End);
-    Offset += 2;
+    Offset += 3;
     for (size_t I = 0; I < 3; ++I) {
       readULEB(Bytes, Offset, End);
     }
@@ -1079,6 +1089,7 @@ TEST_F(NativeWriterUniversalWasmTest, SerializesLoaderSchema) {
   ASSERT_TRUE(Text && Data && Bss && Unwind);
   ASSERT_TRUE(Graph.addSymbol(Symbol{"version", *Data, 1, 1, true}));
   ASSERT_TRUE(Graph.addSymbol(Symbol{"intrinsics", *Data, 2, 1, true}));
+  ASSERT_TRUE(Graph.addSymbol(Symbol{"gc.capable", *Data, 1, 1, true}));
   ASSERT_TRUE(
       Graph.addSymbol(Symbol{"f0", *Text, 2, 1, true, {}, false, true}));
   ASSERT_TRUE(applyRelocations(Graph));
@@ -1093,6 +1104,7 @@ TEST_F(NativeWriterUniversalWasmTest, SerializesLoaderSchema) {
   const auto &AOT = (*Module)->getAOTSection();
   EXPECT_EQ(AOT.getVersion(), WasmEdge::AOT::kBinaryVersion);
   expectHostAOTHeader(AOT.getOSType(), AOT.getArchType());
+  EXPECT_TRUE(AOT.getGCCapable());
   EXPECT_EQ(AOT.getVersionAddress(), 0x29U);
   EXPECT_EQ(AOT.getIntrinsicsAddress(), 0x2AU);
   EXPECT_TRUE(AOT.getTypesAddress().empty());
@@ -1377,6 +1389,7 @@ TEST_F(NativeWriterUniversalWasmTest, WritesConvertedCompactUnwind) {
   EXPECT_EQ(ReadULEB(Cursor), WasmEdge::AOT::kBinaryVersion);
   static_cast<void>(Bytes[Cursor++]);
   EXPECT_EQ(Bytes[Cursor++], AOTArchitecture);
+  EXPECT_EQ(Bytes[Cursor++], 0U);
   for (unsigned I = 0; I < 2; ++I) {
     static_cast<void>(ReadULEB(Cursor));
   }

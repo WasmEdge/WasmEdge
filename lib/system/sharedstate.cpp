@@ -67,9 +67,9 @@ WASMEDGE_NOINLINE SharedState &makeOwnState() noexcept {
   const std::lock_guard Lock(InitMutex);
   if (State == AttachState::Uninitialized) {
     State = AttachState::Initializing;
-    auto *Own = new (OwnStorage.Bytes)
-        SharedState(getABIFingerprint(), getLayoutDigest(),
-                    getAllocationDomain(), &getOwnThreadRecord);
+    auto *Own = new (OwnStorage.Bytes) SharedState(
+        getABIFingerprint(), getLayoutDigest(), getAllocationDomain(),
+        &getOwnThreadRecord, &Dispatch::getOwn, &Dispatch::enterOwn);
     Bound.store(Own, std::memory_order_release);
     State = AttachState::Own;
   }
@@ -271,6 +271,19 @@ WASMEDGE_NOINLINE const void *getBoundState() noexcept {
 
 WASMEDGE_NOINLINE SharedState &getSharedState() noexcept { return getState(); }
 
+WASMEDGE_NOINLINE const void *bindIntrinsics(const void *Own) noexcept {
+  auto &Table = getState().Intrinsics;
+  const void *Found = nullptr;
+  if (Own != nullptr &&
+      Table.compare_exchange_strong(Found, Own, std::memory_order_acq_rel,
+                                    std::memory_order_acquire)) {
+    return Own;
+  }
+  return Own != nullptr ? Found : Table.load(std::memory_order_acquire);
+}
+
+bool keepOwnImage() noexcept { return pinOwnLibrary() != Image::Unpinned; }
+
 WASMEDGE_NOINLINE CanonicalTypeTable &CanonicalTypeTable::getGlobal() noexcept {
   return getState().Types;
 }
@@ -309,6 +322,21 @@ WASMEDGE_NOINLINE GC::ThreadRecord &GC::getThreadRecord() noexcept {
   return likely(Shared.GetThreadRecord == &Runtime::getOwnThreadRecord)
              ? Runtime::OwnThreadRecord
              : Shared.GetThreadRecord();
+}
+
+WASMEDGE_NOINLINE ThreadDispatch *getDispatch() noexcept {
+  const auto *Shared = Runtime::Bound.load(std::memory_order_acquire);
+  return likely(Shared == nullptr || Shared->GetDispatch == &Dispatch::getOwn)
+             ? Dispatch::getOwn()
+             : Shared->GetDispatch();
+}
+
+WASMEDGE_NOINLINE Expect<ThreadDispatch *> enterCompiled() noexcept {
+  uint32_t Error = 0;
+  if (auto *D = Runtime::getState().EnterCompiled(&Error); likely(D)) {
+    return D;
+  }
+  return Unexpect(static_cast<ErrCode::Value>(Error));
 }
 
 } // namespace WasmEdge

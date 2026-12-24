@@ -21,6 +21,7 @@
 #include "common/types.h"
 #include "gc/allocator.h"
 #include "runtime/containerrecord.h"
+#include "system/dispatch.h"
 
 #include <atomic>
 #include <cassert>
@@ -32,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -46,9 +48,6 @@ struct Invocation;
 } // namespace Executor
 
 namespace GC {
-
-/// Whether a controller can run collection cycles.
-enum class CycleAdmission : uint8_t { Closed, Open };
 
 /// State of a registered thread. A handshake waits for each running thread.
 /// The stacks of a thread in another state do not change until it runs again,
@@ -93,6 +92,25 @@ class LockDepthScope;
 class ProducerScope;
 class Registration;
 struct PendingExnRecord;
+
+/// References of one compiled frame that are roots while the frame is on the
+/// list of its thread. Compiled code writes this layout. It puts the frame on
+/// the list after it filled the frame, and takes it off before it goes on.
+struct ShadowFrame {
+  /// The frame below it on the same thread, or null.
+  ShadowFrame *Prev;
+  uint32_t Count;
+  /// `Count` words, which can be null.
+  uint64_t *Slots;
+};
+static_assert(std::is_standard_layout_v<ShadowFrame>);
+static_assert(offsetof(ShadowFrame, Prev) == 0);
+static_assert(offsetof(ShadowFrame, Count) == sizeof(void *));
+static_assert(offsetof(ShadowFrame, Slots) == 2 * sizeof(void *));
+static_assert(sizeof(ShadowFrame) == 3 * sizeof(void *));
+static_assert(alignof(ShadowFrame) == alignof(void *));
+static_assert(sizeof(std::atomic<ShadowFrame *>) == sizeof(void *));
+static_assert(std::atomic<ShadowFrame *>::is_always_lock_free);
 
 /// What the runtime knows about a thread, whether the thread has a registered
 /// stack or not. Only the thread uses its record, which needs no allocation and
@@ -171,8 +189,8 @@ struct PendingExnRecord {
 /// mark, and drive a requested cycle when no mutator can.
 class Controller {
 public:
-  Controller(Runtime::RefHeap &Heap, CycleAdmission Gate) noexcept
-      : Heap(Heap), Gate(Gate), Alloc(*this, Heap) {}
+  explicit Controller(Runtime::RefHeap &Heap) noexcept
+      : Heap(Heap), Alloc(*this, Heap) {}
   /// No thread can be registered or use the controller any more.
   ~Controller() noexcept;
   Controller(const Controller &) = delete;
@@ -232,37 +250,37 @@ public:
   /// registered stack or is in a NativeScope.
   void gcSafepoint() noexcept {
     assert(Runtime::ContainerRecord::ReadLock::getDepth() == 0);
-    if (unlikely(StopFlag.load(std::memory_order_relaxed))) {
-      park();
-    }
-    if (unlikely(CycleRequested.load(std::memory_order_relaxed))) {
-      runRequestedCycles();
+    if (unlikely(PollWord.load(std::memory_order_relaxed) != 0)) {
+      handlePoll();
     }
   }
+  /// The word that a poll reads. It is not zero while `gcSafepoint` has work to
+  /// do. Compiled code reads it with a relaxed load, and calls `gcSafepoint`
+  /// only then.
+  const std::atomic<uint32_t> &getPollWord() const noexcept { return PollWord; }
 
   /// Call `F` with each value of each registered stack. Only for the thread
   /// that stopped the mutators, until it lets them run again.
   template <typename Fn> void forEachStackRoot(Fn &&F) const;
   /// Same for each auxiliary root and each reference of a pending exception.
   template <typename Fn> void forEachAuxRoot(Fn &&F) const;
+  /// Same for the word in each slot of each shadow frame.
+  template <typename Fn> void forEachShadowRoot(Fn &&F) const;
 
   /// Ask for a cycle. A thread runs it at its next safepoint or after its next
   /// release of the exclusive token, but not in a DriverScope. Takes no lock.
-  /// Does nothing if the gate is closed.
   void requestCycle() noexcept {
-    if (Gate == CycleAdmission::Open) {
-      CycleRequested.store(true, std::memory_order_relaxed);
-    }
+    PollWord.fetch_or(kRequestBit, std::memory_order_relaxed);
   }
   /// Whether a requested cycle did not start yet.
   bool isCycleRequested() const noexcept {
-    return CycleRequested.load(std::memory_order_relaxed);
+    return (PollWord.load(std::memory_order_relaxed) & kRequestBit) != 0;
   }
 
   /// Run one cycle on this thread. An object that no root reaches when the call
   /// starts is free when it returns. The caller holds no lock that a running
-  /// thread can wait for. Returns false with no cycle if the gate is closed,
-  /// after the shutdown, or if the caller owns the exclusive token. Also
+  /// thread can wait for. Returns false with no cycle after the shutdown, or if
+  /// the caller owns the exclusive token. Also
   /// returns false if a shutdown aborts the cycle, which then frees nothing. A
   /// request stays pending, also one from before the call.
   bool collect() noexcept;
@@ -273,10 +291,9 @@ public:
   /// Run one cycle on this thread if the interval ended. Never waits for the
   /// exclusive token: if a thread owns it or waits for it, a later call tries
   /// again. Runs no cycle where `gcSafepoint` runs none, and also needs a
-  /// registered running thread and no short lock. Does nothing if the gate is
-  /// closed.
+  /// registered running thread and no short lock.
   void autoCollect() noexcept {
-    if (Gate == CycleAdmission::Open && isAutoCycleDue()) {
+    if (isAutoCycleDue()) {
       runAutoCycle();
     }
   }
@@ -334,6 +351,8 @@ private:
     /// root that the thread released in one of them. Only the thread uses them.
     uint32_t Callbacks = 0;
     Allocator::HostRoot *LastRelease = nullptr;
+    /// Innermost shadow frame of the compiled code on the thread, or null.
+    std::atomic<ShadowFrame *> ShadowHead{nullptr};
     MutatorRecord *Prev = nullptr;
     MutatorRecord *Next = nullptr;
   };
@@ -367,6 +386,14 @@ private:
   void admitLocked(std::unique_lock<std::mutex> &Lock,
                    MutatorRecord &R) noexcept;
 
+  /// Whether a handshake is in progress. A change of the answer needs the
+  /// registry mutex held. A poll asks without the mutex, and then again with
+  /// it.
+  bool isStopping() const noexcept {
+    return (PollWord.load(std::memory_order_relaxed) & kStopBit) != 0;
+  }
+  /// The slow path of a poll.
+  void handlePoll() noexcept;
   void park() noexcept;
 
   /// Stop every running mutator except the calling thread, which owns the
@@ -425,13 +452,11 @@ private:
   /// the cycle here with `Here` if this thread can and holds no long lock, and
   /// else wake a worker. Does nothing in a DriverScope and after the shutdown.
   void handleRequest(bool Here) noexcept;
-  /// Make room for a failed allocation of this thread. Returns false if that is
-  /// not possible. With a closed gate it runs no cycle and only gives back what
-  /// the rollbacks of reservations left behind.
+  /// Make room for a failed allocation of this thread with a cycle. Returns
+  /// false if that is not possible.
   bool makeRoom() noexcept;
 
   Runtime::RefHeap &Heap;
-  const CycleAdmission Gate;
   Allocator Alloc;
 
   std::mutex RegistryMtx;
@@ -439,9 +464,10 @@ private:
   std::condition_variable ResumeCV;
   /// The thread of a handshake waits here for the running threads.
   std::condition_variable StoppedCV;
-  /// Set during a handshake. Written with the registry mutex held. A poll reads
-  /// it without the mutex, and then reads it again with the mutex.
-  std::atomic<bool> StopFlag{false};
+  /// Bits of `PollWord`: a handshake is in progress, and a cycle is requested.
+  static constexpr uint32_t kStopBit = 1;
+  static constexpr uint32_t kRequestBit = 2;
+  std::atomic<uint32_t> PollWord{0};
   /// Thread of the handshake in progress.
   std::thread::id Stopper;
   uint32_t RunningCount = 0;
@@ -467,7 +493,6 @@ private:
   /// read it, because the shutdown then takes that mutex to wake the waiter.
   std::atomic<bool> ShutDown{false};
 
-  std::atomic<bool> CycleRequested{false};
   /// Time of the steady clock from which `autoCollect` runs a cycle.
   std::atomic<std::chrono::steady_clock::rep> NextAutoCycle{getNextAutoCycle()};
 
@@ -501,6 +526,11 @@ public:
   /// until the registration ends. The thread changes them only in the running
   /// state.
   std::vector<RefVariant> &getAuxRoots() noexcept { return AuxRoots; }
+  /// Head of the list of the shadow frames of the thread. All registrations of
+  /// the thread share it, and it stays in place until the outermost one ends.
+  std::atomic<ShadowFrame *> &getShadowHead() const noexcept {
+    return Record->ShadowHead;
+  }
 
 private:
   friend struct WasmEdge::LayoutDigest;
@@ -522,6 +552,23 @@ private:
   uint32_t Callbacks;
 };
 
+/// RAII registration of the calling thread for a public call that stores a
+/// reference in a container, grows a table, or adopts a container. The stack of
+/// the registration holds the references `Roots`. Does nothing if the process
+/// has no reference heap. The thread holds no short lock and does not own the
+/// exclusive token. Throws only `std::bad_alloc`.
+class MutatorScope {
+public:
+  explicit MutatorScope(Span<const RefVariant> Roots = {});
+  ~MutatorScope() noexcept = default;
+  MutatorScope(const MutatorScope &) = delete;
+  MutatorScope &operator=(const MutatorScope &) = delete;
+
+private:
+  std::vector<ValVariant> Stack;
+  std::optional<Registration> Reg;
+};
+
 /// RAII span of a registered thread in native code that does not touch the
 /// registered stacks. No handshake waits for the thread in it. The thread holds
 /// no short lock when the scope starts or ends. Leaving the outermost scope
@@ -538,6 +585,11 @@ private:
   Controller &Ctrl;
   Controller::MutatorRecord *Record;
   MutatorState Saved = MutatorState::Running;
+  /// The dispatch record of the thread, with its fault eligibility and its
+  /// fault target before the scope, or null.
+  ThreadDispatch *const Dispatch;
+  const bool SavedActive;
+  Fault *const SavedTarget;
 };
 
 /// Put the calling thread in a NativeScope of the process, for a wait or a call
@@ -718,6 +770,18 @@ template <typename Fn> void Controller::forEachAuxRoot(Fn &&F) const {
         F(Ref);
       }
       Reg->PendingExn.forEachReference(F);
+    }
+  }
+}
+
+template <typename Fn> void Controller::forEachShadowRoot(Fn &&F) const {
+  assuming(Stopper == std::this_thread::get_id());
+  for (const auto *R = Records; R != nullptr; R = R->Next) {
+    for (const auto *Frame = R->ShadowHead.load(std::memory_order_acquire);
+         Frame != nullptr; Frame = Frame->Prev) {
+      for (uint32_t I = 0; I < Frame->Count; ++I) {
+        F(Frame->Slots[I]);
+      }
     }
   }
 }

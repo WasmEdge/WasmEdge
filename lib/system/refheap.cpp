@@ -196,8 +196,7 @@ Expect<RefHeap *> RefHeap::createGlobal() noexcept {
     return Unexpect(Res);
   }
   try {
-    (*Res)->Ctrl =
-        std::make_unique<GC::Controller>(**Res, GC::CycleAdmission::Closed);
+    (*Res)->Ctrl = std::make_unique<GC::Controller>(**Res);
   } catch (const std::bad_alloc &) {
     return Unexpect(ErrCode::Value::RuntimeInitFailed);
   }
@@ -528,21 +527,25 @@ void RefHeap::moveBlock(uint32_t BlockIdx, BlockState State) noexcept {
 }
 
 uint32_t RefHeap::findRun(uint32_t Count) const noexcept {
-  for (uint32_t Bin = getLog2(Count); Bin < kRunBinCount; ++Bin) {
-    uint32_t Best = 0;
-    uint32_t BestCount = UINT32_MAX;
-    for (uint32_t B = RunBins[Bin]; B != 0; B = Blocks[B].Next) {
-      const uint32_t Have = Blocks[B].Used - B + 1;
-      if (Have == Count) {
-        return B;
-      }
-      if (Have > Count && Have < BestCount) {
-        Best = B;
-        BestCount = Have;
-      }
+  const uint32_t First = getLog2(Count);
+  uint32_t Best = 0;
+  uint32_t BestCount = UINT32_MAX;
+  for (uint32_t B = RunBins[First]; B != 0; B = Blocks[B].Next) {
+    const uint32_t Have = Blocks[B].Used - B + 1;
+    if (Have == Count) {
+      return B;
     }
-    if (Best != 0) {
-      return Best;
+    if (Have > Count && Have < BestCount) {
+      Best = B;
+      BestCount = Have;
+    }
+  }
+  if (Best != 0) {
+    return Best;
+  }
+  for (uint32_t Bin = First + 1; Bin < kRunBinCount; ++Bin) {
+    if (RunBins[Bin] != 0) {
+      return RunBins[Bin];
     }
   }
   return 0;

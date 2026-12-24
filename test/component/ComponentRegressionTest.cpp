@@ -17,6 +17,11 @@
 #include "runtime/instance/component/component.h"
 #include "validator/validator.h"
 
+#ifdef WASMEDGE_USE_LLVM
+#include "llvm/compiler.h"
+#include "llvm/jit.h"
+#endif
+
 #include <gtest/gtest.h>
 
 #include <array>
@@ -33,6 +38,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
@@ -57,7 +63,8 @@ TEST(ComponentRegressionTest, SampleBinaries) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (;0;)
@@ -117,7 +124,8 @@ TEST(ComponentRegressionTest, SampleBinaries) {
   {
     Configure Conf;
     Conf.addProposal(WasmEdge::Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // A component importing wasi:http/test and lowering its http-get.
     // (component
@@ -319,7 +327,8 @@ TEST(ComponentRegressionTest, SampleBinaries) {
   {
     Configure Conf;
     Conf.addProposal(WasmEdge::Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // Component $C exports resources R1 and R2; component $D imports them.
     // (component
@@ -840,7 +849,8 @@ TEST(ComponentRegressionTest, SampleBinaries) {
 TEST(ComponentRegressionTest, LoadAndRunSimpleBinary) {
   Configure Conf;
   Conf.addProposal(WasmEdge::Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M (;0;)
@@ -979,7 +989,8 @@ TEST(ComponentRegressionTest, AliasIndexSpace) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (component $c
@@ -1019,7 +1030,8 @@ TEST(ComponentRegressionTest, AliasIndexSpace) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (func))
@@ -1047,7 +1059,8 @@ TEST(ComponentRegressionTest, AliasIndexSpace) {
   {
     Configure Conf;
     Conf.addProposal(WasmEdge::Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1096,7 +1109,8 @@ TEST(ComponentRegressionTest, SortIndexSpace) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (;0;) (func))
@@ -1118,7 +1132,8 @@ TEST(ComponentRegressionTest, SortIndexSpace) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core type (;0;)
@@ -1148,7 +1163,8 @@ TEST(ComponentRegressionTest, CoreTypes) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (;0;)
@@ -1174,7 +1190,8 @@ TEST(ComponentRegressionTest, CoreTypes) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core rec
@@ -1356,7 +1373,8 @@ TEST(ComponentRegressionTest, TypeMismatchRejected) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (instance (export "a" (func)) (export "b" (func))))  ;; type[0]
@@ -1380,7 +1398,8 @@ TEST(ComponentRegressionTest, TypeMismatchRejected) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (func))
@@ -1412,7 +1431,8 @@ TEST(ComponentRegressionTest, TypeMismatchRejected) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type (func))                             ;; type[0]
@@ -1442,7 +1462,8 @@ TEST(ComponentRegressionTest, OuterAliasResourceType) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type
@@ -1471,7 +1492,8 @@ TEST(ComponentRegressionTest, OuterAliasResourceType) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (type
@@ -1504,7 +1526,8 @@ TEST(ComponentRegressionTest, ValueSectionStartArgumentRoundtrip) {
   // through an exported getter.
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // wasm-tools cannot yet emit or read value sections; the value and start
   // sections are hand-encoded per Binary.md.
@@ -1560,7 +1583,8 @@ TEST(ComponentRegressionTest, Memory64StringRoundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M
@@ -1626,7 +1650,8 @@ TEST(ComponentRegressionTest, ResourceRepI64Roundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M
@@ -1702,7 +1727,8 @@ TEST(ComponentRegressionTest, Context64Roundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M
@@ -1758,7 +1784,8 @@ TEST(ComponentRegressionTest, Context64Roundtrip) {
 TEST(ComponentRegressionTest, RegisteredComponentExportResolves) {
   Configure Conf;
   Conf.addProposal(WasmEdge::Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // Registered as "a". Each instance of $C exports $Inner, which closes over
   // the module supplied to that instantiation; the VM keeps the definition
@@ -1842,7 +1869,8 @@ TEST(ComponentRegressionTest, RegisteredComponentExportResolves) {
 TEST(ComponentRegressionTest, InlineExportedComponentResolves) {
   Configure Conf;
   Conf.addProposal(WasmEdge::Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (component $X
@@ -1885,7 +1913,8 @@ TEST(ComponentRegressionTest, InlineExportedComponentResolves) {
 TEST(ComponentRegressionTest, ExportedCoreModuleInstantiates) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // A core module is a legal export sort; the export appends the module to
   // the core module index space and must not touch the core instances.
@@ -1904,7 +1933,8 @@ TEST(ComponentRegressionTest, ExportedCoreModuleInstantiates) {
 TEST(ComponentRegressionTest, LoweredImportResolvesOwnInstanceTypes) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // The function type of $f names the enum through the type index space of
   // the instance that defined it ($C), which has two entries, while the
@@ -1951,7 +1981,8 @@ TEST(ComponentRegressionTest, LoweredImportResolvesOwnInstanceTypes) {
 TEST(ComponentRegressionTest, UnvalidatedComponentRejected) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -1995,7 +2026,8 @@ TEST(ComponentRegressionTest, UnvalidatedComponentRejected) {
 TEST(ComponentRegressionTest, RegisterComponentNameConflict) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -2018,7 +2050,8 @@ TEST(ComponentRegressionTest, RegisterComponentNameConflict) {
 TEST(ComponentRegressionTest, FailedStageKeepsActiveInstance) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto ExpectResult = [&VM](uint32_t Expected) {
     auto Res = VM.execute("f");
     ASSERT_TRUE(Res);
@@ -2087,7 +2120,8 @@ TEST(ComponentRegressionTest, FailedStageKeepsActiveInstance) {
 TEST(ComponentRegressionTest, CleanupReleasesComponentInstance) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component)
   std::array<WasmEdge::Byte, 8> Wasm{0x00, 0x61, 0x73, 0x6d,
@@ -2205,7 +2239,8 @@ TEST(ComponentRegressionTest, StreamElemTypeMismatchTraps) {
   // The handle is a stream<u8>; naming it as a stream<u32> traps.
   for (const auto Name :
        {"read"sv, "write"sv, "cancel"sv, "drop"sv, "lift"sv}) {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -2255,7 +2290,8 @@ TEST(ComponentRegressionTest, StreamElemTypeMismatchTraps) {
       0x0a, 0x01, 0x00, 0x00, 0x01, 0x02, 0x04, 0x72, 0x65, 0x61, 0x64, 0x08,
       0x06, 0x01, 0x00, 0x00, 0x02, 0x00, 0x06, 0x0b, 0x0a, 0x01, 0x00, 0x04,
       0x72, 0x65, 0x61, 0x64, 0x01, 0x00, 0x00};
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(ResWasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -2323,7 +2359,8 @@ TEST(ComponentRegressionTest, StreamCopyLengthOver32BitsTraps) {
 
   // A length of a 64-bit memory is compared before it is narrowed.
   for (const auto Name : {"read"sv, "write"sv}) {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -2431,7 +2468,8 @@ TEST(ComponentRegressionTest, StreamIntraCopyNonNumberTraps) {
 
   // One instance copies to itself only elements of a number type.
   for (const auto Name : {"tuple"sv, "record"sv, "list"sv}) {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -2444,7 +2482,8 @@ TEST(ComponentRegressionTest, StreamIntraCopyNonNumberTraps) {
 TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -2647,7 +2686,8 @@ TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
 TEST(ComponentRegressionTest, ImportedExternTypeMismatchRejected) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -2802,7 +2842,8 @@ TEST(ComponentRegressionTest, ImportedExternTypeMismatchRejected) {
 TEST(ComponentRegressionTest, ImportedInstanceTypeAliasResolved) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -3048,7 +3089,8 @@ TEST(ComponentRegressionTest, ImportedInstanceTypeAliasResolved) {
 TEST(ComponentRegressionTest, ImportedCoreModuleEntriesMatched) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -3413,7 +3455,8 @@ TEST(ComponentRegressionTest, ImportedCoreModuleEntriesMatched) {
 TEST(ComponentRegressionTest, ImportedInstanceExportsMatched) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -3553,7 +3596,8 @@ TEST(ComponentRegressionTest, ImportedInstanceExportsMatched) {
 TEST(ComponentRegressionTest, RootImportsResolveFromStore) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -3605,7 +3649,8 @@ TEST(ComponentRegressionTest, RootImportsResolveFromStore) {
 TEST(ComponentRegressionTest, ImportedFuncValueTypesMatched) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Exec = VM.getExecutor();
   auto &Store = VM.getStoreManager();
 
@@ -4009,7 +4054,8 @@ TEST(ComponentRegressionTest, ReallocCannotLeaveInstance) {
       0x00, 0x01, 0x03, 0x03, 0x72, 0x75, 0x6e, 0x08, 0x06, 0x01, 0x00, 0x00,
       0x03, 0x00, 0x00, 0x0b, 0x09, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01,
       0x01, 0x00};
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4069,7 +4115,8 @@ TEST(ComponentRegressionTest, ExplicitThreadReturnsAfterImplicitExit) {
       0x01, 0x00, 0x00, 0x01, 0x02, 0x01, 0x66, 0x08, 0x07, 0x01, 0x00, 0x00,
       0x03, 0x01, 0x06, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00,
       0x00};
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4380,7 +4427,8 @@ TEST(ComponentRegressionTest, BadCallbackCodeTrapsWithPendingCancel) {
       0x00, 0x01, 0x66, 0x05, 0x08, 0x01, 0x00, 0x01, 0x01, 0x01, 0x66, 0x01,
       0x00, 0x06, 0x08, 0x01, 0x01, 0x00, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x0b,
       0x09, 0x01, 0x00, 0x03, 0x72, 0x75, 0x6e, 0x01, 0x01, 0x00};
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(Wasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -4392,7 +4440,8 @@ TEST(ComponentRegressionTest, BadCallbackCodeTrapsWithPendingCancel) {
 TEST(ComponentRegressionTest, StoreDefinitionInstanceRunsBuiltin) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   auto &Store = VM.getStoreManager();
 
   // The definition "def" of the store: its function reads a context slot.
@@ -4512,7 +4561,8 @@ TEST(ComponentRegressionTest, PluginComponentLifetime) {
   // The store of the embedder outlives the VM.
   Runtime::Component::StoreManager Store;
   {
-    VM::ComponentVM VM(Conf, Store);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf, Store);
+    VM::ComponentVM &VM = *VMOwner;
     EXPECT_EQ(CreatedPluginComps, Created + 1);
     EXPECT_EQ(Store.findInstance(PluginCompName), LastPluginComp);
     const uint64_t Load = LastPluginLoad;
@@ -4533,7 +4583,7 @@ TEST(ComponentRegressionTest, PluginComponentLifetime) {
 
   // A store may also go before the VM that registered into it.
   auto ShortStore = std::make_unique<Runtime::Component::StoreManager>();
-  VM::ComponentVM VM(Conf, *ShortStore);
+  auto VM = std::make_unique<VM::ComponentVM>(Conf, *ShortStore);
   EXPECT_NE(ShortStore->findInstance(PluginCompName), nullptr);
   ShortStore.reset();
 }
@@ -4777,7 +4827,7 @@ TEST(ComponentRegressionTest, LateCancelSparesParkedTask) {
   // A synchronous call on a thread of its own, which limits its time.
   const auto Execute = [&](std::string_view Name) -> Result {
     std::packaged_task<Result()> Task(
-        [&VM = *VM, Name] { return VM.execute(Name); });
+        [&Target = *VM, Name] { return Target.execute(Name); });
     auto Res = Task.get_future();
     std::thread(std::move(Task)).detach();
     if (!ExpectEnd(
@@ -4838,12 +4888,10 @@ TEST(ComponentRegressionTest, LateCancelSparesParkedTask) {
 //     (func (export "once") (call $enter))
 //     (func (export "loop") (call $enter-loop))
 //     (func (export "late-loop")
-//       (call $ret) (drop (call $yield)) (call $enter-loop))
-//     (func (export "late-wait")
-//       (call $ret) (drop (call $yield)) (call $enter)
-//       (drop (memory.atomic.wait32
-//         (i32.const 0) (i32.const 0) (i64.const -1))))
-//     (func (export "late-count")
+//       (loop
+//         (if (i32.eqz (global.get $n)) (then (call $late-count)))
+//         (call $enter) (br 0)))
+//     (func $late-count (export "late-count")
 //       (call $ret) (drop (call $yield)) (call $next))
 //     (func (export "slow") (drop (call $yield)) (call $next) (call $ret))
 //     (func (export "pass")
@@ -4863,17 +4911,27 @@ TEST(ComponentRegressionTest, LateCancelSparesParkedTask) {
 //     (export "wait" (func $wait))
 //     (export "new" (func $new))
 //     (export "join" (func $join))))))
+//   (core module $N
+//     (import "" "late-count" (func $late-count))
+//     (import "" "mem" (memory 1 1 shared))
+//     (func (export "late-wait")
+//       (call $late-count)
+//       (drop (memory.atomic.wait32
+//         (i32.const 0) (i32.const 0) (i64.const -1)))))
+//   (core instance $n (instantiate $N (with "" (instance $m))))
 //   (alias core export $m "mem" (core memory))
 //   (func (export "n") (result u32) (canon lift (core func $m "n")))
 //   (func (export "once") (canon lift (core func $m "once")))
 //   (func (export "loop") (canon lift (core func $m "loop")))
 //   (func (export "late-loop") async
 //     (canon lift (core func $m "late-loop") async))
-//   ... The same for "late-wait", "late-count", "slow", "pass", and "spin".
+//   (func (export "late-wait") async
+//     (canon lift (core func $n "late-wait") async))
+//   ... The same as "late-loop" for "late-count", "slow", "pass", and "spin".
 //   (func (export "steps") async
 //     (canon lift (core func $m "steps") async
 //       (callback (func $m "steps-cb")))))
-const std::array<WasmEdge::Byte, 821> GuestWasm{
+const std::array<WasmEdge::Byte, 884> GuestWasm{
     0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x20, 0x01, 0x42,
     0x04, 0x01, 0x40, 0x00, 0x01, 0x00, 0x04, 0x00, 0x05, 0x65, 0x6e, 0x74,
     0x65, 0x72, 0x01, 0x00, 0x01, 0x43, 0x00, 0x01, 0x00, 0x04, 0x00, 0x04,
@@ -4881,68 +4939,73 @@ const std::array<WasmEdge::Byte, 821> GuestWasm{
     0x6f, 0x73, 0x74, 0x05, 0x00, 0x06, 0x12, 0x02, 0x01, 0x00, 0x00, 0x05,
     0x65, 0x6e, 0x74, 0x65, 0x72, 0x01, 0x00, 0x00, 0x04, 0x77, 0x61, 0x69,
     0x74, 0x08, 0x12, 0x06, 0x01, 0x00, 0x00, 0x00, 0x09, 0x01, 0x00, 0x00,
-    0x0c, 0x00, 0x01, 0x00, 0x01, 0x01, 0x06, 0x1f, 0x23, 0x01, 0xe8, 0x02,
+    0x0c, 0x00, 0x01, 0x00, 0x01, 0x01, 0x06, 0x1f, 0x23, 0x01, 0xce, 0x02,
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x14, 0x04, 0x60,
     0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60,
     0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x02, 0x31, 0x06, 0x00, 0x05, 0x65,
     0x6e, 0x74, 0x65, 0x72, 0x00, 0x00, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00,
     0x00, 0x00, 0x05, 0x79, 0x69, 0x65, 0x6c, 0x64, 0x00, 0x01, 0x00, 0x04,
     0x77, 0x61, 0x69, 0x74, 0x00, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00,
-    0x01, 0x00, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x02, 0x03, 0x0e, 0x0d,
-    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-    0x03, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01,
-    0x41, 0x00, 0x0b, 0x07, 0x66, 0x0c, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
-    0x01, 0x6e, 0x00, 0x08, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x00, 0x09, 0x04,
-    0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x0a, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d,
-    0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x0b, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d,
-    0x77, 0x61, 0x69, 0x74, 0x00, 0x0c, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d,
-    0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x0d, 0x04, 0x73, 0x6c, 0x6f, 0x77,
-    0x00, 0x0e, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x0f, 0x04, 0x73, 0x70,
-    0x69, 0x6e, 0x00, 0x10, 0x05, 0x73, 0x74, 0x65, 0x70, 0x73, 0x00, 0x11,
-    0x08, 0x73, 0x74, 0x65, 0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x12, 0x0a,
-    0x8e, 0x01, 0x0d, 0x09, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00,
-    0x0b, 0x09, 0x00, 0x03, 0x40, 0x10, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x04,
-    0x00, 0x23, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b, 0x04, 0x00, 0x10,
-    0x07, 0x0b, 0x09, 0x00, 0x10, 0x01, 0x10, 0x02, 0x1a, 0x10, 0x07, 0x0b,
-    0x14, 0x00, 0x10, 0x01, 0x10, 0x02, 0x1a, 0x10, 0x00, 0x41, 0x00, 0x41,
-    0x00, 0x42, 0x7f, 0xfe, 0x01, 0x02, 0x00, 0x1a, 0x0b, 0x09, 0x00, 0x10,
-    0x01, 0x10, 0x02, 0x1a, 0x10, 0x06, 0x0b, 0x09, 0x00, 0x10, 0x02, 0x1a,
-    0x10, 0x06, 0x10, 0x01, 0x0b, 0x0a, 0x00, 0x10, 0x02, 0x1a, 0x10, 0x02,
-    0x1a, 0x10, 0x01, 0x0b, 0x0a, 0x00, 0x03, 0x40, 0x10, 0x02, 0x1a, 0x0c,
-    0x00, 0x0b, 0x0b, 0x19, 0x01, 0x01, 0x7f, 0x10, 0x04, 0x21, 0x00, 0x10,
-    0x03, 0x41, 0x04, 0x76, 0x20, 0x00, 0x10, 0x05, 0x20, 0x00, 0x41, 0x04,
-    0x74, 0x41, 0x02, 0x72, 0x0b, 0x06, 0x00, 0x10, 0x01, 0x41, 0x00, 0x0b,
-    0x02, 0x33, 0x02, 0x01, 0x06, 0x05, 0x65, 0x6e, 0x74, 0x65, 0x72, 0x00,
-    0x00, 0x03, 0x72, 0x65, 0x74, 0x00, 0x01, 0x05, 0x79, 0x69, 0x65, 0x6c,
-    0x64, 0x00, 0x02, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x03, 0x03, 0x6e,
-    0x65, 0x77, 0x00, 0x04, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x05, 0x00,
-    0x00, 0x01, 0x00, 0x12, 0x00, 0x06, 0x7e, 0x0c, 0x00, 0x00, 0x01, 0x01,
-    0x01, 0x6e, 0x00, 0x00, 0x01, 0x01, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x00,
-    0x00, 0x01, 0x01, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00, 0x01, 0x01,
-    0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f, 0x70, 0x00, 0x00,
-    0x01, 0x01, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61, 0x69, 0x74,
-    0x00, 0x00, 0x01, 0x01, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63, 0x6f,
-    0x75, 0x6e, 0x74, 0x00, 0x00, 0x01, 0x01, 0x04, 0x73, 0x6c, 0x6f, 0x77,
-    0x00, 0x00, 0x01, 0x01, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x00, 0x01,
-    0x01, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00, 0x00, 0x01, 0x01, 0x05, 0x73,
-    0x74, 0x65, 0x70, 0x73, 0x00, 0x00, 0x01, 0x01, 0x08, 0x73, 0x74, 0x65,
-    0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x02, 0x01, 0x01, 0x03, 0x6d, 0x65,
-    0x6d, 0x07, 0x0d, 0x03, 0x43, 0x00, 0x01, 0x00, 0x40, 0x00, 0x01, 0x00,
-    0x40, 0x00, 0x00, 0x79, 0x08, 0x3c, 0x0a, 0x00, 0x00, 0x06, 0x00, 0x03,
-    0x00, 0x00, 0x07, 0x00, 0x02, 0x00, 0x00, 0x08, 0x00, 0x02, 0x00, 0x00,
-    0x09, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0a, 0x01, 0x06, 0x01, 0x00, 0x00,
-    0x0b, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0c, 0x01, 0x06, 0x01, 0x00, 0x00,
-    0x0d, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0e, 0x01, 0x06, 0x01, 0x00, 0x00,
-    0x0f, 0x02, 0x06, 0x07, 0x10, 0x01, 0x0b, 0x69, 0x0a, 0x00, 0x01, 0x6e,
-    0x01, 0x02, 0x00, 0x00, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x01, 0x03, 0x00,
-    0x00, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x04, 0x00, 0x00, 0x09, 0x6c,
-    0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x05, 0x00, 0x00,
-    0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61, 0x69, 0x74, 0x01, 0x06,
-    0x00, 0x00, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63, 0x6f, 0x75, 0x6e,
-    0x74, 0x01, 0x07, 0x00, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x01, 0x08,
-    0x00, 0x00, 0x04, 0x70, 0x61, 0x73, 0x73, 0x01, 0x09, 0x00, 0x00, 0x04,
-    0x73, 0x70, 0x69, 0x6e, 0x01, 0x0a, 0x00, 0x00, 0x05, 0x73, 0x74, 0x65,
-    0x70, 0x73, 0x01, 0x0b, 0x00};
+    0x01, 0x00, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x02, 0x03, 0x0d, 0x0c,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03,
+    0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41,
+    0x00, 0x0b, 0x07, 0x5a, 0x0b, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01,
+    0x6e, 0x00, 0x08, 0x04, 0x6f, 0x6e, 0x63, 0x65, 0x00, 0x09, 0x04, 0x6c,
+    0x6f, 0x6f, 0x70, 0x00, 0x0a, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x6c,
+    0x6f, 0x6f, 0x70, 0x00, 0x0b, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63,
+    0x6f, 0x75, 0x6e, 0x74, 0x00, 0x0c, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x00,
+    0x0d, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x0e, 0x04, 0x73, 0x70, 0x69,
+    0x6e, 0x00, 0x0f, 0x05, 0x73, 0x74, 0x65, 0x70, 0x73, 0x00, 0x10, 0x08,
+    0x73, 0x74, 0x65, 0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x11, 0x0a, 0x81,
+    0x01, 0x0c, 0x09, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00, 0x0b,
+    0x09, 0x00, 0x03, 0x40, 0x10, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x04, 0x00,
+    0x23, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x07,
+    0x0b, 0x11, 0x00, 0x03, 0x40, 0x23, 0x00, 0x45, 0x04, 0x40, 0x10, 0x0c,
+    0x0b, 0x10, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x09, 0x00, 0x10, 0x01, 0x10,
+    0x02, 0x1a, 0x10, 0x06, 0x0b, 0x09, 0x00, 0x10, 0x02, 0x1a, 0x10, 0x06,
+    0x10, 0x01, 0x0b, 0x0a, 0x00, 0x10, 0x02, 0x1a, 0x10, 0x02, 0x1a, 0x10,
+    0x01, 0x0b, 0x0a, 0x00, 0x03, 0x40, 0x10, 0x02, 0x1a, 0x0c, 0x00, 0x0b,
+    0x0b, 0x19, 0x01, 0x01, 0x7f, 0x10, 0x04, 0x21, 0x00, 0x10, 0x03, 0x41,
+    0x04, 0x76, 0x20, 0x00, 0x10, 0x05, 0x20, 0x00, 0x41, 0x04, 0x74, 0x41,
+    0x02, 0x72, 0x0b, 0x06, 0x00, 0x10, 0x01, 0x41, 0x00, 0x0b, 0x02, 0x33,
+    0x02, 0x01, 0x06, 0x05, 0x65, 0x6e, 0x74, 0x65, 0x72, 0x00, 0x00, 0x03,
+    0x72, 0x65, 0x74, 0x00, 0x01, 0x05, 0x79, 0x69, 0x65, 0x6c, 0x64, 0x00,
+    0x02, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x03, 0x03, 0x6e, 0x65, 0x77,
+    0x00, 0x04, 0x04, 0x6a, 0x6f, 0x69, 0x6e, 0x00, 0x05, 0x00, 0x00, 0x01,
+    0x00, 0x12, 0x00, 0x01, 0x4e, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x18, 0x02, 0x00, 0x0a,
+    0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x00,
+    0x00, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x03, 0x01, 0x01, 0x03, 0x02, 0x01,
+    0x00, 0x07, 0x0d, 0x01, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61,
+    0x69, 0x74, 0x00, 0x01, 0x0a, 0x11, 0x01, 0x0f, 0x00, 0x10, 0x00, 0x41,
+    0x00, 0x41, 0x00, 0x42, 0x7f, 0xfe, 0x01, 0x02, 0x00, 0x1a, 0x0b, 0x02,
+    0x07, 0x01, 0x00, 0x01, 0x01, 0x00, 0x12, 0x01, 0x06, 0x7e, 0x0c, 0x00,
+    0x00, 0x01, 0x01, 0x01, 0x6e, 0x00, 0x00, 0x01, 0x01, 0x04, 0x6f, 0x6e,
+    0x63, 0x65, 0x00, 0x00, 0x01, 0x01, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x00,
+    0x00, 0x01, 0x01, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f,
+    0x70, 0x00, 0x00, 0x01, 0x02, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77,
+    0x61, 0x69, 0x74, 0x00, 0x00, 0x01, 0x01, 0x0a, 0x6c, 0x61, 0x74, 0x65,
+    0x2d, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x00, 0x01, 0x01, 0x04, 0x73,
+    0x6c, 0x6f, 0x77, 0x00, 0x00, 0x01, 0x01, 0x04, 0x70, 0x61, 0x73, 0x73,
+    0x00, 0x00, 0x01, 0x01, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00, 0x00, 0x01,
+    0x01, 0x05, 0x73, 0x74, 0x65, 0x70, 0x73, 0x00, 0x00, 0x01, 0x01, 0x08,
+    0x73, 0x74, 0x65, 0x70, 0x73, 0x2d, 0x63, 0x62, 0x00, 0x02, 0x01, 0x01,
+    0x03, 0x6d, 0x65, 0x6d, 0x07, 0x0d, 0x03, 0x43, 0x00, 0x01, 0x00, 0x40,
+    0x00, 0x01, 0x00, 0x40, 0x00, 0x00, 0x79, 0x08, 0x3c, 0x0a, 0x00, 0x00,
+    0x06, 0x00, 0x03, 0x00, 0x00, 0x07, 0x00, 0x02, 0x00, 0x00, 0x08, 0x00,
+    0x02, 0x00, 0x00, 0x09, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0a, 0x01, 0x06,
+    0x01, 0x00, 0x00, 0x0b, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0c, 0x01, 0x06,
+    0x01, 0x00, 0x00, 0x0d, 0x01, 0x06, 0x01, 0x00, 0x00, 0x0e, 0x01, 0x06,
+    0x01, 0x00, 0x00, 0x0f, 0x02, 0x06, 0x07, 0x10, 0x01, 0x0b, 0x69, 0x0a,
+    0x00, 0x01, 0x6e, 0x01, 0x02, 0x00, 0x00, 0x04, 0x6f, 0x6e, 0x63, 0x65,
+    0x01, 0x03, 0x00, 0x00, 0x04, 0x6c, 0x6f, 0x6f, 0x70, 0x01, 0x04, 0x00,
+    0x00, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x6c, 0x6f, 0x6f, 0x70, 0x01,
+    0x05, 0x00, 0x00, 0x09, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x77, 0x61, 0x69,
+    0x74, 0x01, 0x06, 0x00, 0x00, 0x0a, 0x6c, 0x61, 0x74, 0x65, 0x2d, 0x63,
+    0x6f, 0x75, 0x6e, 0x74, 0x01, 0x07, 0x00, 0x00, 0x04, 0x73, 0x6c, 0x6f,
+    0x77, 0x01, 0x08, 0x00, 0x00, 0x04, 0x70, 0x61, 0x73, 0x73, 0x01, 0x09,
+    0x00, 0x00, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x01, 0x0a, 0x00, 0x00, 0x05,
+    0x73, 0x74, 0x65, 0x70, 0x73, 0x01, 0x0b, 0x00};
 
 // (component
 //   (import "guest" (instance $g (export "slow" (func async))))
@@ -5031,10 +5094,10 @@ private:
 class Task {
 public:
   explicit Task(std::function<void()> F) {
-    std::thread([F = std::move(F), Ended = Ended]() mutable {
-      F();
-      F = nullptr;
-      Ended->set();
+    std::thread([Body = std::move(F), End = Ended]() mutable {
+      Body();
+      Body = nullptr;
+      End->set();
     }).detach();
   }
   // Wait for the end of the function and of what it owns.
@@ -5095,20 +5158,58 @@ private:
 using CallResult =
     Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>;
 
+// How the core code of "guest" runs. In the mixed mode only the module $M is
+// compiled.
+enum class GuestMode { Interpreted, Compiled, Mixed };
+#ifdef WASMEDGE_USE_LLVM
+constexpr std::array<GuestMode, 3> GuestModes{
+    GuestMode::Interpreted, GuestMode::Compiled, GuestMode::Mixed};
+#else
+constexpr std::array<GuestMode, 1> GuestModes{GuestMode::Interpreted};
+#endif
+
+// Load `GuestWasm`.
+std::unique_ptr<AST::Component::Component>
+loadGuest(const Configure &Conf, [[maybe_unused]] GuestMode Mode) {
+  Loader::Loader LoaderEngine(Conf, &Executor::Executor::Intrinsics);
+  auto Comp = *LoaderEngine.parseComponent(GuestWasm);
+  EXPECT_TRUE(Validator::Validator(Conf).validate(*Comp));
+#ifdef WASMEDGE_USE_LLVM
+  if (Mode != GuestMode::Interpreted) {
+    for (auto &Sec : Comp->getSections()) {
+      if (auto *const Core =
+              std::get_if<AST::Component::CoreModuleSection>(&Sec)) {
+        auto &Mod = Core->getContent();
+        auto Exec = LLVM::JIT(Conf).load(
+            *LLVM::Compiler(Conf).compile(Mod, LLVM::Compiler::Consumer::JIT));
+        EXPECT_TRUE(Exec);
+        EXPECT_TRUE(LoaderEngine.loadExecutable(Mod, std::move(*Exec)));
+        EXPECT_TRUE(Mod.getCodeSection().getContent()[0].getSymbol());
+        if (Mode == GuestMode::Mixed) {
+          break;
+        }
+      }
+    }
+  }
+#endif
+  return Comp;
+}
+
 // Two VMs with one store, which has the host instance "host" and an instance
 // "guest" of `GuestWasm` that belongs to the first VM. A call that never ends
 // keeps the rig for the rest of the process.
 struct StopRig : std::enable_shared_from_this<StopRig> {
-  StopRig() {
+  explicit StopRig(GuestMode Mode = GuestMode::Interpreted) {
     Host.addHostFunc("enter", std::make_unique<Hook>(false, OnEnter));
     Host.addHostFunc("wait", std::make_unique<Hook>(true, OnWait));
     EXPECT_TRUE(Store.registerInstance(&Host));
     Configure Conf;
     Conf.addProposal(Proposal::Component);
     Conf.addProposal(Proposal::Threads);
+    Conf.getCompilerConfigure().setInterruptible(true);
     First = std::make_unique<VM::ComponentVM>(Conf, Store);
     Second = std::make_unique<VM::ComponentVM>(Conf, Store);
-    EXPECT_TRUE(First->registerComponent("guest", GuestWasm));
+    EXPECT_TRUE(First->registerComponent("guest", *loadGuest(Conf, Mode)));
   }
 
   // Wait for the end of a call. If it does not end, stops it. If that does not
@@ -5218,53 +5319,60 @@ TEST(ComponentRegressionTest, StopReachesTaskLoop) {
 TEST(ComponentRegressionTest, ResumedTaskUsesResumerStop) {
   // Test a task that parks in a call of the first VM. A call of the second VM
   // resumes it, and then the task loops. A stop of the first VM does not end
-  // it, and a cancel of the second call does.
-  const auto Rig = std::make_shared<StopRig>();
-  const auto Rounds = std::make_shared<std::atomic<uint32_t>>(0);
-  Rig->OnEnter = [Rounds](auto &) -> Expect<void> {
-    ++*Rounds;
-    return {};
-  };
-  // The handle keeps the stop state of the first call.
-  const auto Parked = Rig->First->asyncExecute("guest", "late-loop");
-  ASSERT_TRUE(Rig->waitForEnd(Parked));
-  ASSERT_TRUE(Parked.get());
-  EXPECT_EQ(*Rounds, 0U);
-  auto Call = Rig->Second->asyncExecute("guest", "spin");
-  const auto WaitForRounds = [&] {
-    const uint32_t Before = *Rounds;
-    return waitFor([&] { return *Rounds >= Before + 3; });
-  };
-  EXPECT_TRUE(WaitForRounds());
-  Rig->First->stop();
-  EXPECT_TRUE(WaitForRounds());
-  Call.cancel();
-  Rig->expectError(Call, ErrCode::Value::Terminated);
+  // it, and a cancel of the second call does. The modes of the guest agree.
+  for (const auto Mode : GuestModes) {
+    SCOPED_TRACE(static_cast<int>(Mode));
+    const auto Rig = std::make_shared<StopRig>(Mode);
+    const auto Rounds = std::make_shared<std::atomic<uint32_t>>(0);
+    Rig->OnEnter = [Rounds](auto &) -> Expect<void> {
+      ++*Rounds;
+      return {};
+    };
+    // The handle keeps the stop state of the first call.
+    const auto Parked = Rig->First->asyncExecute("guest", "late-loop");
+    ASSERT_TRUE(Rig->waitForEnd(Parked));
+    ASSERT_TRUE(Parked.get());
+    EXPECT_EQ(*Rounds, 0U);
+    auto Call = Rig->Second->asyncExecute("guest", "spin");
+    const auto WaitForRounds = [&] {
+      const uint32_t Before = *Rounds;
+      return waitFor([&] { return *Rounds >= Before + 3; });
+    };
+    EXPECT_TRUE(WaitForRounds());
+    Rig->First->stop();
+    EXPECT_TRUE(WaitForRounds());
+    Call.cancel();
+    Rig->expectError(Call, ErrCode::Value::Terminated);
+  }
 }
 
 TEST(ComponentRegressionTest, WaiterFollowsInstalledStop) {
   // Test a task that parks in a call of the first VM, and then waits on a
   // shared memory in a call of the second VM. A stop of the first VM leaves it
-  // there, and a stop of the second one wakes it.
-  const auto Rig = std::make_shared<StopRig>();
-  // The handle keeps the stop state of the first call.
-  const auto Parked = Rig->First->asyncExecute("guest", "late-wait");
-  ASSERT_TRUE(Rig->waitForEnd(Parked));
-  ASSERT_TRUE(Parked.get());
-  const auto Mem = Rig->Store.findInstance("guest")->getCoreMemory(0);
-  ASSERT_TRUE(Mem);
-  const auto CountWaiters = [Mem = *Mem] {
-    std::unique_lock Lock(Mem->getWaiterMapMutex());
-    return Mem->getWaiterMap().size();
-  };
-  const auto Call = Rig->Second->asyncExecute("guest", "spin");
-  EXPECT_TRUE(waitFor([&] { return CountWaiters() == 1; }));
-  Rig->First->stop();
-  EXPECT_FALSE(Call.waitFor(50ms));
-  EXPECT_EQ(CountWaiters(), 1U);
-  Rig->Second->stop();
-  Rig->expectError(Call, ErrCode::Value::Terminated);
-  EXPECT_EQ(CountWaiters(), 0U);
+  // there, and a stop of the second one wakes it. The modes of the
+  // guest agree.
+  for (const auto Mode : GuestModes) {
+    SCOPED_TRACE(static_cast<int>(Mode));
+    const auto Rig = std::make_shared<StopRig>(Mode);
+    // The handle keeps the stop state of the first call.
+    const auto Parked = Rig->First->asyncExecute("guest", "late-wait");
+    ASSERT_TRUE(Rig->waitForEnd(Parked));
+    ASSERT_TRUE(Parked.get());
+    const auto Mem = Rig->Store.findInstance("guest")->getCoreMemory(0);
+    ASSERT_TRUE(Mem);
+    const auto CountWaiters = [Memory = *Mem] {
+      std::unique_lock Lock(Memory->getWaiterMapMutex());
+      return Memory->getWaiterMap().size();
+    };
+    const auto Call = Rig->Second->asyncExecute("guest", "spin");
+    EXPECT_TRUE(waitFor([&] { return CountWaiters() == 1; }));
+    Rig->First->stop();
+    EXPECT_FALSE(Call.waitFor(50ms));
+    EXPECT_EQ(CountWaiters(), 1U);
+    Rig->Second->stop();
+    Rig->expectError(Call, ErrCode::Value::Terminated);
+    EXPECT_EQ(CountWaiters(), 0U);
+  }
 }
 
 TEST(ComponentRegressionTest, LateCancelSparesYieldedTask) {
@@ -5670,7 +5778,8 @@ TEST(ComponentRegressionTest, ComponentCleanupWithoutMemory) {
     const uint32_t Alive = CreatedPluginComps - DestroyedPluginComps;
     Runtime::Component::StoreManager Store;
     {
-      VM::ComponentVM VM(Conf, Store);
+      auto VMOwner = std::make_unique<VM::ComponentVM>(Conf, Store);
+      VM::ComponentVM &VM = *VMOwner;
       ASSERT_TRUE(VM.registerComponent("other", LoopWasm));
       const auto *const Old = LastPluginComp;
       const uint32_t Destroyed = DestroyedPluginComps;

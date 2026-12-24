@@ -146,6 +146,8 @@ const auto *getDescriptor() {
 } // namespace
 
 extern "C" WASMEDGE_EXPORT LoaderPluginTest::Control *
+getLoaderPluginControl() noexcept;
+extern "C" WASMEDGE_EXPORT LoaderPluginTest::Control *
 getLoaderPluginControl() noexcept {
   Descriptor.RuntimeAttach = &attach;
   return &Control;
@@ -158,6 +160,8 @@ WasmEdge_Plugin_GetDescriptor(void) {
 }
 #else
 extern "C" WASMEDGE_EXPORT const Plugin::Plugin::PluginDescriptor *
+GetDescriptor();
+extern "C" WASMEDGE_EXPORT const Plugin::Plugin::PluginDescriptor *
 GetDescriptor() {
   return getDescriptor();
 }
@@ -167,6 +171,8 @@ WasmEdge_Plugin_GetDescriptor(void) {
 }
 
 /// The attach hook of earlier releases.
+extern "C" WASMEDGE_EXPORT bool
+wasmedge_plugin_refheap_attach(void *Heap, void *Types) noexcept;
 extern "C" WASMEDGE_EXPORT bool
 wasmedge_plugin_refheap_attach(void *Heap, void *Types) noexcept {
   return wasmedge_refheap_attach(Heap, Types);

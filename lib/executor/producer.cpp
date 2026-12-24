@@ -27,17 +27,12 @@ void Producer::raiseStop() noexcept {
   {
     std::unique_lock Lock(State->LaunchMutex);
     State->Generation.fetch_add(1, std::memory_order_seq_cst);
-    State->StopToken.store(1, std::memory_order_relaxed);
   }
   wakeWaiters();
 }
 
 void Producer::cancel(StopState &S) noexcept {
   S.Flag.store(1, std::memory_order_seq_cst);
-  {
-    std::unique_lock Lock(State->LaunchMutex);
-    State->StopToken.store(1, std::memory_order_relaxed);
-  }
   wakeWaiters();
 }
 
@@ -79,7 +74,6 @@ void Producer::beginTeardown() noexcept {
            "end of a producer with async calls under a lock");
     State->Closing = true;
     State->Generation.fetch_add(1, std::memory_order_seq_cst);
-    State->StopToken.store(1, std::memory_order_relaxed);
     State->LaunchCond.notify_all();
   }
   wakeWaiters();
@@ -163,21 +157,13 @@ void Producer::wakeWaiters() noexcept {
 Invocation::Invocation(const Producer &P, Invocation *Outer,
                        StopState *Launched,
                        const Runtime::Component::Thread *Task,
-                       StopState *&Current) noexcept
+                       StopState **Slot) noexcept
     : Outer(Outer), Launched(Launched), Task(Task), State(P.State),
-      Scope(P.getKey()), Current(Current) {
+      Scope(P.getKey()), Slot(Slot) {
   P.initStopState(Own);
-  std::unique_lock Lock(State->LaunchMutex);
-  if (State->ActiveInvocations++ == 0) {
-    State->StopToken.store(0, std::memory_order_relaxed);
-  }
 }
 
-Invocation::~Invocation() noexcept {
-  Current = nullptr;
-  std::unique_lock Lock(State->LaunchMutex);
-  --State->ActiveInvocations;
-}
+Invocation::~Invocation() noexcept { *Slot = nullptr; }
 
 StopState &Invocation::getStop() noexcept {
   if (Task != nullptr) {

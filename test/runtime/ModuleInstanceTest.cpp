@@ -390,7 +390,7 @@ TEST(ModuleInstanceTest, FirstStoreRegistersTable) {
             .has_value();
       },
       [&] { return Tab.fillRefs(Ref, 0, 2).has_value(); },
-      [&] { return Tab.growTable(1, Ref); }};
+      [&] { return Tab.growTable(1, Ref).has_value(); }};
   for (const auto &Set : Setters) {
     EXPECT_TRUE(Set());
     EXPECT_TRUE(Tab.getContainerRecord().isRegistered());
@@ -451,10 +451,10 @@ TEST(ModuleInstanceTest, ModuleWithoutHeapPart) {
   // container registers at its first heap reference, its owner stays, and the
   // module ends as any other one. An instantiation fails instead.
   // (module (table 1 externref))
+#if WASMEDGE_OS_LINUX
   static constexpr std::array<Byte, 14> Wasm{0x00, 0x61, 0x73, 0x6d, 0x01,
                                              0x00, 0x00, 0x00, 0x04, 0x04,
                                              0x01, 0x6f, 0x00, 0x01};
-#if WASMEDGE_OS_LINUX
   if (!Subprocess::hasAddressSpaceLimit()) {
     GTEST_SKIP() << "the address space limit does not work here";
   }

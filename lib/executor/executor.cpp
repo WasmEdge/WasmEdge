@@ -47,7 +47,8 @@ Expect<GC::RootReservation> reserveHostRoots(const void *Producer,
 }
 
 /// Render a recorded stack trace as "module:index" frames. Modules without a
-/// registered name are numbered by their order of appearance in the trace.
+/// registered name are numbered by their order of appearance in the trace. A
+/// frame of compiled code with no symbol is "compiled".
 void dumpStackTrace(Span<const StackTraceEntry> Stack) noexcept {
   std::vector<const Runtime::Instance::ModuleInstance *> Anonymous;
   std::string Out;
@@ -56,8 +57,11 @@ void dumpStackTrace(Span<const StackTraceEntry> Stack) noexcept {
       Out += ", "sv;
     }
     const auto *Module = Stack[I].Module;
-    std::string_view Name =
-        Module ? Module->getModuleName() : std::string_view{};
+    if (Module == nullptr) {
+      Out += "compiled"sv;
+      continue;
+    }
+    const std::string_view Name = Module->getModuleName();
     if (!Name.empty()) {
       Out += fmt::format("{}:{}"sv, Name, Stack[I].FuncIndex);
     } else {
@@ -204,11 +208,12 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
   Runtime::StackManager StackMgr(*Heap->getController(),
                                  &GC::getThreadRecord().PendingExn);
   InvocationScope Scope;
-  EXPECTED_TRY(Scope.start(Prod, Call != nullptr ? &Call->Stop : nullptr, Task)
-                   .map_error([](auto E) {
-                     spdlog::error(E);
-                     return E;
-                   }));
+  EXPECTED_TRY(
+      Scope.start(StackMgr, Prod, Call != nullptr ? &Call->Stop : nullptr, Task)
+          .map_error([](auto E) {
+            spdlog::error(E);
+            return E;
+          }));
 
   // Room for the roots of the results that the caller takes.
   const uint32_t Count =
@@ -239,16 +244,17 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
     if (RTypes.size() - I > Count) {
       continue;
     }
-    const auto &RType = RTypes[RTypes.size() - I - 1];
+    const uint32_t Index = static_cast<uint32_t>(RTypes.size()) - I - 1;
+    const auto &RType = RTypes[Index];
     if (RType.isRefType()) {
       // For the reference type cases of the return values, the types should be
       // transformed into abstract heap types due to the opaque of type indices.
       const auto &Ref = Val.get<RefVariant>();
       // No safepoint comes between the pop and the root.
       if (Call != nullptr) {
-        Call->Results->set(RTypes.size() - I - 1, Ref);
+        Call->Results->set(Index, Ref);
       } else if (isObject(Ref)) {
-        Retained->set(RTypes.size() - I - 1, Ref);
+        Retained->set(Index, Ref);
       }
       ValType RefType;
       if (Ref.isNull()) {

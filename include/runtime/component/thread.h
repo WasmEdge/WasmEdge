@@ -86,6 +86,7 @@ public:
         setHolder(StackHolder::Stack);
       }
       join();
+      Stop = nullptr;
     }
   }
   Thread(const Thread &) = delete;

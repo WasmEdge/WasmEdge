@@ -49,6 +49,7 @@
 #include <sys/syscall.h>
 #endif
 #if WASMEDGE_OS_WINDOWS
+#include "../../common/logcapture.h"
 #include "system/winapi.h"
 #endif
 
@@ -68,9 +69,17 @@ const char kUsedCopy[] = "wasmedgePluginLoaderUsedCopy";
 
 /// Call `Body` and get what it writes to the log.
 template <typename Fn> std::string getLog(Fn &&Body) {
+#if WASMEDGE_OS_WINDOWS
+  // The log keeps the console handle, so a capture of the output misses it.
+  const WasmEdge::LogCapture Capture;
+  Body();
+  return WasmEdge::LogCapture::join(Capture.Warnings) +
+         WasmEdge::LogCapture::join(Capture.Errors);
+#else
   testing::internal::CaptureStdout();
   Body();
   return testing::internal::GetCapturedStdout();
+#endif
 }
 
 /// The loader refuses the plug-in for `Reason` and calls no factory of it.
@@ -912,6 +921,7 @@ TEST(PluginCPPTest, AttachCallsLoader) {
     Plugin::addPluginOptions(Parser);
     EXPECT_NE(Plugin::find(Other.getName()), nullptr);
     Plug->CXX->AddOptions = nullptr;
+    Next = nullptr;
   }
 }
 

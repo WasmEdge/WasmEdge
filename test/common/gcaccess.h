@@ -35,16 +35,21 @@ struct RunCycleTag {
   friend Type getMember(RunCycleTag) noexcept;
 };
 template struct MemberAccess<RunCycleTag, &GC::Controller::runCycle>;
-struct RequestTag {
-  using Type = std::atomic<bool> GC::Controller::*;
-  friend Type getMember(RequestTag) noexcept;
+struct PollWordTag {
+  using Type = std::atomic<uint32_t> GC::Controller::*;
+  friend Type getMember(PollWordTag) noexcept;
 };
-template struct MemberAccess<RequestTag, &GC::Controller::CycleRequested>;
-struct StopFlagTag {
-  using Type = std::atomic<bool> GC::Controller::*;
-  friend Type getMember(StopFlagTag) noexcept;
+template struct MemberAccess<PollWordTag, &GC::Controller::PollWord>;
+struct RequestBitTag {
+  using Type = const uint32_t *;
+  friend Type getMember(RequestBitTag) noexcept;
 };
-template struct MemberAccess<StopFlagTag, &GC::Controller::StopFlag>;
+template struct MemberAccess<RequestBitTag, &GC::Controller::kRequestBit>;
+struct IsStoppingTag {
+  using Type = bool (GC::Controller::*)() const noexcept;
+  friend Type getMember(IsStoppingTag) noexcept;
+};
+template struct MemberAccess<IsStoppingTag, &GC::Controller::isStopping>;
 struct WorkerStartTag {
   using Type = std::mutex GC::Controller::*;
   friend Type getMember(WorkerStartTag) noexcept;
@@ -79,15 +84,20 @@ inline bool runCycle(GC::Controller &C) {
   return Window && (C.*getMember(RunCycleTag()))();
 }
 
+/// Ask for a cycle, like `Controller::requestCycle`.
+inline void requestCycle(GC::Controller &C) {
+  (C.*getMember(PollWordTag())).fetch_or(*getMember(RequestBitTag()));
+}
+
 /// Let a worker run one cycle. The workers run.
 inline void runCycleOnWorker(GC::Controller &C) {
-  (C.*getMember(RequestTag())).store(true);
+  requestCycle(C);
   (C.getAllocator().*getMember(WakeDriverTag()))();
 }
 
 /// Whether a handshake is in progress.
 inline bool isStopping(const GC::Controller &C) {
-  return (C.*getMember(StopFlagTag())).load();
+  return (C.*getMember(IsStoppingTag()))();
 }
 
 /// The mutex that serializes the worker starts.

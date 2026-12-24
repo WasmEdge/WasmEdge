@@ -8,7 +8,7 @@ namespace Loader {
 
 // Serialize custom section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::CustomSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Custom section: 0x00 + size:u32 + name:vec(byte) + content:byte*.
   // Section ID.
   OutVec.push_back(0x00U);
@@ -25,7 +25,7 @@ void Serializer::serializeSection(const AST::CustomSection &Sec,
 
 // Serialize type section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::TypeSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Type section: 0x01 + size:u32 + content:vec(rectype).
   auto STypes = Sec.getContent();
 
@@ -58,7 +58,7 @@ void Serializer::serializeSection(const AST::TypeSection &Sec,
 
 // Serialize import section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::ImportSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Import section: 0x02 + size:u32 + content:vec(importdesc).
   serializeSectionContent(
       Sec, 0x02U, OutVec,
@@ -69,7 +69,7 @@ void Serializer::serializeSection(const AST::ImportSection &Sec,
 
 // Serialize function section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::FunctionSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Function section: 0x03 + size:u32 + content:vec(u32).
   serializeSectionContent(Sec, 0x03U, OutVec,
                           [this](const uint32_t &R, std::vector<uint8_t> &V) {
@@ -79,7 +79,7 @@ void Serializer::serializeSection(const AST::FunctionSection &Sec,
 
 // Serialize table section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::TableSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Table section: 0x04 + size:u32 + content:vec(table).
   serializeSectionContent(
       Sec, 0x04U, OutVec,
@@ -90,7 +90,7 @@ void Serializer::serializeSection(const AST::TableSection &Sec,
 
 // Serialize memory section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::MemorySection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Memory section: 0x05 + size:u32 + content:vec(memorytype).
   serializeSectionContent(
       Sec, 0x05U, OutVec,
@@ -101,7 +101,7 @@ void Serializer::serializeSection(const AST::MemorySection &Sec,
 
 // Serialize global section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::GlobalSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Global section: 0x06 + size:u32 + content:vec(global).
   serializeSectionContent(
       Sec, 0x06U, OutVec,
@@ -112,7 +112,7 @@ void Serializer::serializeSection(const AST::GlobalSection &Sec,
 
 // Serialize export section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::ExportSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Export section: 0x07 + size:u32 + content:vec(exportdesc).
   serializeSectionContent(
       Sec, 0x07U, OutVec,
@@ -123,7 +123,7 @@ void Serializer::serializeSection(const AST::ExportSection &Sec,
 
 // Serialize start section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::StartSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Start section: 0x08 + size:u32 + idx:u32.
   if (Sec.getContent()) {
     // Section ID.
@@ -139,7 +139,7 @@ void Serializer::serializeSection(const AST::StartSection &Sec,
 
 // Serialize element section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::ElementSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Element section: 0x09 + size:u32 + content:vec(elemseg).
   serializeSectionContent(
       Sec, 0x09U, OutVec,
@@ -150,7 +150,7 @@ void Serializer::serializeSection(const AST::ElementSection &Sec,
 
 // Serialize code section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::CodeSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Code section: 0x0A + size:u32 + content:vec(codeseg).
   serializeSectionContent(
       Sec, 0x0AU, OutVec,
@@ -161,7 +161,7 @@ void Serializer::serializeSection(const AST::CodeSection &Sec,
 
 // Serialize data section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::DataSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Data section: 0x0B + size:u32 + content:vec(dataseg).
   serializeSectionContent(
       Sec, 0x0BU, OutVec,
@@ -172,7 +172,7 @@ void Serializer::serializeSection(const AST::DataSection &Sec,
 
 // Serialize datacount section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::DataCountSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Datacount section: 0x0C + size:u32 + idx:u32.
   if (Sec.getContent()) {
     // Section ID.
@@ -188,7 +188,7 @@ void Serializer::serializeSection(const AST::DataCountSection &Sec,
 
 // Serialize tag section. See "include/loader/serialize.h".
 void Serializer::serializeSection(const AST::TagSection &Sec,
-                                  std::vector<uint8_t> &OutVec) const noexcept {
+                                  std::vector<uint8_t> &OutVec) const {
   // Tag section: 0x0D + size:u32 + content:vec(tagtype)
   serializeSectionContent(
       Sec, 0x0DU, OutVec,

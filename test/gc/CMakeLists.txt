@@ -3,9 +3,12 @@
 
 wasmedge_add_executable(wasmedgeGCTests
   GCAllocatorTest.cpp
+  GCCapabilityTest.cpp
+  GCConcurrencyTest.cpp
   GCControllerTest.cpp
   GCHostRootsTest.cpp
   GCMain.cpp
+  GCShadowTest.cpp
   GCTeardownTest.cpp
 )
 
@@ -16,3 +19,15 @@ target_link_libraries(wasmedgeGCTests
   ${GTEST_BOTH_LIBRARIES}
   wasmedgeVM
 )
+
+if(TARGET wasmedgeCAPI)
+  target_compile_definitions(wasmedgeGCTests
+    PRIVATE
+    GC_TEST_CAPI
+  )
+  target_link_libraries(wasmedgeGCTests
+    PRIVATE
+    wasmedgeCAPI
+  )
+  add_subdirectory(bench)
+endif()

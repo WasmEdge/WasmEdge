@@ -64,15 +64,11 @@ struct RestoreRequest {
 };
 
 /// Restore data at rest after validating the complete snapshot. Call only
-/// between invocations, with exclusive access to the instances. Frames are
-/// ignored; non-null external/GC references and segment undrops are
-/// unsupported. Typed imported references require their defining module in
-/// Modules. Preflight errors and memory growth refused by the OS leave live
-/// state unchanged.
-Expect<void> restore(const RestoreRequest &Req) noexcept;
-
-/// Same as restore, but with windows of the collector. The entries of the dump
-/// that name one live instance must agree, or the call fails with
+/// between invocations, with no other thread that runs or writes the modules,
+/// their imported tables and memories, or reads them. Frames are ignored;
+/// non-null external/GC references and segment undrops are unsupported. Typed
+/// imported references require their defining module in Modules. The entries
+/// of the dump that name one live instance must agree, or the call fails with
 /// CoredumpMismatch. A dump of a memory that is not shared can also restore a
 /// shared memory, which then must not shrink.
 ///
@@ -89,7 +85,7 @@ Expect<void> restore(const RestoreRequest &Req) noexcept;
 ///   start.
 /// - IllegalPath: nothing, because the dump file cannot be opened or mapped.
 /// - Any other error: nothing, because the dump does not fit.
-Expect<void> restoreStaged(const RestoreRequest &Req);
+Expect<void> restore(const RestoreRequest &Req);
 
 /// What to dump and where to write it. The caller must keep the referenced
 /// modules, stack, instructions, and path alive until generate returns.
@@ -110,6 +106,12 @@ struct Request {
 /// Dump the requested state, retaining none of the request's references.
 /// Modules must not be empty. Stack modules are appended when missing.
 /// A null Stack emits a main thread with zero frames.
+///
+/// Copies the state as captureModule does in a `HostReader` window, so the
+/// caller stops each writer of the modules. Then it writes the file with no
+/// window. The calling thread holds no lock that a running thread can wait
+/// for, and does not own the exclusive token.
+///
 /// \returns the path of the written file, or an error code.
 Expect<std::filesystem::path> generate(const Request &Req) noexcept;
 
@@ -130,7 +132,10 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept;
 Expect<AST::Module> captureModule(const Request &Req,
                                   GC::ExclusiveState Window);
 
-/// Collect the trapping execution's modules and forward to generate.
+/// Dump the trapping execution's modules, as generate does, but copy them in a
+/// `Stopping` window. So the dump omits the bytes of the shared memories, and
+/// the other threads with guest code stand still while it copies. The native
+/// code of other threads follows the rules of Configure::setEnableCoredump.
 ///
 /// \param StackMgr the stack manager of the trapping execution.
 /// \param PC the instruction which caused the trap. May be an empty iterator

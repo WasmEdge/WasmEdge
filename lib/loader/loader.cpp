@@ -14,6 +14,8 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
@@ -24,27 +26,48 @@ namespace WasmEdge {
 namespace Loader {
 
 // Check the heap mode of an AOT binary. See "include/loader/loader.h".
-Expect<bool> Loader::checkHeapMode(uint32_t Version) noexcept {
+Expect<void> Loader::checkHeapMode(uint32_t Version, std::string &Reason) {
   if (!AOT::needsHeapMode(Version)) {
-    return true;
+    return {};
   }
   EXPECTED_TRY(const auto Mode,
-               Runtime::RefHeap::getGlobalMode().map_error([](auto E) {
-                 spdlog::error(E);
-                 spdlog::error("    AOT binary needs a reference heap."sv);
+               Runtime::RefHeap::getGlobalMode().map_error([&](auto E) {
+                 Reason = fmt::format(
+                     "The code needs a reference heap, which gives an error: "
+                     "{}."sv,
+                     E);
                  return E;
                }));
   if (Version == AOT::getBinaryVersion(Mode)) {
-    return true;
+    return {};
   }
   auto Name = [](uint32_t V) {
     return (V & AOT::kChunkModeVersion) != 0 ? "chunk"sv : "flat"sv;
   };
-  spdlog::error("AOT binary heap mode unmatched."sv);
-  spdlog::error(
-      "    The binary decodes {} mode heap offsets, and this process uses {} mode."sv,
-      Name(Version), Name(AOT::getBinaryVersion(Mode)));
-  return false;
+  Reason = fmt::format("The code is for a reference heap in {} mode, and this "
+                       "process uses {} mode."sv,
+                       Name(Version), Name(AOT::getBinaryVersion(Mode)));
+  return Unexpect(ErrCode::Value::MalformedVersion);
+}
+
+// Log a refusal of compiled code. See "include/loader/loader.h".
+void Loader::logRefusedCode(std::string_view Reason,
+                            bool CanCompileAgain) const {
+  const auto Advice = CanCompileAgain ? CompileAgain : ""sv;
+  switch (WASMType) {
+  case InputType::UniversalWASM:
+    spdlog::warn("The loader does not use the AOT section, so the file runs in "
+                 "the interpreter. {}{}"sv,
+                 Reason, Advice);
+    break;
+  case InputType::SharedLibrary:
+    spdlog::error("The loader refuses the AOT shared library. {}{}"sv, Reason,
+                  Advice);
+    break;
+  default:
+    spdlog::error("The loader refuses the JIT code. {}"sv, Reason);
+    break;
+  }
 }
 
 // Load data from file path. See "include/loader/loader.h".
@@ -143,19 +166,20 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
     WASMType = InputType::SharedLibrary;
     FMgr.reset();
     std::shared_ptr<SharedLibrary> Library = std::make_shared<SharedLibrary>();
-    EXPECTED_TRY(Library->load(FilePath).map_error(ReportError));
+    EXPECTED_TRY(Library->load(FilePath, true).map_error(ReportError));
     EXPECTED_TRY(auto Version, Library->getVersion().map_error(ReportError));
     if (!AOT::isBinaryVersion(Version)) {
       spdlog::error(ErrInfo::InfoMismatch(AOT::kBinaryVersion, Version));
+      spdlog::error("The loader refuses the AOT shared library.{}"sv,
+                    CompileAgain);
       spdlog::error(ErrInfo::InfoFile(FilePath));
       return Unexpect(ErrCode::Value::MalformedVersion);
     }
-    EXPECTED_TRY(const bool ModeMatches,
-                 checkHeapMode(Version).map_error(ReportError));
-    if (!ModeMatches) {
-      spdlog::error(ErrInfo::InfoFile(FilePath));
-      return Unexpect(ErrCode::Value::MalformedVersion);
-    }
+    std::string Reason;
+    EXPECTED_TRY(checkHeapMode(Version, Reason).map_error([&](auto E) {
+      spdlog::error("The loader refuses the AOT shared library. {}"sv, Reason);
+      return ReportError(E);
+    }));
 
     EXPECTED_TRY(auto Code, Library->getWasm().map_error(ReportError));
 
@@ -308,8 +332,9 @@ Loader::loadUnit() {
     auto Mod = std::make_unique<AST::Module>();
     Mod->getMagic() = WasmMagic;
     Mod->getVersion() = Ver;
+    std::string Refusal;
     if (Conf.getRuntimeConfigure().getRunMode() == RunMode::AOT) {
-      EXPECTED_TRY(loadModuleAOT(Mod->getAOTSection()));
+      EXPECTED_TRY(Refusal, loadModuleAOT(Mod->getAOTSection()));
     }
     // Seek to the position after the binary header.
     FMgr.seek(8);
@@ -320,6 +345,10 @@ Loader::loadUnit() {
     if (Conf.getRuntimeConfigure().getRunMode() == RunMode::AOT) {
       if (WASMType == InputType::UniversalWASM) {
         EXPECTED_TRY(loadUniversalWASM(*Mod));
+      } else if (!Refusal.empty()) {
+        spdlog::warn("The loader does not use the AOT section, so the file "
+                     "runs in the interpreter. {}"sv,
+                     Refusal);
       } else if (WASMType == InputType::WASM) {
         // AOT requested on a plain .wasm with no AOT artifact.
         spdlog::warn("AOT was requested but the input has no AOT artifact, "

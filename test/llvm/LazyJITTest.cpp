@@ -19,15 +19,24 @@
 #include "common/configure.h"
 #include "common/spdlog.h"
 #include "common/types.h"
+#include "executor/executor.h"
+#include "loader/loader.h"
 #include "runtime/callingframe.h"
 #include "runtime/instance/module.h"
+#include "validator/validator.h"
 #include "vm/vm.h"
 #include "llvm/compiler.h"
 #include "llvm/jit.h"
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -1073,6 +1082,147 @@ TEST(LazyJITTest, CallStackExhaustion) {
 
     VM->cleanup();
   }
+}
+
+TEST(LazyJITTest, UpgradeDuringInterpretedRun) {
+  // Test an upgrade of a function while another executor runs it again and
+  // again in the interpreter. Best-effort race: the upgrade comes before,
+  // during, or after an interpreted run, and each run gives the same value.
+
+  // (module
+  //   (func (export "f") (param $n i32) (result i32) (local $acc i32)
+  //     (loop $l
+  //       (local.set $acc
+  //         (i32.add (i32.mul (local.get $acc) (i32.const 31)) (local.get $n)))
+  //       (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+  //     (local.get $acc)))
+  const std::array<WasmEdge::Byte, 59> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01,
+      0x66, 0x00, 0x00, 0x0a, 0x1e, 0x01, 0x1c, 0x01, 0x01, 0x7f, 0x03, 0x40,
+      0x20, 0x01, 0x41, 0x1f, 0x6c, 0x20, 0x00, 0x6a, 0x21, 0x01, 0x20, 0x00,
+      0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b};
+  constexpr uint32_t kCount = 500;
+  uint32_t Expected = 0;
+  for (uint32_t N = kCount; N > 0; --N) {
+    Expected = Expected * 31U + N;
+  }
+  auto VM = createLazyJITVM();
+  Executor::Executor Interpreter{Configure()};
+  const std::vector<ValVariant> Params = {kCount};
+  const std::vector<ValType> Types = {ValType(TypeCode::I32)};
+  for (uint32_t Round = 0; Round < 1000; ++Round) {
+    ASSERT_TRUE(VM->loadWasm(Wasm));
+    ASSERT_TRUE(VM->validate());
+    ASSERT_TRUE(VM->instantiate());
+    const auto *Func = VM->getActiveModule()->findFuncExports("f");
+    ASSERT_FALSE(Func->isCompiledFunction());
+    std::atomic<bool> Done = false;
+    std::thread Runner([&] {
+      do {
+        const auto Res = Interpreter.invoke(Func, Params, Types);
+        EXPECT_TRUE(Res);
+        if (Res) {
+          EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
+        }
+      } while (!Done.load());
+    });
+    const auto Res = VM->execute("f", Params, Types);
+    Done.store(true);
+    Runner.join();
+    ASSERT_TRUE(Res);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
+    EXPECT_TRUE(Func->isCompiledFunction());
+  }
+}
+
+TEST(LazyJITTest, MissWithNoCodeFallsBack) {
+  // Test compiled code of the lazy mode that calls a function, which has no
+  // code after the handler of the miss ran.
+  //
+  //   1.  A call, a return call, and a call with two results run the callee
+  //       in the interpreter.
+  //   2.  Each run asks the handler again, and the callees stay interpreted.
+
+  // (module
+  //   (func $g (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  //   (func $h (param i32) (result i32 i32) (local.get 0) (i32.const 2))
+  //   (func (export "call") (param i32) (result i32) (call $g (local.get 0)))
+  //   (func (export "tail") (param i32) (result i32)
+  //     (return_call $g (local.get 0)))
+  //   (func (export "pair") (param i32) (result i32)
+  //     (call $h (local.get 0)) (i32.sub)))
+  const std::array<WasmEdge::Byte, 94> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x02, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x02, 0x7f, 0x7f, 0x03, 0x06,
+      0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x16, 0x03, 0x04, 0x63, 0x61,
+      0x6c, 0x6c, 0x00, 0x02, 0x04, 0x74, 0x61, 0x69, 0x6c, 0x00, 0x03, 0x04,
+      0x70, 0x61, 0x69, 0x72, 0x00, 0x04, 0x0a, 0x26, 0x05, 0x07, 0x00, 0x20,
+      0x00, 0x41, 0x01, 0x6a, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x41, 0x02, 0x0b,
+      0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x12,
+      0x00, 0x0b, 0x07, 0x00, 0x20, 0x00, 0x10, 0x01, 0x6b, 0x0b};
+  Configure Conf;
+  Conf.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
+  Conf.getCompilerConfigure().setOptimizationLevel(
+      CompilerConfigure::OptimizationLevel::O1);
+  Loader::Loader Load(Conf, &Executor::Executor::Intrinsics);
+  auto ModOrErr = Load.parseModule(Wasm);
+  ASSERT_TRUE(ModOrErr);
+  auto Mod = std::move(*ModOrErr);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(*Mod));
+  LLVM::Compiler Compiler(Conf);
+  ASSERT_TRUE(Compiler.checkConfigure());
+  auto Infra = Compiler.compileInfrastructure(*Mod);
+  ASSERT_TRUE(Infra);
+  LLVM::JIT JIT(Conf);
+  auto Exec = JIT.loadLazy(*Infra);
+  ASSERT_TRUE(Exec);
+  auto JITLib = std::static_pointer_cast<LLVM::JITLibrary>(*Exec);
+  ASSERT_TRUE(Load.loadExecutable(*Mod, *Exec));
+  // Only the callers have code.
+  const std::vector<uint32_t> Callers = {2, 3, 4};
+  auto Batch = Compiler.compileFunctions(std::move(*Infra), *Mod, Callers);
+  ASSERT_TRUE(Batch);
+  auto Addresses = JIT.add(*JITLib, *Batch, Callers);
+  ASSERT_TRUE(Addresses);
+
+  Executor::Executor Ex(Conf);
+  uint32_t Misses = 0;
+  Ex.registerLazyCompilationCallback(
+      [&Misses](const Runtime::Instance::FunctionInstance *) -> Expect<void> {
+        ++Misses;
+        return {};
+      });
+  Runtime::StoreManager Store;
+  auto Inst = Ex.instantiateModule(Store, *Mod);
+  ASSERT_TRUE(Inst);
+  const auto Funcs = (*Inst)->getFunctionInstances();
+  for (size_t I = 0; I < Callers.size(); ++I) {
+    auto *Func =
+        const_cast<Runtime::Instance::FunctionInstance *>(Funcs[Callers[I]]);
+    Func->publishCompiled(JITLib->createCodeSymbol((*Addresses)[I]));
+  }
+
+  const std::vector<ValVariant> Params = {UINT32_C(41)};
+  const std::vector<ValType> Types = {ValType(TypeCode::I32)};
+  for (uint32_t Round = 0; Round < 2; ++Round) {
+    for (const auto &[Name, Expected] :
+         {std::pair{"call"sv, 42U}, std::pair{"tail"sv, 42U},
+          std::pair{"pair"sv, 39U}}) {
+      SCOPED_TRACE(Name);
+      const auto *Func = (*Inst)->findFuncExports(Name);
+      ASSERT_TRUE(Func->isCompiledFunction());
+      // 1.
+      const uint32_t Before = Misses;
+      const auto Res = Ex.invoke(Func, Params, Types);
+      ASSERT_TRUE(Res);
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Expected);
+      // 2.
+      EXPECT_GT(Misses, Before);
+    }
+  }
+  EXPECT_FALSE(Funcs[0]->isCompiledFunction());
+  EXPECT_FALSE(Funcs[1]->isCompiledFunction());
 }
 
 } // namespace

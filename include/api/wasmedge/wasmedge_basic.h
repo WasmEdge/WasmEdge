@@ -378,13 +378,14 @@ WasmEdge_RuntimeGetBoundState(void) WASMEDGE_CAPI_NOEXCEPT;
 /// lock of a VM starts nothing. It only tells whether the threads run.
 ///
 /// When the process exits normally, the runtime stops these threads. The exit
-/// can wait for a collection or a table growth in progress, and so for each
-/// other thread that runs WASM to reach a point where it can pause. A thread
-/// that never gets there can block the exit. After the exit began, a growth of
-/// a table and an allocation that needs a collection can fail, and this
-/// function starts nothing. `_exit` and `quick_exit` wait for nothing. On
-/// Windows, the exit of a process that uses the shared library waits for
-/// nothing.
+/// can wait for a collection, a table growth, a restore, or the copy of a
+/// snapshot or an automatic coredump in progress. A collection, a growth, and
+/// the copy of a coredump wait for each other thread that runs WASM to reach a
+/// point where it can pause. A thread that never gets there can block the exit.
+/// After the exit began, a growth of a table and an allocation that needs a
+/// collection can fail, and this function starts nothing. `_exit` and
+/// `quick_exit` wait for nothing. On Windows, the exit of a process that uses
+/// the shared library waits for nothing.
 ///
 /// After a `fork` in a process that used the runtime, the child can only call
 /// async-signal-safe functions until it calls `exec` or `_exit`. The runtime

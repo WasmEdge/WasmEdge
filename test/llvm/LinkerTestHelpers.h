@@ -161,6 +161,9 @@ inline std::vector<WasmEdge::Byte> makeObject(
     new llvm::GlobalVariable(Module, I32, true,
                              llvm::GlobalValue::ExternalLinkage,
                              llvm::ConstantInt::get(I32, 2), "intrinsics");
+    new llvm::GlobalVariable(Module, I32, true,
+                             llvm::GlobalValue::ExternalLinkage,
+                             llvm::ConstantInt::get(I32, 1), "gc.capable");
     new llvm::GlobalVariable(
         Module, llvm::ArrayType::get(llvm::Type::getInt8Ty(Context), 1), true,
         llvm::GlobalValue::ExternalLinkage,
@@ -1122,6 +1125,7 @@ struct AOTMetadata {
   uint32_t Version;
   uint8_t OS;
   uint8_t Arch;
+  bool GCCapable;
   uint64_t VersionAddress;
   uint64_t IntrinsicsAddress;
   std::vector<uintptr_t> Types;
@@ -1139,10 +1143,11 @@ inline AOTMetadata parseAOTMetadata(const std::filesystem::path &Path) {
     return {};
   }
   const auto &AOT = (*Module)->getAOTSection();
-  return {AOT.getVersion(),           AOT.getOSType(),
-          AOT.getArchType(),          AOT.getVersionAddress(),
-          AOT.getIntrinsicsAddress(), AOT.getTypesAddress(),
-          AOT.getCodesAddress(),      AOT.getSections()};
+  return {AOT.getVersion(),        AOT.getOSType(),
+          AOT.getArchType(),       AOT.getGCCapable(),
+          AOT.getVersionAddress(), AOT.getIntrinsicsAddress(),
+          AOT.getTypesAddress(),   AOT.getCodesAddress(),
+          AOT.getSections()};
 }
 
 inline void expectHostAOTHeader([[maybe_unused]] uint8_t OS,

@@ -110,7 +110,14 @@ void Registration::recover() noexcept {
   Ctrl.endCallbacks(*Record, Callbacks);
 }
 
-NativeScope::NativeScope(Controller &C) noexcept : Ctrl(C) {
+NativeScope::NativeScope(Controller &C) noexcept
+    : Ctrl(C), Dispatch(getDispatch()),
+      SavedActive(Dispatch != nullptr &&
+                  Dispatch->Active.load(std::memory_order_relaxed)),
+      SavedTarget(Dispatch != nullptr ? Dispatch->Target : nullptr) {
+  if (Dispatch != nullptr) {
+    Dispatch->Active.store(false, std::memory_order_relaxed);
+  }
   assert(Runtime::ContainerRecord::ReadLock::getDepth() == 0);
   std::unique_lock Lock(Ctrl.RegistryMtx);
   Record = Ctrl.findRecordLocked(std::this_thread::get_id());
@@ -125,6 +132,17 @@ NativeScope::~NativeScope() noexcept {
   if (Record != nullptr && Saved == MutatorState::Running) {
     std::unique_lock Lock(Ctrl.RegistryMtx);
     Ctrl.admitLocked(Lock, *Record);
+  }
+  if (Dispatch != nullptr) {
+    Dispatch->Target = SavedTarget;
+    Dispatch->Active.store(SavedActive, std::memory_order_relaxed);
+  }
+}
+
+MutatorScope::MutatorScope(Span<const RefVariant> Roots)
+    : Stack(Roots.begin(), Roots.end()) {
+  if (auto *Heap = Runtime::getSharedState().Heap.load()) {
+    Reg.emplace(*Heap->getController(), Stack, nullptr);
   }
 }
 
@@ -264,7 +282,7 @@ void Controller::setStateLocked(MutatorRecord &R, MutatorState S) noexcept {
     ++RunningCount;
   } else if (R.State == MutatorState::Running) {
     --RunningCount;
-    if (StopFlag.load(std::memory_order_relaxed)) {
+    if (isStopping()) {
       StoppedCV.notify_one();
     }
   }
@@ -273,13 +291,24 @@ void Controller::setStateLocked(MutatorRecord &R, MutatorState S) noexcept {
 
 void Controller::admitLocked(std::unique_lock<std::mutex> &Lock,
                              MutatorRecord &R) noexcept {
-  while (StopFlag.load(std::memory_order_relaxed) && Stopper != R.Tid) {
+  while (isStopping() && Stopper != R.Tid) {
     if (R.State == MutatorState::Running) {
       setStateLocked(R, MutatorState::Blocked);
     }
     ResumeCV.wait(Lock);
   }
   setStateLocked(R, MutatorState::Running);
+}
+
+void Controller::handlePoll() noexcept {
+  if (isStopping()) {
+    park();
+  }
+  if (isShutDown()) {
+    PollWord.fetch_and(~kRequestBit, std::memory_order_relaxed);
+    return;
+  }
+  runRequestedCycles();
 }
 
 void Controller::park() noexcept {
@@ -293,9 +322,9 @@ void Controller::park() noexcept {
 bool Controller::stopMutators(ExclusiveState S) noexcept {
   const auto Self = std::this_thread::get_id();
   std::unique_lock Lock(RegistryMtx);
-  assuming(!StopFlag.load(std::memory_order_relaxed));
+  assuming(!isStopping());
   Stopper = Self;
-  StopFlag.store(true, std::memory_order_relaxed);
+  PollWord.fetch_or(kStopBit, std::memory_order_relaxed);
   const auto *R = findRecordLocked(Self);
   const uint32_t Own =
       R != nullptr && R->State == MutatorState::Running ? 1 : 0;
@@ -310,7 +339,7 @@ void Controller::resumeMutators() noexcept {
   std::unique_lock Lock(RegistryMtx);
   assuming(Stopper == std::this_thread::get_id());
   Stopper = {};
-  StopFlag.store(false, std::memory_order_relaxed);
+  PollWord.fetch_and(~kStopBit, std::memory_order_relaxed);
   ResumeCV.notify_all();
 }
 
@@ -421,8 +450,9 @@ bool Controller::driveCycle() noexcept {
   if (!Window) {
     return false;
   }
-  return !CycleRequested.exchange(false, std::memory_order_relaxed) ||
-         runCycle();
+  const uint32_t Before =
+      PollWord.fetch_and(~kRequestBit, std::memory_order_relaxed);
+  return (Before & kRequestBit) == 0 || runCycle();
 }
 
 bool Controller::runCycle() noexcept {
@@ -442,7 +472,7 @@ void Controller::runAutoCycle() noexcept {
   const ExclusiveWindow Window(*this, ExclusiveState::Collect);
   // Another thread can run a cycle before this one has the token.
   if (isAutoCycleDue()) {
-    CycleRequested.store(false, std::memory_order_relaxed);
+    PollWord.fetch_and(~kRequestBit, std::memory_order_relaxed);
     runCycle();
   }
 }
@@ -466,7 +496,7 @@ void Controller::handleRequest(bool Here) noexcept {
 }
 
 bool Controller::collect() noexcept {
-  if (Gate == CycleAdmission::Closed || ownsToken()) {
+  if (ownsToken()) {
     return false;
   }
   const auto Window = ExclusiveWindow::enter(*this, ExclusiveState::Collect);
@@ -476,13 +506,7 @@ bool Controller::collect() noexcept {
   return runCycle();
 }
 
-bool Controller::makeRoom() noexcept {
-  if (Gate == CycleAdmission::Closed) {
-    Heap.finishSweep();
-    return true;
-  }
-  return collect();
-}
+bool Controller::makeRoom() noexcept { return collect(); }
 
 Expect<void> Controller::tryStartWorkers(bool IsExplicit) noexcept {
   if (getWorkerState() == WorkerState::Running) {

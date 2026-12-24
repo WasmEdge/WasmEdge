@@ -48,7 +48,12 @@ fi
 #
 # wasmedgeLLVMTests runs the compiled cases that do not depend on the linear
 # memory spec suites, several of which fail on ARMv7, also without the
-# reference heap.
+# reference heap. These include the fault tests, the wire types of the
+# intrinsics, and the compiled reference stores and catches. They call
+# kCoherentRefStore in AOT code (LLVMRegressionTest.ReferenceInstruction) and
+# JIT code (LLVMReferenceTest.Table64StoreKeepsWideOffset), and kCatchPop in
+# AOT code (LLVMReferenceTest.AOTRethrowKeepsIdentity) and JIT code (the other
+# catch tests of LLVMReferenceTest).
 #
 # Under QEMU, the address space limit of
 # RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
@@ -97,7 +102,12 @@ test_filter() {
       fi
       ;;
     wasmedgeLLVMTests)
-      echo "LLVMReferenceTest.*:AOTVersionTest.*:LLVMInterruptTest.*:LLVMRegressionTest.CrossModule*:LLVMRegressionTest.TmpValues*:LLVMRegressionTest.ReferenceInstruction:LLVMRegressionTest.MemoryInstruction:LLVMRegressionTest.SIMDInstruction:LLVMRegressionTest.AtomicInstruction:LLVMRegressionTest.SharedLibraryRequiresAOTMode"
+      local llvm="LLVMReferenceTest.*:AOTVersionTest.*:LLVMInterruptTest.*:LLVMRegressionTest.CrossModule*:LLVMRegressionTest.TmpValues*:LLVMRegressionTest.ReferenceInstruction:LLVMRegressionTest.MemoryInstruction:LLVMRegressionTest.SIMDInstruction:LLVMRegressionTest.AtomicInstruction:LLVMRegressionTest.SharedLibraryRequiresAOTMode:LLVMRegressionTest.EmittedIntrinsicWireTypes:LLVMRegressionTest.ReferenceSlotsUseAtomics:FaultTest.*"
+      if [ "$USE_QEMU" -eq 1 ]; then
+        echo "${llvm}-FaultTest.EmbedderAltStackAtMinimum:FaultTest.EmbedderHandlerChains:FaultTest.FaultAfterNestedReturn:FaultTest.FaultWithoutTarget:FaultTest.HandlerAllocatesNothing:FaultTest.HostFaultForwards:FaultTest.HostRecursionEndsProcess:FaultTest.InstallFailureIsRetried:FaultTest.InterpreterSurvivesInstallFailure:FaultTest.LostInstallRaceIsLogged:FaultTest.SentSignalsAreForwarded"
+      else
+        echo "${llvm}"
+      fi
       ;;
     *) echo "*" ;;
   esac

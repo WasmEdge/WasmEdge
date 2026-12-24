@@ -884,10 +884,7 @@ WasmEdge_VMReleaseAllRefs(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// so the caller must make sure that none runs.
 ///
 /// The wait has no end if a host function never returns, or if compiled code
-/// without the interruptible option loops forever. If two or more executions
-/// loop in compiled code, only one of them sees the stop, so first call
-/// `WasmEdge_AsyncCancel` and `WasmEdge_AsyncWaitFor` in turns for each handle
-/// until the wait gives true.
+/// without the interruptible option loops forever.
 ///
 /// This function is not supported in the finalizer of a module instance, and in
 /// a host function that this VM runs. There it logs an error and does not

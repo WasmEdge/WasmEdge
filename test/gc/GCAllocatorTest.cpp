@@ -16,7 +16,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "../common/gcaccess.h"
+#include "../common/subprocess.h"
 #include "gchelpers.h"
+#include "gcmodule.h"
 
 #include "common/errcode.h"
 #include "common/types.h"
@@ -29,6 +31,7 @@
 #include "runtime/instance/global.h"
 #include "runtime/instance/module.h"
 #include "runtime/instance/table.h"
+#include "runtime/matcher.h"
 #include "runtime/refheap.h"
 #include "runtime/refslot.h"
 #include "runtime/typetable.h"
@@ -62,8 +65,6 @@ using Runtime::Instance::TableInstance;
 
 /// Bytes of the slot of a node.
 constexpr uint64_t kNodeSize = 64;
-
-const ValType kAnyRef(TypeCode::RefNull, TypeCode::AnyRef);
 
 /// Holds the first thread that calls `pause` until `resume`.
 class Latch {
@@ -131,7 +132,7 @@ TEST(GCAllocatorTest, UnreachedStructIsFreed) {
   // registered stack. No reservation takes the slot before the sweep frees it.
   forEachHeapMode([](HeapMode Mode) {
     forEachWorkerMode([&](bool Workers) {
-      Env E(GC::CycleAdmission::Open, Mode);
+      Env E(Mode);
       ASSERT_TRUE(E.Ctrl);
       ASSERT_TRUE(!Workers || E.Ctrl->tryStartWorkers(true));
       std::vector<ValVariant> Stack;
@@ -370,7 +371,7 @@ TEST(GCAllocatorTest, RollbackDuringMarking) {
   // then an allocation of another size class. The block keeps its class until
   // the sweep ends.
   forEachHeapMode([](HeapMode Mode) {
-    Env E(GC::CycleAdmission::Open, Mode, 3 * RefHeap::kBlockSize);
+    Env E(Mode, 3 * RefHeap::kBlockSize);
     ASSERT_TRUE(E.Ctrl);
     auto &A = E.alloc();
     std::vector<ValVariant> Stack;
@@ -642,10 +643,9 @@ TEST(GCAllocatorTest, NestedReferences) {
 TEST(GCAllocatorTest, LongAndWideGraphs) {
   // Test a list and an array with many references. The marking needs no stack
   // depth for either one.
-  constexpr uint32_t kCount = 50000;
+  static constexpr uint32_t kCount = 50000;
   forEachWorkerMode([](bool Workers) {
-    Env E(GC::CycleAdmission::Open, RefHeap::getDefaultMode(),
-          UINT64_C(16) << 20);
+    Env E(RefHeap::getDefaultMode(), UINT64_C(16) << 20);
     if (!E.Ctrl) {
       GTEST_SKIP() << "this host cannot create a reference heap";
     }
@@ -702,8 +702,7 @@ TEST(GCAllocatorTest, DataSurvivesGC) {
 TEST(GCAllocatorTest, ArrayOperations) {
   // Test arrays across cycles: a small and a large one of numbers, whose
   // elements are no references, and an empty one.
-  Env E(GC::CycleAdmission::Open, RefHeap::getDefaultMode(),
-        8 * RefHeap::kBlockSize);
+  Env E(RefHeap::getDefaultMode(), 8 * RefHeap::kBlockSize);
   if (!E.Ctrl) {
     GTEST_SKIP() << "this host cannot create a reference heap";
   }
@@ -972,12 +971,11 @@ TEST(GCAllocatorTest, CollectRestoresPriorCoordinatorState) {
   EXPECT_TRUE(E.isLive(Kept));
 }
 
-TEST(GCAllocatorTest, ClosedGateRefusesCollect) {
+TEST(GCAllocatorTest, RefusedCollect) {
   // Test the calls that run no cycle.
   //
-  //   1.  The gate is closed.
-  //   2.  The thread owns the exclusive token.
-  //   3.  The controller is shut down.
+  //   1.  The thread owns the exclusive token.
+  //   2.  The controller is shut down.
   const auto ExpectRefused = [](Env &E) {
     const auto Dead = newNode(E, 1);
     const uint64_t Seq = E.alloc().getPhase().Seq;
@@ -986,13 +984,6 @@ TEST(GCAllocatorTest, ClosedGateRefusesCollect) {
     EXPECT_EQ(E.alloc().getPhase().Seq, Seq);
     EXPECT_TRUE(E.isLive(Dead));
   };
-
-  // The gate is closed.
-  Env Closed(GC::CycleAdmission::Closed);
-  if (!Closed.Ctrl) {
-    GTEST_SKIP() << "this host cannot create a reference heap";
-  }
-  ExpectRefused(Closed);
 
   // The thread owns the exclusive token.
   GC_TEST_ENV(E);
@@ -1008,42 +999,6 @@ TEST(GCAllocatorTest, ClosedGateRefusesCollect) {
   // The controller is shut down.
   E.Ctrl->shutdown();
   ExpectRefused(E);
-}
-
-TEST(GCAllocatorTest, ClosedGateReportsHeapFull) {
-  // Test an allocation in a full heap with a closed gate.
-  //
-  //   1.  It fails after one retry and with no cycle.
-  //   2.  It still gets the room of a reservation that was rolled back.
-  Env E(GC::CycleAdmission::Closed);
-  if (!E.Ctrl) {
-    GTEST_SKIP() << "this host cannot create a reference heap";
-  }
-  auto &A = E.alloc();
-
-  // It fails after one retry and with no cycle.
-  int Retries = 0;
-  GC::Allocator::Hooks H;
-  H.PressureRetry = [&] { ++Retries; };
-  A.setHooks(std::move(H));
-  A.setHeapLimit(4 * kNodeSize);
-  for (uint32_t I = 0; I < 4; ++I) {
-    EXPECT_TRUE(E.isLive(newNode(E, I)));
-  }
-  const auto Fifth = reserveNode(E, 4, {});
-  ASSERT_FALSE(Fifth);
-  EXPECT_EQ(Fifth.error(), ErrCode::Value::RefHeapFull);
-  EXPECT_EQ(Retries, 1);
-  EXPECT_EQ(A.getPhase().Seq, 0U);
-  EXPECT_EQ(A.getLiveBytes(), 4 * kNodeSize);
-
-  // It still gets the room of a reservation that was rolled back.
-  A.setHeapLimit(UINT64_MAX);
-  const uint32_t Type = getArrayType(ValType(TypeCode::I8));
-  const uint32_t Length = 2 * RefHeap::kBlockSize - sizeof(HeapHeader);
-  ASSERT_TRUE(A.reserve(HeapKind::Array, Type, Length, Length));
-  EXPECT_TRUE(A.reserve(HeapKind::Array, Type, Length, Length));
-  EXPECT_EQ(A.getLiveBytes(), 4 * kNodeSize);
 }
 
 TEST(GCAllocatorTest, PendingTriggerRunsAfterRelease) {
@@ -1314,7 +1269,7 @@ TEST(GCAllocatorTest, StaleBoxRacesCycles) {
   // Test a released box while cycles scan its word and another thread decodes
   // it. The word gives the host pointer or null. Best-effort race.
   forEachHeapMode([](Runtime::HeapMode Mode) {
-    Env E(GC::CycleAdmission::Open, Mode);
+    Env E(Mode);
     ASSERT_TRUE(E.Ctrl);
     std::vector<ValVariant> Stack;
     const auto R = E.Ctrl->registerStack(Stack);
@@ -1700,16 +1655,10 @@ TEST(GCAllocatorTest, AutoCollectWaitsForInterval) {
   using Clock = std::chrono::steady_clock;
   auto Start = Clock::now();
   GC_TEST_ENV(E);
-  Env Closed(GC::CycleAdmission::Closed);
-  if (!Closed.Ctrl) {
-    GTEST_SKIP() << "this host cannot create a reference heap";
-  }
-  uint32_t Cycles = 0, ClosedCycles = 0;
-  GC::Allocator::Hooks H, ClosedH;
+  uint32_t Cycles = 0;
+  GC::Allocator::Hooks H;
   H.PreCycle = [&] { ++Cycles; };
-  ClosedH.PreCycle = [&] { ++ClosedCycles; };
   E.alloc().setHooks(std::move(H));
-  Closed.alloc().setHooks(std::move(ClosedH));
   const auto Wait = [] {
     std::this_thread::sleep_for(GC::Controller::AutoGCInterval +
                                 std::chrono::milliseconds(1));
@@ -1724,7 +1673,6 @@ TEST(GCAllocatorTest, AutoCollectWaitsForInterval) {
   };
   std::vector<ValVariant> Stack;
   const auto Reg = E.Ctrl->registerStack(Stack);
-  const auto ClosedReg = Closed.Ctrl->registerStack(Stack);
   const auto Dead = newNode(E, 1);
 
   CollectEarly();
@@ -1763,9 +1711,6 @@ TEST(GCAllocatorTest, AutoCollectWaitsForInterval) {
   EXPECT_TRUE(E.Ctrl->collect());
   EXPECT_EQ(Cycles, Before + 1);
   CollectEarly();
-
-  Closed.Ctrl->autoCollect();
-  EXPECT_EQ(ClosedCycles, 0U);
 }
 
 TEST(GCAllocatorTest, GrowTableAmongCollectCalls) {
@@ -1795,7 +1740,7 @@ TEST(GCAllocatorTest, GrowTableAmongCollectCalls) {
       const GC::NativeScope Native(*E.Ctrl);
       waitFor([&] { return First.load(); });
     }
-    EXPECT_EQ(Tab.growTableExclusive(1, RefVariant::makeI31(1)), 1U);
+    EXPECT_EQ(Tab.growTable(1, RefVariant::makeI31(1)), 1U);
     Done.store(true);
   });
   while (!Done.load() && Cycles < kMaxCycles) {
@@ -1823,7 +1768,7 @@ TEST(GCAllocatorTest, GrowTableReturnsOldSize) {
       std::vector<ValVariant> Stack;
       const auto Reg = E.Ctrl->registerStack(Stack);
       for (uint32_t I = 0; I < kGrows; ++I) {
-        const auto Old = Tab.growTableExclusive(1, RefVariant::makeI31(T));
+        const auto Old = Tab.growTable(1, RefVariant::makeI31(T));
         ASSERT_TRUE(Old);
         Olds[T].push_back(*Old);
         E.Ctrl->gcSafepoint();
@@ -1871,10 +1816,10 @@ TEST(GCAllocatorTest, GrowTableOverLimit) {
     moveTo(E, Tab.getContainerRecord());
     const uint64_t Size = Tab.getSize();
     const auto *const Data = Tab.getDataPtr();
-    const auto Res = Tab.growTableExclusive(Count, RefVariant::makeI31(1));
+    const auto Res = Tab.growTable(Count, RefVariant::makeI31(1));
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), Code);
-    EXPECT_EQ(Tab.growTableExclusive(0, {}), Size);
+    EXPECT_EQ(Tab.growTable(0, {}), Size);
     EXPECT_EQ(Tab.getSize(), Size);
     EXPECT_EQ(Tab.getDataPtr(), Data);
     E.alloc().unregisterContainer(Tab.getContainerRecord());
@@ -1895,7 +1840,7 @@ TEST(GCAllocatorTest, GrowTableKeepsBuffer) {
   GC_TEST_ENV(E);
   TableInstance Tab(kGrowTable);
   moveTo(E, Tab.getContainerRecord());
-  EXPECT_EQ(Tab.growTableExclusive(7, RefVariant::makeI31(1)), 1U);
+  EXPECT_EQ(Tab.growTable(7, RefVariant::makeI31(1)), 1U);
   const auto *const Data = Tab.getDataPtr();
   {
     const auto Window =
@@ -1905,7 +1850,7 @@ TEST(GCAllocatorTest, GrowTableKeepsBuffer) {
   }
   EXPECT_EQ(Tab.getSize(), 2U);
   EXPECT_EQ(*Tab.getSizePtr(), 2U);
-  EXPECT_EQ(Tab.growTableExclusive(6, RefVariant::makeI31(2)), 2U);
+  EXPECT_EQ(Tab.growTable(6, RefVariant::makeI31(2)), 2U);
   EXPECT_EQ(Tab.getDataPtr(), Data);
   EXPECT_TRUE(Tab.getRefAddr(0)->isNull());
   for (uint64_t I = 1; I < 8; ++I) {
@@ -1915,7 +1860,7 @@ TEST(GCAllocatorTest, GrowTableKeepsBuffer) {
 
   // A table that holds no object uses the controller of the process.
   TableInstance Funcs(AST::TableType(TypeCode::FuncRef, 1));
-  EXPECT_EQ(Funcs.growTableExclusive(1, {}), 1U);
+  EXPECT_EQ(Funcs.growTable(1, {}), 1U);
   EXPECT_EQ(Funcs.getSize(), 2U);
 }
 
@@ -1938,7 +1883,7 @@ TEST(GCAllocatorTest, GrowTableRacesShrink) {
       std::vector<ValVariant> Stack;
       const auto Reg = E.Ctrl->registerStack(Stack);
       Meet();
-      const auto Res = Tab.growTableExclusive(8, Val);
+      const auto Res = Tab.growTable(8, Val);
       ASSERT_TRUE(Res);
       Old = *Res;
     });
@@ -1970,7 +1915,7 @@ TEST(GCAllocatorTest, GrowTableAfterShutdown) {
   GC_TEST_ENV(E);
   TableInstance Tab(kGrowTable);
   moveTo(E, Tab.getContainerRecord());
-  ASSERT_TRUE(Tab.growTableExclusive(2, RefVariant::makeI31(1)));
+  ASSERT_TRUE(Tab.growTable(2, RefVariant::makeI31(1)));
   {
     const auto Window =
         GC::ExclusiveWindow::enter(*E.Ctrl, GC::ExclusiveState::Grow);
@@ -1979,10 +1924,10 @@ TEST(GCAllocatorTest, GrowTableAfterShutdown) {
   }
   const auto *const Data = Tab.getDataPtr();
   E.Ctrl->shutdown();
-  for (const uint64_t Count : {1, 1000}) {
-    EXPECT_FALSE(Tab.growTableExclusive(Count, {}));
+  for (const uint64_t Count : {UINT64_C(1), UINT64_C(1000)}) {
+    EXPECT_FALSE(Tab.growTable(Count, {}));
   }
-  EXPECT_EQ(Tab.growTableExclusive(0, {}), 2U);
+  EXPECT_EQ(Tab.growTable(0, {}), 2U);
   EXPECT_EQ(Tab.getSize(), 2U);
   EXPECT_EQ(Tab.getDataPtr(), Data);
   EXPECT_EQ(Tab.getRefAddr(1)->getI31(), 1U);
@@ -2000,8 +1945,8 @@ TEST(GCAllocatorTest, ExchangeShadesOldEntry) {
   collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, [&] {
     Runtime::RefSlot::exchange(Runtime::RefSlot::word((*Tab.getDataAddr())[0]),
                                Old.getOffset());
-    EXPECT_TRUE(Tab.exchangeRefAddr(0, {}));
-    const auto Res = Tab.exchangeRefAddr(1, {});
+    EXPECT_TRUE(Tab.setRefAddr(0, {}));
+    const auto Res = Tab.setRefAddr(1, {});
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), ErrCode::Value::TableOutOfBounds);
   });
@@ -2010,10 +1955,46 @@ TEST(GCAllocatorTest, ExchangeShadesOldEntry) {
 
   // Outside of a cycle, the entry is the only root.
   const auto Kept = newNode(E, 3);
-  EXPECT_TRUE(Tab.exchangeRefAddr(0, Kept));
+  EXPECT_TRUE(Tab.setRefAddr(0, Kept));
   EXPECT_TRUE(E.Ctrl->collect());
   EXPECT_FALSE(E.isLive(Old));
   EXPECT_TRUE(E.isLive(Kept));
+  E.alloc().unregisterContainer(Tab.getContainerRecord());
+  EXPECT_TRUE(E.Ctrl->collect());
+  EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
+}
+
+TEST(GCAllocatorTest, BulkStoresShadeOldEntries) {
+  // Test a fill and a copy while a cycle marks. The references that they
+  // replace came to the table after the cycle took the roots, so only the bulk
+  // stores mark them.
+  GC_TEST_ENV(E);
+  TableInstance Tab(AST::TableType(kAnyRef, 4));
+  moveTo(E, Tab.getContainerRecord());
+  std::array<RefVariant, 4> Olds;
+  for (auto &Old : Olds) {
+    Old = newNode(E, 1);
+  }
+  const auto Dead = newNode(E, 2);
+  const std::array<RefVariant, 2> Nulls{};
+  collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, [&] {
+    for (uint32_t I = 0; I < Olds.size(); ++I) {
+      Runtime::RefSlot::exchange(
+          Runtime::RefSlot::word((*Tab.getDataAddr())[I]), Olds[I].getOffset());
+    }
+    EXPECT_TRUE(Tab.fillRefs({}, 0, 2));
+    EXPECT_TRUE(Tab.setRefs(Nulls, 2, 0, 2));
+  });
+  for (const auto &Old : Olds) {
+    EXPECT_TRUE(E.isLive(Old));
+  }
+  EXPECT_FALSE(E.isLive(Dead));
+
+  // Outside of a cycle, nothing keeps them.
+  EXPECT_TRUE(E.Ctrl->collect());
+  for (const auto &Old : Olds) {
+    EXPECT_FALSE(E.isLive(Old));
+  }
   E.alloc().unregisterContainer(Tab.getContainerRecord());
   EXPECT_TRUE(E.Ctrl->collect());
   EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
@@ -2039,7 +2020,7 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
         const auto Node = newNode(E, I);
         ASSERT_FALSE(Node.isNull());
         Stack.assign(1, makeCleanVal(Node));
-        const auto Old = Tab.growTableExclusive(1 + I % 7, Node);
+        const auto Old = Tab.growTable(1 + I % 7, Node);
         ASSERT_TRUE(Old);
         Stack.clear();
         E.Ctrl->gcSafepoint();
@@ -2066,7 +2047,7 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
         const auto Old = Tab.getRefAddr(I % kFixed);
         ASSERT_TRUE(Old);
         Stack.assign(1, makeCleanVal(*Old));
-        ASSERT_TRUE(Tab.exchangeRefAddr(I % kFixed, Node));
+        ASSERT_TRUE(Tab.setRefAddr(I % kFixed, Node));
         E.Ctrl->gcSafepoint();
         ASSERT_TRUE(Tab.getRefAddr(I % kFixed)->isSameRef(Node));
         ASSERT_TRUE(E.isLive(Node));
@@ -2097,6 +2078,427 @@ TEST(GCAllocatorTest, GrowTableRacesCycles) {
     EXPECT_TRUE(E.Ctrl->collect());
     EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
   });
+}
+
+TEST(GCAllocatorTest, PressureKeepsConstructorInputs) {
+  // Test pressure cycles in the allocation of `struct.new` in guest code. Each
+  // one keeps the operands of the constructor, and none marks the reserved
+  // slot, so the structs are freed after the call.
+  //
+  //   1.  The interpreter, AOT code, and JIT code.
+  // (module
+  //   (type $Node (struct (field i32) (field (mut anyref))))
+  //   (type $Pair (array (mut anyref)))
+  //   (func (export "pressure") (param $n i32) (result i32)
+  //     (local $i i32) (local $bad i32) (local $x (ref null $Node))
+  //     (local $p (ref null $Pair))
+  //     (block $done
+  //       (loop $next
+  //         (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+  //         (drop (struct.new $Node (local.get $i) (ref.null any)))
+  //         (local.set $x
+  //           (struct.new $Node (local.get $i)
+  //             (struct.new $Node (i32.add (local.get $i) (i32.const 1))
+  //               (ref.null any))))
+  //         (local.set $bad
+  //           (i32.add (local.get $bad)
+  //             (i32.ne
+  //               (struct.get $Node 0
+  //                 (ref.cast (ref $Node) (struct.get $Node 1 (local.get $x))))
+  //               (i32.add (local.get $i) (i32.const 1)))))
+  //         (local.set $p
+  //           (array.new_fixed $Pair 2
+  //             (struct.new $Node (i32.add (local.get $i) (i32.const 2))
+  //               (ref.null any))
+  //             (struct.new $Node (i32.add (local.get $i) (i32.const 3))
+  //               (ref.null any))))
+  //         (local.set $bad
+  //           (i32.add (local.get $bad)
+  //             (i32.ne
+  //               (struct.get $Node 0
+  //                 (ref.cast (ref $Node)
+  //                   (array.get $Pair (local.get $p) (i32.const 0))))
+  //               (i32.add (local.get $i) (i32.const 2)))))
+  //         (local.set $i (i32.add (local.get $i) (i32.const 1)))
+  //         (br $next)))
+  //     (local.get $bad)))
+  const std::array<Byte, 183> PressureWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x03, 0x5f,
+      0x02, 0x7f, 0x00, 0x6e, 0x01, 0x5e, 0x6e, 0x01, 0x60, 0x01, 0x7f, 0x01,
+      0x7f, 0x03, 0x02, 0x01, 0x02, 0x07, 0x0c, 0x01, 0x08, 0x70, 0x72, 0x65,
+      0x73, 0x73, 0x75, 0x72, 0x65, 0x00, 0x00, 0x0a, 0x89, 0x01, 0x01, 0x86,
+      0x01, 0x03, 0x02, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x63, 0x01, 0x02, 0x40,
+      0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x4f, 0x0d, 0x01, 0x20, 0x01, 0xd0,
+      0x6e, 0xfb, 0x00, 0x00, 0x1a, 0x20, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6a,
+      0xd0, 0x6e, 0xfb, 0x00, 0x00, 0xfb, 0x00, 0x00, 0x21, 0x03, 0x20, 0x02,
+      0x20, 0x03, 0xfb, 0x02, 0x00, 0x01, 0xfb, 0x16, 0x00, 0xfb, 0x02, 0x00,
+      0x00, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x47, 0x6a, 0x21, 0x02, 0x20, 0x01,
+      0x41, 0x02, 0x6a, 0xd0, 0x6e, 0xfb, 0x00, 0x00, 0x20, 0x01, 0x41, 0x03,
+      0x6a, 0xd0, 0x6e, 0xfb, 0x00, 0x00, 0xfb, 0x08, 0x01, 0x02, 0x21, 0x04,
+      0x20, 0x02, 0x20, 0x04, 0x41, 0x00, 0xfb, 0x0b, 0x01, 0xfb, 0x16, 0x00,
+      0xfb, 0x02, 0x00, 0x00, 0x20, 0x01, 0x41, 0x02, 0x6a, 0x47, 0x6a, 0x21,
+      0x02, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01, 0x0c, 0x00, 0x0b, 0x0b,
+      0x20, 0x02, 0x0b};
+  forEachEngine([&](Engine E) {
+    GuestRunner R(E);
+    ASSERT_NE(R.instantiate(PressureWasm), nullptr);
+    auto &C = getProcessController();
+    auto &A = C.getAllocator();
+    EXPECT_TRUE(C.collect());
+    const uint64_t Start = A.getLiveBytes();
+    std::atomic<int> Cycles{0};
+    GC::Allocator::Hooks H;
+    H.PreCycle = [&] { ++Cycles; };
+    A.setHooks(std::move(H));
+    A.setHeapLimit(Start + 12 * kNodeSize);
+    EXPECT_EQ(R.call("pressure", {UINT32_C(300)}), 0U);
+    A.setHeapLimit(UINT64_MAX);
+    A.setHooks({});
+    EXPECT_GT(Cycles.load(), 0);
+    EXPECT_TRUE(C.collect());
+    EXPECT_EQ(A.getLiveBytes(), Start);
+  });
+}
+
+TEST(GCAllocatorTest, DeletedModuleShadesEdges) {
+  // Test a module that a plain delete destroys at the termination check. Its
+  // table registers during the cycle and gets its entry after that, so only the
+  // unregistration marks the entry, and the marking goes on to its child.
+  GC_TEST_ENV(E);
+  const auto Child = newNode(E, 1);
+  const auto Parent = newNode(E, 2, Child);
+  const auto Dead = newNode(E, 3);
+  auto Mod = std::make_unique<ModuleInstance>("m");
+  ASSERT_TRUE(
+      Mod->addHostTable("t", std::make_unique<TableInstance>(kAnyTable)));
+  auto *Tab = Mod->findTableExports("t");
+  ASSERT_NE(Tab, nullptr);
+  auto &Rec = Tab->getContainerRecord();
+  RefHeap::getGlobal()->getController()->getAllocator().unregisterContainer(
+      Rec);
+  collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, [&] {
+    E.alloc().registerContainer(Rec, Mod.get());
+    EXPECT_TRUE(Tab->setRefAddr(0, Parent));
+    Mod.reset();
+  });
+  EXPECT_TRUE(E.isLive(Parent));
+  EXPECT_TRUE(E.isLive(Child));
+  EXPECT_FALSE(E.isLive(Dead));
+
+  // With the module gone, the next cycle frees both.
+  EXPECT_TRUE(E.Ctrl->collect());
+  EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
+}
+
+TEST(GCAllocatorTest, GlobalBornDuringMarking) {
+  // Test a module whose global gets a new struct while a cycle marks. The
+  // global keeps it through that cycle and the next one, and the end of the
+  // module frees it.
+  // (module
+  //   (type $Node (struct (field i32) (field (mut anyref))))
+  //   (global $g anyref (struct.new $Node (i32.const 42) (ref.null any)))
+  //   (func (export "get") (result i32)
+  //     (struct.get $Node 0 (ref.cast (ref $Node) (global.get $g)))))
+  const std::array<Byte, 62> BornWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02,
+      0x5f, 0x02, 0x7f, 0x00, 0x6e, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03,
+      0x02, 0x01, 0x01, 0x06, 0x0b, 0x01, 0x6e, 0x00, 0x41, 0x2a, 0xd0,
+      0x6e, 0xfb, 0x00, 0x00, 0x0b, 0x07, 0x07, 0x01, 0x03, 0x67, 0x65,
+      0x74, 0x00, 0x00, 0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x23, 0x00, 0xfb,
+      0x16, 0x00, 0xfb, 0x02, 0x00, 0x00, 0x0b};
+  GuestRunner R(Engine::Interpreter);
+  auto &C = getProcessController();
+  EXPECT_TRUE(C.collect());
+  const uint64_t Start = C.getAllocator().getLiveBytes();
+  HeldCycle Held;
+  Held.start();
+  auto *Inst = R.instantiate(BornWasm);
+  Held.finish();
+  ASSERT_NE(Inst, nullptr);
+  EXPECT_EQ(C.getAllocator().getLiveBytes(), Start + kNodeSize);
+  EXPECT_EQ(R.call("get"), 42U);
+  EXPECT_TRUE(C.collect());
+  EXPECT_EQ(C.getAllocator().getLiveBytes(), Start + kNodeSize);
+  EXPECT_EQ(R.call("get"), 42U);
+
+  // The end of the module frees the struct.
+  R.drop(Inst);
+  EXPECT_TRUE(C.collect());
+  EXPECT_EQ(C.getAllocator().getLiveBytes(), Start);
+}
+
+TEST(GCAllocatorTest, UniqueModuleCopiesStruct) {
+  // Test a module owned through `std::unique_ptr` that copies a struct from its
+  // table into a scanned table while a cycle marks, and then dies. The struct
+  // survives in each order: the marker visited the table of the module before,
+  // or the unregistration shades it. Best-effort race: no seam orders the
+  // visit.
+  GC_TEST_ENV(E);
+  for (int Run = 0; Run < 20; ++Run) {
+    const auto Copied = newNode(E, 1);
+    const auto Dead = newNode(E, 2);
+    TableInstance Scanned(kAnyTable);
+    moveTo(E, Scanned.getContainerRecord());
+    auto Mod = std::make_unique<ModuleInstance>("m");
+    ASSERT_TRUE(Mod->addHostTable(
+        "t", std::make_unique<TableInstance>(kAnyTable, Copied)));
+    auto *Own = Mod->findTableExports("t");
+    ASSERT_NE(Own, nullptr);
+    moveTo(E, Own->getContainerRecord());
+    collectWithPause(E, &GC::Allocator::Hooks::TracerPause, [&] {
+      const auto Ref = Own->getRefAddr(0);
+      ASSERT_TRUE(Ref);
+      EXPECT_TRUE(Scanned.setRefAddr(0, *Ref));
+      Mod.reset();
+    });
+    EXPECT_TRUE(E.isLive(Copied));
+    EXPECT_FALSE(E.isLive(Dead));
+    EXPECT_TRUE(E.Ctrl->collect());
+    EXPECT_TRUE(E.isLive(Copied));
+
+    // Without the scanned entry, the struct goes.
+    EXPECT_TRUE(Scanned.setRefAddr(0, {}));
+    EXPECT_TRUE(E.Ctrl->collect());
+    EXPECT_FALSE(E.isLive(Copied));
+    E.alloc().unregisterContainer(Scanned.getContainerRecord());
+  }
+  EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
+}
+
+TEST(GCAllocatorTest, UnmanagedModuleKeepsStruct) {
+  // Test modules built before the heap part exists, in a child whose address
+  // space limit fails the first heap part.
+  //
+  //   1.  A table of such a module registers at its first struct store. A
+  //       cycle keeps the struct, and after a plain delete of the module the
+  //       next cycle frees it.
+  //   2.  A second such module ends through `terminate` and is deleted.
+#if WASMEDGE_OS_LINUX
+  if (!Subprocess::hasAddressSpaceLimit()) {
+    GTEST_SKIP() << "the address space limit does not work here";
+  }
+  constexpr int kHeapStarted = 77;
+  const auto Res = Subprocess::runChild(
+      [] {
+        rlimit Old{};
+        if (getrlimit(RLIMIT_AS, &Old) != 0) {
+          return 2;
+        }
+        std::FILE *Statm = std::fopen("/proc/self/statm", "r");
+        unsigned long Pages = 0;
+        if (Statm == nullptr || std::fscanf(Statm, "%lu", &Pages) != 1) {
+          return 3;
+        }
+        std::fclose(Statm);
+        rlimit Low = Old;
+        Low.rlim_cur = static_cast<rlim_t>(Pages) *
+                           static_cast<rlim_t>(sysconf(_SC_PAGESIZE)) +
+                       (static_cast<rlim_t>(64) << 10);
+        if (setrlimit(RLIMIT_AS, &Low) != 0) {
+          return 4;
+        }
+        bool Ended = false;
+        auto First = std::make_unique<ModuleInstance>("first");
+        auto *Second = new ModuleInstance("second", nullptr,
+                                          [&Ended](void *) { Ended = true; });
+        const bool HeapFailed = !RefHeap::tryGetGlobal();
+        EXPECT_TRUE(First->addHostTable(
+            "t", std::make_unique<TableInstance>(kAnyTable)));
+        EXPECT_TRUE(Second->addHostTable(
+            "t", std::make_unique<TableInstance>(kAnyTable)));
+        if (setrlimit(RLIMIT_AS, &Old) != 0) {
+          return 5;
+        }
+        if (!HeapFailed) {
+          return kHeapStarted;
+        }
+        auto *Tab = First->findTableExports("t");
+        EXPECT_FALSE(Tab->getContainerRecord().isRegistered());
+
+        // 1.
+        auto &C = getProcessController();
+        auto &A = C.getAllocator();
+        auto Slot = A.reserve(Runtime::HeapKind::Struct, getNodeType(), 0,
+                              2 * sizeof(uint64_t));
+        if (!Slot) {
+          return 6;
+        }
+        const auto Struct = A.publish(std::move(*Slot));
+        EXPECT_TRUE(Tab->setRefAddr(0, Struct));
+        EXPECT_TRUE(Tab->getContainerRecord().isRegistered());
+        EXPECT_EQ(Tab->getModule(), First.get());
+        EXPECT_TRUE(C.collect());
+        EXPECT_TRUE(isLiveInProcess(Struct.getOffset()));
+        First.reset();
+        EXPECT_TRUE(C.collect());
+        EXPECT_FALSE(isLiveInProcess(Struct.getOffset()));
+
+        // 2.
+        Second->terminate();
+        EXPECT_TRUE(Ended);
+        return 0;
+      },
+      std::chrono::seconds(60));
+  if (Res.ExitCode == kHeapStarted) {
+    GTEST_SKIP() << "the heap part starts under the limit on this host";
+  }
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+#else
+  GTEST_SKIP() << "the address space limit needs Linux";
+#endif
+}
+
+TEST(GCAllocatorTest, GuestStoresShadeOldValues) {
+  // Test the barrier of each store of guest code into a struct or an array
+  // while a cycle marks. The old values come to the slots after the cycle took
+  // the roots, so only the barrier marks them, and the next cycle frees them.
+  //
+  //   1.  struct.set and array.set.
+  //   2.  array.fill, array.copy, and array.init_elem, on 4 elements.
+  // (module
+  //   (type $Node (struct (field i32) (field (mut anyref))))
+  //   (type $Arr (array (mut anyref)))
+  //   (global $g (export "g") (mut anyref) (ref.null any))
+  //   (table $t (export "t") 1 anyref)
+  //   (global $n (mut (ref null $Node)) (ref.null $Node))
+  //   (global $a (mut (ref null $Arr)) (ref.null $Arr))
+  //   (global $src (mut (ref null $Arr)) (ref.null $Arr))
+  //   (elem $e anyref
+  //     (ref.null any) (ref.null any) (ref.null any) (ref.null any))
+  //   (func (export "setup") (result anyref anyref)
+  //     (global.set $n (struct.new $Node (i32.const 0) (ref.null any)))
+  //     (global.set $a (array.new_default $Arr (i32.const 4)))
+  //     (global.set $src (array.new_default $Arr (i32.const 4)))
+  //     (global.get $n) (global.get $a))
+  //   (func (export "global.set") (global.set $g (ref.null any)))
+  //   (func (export "table.set") (table.set $t (i32.const 0) (ref.null any)))
+  //   (func (export "struct.set")
+  //     (struct.set $Node 1 (global.get $n) (ref.null any)))
+  //   (func (export "array.set")
+  //     (array.set $Arr (global.get $a) (i32.const 0) (ref.null any)))
+  //   (func (export "array.fill")
+  //     (array.fill $Arr (global.get $a) (i32.const 0) (ref.null any)
+  //       (i32.const 4)))
+  //   (func (export "array.copy")
+  //     (array.copy $Arr $Arr (global.get $a) (i32.const 0) (global.get $src)
+  //       (i32.const 0) (i32.const 4)))
+  //   (func (export "array.init_elem")
+  //     (array.init_elem $Arr $e (global.get $a) (i32.const 0) (i32.const 0)
+  //       (i32.const 4))))
+  const std::array<Byte, 320> BarrierWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5f,
+      0x02, 0x7f, 0x00, 0x6e, 0x01, 0x5e, 0x6e, 0x01, 0x60, 0x00, 0x02, 0x6e,
+      0x6e, 0x60, 0x00, 0x00, 0x03, 0x09, 0x08, 0x02, 0x03, 0x03, 0x03, 0x03,
+      0x03, 0x03, 0x03, 0x04, 0x04, 0x01, 0x6e, 0x00, 0x01, 0x06, 0x18, 0x04,
+      0x6e, 0x01, 0xd0, 0x6e, 0x0b, 0x63, 0x00, 0x01, 0xd0, 0x00, 0x0b, 0x63,
+      0x01, 0x01, 0xd0, 0x01, 0x0b, 0x63, 0x01, 0x01, 0xd0, 0x01, 0x0b, 0x07,
+      0x6f, 0x0a, 0x01, 0x67, 0x03, 0x00, 0x01, 0x74, 0x01, 0x00, 0x05, 0x73,
+      0x65, 0x74, 0x75, 0x70, 0x00, 0x00, 0x0a, 0x67, 0x6c, 0x6f, 0x62, 0x61,
+      0x6c, 0x2e, 0x73, 0x65, 0x74, 0x00, 0x01, 0x09, 0x74, 0x61, 0x62, 0x6c,
+      0x65, 0x2e, 0x73, 0x65, 0x74, 0x00, 0x02, 0x0a, 0x73, 0x74, 0x72, 0x75,
+      0x63, 0x74, 0x2e, 0x73, 0x65, 0x74, 0x00, 0x03, 0x09, 0x61, 0x72, 0x72,
+      0x61, 0x79, 0x2e, 0x73, 0x65, 0x74, 0x00, 0x04, 0x0a, 0x61, 0x72, 0x72,
+      0x61, 0x79, 0x2e, 0x66, 0x69, 0x6c, 0x6c, 0x00, 0x05, 0x0a, 0x61, 0x72,
+      0x72, 0x61, 0x79, 0x2e, 0x63, 0x6f, 0x70, 0x79, 0x00, 0x06, 0x0f, 0x61,
+      0x72, 0x72, 0x61, 0x79, 0x2e, 0x69, 0x6e, 0x69, 0x74, 0x5f, 0x65, 0x6c,
+      0x65, 0x6d, 0x00, 0x07, 0x09, 0x10, 0x01, 0x05, 0x6e, 0x04, 0xd0, 0x6e,
+      0x0b, 0xd0, 0x6e, 0x0b, 0xd0, 0x6e, 0x0b, 0xd0, 0x6e, 0x0b, 0x0a, 0x74,
+      0x08, 0x1d, 0x00, 0x41, 0x00, 0xd0, 0x6e, 0xfb, 0x00, 0x00, 0x24, 0x01,
+      0x41, 0x04, 0xfb, 0x07, 0x01, 0x24, 0x02, 0x41, 0x04, 0xfb, 0x07, 0x01,
+      0x24, 0x03, 0x23, 0x01, 0x23, 0x02, 0x0b, 0x06, 0x00, 0xd0, 0x6e, 0x24,
+      0x00, 0x0b, 0x08, 0x00, 0x41, 0x00, 0xd0, 0x6e, 0x26, 0x00, 0x0b, 0x0a,
+      0x00, 0x23, 0x01, 0xd0, 0x6e, 0xfb, 0x05, 0x00, 0x01, 0x0b, 0x0b, 0x00,
+      0x23, 0x02, 0x41, 0x00, 0xd0, 0x6e, 0xfb, 0x0e, 0x01, 0x0b, 0x0d, 0x00,
+      0x23, 0x02, 0x41, 0x00, 0xd0, 0x6e, 0x41, 0x04, 0xfb, 0x10, 0x01, 0x0b,
+      0x10, 0x00, 0x23, 0x02, 0x41, 0x00, 0x23, 0x03, 0x41, 0x00, 0x41, 0x04,
+      0xfb, 0x11, 0x01, 0x01, 0x0b, 0x0e, 0x00, 0x23, 0x02, 0x41, 0x00, 0x41,
+      0x00, 0x41, 0x04, 0xfb, 0x13, 0x01, 0x00, 0x0b};
+  forEachEngine([&](Engine E) {
+    GuestRunner R(E);
+    ASSERT_NE(R.instantiate(BarrierWasm), nullptr);
+    auto &Ex = R.getExecutor();
+    const uint64_t Start = getSettledBytes();
+    const auto Holders = R.invoke("setup", {}, {});
+    ASSERT_TRUE(Holders);
+    const auto Node = (*Holders)[0].first.get<RefVariant>();
+    const auto Array = (*Holders)[1].first.get<RefVariant>();
+    EXPECT_TRUE(Ex.releaseRef(Node));
+    EXPECT_TRUE(Ex.releaseRef(Array));
+    const uint64_t WithHolders = getSettledBytes();
+    EXPECT_GT(WithHolders, Start);
+    const auto Check = [&](std::string_view Op, std::vector<uint64_t *> Slots) {
+      SCOPED_TRACE(Op);
+      std::vector<RefVariant> Olds;
+      for (size_t I = 0; I < Slots.size(); ++I) {
+        Olds.push_back(newProcessNode(static_cast<uint32_t>(I)));
+      }
+      {
+        HeldCycle Held;
+        Held.start();
+        for (size_t I = 0; I < Slots.size(); ++I) {
+          Runtime::RefSlot::exchange(Slots[I], Olds[I].getOffset());
+        }
+        EXPECT_TRUE(R.invoke(Op));
+      }
+      for (const auto &Old : Olds) {
+        EXPECT_TRUE(isLiveInProcess(Old.getOffset()));
+      }
+      EXPECT_EQ(getSettledBytes(), WithHolders);
+    };
+    const auto Elems = [&](uint32_t N) {
+      std::vector<uint64_t *> Slots;
+      for (uint32_t I = 0; I < N; ++I) {
+        Slots.push_back(getProcessWord(Array, I));
+      }
+      return Slots;
+    };
+
+    // 1.
+    Check("struct.set", {getProcessWord(Node, 1)});
+    Check("array.set", Elems(1));
+    // 2.
+    Check("array.fill", Elems(4));
+    Check("array.copy", Elems(4));
+    Check("array.init_elem", Elems(4));
+  });
+}
+
+TEST(GCAllocatorTest, FirstStoreThenAdoption) {
+  // Test a host table that no collector knows. A second thread makes its first
+  // struct store, which registers it, and then a module adopts it. A third
+  // thread finds it in the module, matches a struct to its type through the
+  // new owner, and stores it. The table has one registration, with the module
+  // as its owner, and keeps both structs until the module ends.
+  auto &A = getProcessController().getAllocator();
+  auto Tab = std::make_unique<TableInstance>(AST::TableType(kAnyRef, 2));
+  auto *const Raw = Tab.get();
+  auto &Rec = Tab->getContainerRecord();
+  A.unregisterContainer(Rec);
+  EXPECT_FALSE(Rec.isRegistered());
+  const uint64_t Start = getSettledBytes();
+  const auto First = newProcessNode(1);
+  std::thread([&] { EXPECT_TRUE(Raw->setRefAddr(0, First)); }).join();
+  EXPECT_TRUE(Rec.isRegistered());
+  EXPECT_EQ(Rec.getOwner(), nullptr);
+  auto Mod = std::make_unique<ModuleInstance>("m");
+  ASSERT_TRUE(Mod->addHostTable("t", std::move(Tab)));
+  EXPECT_TRUE(Rec.isRegistered());
+  EXPECT_EQ(Rec.getOwner(), Mod.get());
+  const auto Second = newProcessNode(2);
+  std::thread([&] {
+    auto *Found = Mod->findTableExports("t");
+    ASSERT_EQ(Found, Raw);
+    EXPECT_TRUE(Runtime::Matcher::matchRef(Found->getModule(),
+                                           Found->getTableType().getRefType(),
+                                           Second, kAnyRef));
+    EXPECT_TRUE(Found->setRefAddr(1, Second));
+  }).join();
+  EXPECT_EQ(getSettledBytes(), Start + 2 * kNodeSize);
+  EXPECT_TRUE(isLiveInProcess(First.getOffset()));
+  EXPECT_TRUE(isLiveInProcess(Second.getOffset()));
+  Mod.reset();
+  EXPECT_EQ(getSettledBytes(), Start);
 }
 
 } // namespace

@@ -78,6 +78,65 @@ inline uint64_t exchange(uint64_t *Slot, uint64_t New) noexcept {
 #endif
 }
 
+/// Get the word of a slot in a table or a segment, or of an array element.
+inline uint64_t *slotWord(RefVariant *Slot) noexcept { return word(*Slot); }
+inline const uint64_t *slotWord(const RefVariant *Slot) noexcept {
+  return word(*Slot);
+}
+inline uint64_t *slotWord(uint64_t *Slot) noexcept { return Slot; }
+inline const uint64_t *slotWord(const uint64_t *Slot) noexcept { return Slot; }
+
+/// Whether a copy from `Src` to `Dst` runs from the last slot to the first.
+/// It does if `Dst` is above `Src`, so a copy inside one table or array
+/// with overlapping ranges reads each source slot before it overwrites it,
+/// also through two imports of one table. For two containers both orders give
+/// the same result.
+inline bool copiesBackward(const void *Dst, const void *Src) noexcept {
+  return reinterpret_cast<uintptr_t>(Dst) > reinterpret_cast<uintptr_t>(Src);
+}
+
+/// Store `New` in `Count` slots from `Dst` on, each with one exchange. If
+/// `Marking`, pass each replaced word to `Shade`. The caller reads the phase
+/// once, after its last safepoint, and reaches no safepoint here.
+template <typename Slot, typename Fn>
+inline void fill(Slot *Dst, uint64_t New, uint64_t Count, bool Marking,
+                 Fn &&Shade) noexcept {
+  if (Marking) {
+    for (uint64_t I = 0; I < Count; ++I) {
+      Shade(exchange(slotWord(Dst + I), New));
+    }
+  } else {
+    for (uint64_t I = 0; I < Count; ++I) {
+      exchange(slotWord(Dst + I), New);
+    }
+  }
+}
+
+/// Copy `Count` slots from `Src` to `Dst`, each with one acquire load and
+/// one exchange, in the order of `copiesBackward`. If `Marking`, pass each
+/// replaced word to `Shade`. The caller reads the phase once, after its last
+/// safepoint, and reaches no safepoint here.
+template <typename DstSlot, typename SrcSlot, typename Fn>
+inline void copy(DstSlot *Dst, const SrcSlot *Src, uint64_t Count, bool Marking,
+                 Fn &&Shade) noexcept {
+  const auto Step = [&](uint64_t I) noexcept {
+    const uint64_t Old =
+        exchange(slotWord(Dst + I), loadAcquire(slotWord(Src + I)));
+    if (Marking) {
+      Shade(Old);
+    }
+  };
+  if (copiesBackward(Dst, Src)) {
+    for (uint64_t I = Count; I-- > 0;) {
+      Step(I);
+    }
+  } else {
+    for (uint64_t I = 0; I < Count; ++I) {
+      Step(I);
+    }
+  }
+}
+
 } // namespace RefSlot
 } // namespace Runtime
 } // namespace WasmEdge

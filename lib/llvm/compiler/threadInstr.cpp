@@ -393,19 +393,19 @@ void FunctionCompiler::compileAtomicWait(unsigned MemoryIndex,
   }
   compileAtomicCheckOffsetAlignment(Offset, TargetType);
   boundsCheckMemory64(MemoryIndex, Addr, MemoryOffset, BitWidth / 8);
-  stackPush(Builder.createTrunc(
-      Builder.createCall(
-          Context.getIntrinsic(
-              Builder, Executable::Intrinsics::kMemAtomicWait,
-              LLVM::Type::getFunctionType(Context.Int64Ty,
-                                          {Context.Int8PtrTy, Context.Int32Ty,
-                                           Context.Int64Ty, Context.Int64Ty,
-                                           Context.Int64Ty, Context.Int32Ty},
-                                          false)),
-          {Context.getModuleInst(Builder, ModCtx),
-           LLContext.getInt32(MemoryIndex), Offset, ExpectedValue, Timeout,
-           LLContext.getInt32(BitWidth)}),
-      Context.Int32Ty));
+  const auto Prev = pushShadowFrame();
+  auto Res = Builder.createCall(
+      Context.getIntrinsic(
+          Builder, Executable::Intrinsics::kMemAtomicWait,
+          LLVM::Type::getFunctionType(Context.Int64Ty,
+                                      {Context.Int8PtrTy, Context.Int32Ty,
+                                       Context.Int64Ty, Context.Int64Ty,
+                                       Context.Int64Ty, Context.Int32Ty},
+                                      false)),
+      {Context.getModuleInst(Builder, ModCtx), LLContext.getInt32(MemoryIndex),
+       Offset, ExpectedValue, Timeout, LLContext.getInt32(BitWidth)});
+  popShadowFrame(Prev);
+  stackPush(Builder.createTrunc(Res, Context.Int32Ty));
 }
 
 void FunctionCompiler::compileAtomicLoad(unsigned MemoryIndex,
@@ -414,7 +414,7 @@ void FunctionCompiler::compileAtomicLoad(unsigned MemoryIndex,
                                          LLVM::Type TargetType,
                                          bool Signed) noexcept {
 
-  auto Addr = Builder.createZExt(Stack.back(), Context.Int64Ty);
+  auto Addr = Builder.createZExt(stackPop(), Context.Int64Ty);
   boundsCheckMemory64(MemoryIndex, Addr, MemoryOffset,
                       TargetType.getPrimitiveSizeInBits() / 8);
   auto Offset = Addr;
@@ -431,9 +431,9 @@ void FunctionCompiler::compileAtomicLoad(unsigned MemoryIndex,
   Load.setOrdering(LLVMAtomicOrderingSequentiallyConsistent);
 
   if (Signed) {
-    Stack.back() = Builder.createSExt(Load, IntType);
+    stackPush(Builder.createSExt(Load, IntType));
   } else {
-    Stack.back() = Builder.createZExt(Load, IntType);
+    stackPush(Builder.createZExt(Load, IntType));
   }
 }
 
@@ -471,7 +471,7 @@ void FunctionCompiler::compileAtomicRMWOp(
     [[maybe_unused]] unsigned Alignment, LLVMAtomicRMWBinOp BinOp,
     LLVM::Type IntType, LLVM::Type TargetType, bool Signed) noexcept {
   auto Value = Builder.createSExtOrTrunc(stackPop(), TargetType);
-  auto Addr = Builder.createZExt(Stack.back(), Context.Int64Ty);
+  auto Addr = Builder.createZExt(stackPop(), Context.Int64Ty);
   boundsCheckMemory64(MemoryIndex, Addr, MemoryOffset,
                       TargetType.getPrimitiveSizeInBits() / 8);
   auto Offset = Addr;
@@ -533,9 +533,9 @@ void FunctionCompiler::compileAtomicRMWOp(
   Ret.setAlignment(1 << Alignment);
 #endif
   if (Signed) {
-    Stack.back() = Builder.createSExt(Ret, IntType);
+    stackPush(Builder.createSExt(Ret, IntType));
   } else {
-    Stack.back() = Builder.createZExt(Ret, IntType);
+    stackPush(Builder.createZExt(Ret, IntType));
   }
 }
 
@@ -546,7 +546,7 @@ void FunctionCompiler::compileAtomicCompareExchange(
 
   auto Replacement = Builder.createSExtOrTrunc(stackPop(), TargetType);
   auto Expected = Builder.createSExtOrTrunc(stackPop(), TargetType);
-  auto Addr = Builder.createZExt(Stack.back(), Context.Int64Ty);
+  auto Addr = Builder.createZExt(stackPop(), Context.Int64Ty);
   boundsCheckMemory64(MemoryIndex, Addr, MemoryOffset,
                       TargetType.getPrimitiveSizeInBits() / 8);
   auto Offset = Addr;
@@ -569,9 +569,9 @@ void FunctionCompiler::compileAtomicCompareExchange(
   auto OldVal = Builder.createExtractValue(Ret, 0);
   OldVal = switchEndian(OldVal);
   if (Signed) {
-    Stack.back() = Builder.createSExt(OldVal, IntType);
+    stackPush(Builder.createSExt(OldVal, IntType));
   } else {
-    Stack.back() = Builder.createZExt(OldVal, IntType);
+    stackPush(Builder.createZExt(OldVal, IntType));
   }
 }
 

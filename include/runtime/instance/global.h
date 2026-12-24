@@ -69,10 +69,17 @@ public:
   /// registered container takes a heap reference through it.
   ValVariant *getValueAddr() noexcept { return &Value; }
 
-  /// Setter for value.
+  /// Setter for value. A reference replaces the old one with a coherent
+  /// exchange, and the old one is shaded. The calling thread is a running
+  /// mutator.
   void setValue(const ValVariant &Val) noexcept {
-    Record.prepareStore(Span<const RefVariant>(&Val.get<RefVariant>(), 1));
-    Value = Val;
+    if (GlobType.getValType().isRefType()) {
+      const auto &Ref = Val.get<RefVariant>();
+      Record.prepareStore(Span<const RefVariant>(&Ref, 1));
+      Record.storeRef(RefSlot::word(Value.get<RefVariant>()), Ref);
+    } else {
+      Value = Val;
+    }
   }
 
   /// Write the value for a restore, with no barrier. `Held` is a window of the

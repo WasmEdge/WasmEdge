@@ -60,6 +60,12 @@ uint64_t *getRefSlot(uint8_t *Field) noexcept {
   return reinterpret_cast<uint64_t *>(Field);
 }
 
+/// Whether the stores of one bulk operation of a running mutator need the
+/// barrier. The operation reads the phase once, after its last safepoint.
+bool isMarking(const GC::Allocator &Alloc) noexcept {
+  return Alloc.getPhase().Current == GC::Phase::Marking;
+}
+
 RefVariant loadRef(const uint64_t *Slot) noexcept {
   RefVariant Ref;
   *Runtime::RefSlot::word(Ref) = Runtime::RefSlot::loadAcquire(Slot);
@@ -856,9 +862,10 @@ Executor::arrayFill(const Runtime::Instance::ModuleInstance *ModInst,
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, Idx, Cnt, ElemSize));
   if (VType.isRefType()) {
     auto &Alloc = getAllocator();
-    for (size_t I = 0; I < Cnt; I++) {
-      Alloc.storeRef(getRefSlot(Elems) + I, Val.get<RefVariant>());
-    }
+    Runtime::RefSlot::fill(
+        getRefSlot(Elems), Val.get<RefVariant>().getOffset(), Cnt,
+        isMarking(Alloc),
+        [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
   } else {
     fillNumbers(Elems, VType, ElemSize, Cnt, Val);
   }
@@ -896,10 +903,9 @@ Expect<void> Executor::arrayInitElem(
   return readSegment(
       *ElemInst, SrcIdx, Cnt, [&](const RefVariant *Src) noexcept {
         auto &Alloc = getAllocator();
-        for (size_t I = 0; I < Cnt; I++) {
-          Alloc.storeRef(getRefSlot(Elems) + I,
-                         loadRef(Runtime::RefSlot::word(Src[I])));
-        }
+        Runtime::RefSlot::copy(
+            getRefSlot(Elems), Src, Cnt, isMarking(Alloc),
+            [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
       });
 }
 
@@ -926,11 +932,9 @@ Executor::arrayCopy(const Runtime::Instance::ModuleInstance *ModInst,
     return {};
   }
   auto &Alloc = getAllocator();
-  const bool Backward = DstRef.isSameRef(SrcRef) && DstIdx > SrcIdx;
-  for (size_t N = 0; N < Cnt; N++) {
-    const size_t I = Backward ? Cnt - 1 - N : N;
-    Alloc.storeRef(getRefSlot(Dst) + I, loadRef(getRefSlot(Src) + I));
-  }
+  Runtime::RefSlot::copy(getRefSlot(Dst), getRefSlot(Src), Cnt,
+                         isMarking(Alloc),
+                         [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
   return {};
 }
 

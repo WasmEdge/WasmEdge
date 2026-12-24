@@ -15,7 +15,7 @@ namespace WasmEdge {
 namespace Coredump {
 namespace Detail {
 
-/// Size of one table or memory during a staged restore.
+/// Size of one table or memory during a restore.
 enum class SizeState : uint8_t {
   /// The original size.
   Unchanged,
@@ -55,21 +55,18 @@ struct RestorePlan {
       Globals;
   std::vector<Runtime::Instance::DataInstance *> DataDrops;
   std::vector<Runtime::Instance::ElementInstance *> ElemDrops;
-  /// Roots of the references above, for a staged restore.
+  /// Roots of the references above.
   std::optional<GC::RootReservation> Roots;
-  /// Whether a staged restore wrote all contents of the dump.
+  /// Whether the restore wrote all contents of the dump.
   bool Committed = false;
 };
 
-Expect<RestorePlan> preflight(const RestoreRequest &Req) noexcept;
-
-/// Preflight of a staged restore. Has one entry for each instance, also if the
+/// Preflight of a restore. Has one entry for each instance, also if the
 /// dump has more than one for it. Changes nothing, and fails with
 /// CoredumpAllocationFailed if an allocation fails.
-Expect<RestorePlan> preflightStaged(const RestoreRequest &Req,
-                                    GC::Controller &Ctrl);
+Expect<RestorePlan> preflight(const RestoreRequest &Req, GC::Controller &Ctrl);
 
-/// The phases of a staged restore after the preflight. The plan then tells what
+/// The phases of a restore after the preflight. The plan then tells what
 /// the restore did. Calls no `operator new`, except for a log line.
 Expect<void> applyPlan(RestorePlan &Plan, GC::Controller &Ctrl) noexcept;
 

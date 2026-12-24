@@ -77,16 +77,29 @@ Compiler::CompileContext::CompileContext(
               Int64PtrTy,
               // GasLimit
               Int64Ty,
-              // StopToken
-              Int32PtrTy,
+              // Stop
+              Int8PtrTy,
               // PendingExnTagAddr
               Int8PtrPtrTy,
               // StackLimit
               Int8PtrTy,
               // Heap
               Int8PtrTy,
+              // ShadowHead
+              Int8PtrPtrTy,
+              // GCStopFlag
+              Int32PtrTy,
           })),
       ExecCtxPtrTy(ExecCtxTy.getPointerTo()),
+      ShadowFrameTy(LLVM::Type::getStructType("ShadowFrame",
+                                              std::initializer_list<LLVM::Type>{
+                                                  // Prev
+                                                  Int8PtrTy,
+                                                  // Count
+                                                  Int32Ty,
+                                                  // Slots
+                                                  Int64PtrTy,
+                                              })),
       IntrinsicsTableTy(LLVM::Type::getArrayType(
           Int8Ty.getPointerTo(),
           static_cast<uint32_t>(Executable::Intrinsics::kIntrinsicMax))),
@@ -136,6 +149,59 @@ Compiler::CompileContext::CompileContext(
   }
 
   compileTrap();
+}
+
+LLVM::FunctionCallee
+Compiler::CompileContext::addCallThunk(uint32_t FuncIndex, uint32_t TypeIdx,
+                                       const char *Name) noexcept {
+  const auto &FuncType = CompositeTypes[TypeIdx]->getFuncType();
+  auto FTy = toLLVMType(LLContext, ModCtxPtrTy, ExecCtxPtrTy, FuncType);
+  auto RTy = FTy.getReturnType();
+  auto F = LLVM::FunctionCallee{
+      FTy, LLModule.get().addFunction(FTy, LLVMInternalLinkage, Name)};
+  F.Fn.setDSOLocal(true);
+  F.Fn.addFnAttr(NoBuiltins);
+  F.Fn.addFnAttr(NoStackArgProbe);
+  F.Fn.addFnAttr(StrictFP);
+  F.Fn.addFnAttr(UWTable);
+  F.Fn.addParamAttr(0, ReadOnly);
+  F.Fn.addParamAttr(0, NoAlias);
+
+  LLVM::Builder Builder(LLContext);
+  Builder.positionAtEnd(LLVM::BasicBlock::create(LLContext, F.Fn, "entry"));
+
+  const auto ArgSize = FuncType.getParamTypes().size();
+  const auto RetSize = FuncType.getReturnTypes().size();
+
+  LLVM::Value Args = Builder.createArray(ArgSize, LLVM::kValSize);
+  LLVM::Value Rets =
+      Builder.createArray(RetSize > 1 ? 0 : RetSize, LLVM::kValSize);
+
+  auto ModCtx = Builder.createLoad(ModCtxTy, F.Fn.getFirstParam());
+  auto Arg = F.Fn.getFirstParam().getNextParam();
+  for (unsigned I = 0; I < ArgSize; ++I) {
+    Arg = Arg.getNextParam();
+    Builder.createValuePtrStore(Arg, Args, Int8Ty, I * LLVM::kValSize);
+  }
+
+  if (RetSize > 1) {
+    Rets = Arg.getNextParam();
+  }
+
+  Builder.createCall(
+      getIntrinsic(
+          Builder, Executable::Intrinsics::kCall,
+          LLVM::Type::getFunctionType(
+              VoidTy, {Int8PtrTy, Int32Ty, Int8PtrTy, Int8PtrTy}, false)),
+      {getModuleInst(Builder, ModCtx), LLContext.getInt32(FuncIndex), Args,
+       Rets});
+
+  if (RetSize == 1) {
+    Builder.createRet(Builder.createValuePtrLoad(RTy, Rets, Int8Ty));
+  } else {
+    Builder.createRetVoid();
+  }
+  return F;
 }
 
 bool isVoidReturn(Span<const ValType> ValTypes) noexcept {

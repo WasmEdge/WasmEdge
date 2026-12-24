@@ -26,6 +26,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   DebugInfoReaderTest.cpp
   DebugInfoRunTest.cpp
   DebugInfoTypesTest.cpp
+  FaultTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp
   LinkerObjectReaderTest.cpp
@@ -43,6 +44,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   NativeWriterTest.cpp
   NativeWriterUniversalWasmTest.cpp
   RuntimeLibcallsTest.cpp
+  sigactionwrap.cpp
 )
 
 if(WASMEDGE_USE_LLD)
@@ -186,4 +188,44 @@ if(Python3_FOUND AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$"
       wasmedge_add_debugger_test(${DEBUGGER} jit 0)
     endif()
   endforeach()
+endif()
+
+get_directory_property(WASMEDGE_TEST_LLVM_VERSION
+  DIRECTORY ${PROJECT_SOURCE_DIR}/lib/llvm
+  DEFINITION LLVM_VERSION_MAJOR
+)
+target_compile_definitions(wasmedgeLLVMTests
+  PRIVATE
+  WASMEDGE_TEST_LLVM_VERSION=${WASMEDGE_TEST_LLVM_VERSION}
+  WASMEDGE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+)
+
+if(NOT WIN32)
+  target_link_libraries(wasmedgeLLVMTests
+    PRIVATE
+    ${CMAKE_DL_LIBS}
+  )
+endif()
+
+if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+  # A library with its own static copy of the runtime. Its static libraries
+  # export nothing, so its symbols bind to this copy.
+  wasmedge_add_library(wasmedgeLLVMFaultCopy
+    SHARED
+    faultcopy.cpp
+  )
+  target_link_libraries(wasmedgeLLVMFaultCopy
+    PRIVATE
+    wasmedgeExecutor
+    wasmedgeValidator
+  )
+  target_link_options(wasmedgeLLVMFaultCopy
+    PRIVATE
+    "LINKER:--exclude-libs,ALL"
+  )
+  add_dependencies(wasmedgeLLVMTests wasmedgeLLVMFaultCopy)
+  target_compile_definitions(wasmedgeLLVMTests
+    PRIVATE
+    WASMEDGE_TEST_FAULT_COPY="$<TARGET_FILE:wasmedgeLLVMFaultCopy>"
+  )
 endif()

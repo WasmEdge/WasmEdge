@@ -2793,9 +2793,9 @@ TEST(RefHeapTest, StartupFailureIsRetried) {
         EXPECT_EQ(&Ctrl->getHeap(), *Heap);
         EXPECT_EQ(Ctrl->getWorkerState(),
                   WasmEdge::GC::WorkerState::NotStarted);
-        // The product gate is closed.
+        // The controller of the process admits cycles.
         Ctrl->requestCycle();
-        EXPECT_FALSE(Ctrl->isCycleRequested());
+        EXPECT_TRUE(Ctrl->isCycleRequested());
         return 0;
       },
       std::chrono::seconds(60));

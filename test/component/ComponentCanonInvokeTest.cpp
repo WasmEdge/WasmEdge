@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -39,7 +40,8 @@ TEST(ComponentCanonInvokeTest, IndirectParams) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -123,7 +125,8 @@ TEST(ComponentCanonInvokeTest, IndirectParams) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -198,7 +201,8 @@ TEST(ComponentCanonInvokeTest, IndirectParams) {
 TEST(ComponentCanonInvokeTest, TypeIndexTupleParamDirect) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $m (;0;)
@@ -281,7 +285,8 @@ TEST(ComponentCanonInvokeTest, LiftPostReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // A component lifting get-pair with a post-return, plus read-sentinel.
     // (component
@@ -393,7 +398,8 @@ TEST(ComponentCanonInvokeTest, LiftPostReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -586,7 +592,8 @@ const std::array<WasmEdge::Byte, 764> LowerStringWasm{
 TEST(ComponentCanonInvokeTest, HostStringNotUtf8Rejected) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   ASSERT_TRUE(VM.loadWasm(LowerStringWasm));
   ASSERT_TRUE(VM.validate());
   ASSERT_TRUE(VM.instantiate());
@@ -614,7 +621,8 @@ TEST(ComponentCanonInvokeTest, HostStringNotUtf8Rejected) {
       0x00, 0x06, 0x0a, 0x01, 0x00, 0x00, 0x01, 0x00, 0x04, 0x74, 0x61, 0x6b,
       0x65, 0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x0a, 0x01,
       0x00, 0x04, 0x74, 0x61, 0x6b, 0x65, 0x01, 0x00, 0x00};
-  VM::ComponentVM ErrVM(Conf);
+  auto ErrVMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &ErrVM = *ErrVMOwner;
   ASSERT_TRUE(ErrVM.loadWasm(Wasm));
   ASSERT_TRUE(ErrVM.validate());
   ASSERT_TRUE(ErrVM.instantiate());
@@ -639,7 +647,8 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // A component lifting core add, lowering it back, and re-lifting a caller.
     // (component
@@ -731,7 +740,8 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(LowerStringWasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -748,7 +758,8 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (component $A
@@ -874,7 +885,8 @@ TEST(ComponentCanonInvokeTest, LowerRoundtrip) {
 TEST(ComponentCanonInvokeTest, DirectReturnCharSurrogateTraps) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   ;; Returns tuple<char> — flat = [i32], so this stays in the direct-result
@@ -943,7 +955,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1007,7 +1020,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1056,7 +1070,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1108,7 +1123,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1180,7 +1196,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1246,7 +1263,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1302,7 +1320,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1377,7 +1396,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1443,7 +1463,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1533,7 +1554,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   ;; Result tuple <s8 u8 s16 u16 f32 f64 char bool> covers all the
@@ -1616,7 +1638,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   ;; tuple<flags<3>, enum<3>> — flags 3 bits stored in 1 byte (align 1).
@@ -1702,7 +1725,8 @@ TEST(ComponentCanonInvokeTest, IndirectReturn) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   ;; Lift result is tuple<string> → flat = [i32,i32] >
@@ -1772,7 +1796,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1842,7 +1867,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1897,7 +1923,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -1953,7 +1980,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -2036,7 +2064,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -2087,7 +2116,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $M
@@ -2142,7 +2172,8 @@ TEST(ComponentCanonInvokeTest, FixedList) {
 TEST(ComponentCanonInvokeTest, ByteListRoundTrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M
@@ -2240,7 +2271,8 @@ TEST(ComponentCanonInvokeTest, NanCanonicalize) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m
@@ -2284,7 +2316,8 @@ TEST(ComponentCanonInvokeTest, NanCanonicalize) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -2334,7 +2367,8 @@ TEST(ComponentCanonInvokeTest, NanCanonicalize) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -2409,7 +2443,8 @@ TEST(ComponentCanonInvokeTest, NanCanonicalize) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -2467,7 +2502,8 @@ TEST(ComponentCanonInvokeTest, NanCanonicalize) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -2597,7 +2633,8 @@ TEST(ComponentCanonInvokeTest, StringEncoding) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // A component exporting roundtrip and cu lifted with string-encoding=utf16.
     // (component
@@ -2703,7 +2740,8 @@ TEST(ComponentCanonInvokeTest, StringEncoding) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // A component exporting roundtrip and cu with string-encoding=latin1+utf16.
     // (component
@@ -2817,7 +2855,8 @@ TEST(ComponentCanonInvokeTest, StringEncoding) {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
     Conf.addProposal(Proposal::Memory64);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $M
@@ -2903,7 +2942,8 @@ TEST(ComponentCanonInvokeTest, StringDecodeTrap) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -2985,7 +3025,8 @@ TEST(ComponentCanonInvokeTest, StringDecodeTrap) {
   {
     Configure Conf;
     Conf.addProposal(Proposal::Component);
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
 
     // (component
     //   (core module $m (;0;)
@@ -3051,7 +3092,8 @@ TEST(ComponentCanonInvokeTest, StringDecodeTrap) {
 TEST(ComponentCanonInvokeTest, StringTranscodeBySourceEncoding) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (component $C
@@ -3387,7 +3429,8 @@ TEST(ComponentCanonInvokeTest, StringTranscodeBySourceEncoding) {
 TEST(ComponentCanonInvokeTest, ReallocContextStorage) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (component $C
@@ -3657,7 +3700,8 @@ TEST(ComponentCanonInvokeTest, IndirectAreaOOBTraps) {
 
   // Lifted from the end of the memory, then lowered to it.
   for (const char *Name : {"at-end", "run"}) {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     ASSERT_TRUE(VM.loadWasm(Wasm));
     ASSERT_TRUE(VM.validate());
     ASSERT_TRUE(VM.instantiate());
@@ -3674,7 +3718,8 @@ TEST(ComponentCanonInvokeTest, ReallocPointerWrapTraps) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (core module $M
@@ -3725,7 +3770,8 @@ TEST(ComponentCanonInvokeTest, ReallocPointerWrapTraps) {
 TEST(ComponentCanonInvokeTest, StringGrowingReallocWritesRest) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component
   //   (component $C
@@ -3901,7 +3947,8 @@ TEST(ComponentCanonInvokeTest, StringGrowingReallocWritesRest) {
 TEST(ComponentCanonInvokeTest, ResourceNewRepDropRoundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   // (component
   //   (core module $m
   //     (global $dtors (mut i32) (i32.const 0))
@@ -4058,7 +4105,8 @@ TEST(ComponentCanonInvokeTest, BorrowRepI64IntoImplementer) {
   const ComponentValType OwnType(2), BorrowType(3);
 
   {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     // (component
     //   (type $r (resource (rep i64)))
     //   (export $r2 "r" (type $r))
@@ -4133,7 +4181,8 @@ TEST(ComponentCanonInvokeTest, BorrowRepI64IntoImplementer) {
     EXPECT_TRUE(VM.execute("free", FreeArgs, FreeTypes));
   }
   {
-    VM::ComponentVM VM(Conf);
+    auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+    VM::ComponentVM &VM = *VMOwner;
     // The same resource with the borrow as the 17th parameter: the parameters
     // travel through memory, the borrow as 8 bytes at offset 64 of the tuple.
     // (component
@@ -4227,7 +4276,8 @@ TEST(ComponentCanonInvokeTest, BorrowRepI64IntoImplementer) {
 TEST(ComponentCanonInvokeTest, InterfaceExportedFunction) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   // (component
   //   (core module $m
   //     (func (export "add") (param i32 i32) (result i32)
@@ -4299,7 +4349,8 @@ TEST(ComponentCanonInvokeTest, InterfaceExportedFunction) {
 TEST(ComponentCanonInvokeTest, ValueTypeMismatchIsReported) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   // Built by wit-component 0.253.0 (`wasm-tools component embed`, then
   // `component new`) from:
   //   package test:records@0.1.0;
@@ -4414,7 +4465,8 @@ TEST(ComponentCanonInvokeTest, ValueTypeMismatchIsReported) {
   EXPECT_FALSE(VM.execute("test:records/to-test@0.1.0#sum", NoArgs, Types));
 
   // A case or a flag is a position in its type.
-  VM::ComponentVM Cases(Conf);
+  auto CasesOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &Cases = *CasesOwner;
   // The parameters of `run` are an enum, a variant and a flags value; it sums
   // the case of each, the payload and the bits as decimal digits.
   // (component
@@ -4482,7 +4534,8 @@ TEST(ComponentCanonInvokeTest, ValueTypeMismatchIsReported) {
   EXPECT_FALSE(Cases.execute("run", ManyBits));
 
   // Every other aggregate is checked for its kind and for its size.
-  VM::ComponentVM Shapes(Conf);
+  auto ShapesOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &Shapes = *ShapesOwner;
   // (component
   //   (type $e' (enum "a" "b"))
   //   (export $e "e" (type $e'))
@@ -4567,7 +4620,8 @@ TEST(ComponentCanonInvokeTest, ValueTypeMismatchIsReported) {
 TEST(ComponentCanonInvokeTest, FuncTypeOfParent) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
 
   // (component $Outer
   //   (type $l (list u8))
@@ -4632,7 +4686,8 @@ TEST(ComponentCanonInvokeTest, FuncTypeOfParent) {
 TEST(ComponentCanonInvokeTest, SpilledValuesRoundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   // (component
   //   (type $r' (record (field "a" u32) (field "b" u32)))
   //   (export $r "r" (type $r'))
@@ -4750,7 +4805,8 @@ TEST(ComponentCanonInvokeTest, SpilledValuesRoundtrip) {
 TEST(ComponentCanonInvokeTest, ErrorContextRoundtrip) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
+  auto VMOwner = std::make_unique<VM::ComponentVM>(Conf);
+  VM::ComponentVM &VM = *VMOwner;
   // (component
   //   (core module $A
   //     (memory (export "mem") 1)

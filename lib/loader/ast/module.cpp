@@ -4,14 +4,20 @@
 #include "loader/aot_section.h"
 #include "loader/loader.h"
 #include "loader/shared_library.h"
+#include "runtime/sharedstate.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 using namespace std::literals;
 
@@ -151,6 +157,43 @@ Expect<void> Loader::loadModule(AST::Module &Mod,
   return {};
 }
 
+// Check that compiled code can run here. See "include/loader/loader.h".
+Expect<Symbol<const Executable::IntrinsicsTable *>>
+Loader::admitExecutable(Executable &Exec) {
+  auto IntrinsicsSymbol = Exec.getIntrinsics();
+  if (unlikely(!IntrinsicsSymbol)) {
+    logRefusedCode("The symbol of the intrinsics table is missing."sv);
+    return Unexpect(ErrCode::Value::MalformedVersion);
+  }
+  if (unlikely(!Exec.isGCCapable())) {
+    logRefusedCode("The marker of code that can join a collection is "
+                   "missing."sv);
+    return Unexpect(ErrCode::Value::MalformedVersion);
+  }
+  // Bind the image to the intrinsics table of the state. An image that another
+  // runtime copy bound stays with it.
+  const auto *const Table = static_cast<const Executable::IntrinsicsTable *>(
+      Runtime::bindIntrinsics(IntrinsicsTable));
+  const Executable::IntrinsicsTable *Found = nullptr;
+  auto *const Slot = IntrinsicsSymbol.get();
+#if defined(_MSC_VER) && !defined(__clang__)
+  Found = static_cast<const Executable::IntrinsicsTable *>(
+      _InterlockedCompareExchangePointer(
+          reinterpret_cast<void *volatile *>(
+              const_cast<void *>(static_cast<const volatile void *>(Slot))),
+          const_cast<void *>(static_cast<const void *>(Table)), nullptr));
+#else
+  __atomic_compare_exchange_n(Slot, &Found, Table, false, __ATOMIC_ACQ_REL,
+                              __ATOMIC_ACQUIRE);
+#endif
+  if (unlikely(Found != nullptr && Found != Table)) {
+    logRefusedCode("Another runtime copy in the process uses the code."sv,
+                   false);
+    return Unexpect(ErrCode::Value::MalformedVersion);
+  }
+  return IntrinsicsSymbol;
+}
+
 // Setup symbols from loaded binary. See "include/loader/loader.h".
 Expect<void> Loader::loadExecutable(AST::Module &Mod,
                                     std::shared_ptr<Executable> Exec) {
@@ -161,26 +204,19 @@ Expect<void> Loader::loadExecutable(AST::Module &Mod,
   // Check the symbols.
   auto FuncTypeSymbols = Exec->getTypes(SubTypes.size());
   auto CodeSymbols = Exec->getCodes(Offset, CodeSegs.size());
-  auto IntrinsicsSymbol = Exec->getIntrinsics();
   if (unlikely(FuncTypeSymbols.size() != SubTypes.size())) {
-    spdlog::error("    AOT section -- number of types not matching:{} {}, "
-                  "use interpreter mode instead."sv,
-                  FuncTypeSymbols.size(), SubTypes.size());
-    return Unexpect(ErrCode::Value::IllegalGrammar);
+    logRefusedCode(fmt::format("The code has {} of {} types."sv,
+                               FuncTypeSymbols.size(), SubTypes.size()));
+    return Unexpect(ErrCode::Value::MalformedVersion);
   }
   if (unlikely(CodeSymbols.size() != CodeSegs.size())) {
-    spdlog::error("    AOT section -- number of codes not matching:{} {}, "
-                  "use interpreter mode instead."sv,
-                  CodeSymbols.size(), CodeSegs.size());
-    return Unexpect(ErrCode::Value::IllegalGrammar);
+    logRefusedCode(fmt::format("The code has {} of {} functions."sv,
+                               CodeSymbols.size(), CodeSegs.size()));
+    return Unexpect(ErrCode::Value::MalformedVersion);
   }
-  if (unlikely(!IntrinsicsSymbol)) {
-    spdlog::error("    AOT section -- intrinsics table symbol not found, use "
-                  "interpreter mode instead."sv);
-    return Unexpect(ErrCode::Value::IllegalGrammar);
-  }
+  EXPECTED_TRY(auto IntrinsicsSymbol, admitExecutable(*Exec));
 
-  // Set the symbols in the module.
+  // Set the symbols in the module. No step from here on can fail.
   uint32_t FuncTypeIdx = 0;
   for (auto &SubType : SubTypes) {
     if (SubType.getCompositeType().isFunc()) {
@@ -193,13 +229,6 @@ Expect<void> Loader::loadExecutable(AST::Module &Mod,
     CodeSegs[I].setSymbol(std::move(CodeSymbols[I]));
   }
   Mod.setSymbol(std::move(IntrinsicsSymbol));
-  // loadExecutable is reached only when native code is being prepared (AOT
-  // load or JIT compile). Patch the intrinsics-table pointer embedded in
-  // the produced executable so the native code can call back into the
-  // runtime.
-  if (auto &Symbol = Mod.getSymbol()) {
-    *Symbol = IntrinsicsTable;
-  }
 
   return {};
 }
@@ -215,8 +244,6 @@ Expect<void> Loader::loadUniversalWASM(AST::Module &Mod) {
       if (loadExecutable(Mod, Exec)) {
         return {};
       }
-      spdlog::warn("AOT was requested but linking the AOT executable failed, "
-                   "falling back to interpreter."sv);
     }
   }
 
@@ -232,7 +259,8 @@ Expect<void> Loader::loadUniversalWASM(AST::Module &Mod) {
   });
 }
 
-Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
+Expect<std::string> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
+  std::string Refusal;
   // Find and read the AOT custom section first. Jump over the others.
   // This loop checks whether the input is a universal WASM.
   // Therefore, if the configuration is set to force interpreter mode, skip
@@ -277,6 +305,7 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
 
       if (Name == "wasmedge") {
         // Found the AOT section in universal WASM. Load the AOT code.
+        Refusal = fmt::format("The section is malformed.{}"sv, CompileAgain);
         // Read the content.
         std::vector<uint8_t> Content;
         if (auto Res = FMgr.readBytes(ContentSize - ReadSize)) {
@@ -289,7 +318,8 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
         FileMgr VecMgr;
         AST::AOTSection NewAOTSection;
         VecMgr.setCode(Content);
-        if (auto Res = loadSection(VecMgr, NewAOTSection)) {
+        if (loadSection(VecMgr, NewAOTSection, Refusal)) {
+          Refusal.clear();
           // Also handle the duplicated AOT sections case.
           // If the new AOT section discovered, use the new one.
           WASMType = InputType::UniversalWASM;
@@ -300,9 +330,6 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
           if (WASMType == InputType::UniversalWASM) {
             spdlog::info(
                 "    Load AOT section failed. Use the previous succeeded one."sv);
-          } else {
-            spdlog::info(
-                "    Load AOT section failed. Use interpreter mode instead."sv);
           }
         }
       } else {
@@ -316,7 +343,7 @@ Expect<void> Loader::loadModuleAOT(AST::AOTSection &AOTSection) {
       }
     }
   }
-  return {};
+  return Refusal;
 }
 
 } // namespace Loader

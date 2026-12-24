@@ -703,7 +703,9 @@ private:
   /// Change the state of a block that starts a slot or holds small slots, and
   /// move it to the list of that state.
   void moveBlock(uint32_t BlockIdx, BlockState State) noexcept;
-  /// Smallest free run with at least `Count` blocks, or 0.
+  /// A free run with at least `Count` blocks, or 0. The run is the smallest
+  /// one of the bin of `Count`, or else the first run of the next bin that has
+  /// one. Each run of a higher bin has more than `Count` blocks.
   uint32_t findRun(uint32_t Count) const noexcept;
   void linkRun(uint32_t Start, uint32_t Count) noexcept;
   void unlinkRun(uint32_t Start) noexcept;

@@ -82,11 +82,305 @@ jobs:
         run: |
           cd build
           LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure
+  stage-head-ubuntu:
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04 x86_64 (g++, Release)
+            compiler: g++
+            build_type: Release
+            options: ""
+          - name: Ubuntu 24.04 x86_64 (clang++, Debug)
+            compiler: clang++
+            build_type: Debug
+            options: ""
+          - name: Ubuntu 24.04 x86_64 (clang++, Release)
+            compiler: clang++
+            build_type: Release
+            options: ""
+          - name: Ubuntu 24.04 x86_64 refheap chunk (clang++, Release)
+            compiler: clang++
+            build_type: Release
+            options: -DWASMEDGE_REFHEAP_FORCE_CHUNK_MODE=ON
+          - name: Ubuntu 24.04 x86_64 LLVM off (g++, Debug)
+            compiler: g++
+            build_type: Debug
+            options: -DWASMEDGE_USE_LLVM=OFF
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Build
+        env:
+          COMPILER: ${{ matrix.compiler }}
+          BUILD_TYPE: ${{ matrix.build_type }}
+          OPTIONS: ${{ matrix.options }}
+        run: |
+          if [ "$COMPILER" = "g++" ]; then
+            export CC=gcc CXX=g++
+          else
+            export CC=clang CXX=clang++
+          fi
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON $OPTIONS .
+          cmake --build build
+      - name: Test
+        run: |
+          cd build
+          LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure
+  stage-head-aarch64:
+    permissions:
+      contents: read
+      packages: read
+    name: Ubuntu 20.04 aarch64 (clang++, Release)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-20.04:latest-arm@sha256:2275ea0aaed51cf990986b373afbc8f99fda5c7ec4249c7bea871c69964c4bfb
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # CTest 4.5.0 runs the tests with megabytes of output about 10 times slower (#5598).
+      - name: Downgrade CMake to 4.4.5
+        run: |
+          apt-get update
+          apt-get install -y --allow-downgrades 'cmake=4.4.5-*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Build
+        run: |
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Release -DWASMEDGE_LINK_LLVM_STATIC=ON -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build
+      - name: Test
+        run: |
+          cd build
+          LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure
+  stage-head-macos:
+    permissions:
+      contents: read
+    name: macOS 15 arm64 (clang++, Debug)
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          brew uninstall cmake || true
+          brew tap WasmEdge/llvm
+          brew trust WasmEdge/llvm
+          brew install llvm ninja
+          LLVM_VERSION=$(brew info --json llvm | jq -r '.[0].versions.stable')
+          LLD_VERSION=$(brew info --json WasmEdge/llvm/lld | jq -r '.[0].versions.stable')
+          if [ "$LLVM_VERSION" = "$LLD_VERSION" ]; then
+            LLD_FORMULA="WasmEdge/llvm/lld"
+            LLD_KEG="lld"
+          else
+            LLD_FORMULA="WasmEdge/llvm/lld@$LLVM_VERSION"
+            LLD_KEG="lld@$LLVM_VERSION"
+          fi
+          brew install "$LLD_FORMULA" || brew install --build-from-source "$LLD_FORMULA"
+          brew install cmake
+          brew link "$LLD_KEG" || true
+          brew link cmake || true
+          echo "LLD_KEG=$LLD_KEG" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          export CC=clang CXX=clang++
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug \
+            -DLLVM_DIR:PATH="$(brew --prefix)/opt/llvm/lib/cmake/llvm" \
+            -DLLD_DIR:PATH="$(brew --prefix)/opt/$LLD_KEG/lib/cmake/lld" \
+            -DWASMEDGE_LINK_LLVM_STATIC=ON -DWASMEDGE_BUILD_TESTS=ON \
+            -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build
+      - name: Test
+        run: |
+          cd build
+          DYLD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure
+  stage-head-windows:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows Server 2025 (clang-cl)
+            toolchain: clang-cl
+          - name: Windows Server 2025 (MSVC)
+            toolchain: msvc
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Install dependencies
+        run: |
+          choco install -y --no-progress ninja vswhere
+          $uri = "https://github.com/WasmEdge/llvm-windows/releases/download/llvmorg-23.1.6/LLVM-23.1.6-win64-MultiThreadedDLL.zip"
+          $llvm = "LLVM-23.1.6-win64-MultiThreadedDLL.zip"
+          Invoke-WebRequest -Uri $uri -HttpVersion 2.0 -OutFile $llvm
+          Expand-Archive -Path $llvm
+          Remove-Item -Path $llvm
+          $zip = "cmake-4.5.1-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/Kitware/CMake/releases/download/v4.5.1/$zip" -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c") { throw "$zip checksum mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $Env:RUNNER_TEMP
+          Remove-Item -Path $zip
+          echo "$Env:RUNNER_TEMP\cmake-4.5.1-windows-x86_64\bin" | Out-File -FilePath $Env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build
+        env:
+          TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          $vsPath = (vswhere -latest -property installationPath)
+          Import-Module (Join-Path $vsPath Common7\Tools\Microsoft.VisualStudio.DevShell.dll)
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64 -winsdk=10.0.26100.0"
+          $llvm_root = "$pwd\LLVM-23.1.6-win64-MultiThreadedDLL\LLVM-23.1.6-win64"
+          $flags = @()
+          if ($Env:TOOLCHAIN -eq "clang-cl") {
+            $Env:CC = "$llvm_root\bin\clang-cl.exe"
+            $Env:CXX = "$llvm_root\bin\clang-cl.exe"
+            $flags += "-DCMAKE_MT=mt"
+          } else {
+            $flags += "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW"
+            $flags += "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded"
+          }
+          cmake -Bbuild -GNinja -DCMAKE_SYSTEM_VERSION="10.0.26100.0" -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL -DLLVM_DIR:PATH="$llvm_root\lib\cmake\llvm" -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON @flags .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build
+      - name: Test
+        run: |
+          $vsPath = (vswhere -latest -property installationPath)
+          Import-Module (Join-Path $vsPath Common7\Tools\Microsoft.VisualStudio.DevShell.dll)
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64 -winsdk=10.0.26100.0"
+          $Env:PATH += ";$pwd\build\lib\api"
+          cd build
+          ctest --no-tests=error --output-on-failure
+  stage-head-armv7:
+    permissions:
+      contents: read
+    name: ARMv7 (cross-compile, QEMU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install the cross toolchain and the armhf libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          git config --global --add safe.directory $(pwd)
+          ./.github/scripts/setup-armhf.sh build
+          ./.github/scripts/setup-armhf.sh runtime
+      - name: Build
+        run: |
+          cmake -Bbuild \
+            -DCMAKE_TOOLCHAIN_FILE=$(pwd)/cmake/arm-linux-gnueabihf.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWASMEDGE_BUILD_TESTS=ON \
+            -DWASMEDGE_BUILD_TOOLS=ON \
+            -DWASMEDGE_BUILD_SHARED_LIB=ON \
+            -DWASMEDGE_USE_LLVM=ON \
+            -DLLVM_DIR=/usr/lib/arm-linux-gnueabihf/cmake/llvm-20 \
+            -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON \
+            .
+          cmake --build build -j $(nproc)
+      - name: Test
+        run: |
+          ./.github/scripts/run-armv7-tests.sh .
+  stage-head-asan:
+    permissions:
+      contents: read
+      packages: read
+    name: Ubuntu 24.04 x86_64 ASan and LSan (clang++, Debug)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+    container:
+      image: ghcr.io/wasmedge/devcontainer/ubuntu-24.04:latest@sha256:7fbeaf68a7c2ec22d7d6db7bbf0b8ebba9b3acb64f63c466f4e32d2c7d5c2ec4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Ensure git safe directory
+        run: |
+          git config --global --add safe.directory $(pwd)
+      - name: Build
+        run: |
+          export CC=clang CXX=clang++
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS=-fsanitize=address -DCMAKE_CXX_FLAGS=-fsanitize=address -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build --target wasmedgeGCTests wasmedgeRuntimeTests wasmedgeExecutorTests wasmedgeLLVMTests wasmedgePluginCPPTests
+      - name: Test
+        run: |
+          cd build
+          ASAN_OPTIONS=detect_leaks=1 LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure -R '^wasmedge(GC|Runtime|Executor|LLVM|PluginCPP)Tests$'
+  stage-head-tsan:
+    permissions:
+      contents: read
+    name: Ubuntu 24.04 x86_64 TSan, LLVM off (clang++, Debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+      - name: Build
+        run: |
+          export CC=clang CXX=clang++
+          cmake -Bbuild -GNinja -DCMAKE_BUILD_TYPE=Debug -DWASMEDGE_USE_LLVM=OFF -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread -DWASMEDGE_BUILD_TESTS=ON -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON .
+          cmake --build build --target wasmedgeGCTests wasmedgeRuntimeTests wasmedgeExecutorTests wasmedgeComponentTests wasmedgeVMTests
+      - name: Test
+        run: |
+          # ThreadSanitizer needs fewer random bits in the address space layout.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          cd build
+          LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure -R '^wasmedge(GC|Runtime|Executor|Component|VM)Tests$'
   legacy-fixtures:
     permissions:
       contents: read
       packages: read
-    name: Artifacts of the baseline compiler
+    name: Artifacts of old compilers
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -120,4 +414,4 @@ jobs:
           if grep -q 'SKIPPED' legacy.log; then
             echo "FAIL: a legacy test was skipped"; exit 1
           fi
-          grep -q 'OK.*BaselineArtifactStopEndsOneLoop' legacy.log
+          grep -q 'OK.*OldVariantsAreRefused' legacy.log

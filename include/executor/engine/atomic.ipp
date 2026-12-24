@@ -35,7 +35,8 @@ TypeT<T> Executor::runAtomicWaitOp(Runtime::StackManager &StackMgr,
   }
 
   return atomicWait<T>(MemInst, Address, RawValue.get<T>(),
-                       RawTimeout.get<int64_t>())
+                       RawTimeout.get<int64_t>(),
+                       StackMgr.getInvocation().getCurrentStop())
       .map_error([&Instr](auto E) {
         spdlog::error(E);
         spdlog::error(
@@ -362,8 +363,8 @@ Executor::runAtomicCompareExchangeOp(Runtime::StackManager &StackMgr,
 template <typename T>
 Expect<uint64_t>
 Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
-                     uint64_t Address, EndianValue<T> Expected,
-                     int64_t Timeout) noexcept {
+                     uint64_t Address, EndianValue<T> Expected, int64_t Timeout,
+                     StopState &Stop) noexcept {
   // The error message should be handled by the caller, or the AOT mode will
   // produce the duplicated messages.
   if (!MemInst.isShared()) {
@@ -386,7 +387,6 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
 
   // No lock is held when the scope ends, because the guards below end first.
   const GC::NativeScope Native(*Runtime::RefHeap::getGlobal()->getController());
-  auto &Stop = *CurrentStop;
   const auto *const Owner = Stop.Owner;
   if (unlikely(Owner == nullptr)) {
     return Unexpect(ErrCode::Value::Interrupted);

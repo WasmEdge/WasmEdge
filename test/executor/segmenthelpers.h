@@ -214,10 +214,15 @@ private:
   }();
 };
 
-/// The allocator of the process has no room for an array during the scope.
+/// The allocator of the process has no room for an array during the scope. A
+/// cycle frees the garbage first, so the cycles of a failed allocation free
+/// nothing.
 class FullHeap {
 public:
-  FullHeap() { getAllocator().setHeapLimit(getAllocator().getLiveBytes()); }
+  FullHeap() {
+    EXPECT_TRUE(getAllocator().getController().collect());
+    getAllocator().setHeapLimit(getAllocator().getLiveBytes());
+  }
   ~FullHeap() { getAllocator().setHeapLimit(UINT64_MAX); }
 
   static GC::Allocator &getAllocator() {

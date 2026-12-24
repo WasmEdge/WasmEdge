@@ -350,12 +350,34 @@ collectFrames(const StackManager &StackMgr, AST::Instruction PC,
   Result.reserve(FrameNum);
   for (size_t Idx = FrameNum; Idx > 0; Idx--) {
     const auto &Frame = Frames[Idx - 1];
-    // The bottom frame is a dummy frame pushed before entering a function.
-    if (Frame.Module == nullptr) {
+    const auto *const Native =
+        StackMgr.getNativeFrame(static_cast<uint32_t>(Idx - 1));
+    // The bottom frame is a dummy frame pushed before entering a function, and
+    // the scope of an instantiation is no call of a function.
+    if (Frame.Module == nullptr || (Native && !Native->Func)) {
       continue;
     }
     FrameInfo Info;
     Info.InstanceIdx = Spaces.getModuleIdx(Frame.Module);
+    if (Native) {
+      // A host or a compiled function keeps no state in this stack but its
+      // arguments. Its code offset is unknown and written as 0, and its
+      // operand stack is left empty. TODO: A compiled function that another
+      // one calls directly has no frame and is not reported.
+      const auto Funcs = Frame.Module->getFunctionInstances();
+      const auto FuncIter = std::find(Funcs.begin(), Funcs.end(), Native->Func);
+      if (FuncIter == Funcs.end()) {
+        continue;
+      }
+      Info.FuncIdx = static_cast<uint32_t>(FuncIter - Funcs.begin());
+      Info.Func = Native->Func;
+      if (Frame.Locals <= Frame.VPos && Frame.VPos <= ValueStack.size()) {
+        Info.Locals =
+            ValueStack.subspan(Frame.VPos - Frame.Locals, Frame.Locals);
+      }
+      Result.push_back(Info);
+      continue;
+    }
     // The callee frame holds the continuation after the call in this frame.
     const auto It = (Idx < FrameNum) ? Frames[Idx].From : PC;
     std::tie(Info.FuncIdx, Info.Func) = Resolver.resolve(Frame.Module, It);
@@ -402,8 +424,10 @@ std::vector<ValType> collectLocalTypes(const FunctionInstance *Func) noexcept {
   }
   const auto &Params = Func->getFuncType().getParamTypes();
   Types.insert(Types.end(), Params.begin(), Params.end());
-  for (const auto &[Count, Type] : Func->getLocals()) {
-    Types.insert(Types.end(), Count, Type);
+  if (Func->isWasmFunction()) {
+    for (const auto &[Count, Type] : Func->getLocals()) {
+      Types.insert(Types.end(), Count, Type);
+    }
   }
   return Types;
 }

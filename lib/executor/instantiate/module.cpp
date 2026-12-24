@@ -19,7 +19,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
                             Runtime::Instance::ModuleInstance &ModInst,
                             const AST::Module &Mod) {
   // Create the stack manager.
-  Runtime::StackManager StackMgr;
+  Runtime::StackManager StackMgr(Conf.getRuntimeConfigure().isEnableCoredump());
 
   auto ReportError = [](ASTNodeAttr Attr) {
     return [Attr](auto E) {
@@ -64,7 +64,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   instantiate(ModInst, TagSec);
 
   // Push a new frame {ModInst, locals:none}
-  StackMgr.pushFrame(&ModInst, AST::Instruction(), 0, 0);
+  StackMgr.pushInstantiationFrame(&ModInst);
 
   // Instantiate GlobalSection (GlobalSec)
   const AST::GlobalSection &GlobSec = Mod.getGlobalSection();

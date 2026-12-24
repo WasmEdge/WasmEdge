@@ -199,12 +199,12 @@ Expect<AST::Instruction> Executor::enterFunction(
     Runtime::CallingFrame CallFrame(this, ModInst);
 
     // Push frame.
-    StackMgr.pushFrame(Func.getModule(), // Module instance
-                       RetIt,            // Return PC
-                       ArgsN,            // Only args, no locals in stack
-                       RetsN,            // Returns num
-                       IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+    StackMgr.pushNativeFrame(Func,         // Function instance
+                             RetIt,        // Return PC
+                             ArgsN,        // Only args, no locals in stack
+                             RetsN,        // Returns num
+                             IsTailCall,   // For tail-call
+                             IsNativeEntry // For native entry
     );
 
     // Do the statistics if the statistics turned on.
@@ -267,12 +267,12 @@ Expect<AST::Instruction> Executor::enterFunction(
     // continuation.
 
     // Push frame.
-    StackMgr.pushFrame(Func.getModule(), // Module instance
-                       RetIt,            // Return PC
-                       ArgsN,            // Only args, no locals in stack
-                       RetsN,            // Returns num
-                       IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+    StackMgr.pushNativeFrame(Func,         // Function instance
+                             RetIt,        // Return PC
+                             ArgsN,        // Only args, no locals in stack
+                             RetsN,        // Returns num
+                             IsTailCall,   // For tail-call
+                             IsNativeEntry // For native entry
     );
 
     // Prepare arguments.

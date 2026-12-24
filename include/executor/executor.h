@@ -310,11 +310,29 @@ private:
       bool IsNativeEntry = false,
       const Runtime::Instance::ModuleInstance *CallerModInst = nullptr);
 
+  /// Remember a module that the unwinding of an exception leaves, for the
+  /// coredump of the exception when it is uncaught. Does nothing unless the
+  /// coredump is enabled.
+  void recordExceptionModule(
+      const Runtime::Instance::ModuleInstance *Module) const noexcept;
+
+  /// Write the coredump of the execution failing with `Code` when coredumps
+  /// are enabled, unless the error that is propagating has one already. `PC`
+  /// is the instruction that the innermost frame was executing, or nullptr
+  /// when it is unknown. `Entry` is the module of the invoked function, for
+  /// the case that the stack holds no frame.
+  void generateCoredump(
+      const Runtime::StackManager &StackMgr, AST::InstrView::iterator PC,
+      ErrCode Code,
+      const Runtime::Instance::ModuleInstance *Entry = nullptr) noexcept;
+
   /// Live module instances whose compiled code may be on the native stack at
   /// fault time: the current frame-stack modules plus every instance in a store
   /// reachable through their linked-module back-links. Rebuilt on each fault.
-  std::vector<const Runtime::Instance::ModuleInstance *>
-  collectLiveModules(const Runtime::StackManager &StackMgr) const noexcept;
+  /// `Seed` stands in for the frames when the stack holds none.
+  std::vector<const Runtime::Instance::ModuleInstance *> collectLiveModules(
+      const Runtime::StackManager &StackMgr,
+      const Runtime::Instance::ModuleInstance *Seed = nullptr) const noexcept;
 
   /// Helper function for branching to label.
   Expect<void> branchToLabel(Runtime::StackManager &StackMgr,
@@ -1152,6 +1170,12 @@ private:
   /// Record stack trace on error
   static thread_local std::array<StackTraceEntry, 256> StackTrace;
   static thread_local size_t StackTraceSize;
+  /// Whether the coredump of the error propagating out of the running
+  /// invocation was generated, or failed to be.
+  static thread_local bool CoredumpGenerated;
+  /// Modules that the unwinding of an exception has left, for its coredump.
+  static thread_local std::vector<const Runtime::Instance::ModuleInstance *>
+      ExceptionModules;
 
   /// WasmEdge configuration
   const Configure Conf;

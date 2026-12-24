@@ -724,22 +724,6 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
 
 } // namespace
 
-Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept {
-  std::vector<const ModuleInstance *> Modules;
-  for (const auto &Frame : StackMgr.getFramesSpan()) {
-    Modules.push_back(Frame.Module);
-  }
-  Modules.push_back(StackMgr.getModule());
-  Request Req;
-  Req.Modules = Modules;
-  Req.Stack = &StackMgr;
-  Req.PC = PC;
-  Req.ForWasmgdb = ForWasmgdb;
-  return generate(Req);
-}
-
 Expect<std::filesystem::path> generate(const Request &Req) noexcept {
   spdlog::info("Generating coredump..."sv);
 

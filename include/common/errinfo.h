@@ -589,15 +589,15 @@ struct fmt::formatter<WasmEdge::ErrInfo::InfoInstruction>
   auto format(const WasmEdge::ErrInfo::InfoInstruction &Info,
               FmtCtx &Ctx) WASMEDGE_FMT_CONST noexcept -> decltype(Ctx.out()) {
     using namespace std::literals;
-    uint16_t Payload = static_cast<uint16_t>(Info.Code);
+    const uint32_t Encoding = WasmEdge::OpCodeEncoding[Info.Code];
     fmt::memory_buffer Buffer;
     auto Iter = fmt::format_to(std::back_inserter(Buffer),
                                "    In instruction: {} ("sv, Info.Code);
-    if ((Payload >> 8) >= static_cast<uint16_t>(0xFCU)) {
-      Iter = fmt::format_to(Iter, "0x{:02x} "sv, Payload >> 8);
+    if ((Encoding >> 16) != 0) {
+      Iter = fmt::format_to(Iter, "0x{:02x} "sv, Encoding >> 16);
     }
     Iter = fmt::format_to(Iter, "0x{:02x}) , Bytecode offset: 0x{:08x}"sv,
-                          Payload & 0xFFU, Info.Offset);
+                          Encoding & 0xFFFFU, Info.Offset);
     if (!Info.Args.empty()) {
       Iter = fmt::format_to(Iter, " , Args: ["sv);
       for (uint32_t I = 0; I < Info.Args.size(); ++I) {

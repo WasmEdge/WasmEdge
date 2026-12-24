@@ -173,7 +173,24 @@ TEST(ErrInfoTest, InfoInstruction) {
                                             WasmEdge::TypeCode::ExternRef,
                                             WasmEdge::TypeCode::ExternRef});
   fmt::print("{}\n"sv, Info8);
-  EXPECT_TRUE(true);
+  // The opcode is printed as its binary encoding.
+  auto Format = [](WasmEdge::OpCode Code) {
+    return fmt::format("{}"sv, WasmEdge::ErrInfo::InfoInstruction(Code, 0x25));
+  };
+  EXPECT_EQ(Format(WasmEdge::OpCode::I32__add),
+            "    In instruction: i32.add (0x6a) , Bytecode offset: 0x00000025");
+  EXPECT_EQ(Format(WasmEdge::OpCode::Struct__new),
+            "    In instruction: struct.new (0xfb 0x00) , Bytecode offset: "
+            "0x00000025");
+  EXPECT_EQ(Format(WasmEdge::OpCode::I32__trunc_sat_f32_s),
+            "    In instruction: i32.trunc_sat_f32_s (0xfc 0x00) , Bytecode "
+            "offset: 0x00000025");
+  EXPECT_EQ(Format(WasmEdge::OpCode::I8x16__relaxed_swizzle),
+            "    In instruction: i8x16.relaxed_swizzle (0xfd 0x100) , Bytecode "
+            "offset: 0x00000025");
+  EXPECT_EQ(Format(WasmEdge::OpCode::I32__atomic__load),
+            "    In instruction: i32.atomic.load (0xfe 0x10) , Bytecode "
+            "offset: 0x00000025");
 }
 
 TEST(ErrInfoTest, InfoBoundary) {

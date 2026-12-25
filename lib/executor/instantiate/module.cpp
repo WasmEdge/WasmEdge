@@ -107,7 +107,9 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
 
     // Execute instruction.
     EXPECTED_TRY(runFunction(StackMgr, *FuncInst, {}).map_error([](auto E) {
-      spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+      if (E != ErrCode::Value::Terminated) {
+        spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+      }
       return E;
     }));
   }

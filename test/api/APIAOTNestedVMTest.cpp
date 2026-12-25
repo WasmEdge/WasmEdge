@@ -17,11 +17,13 @@ const char *PathNestedWasmCompiled = "aot_nested.wasm";
 // Data of the host functions.
 struct HostData {
   WasmEdge_ExecutorContext *Executor = nullptr;
+  WasmEdge_ExecutorContext *NestedExecutor = nullptr;
   uint32_t CalledHostFnCheck = 0;
   uint32_t CalledHostFnOverwrite = 0;
 };
 
-void callWasm(HostData &Data, const char *FnName);
+void callWasm(HostData &Data, WasmEdge_ExecutorContext *Executor,
+              const char *FnName);
 
 // Host function to check the executor of the calling frame.
 WasmEdge_Result hostFnCheck(void *Data,
@@ -41,12 +43,13 @@ WasmEdge_Result hostFnOverwrite(void *Data,
   // Function type: {} -> {}
   auto *Host = static_cast<HostData *>(Data);
   ++Host->CalledHostFnOverwrite;
-  callWasm(*Host, "wasmFnOverwrite");
+  callWasm(*Host, Host->NestedExecutor, "wasmFnOverwrite");
   return WasmEdge_Result_Success;
 }
 
 // Helper function to run a function of the compiled module in a new store.
-void callWasm(HostData &Data, const char *FnName) {
+void callWasm(HostData &Data, WasmEdge_ExecutorContext *Executor,
+              const char *FnName) {
   WasmEdge_String Name;
   WasmEdge_FunctionTypeContext *HostFType = nullptr;
   WasmEdge_FunctionInstanceContext *HostFunc = nullptr;
@@ -81,19 +84,19 @@ void callWasm(HostData &Data, const char *FnName) {
   WasmEdge_StringDelete(Name);
   WasmEdge_FunctionTypeDelete(HostFType);
   ASSERT_TRUE(WasmEdge_ResultOK(
-      WasmEdge_ExecutorRegisterImport(Data.Executor, Store, HostMod)));
+      WasmEdge_ExecutorRegisterImport(Executor, Store, HostMod)));
 
   // Instantiate the module and invoke the function.
   WasmEdge_ModuleInstanceContext *Instance = nullptr;
   ASSERT_TRUE(WasmEdge_ResultOK(
-      WasmEdge_ExecutorInstantiate(Data.Executor, &Instance, Store, Module)));
+      WasmEdge_ExecutorInstantiate(Executor, &Instance, Store, Module)));
   Name = WasmEdge_StringCreateByCString(FnName);
   WasmEdge_FunctionInstanceContext *WasmFn =
       WasmEdge_ModuleInstanceFindFunction(Instance, Name);
   WasmEdge_StringDelete(Name);
   ASSERT_NE(WasmFn, nullptr);
   ASSERT_TRUE(WasmEdge_ResultOK(
-      WasmEdge_ExecutorInvoke(Data.Executor, WasmFn, nullptr, 0, nullptr, 0)));
+      WasmEdge_ExecutorInvoke(Executor, WasmFn, nullptr, 0, nullptr, 0)));
 
   WasmEdge_ModuleInstanceDelete(Instance);
   WasmEdge_ModuleInstanceDelete(HostMod);
@@ -133,10 +136,12 @@ TEST(APIAOTNestedVMTest, NestedVM) {
 
   HostData Data;
   Data.Executor = WasmEdge_ExecutorCreate(nullptr, nullptr);
-  callWasm(Data, "wasmFn");
+  Data.NestedExecutor = WasmEdge_ExecutorCreate(nullptr, nullptr);
+  callWasm(Data, Data.Executor, "wasmFn");
   // wasmedge doesn't build GMock by default
   EXPECT_EQ(Data.CalledHostFnCheck, 2U);
   EXPECT_EQ(Data.CalledHostFnOverwrite, 1U);
+  WasmEdge_ExecutorDelete(Data.NestedExecutor);
   WasmEdge_ExecutorDelete(Data.Executor);
 }
 

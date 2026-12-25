@@ -31,7 +31,7 @@ jobs:
       ubuntu_latest: ${{ steps.readfile.outputs.ubuntu_latest }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -56,7 +56,7 @@ jobs:
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-20.04:latest-plugins@sha256:1fd3b94ae9ee50155d8aac65ccc1fee20b51142eb4a30f62e555020abd37b412'
+            docker_tag: 'ubuntu-20.04:latest-plugins@sha256:261f51ae5473d44d17f7b738ead6955b1deca38af3aa6ed16de3455072c53ff7'
             asset_tag: 'ubuntu20.04_x86_64'
             plugins: ${{ needs.prepare.outputs.ubuntu2004_x86_64 }}
           - runner: 'ubuntu-latest'
@@ -91,12 +91,12 @@ jobs:
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763'
+            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:6df136c802fab5dad98ecdde26d96b9e4d51ab091579e477f6a3b3ced12750c2'
             asset_tag: 'ubuntu24.04-clang'
             use_gcc: false
             plugins: ${{ needs.prepare.outputs.ubuntu_latest }}
           - runner: 'ubuntu-latest'
-            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:637afd916b40b47be99d2af7b4188e5e15f7efa139f25b13765c1bd33ab64763'
+            docker_tag: 'ubuntu-24.04:latest-plugins@sha256:6df136c802fab5dad98ecdde26d96b9e4d51ab091579e477f6a3b3ced12750c2'
             asset_tag: 'ubuntu24.04-gcc'
             use_gcc: true
             plugins: ${{ needs.prepare.outputs.ubuntu_latest }}
@@ -148,11 +148,11 @@ jobs:
       matrix:
         include:
           - runner: 'ubuntu-latest'
-            docker_tag: 'manylinux_2_28:latest-plugins@sha256:27c84ab02619660f755dcbf2c5cb210a76e9bd8b694a1e74f447b5720bd39d97'
+            docker_tag: 'manylinux_2_28:latest-plugins@sha256:4cf7027120aea32fa69274bce70806cee859b8c27b6a8a34fa89f425fa48de71'
             asset_tag: 'manylinux_2_28_x86_64'
             plugins: ${{ needs.prepare.outputs.manylinux_2_28_x86_64 }}
           - runner: 'ubuntu-24.04-arm'
-            docker_tag: 'manylinux_2_28:latest-plugins-arm@sha256:c61ba67ab373087c40b15688fdc0b36bd6bb5e444a9413088eea2f49d49c59f8'
+            docker_tag: 'manylinux_2_28:latest-plugins-arm@sha256:bd6a4c6188da0cd8a2b9834e63ce9d1a80f1780de75e8d6cd0b22be1d1cfa4dc'
             asset_tag: 'manylinux_2_28_aarch64'
             plugins: ${{ needs.prepare.outputs.manylinux_2_28_aarch64 }}
     name: ${{ matrix.asset_tag }}

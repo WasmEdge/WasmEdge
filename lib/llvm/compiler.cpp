@@ -9,6 +9,8 @@
 #include "common/spdlog.h"
 #include "data.h"
 #include "llvm.h"
+#include "runtime_libcalls.h"
+#include "llvm/codegen.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -115,9 +117,8 @@ Expect<void> Compiler::checkConfigure() noexcept {
   return {};
 }
 
-Expect<void> Compiler::optimize(LLVM::Module &LLModule,
-                                LLVM::TargetMachine &TM) noexcept {
-  spdlog::info("optimize start"sv);
+Expect<void> Compiler::createTargetMachine(LLVM::Module &LLModule,
+                                           LLVM::TargetMachine &TM) noexcept {
   auto Triple = LLModule.getTarget();
   auto [TheTarget, ErrorMessage] = LLVM::Target::getFromTriple(Triple);
   if (ErrorMessage) {
@@ -125,36 +126,49 @@ Expect<void> Compiler::optimize(LLVM::Module &LLModule,
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
+  // On RISC-V, use generic-rv64 with the extensions that the build requires.
+  // QEMU can report features that LLVM 20 rejects, such as zvl*b without v.
   std::string CPUName;
+  std::string CPUFeatures;
 #if defined(__riscv) && __riscv_xlen == 64
   CPUName = "generic-rv64"s;
+  CPUFeatures = getRISCVTargetFeatures(getHostRISCVFeatureProfile());
 #else
   if (!Conf.getCompilerConfigure().isGenericBinary()) {
     CPUName = LLVM::getHostCPUName().string_view();
+    CPUFeatures = LLVM::getHostCPUFeatures().string_view();
   } else {
     CPUName = "generic"s;
+#if defined(__s390x__) && defined(__VX__)
+    // The runtime passes references in vector registers.
+    CPUFeatures = "+vector"s;
+#else
+    CPUFeatures = getARMTargetFeatures(getHostARMRuntimeLibcallProfile());
+#endif
   }
 #endif
 
-  // On RISC-V we use generic-rv64 as the CPU, so also use default
-  // features; host features under QEMU can be inconsistent (e.g.
-  // zvl*b without v) which LLVM >= 20 rejects.
   TM = LLVM::TargetMachine::create(
-      TheTarget, Triple, CPUName.c_str(),
-#if defined(__riscv) && __riscv_xlen == 64
-      "",
-#else
-      LLVM::getHostCPUFeatures().unwrap(),
-#endif
+      TheTarget, Triple, CPUName.c_str(), CPUFeatures.c_str(),
       toLLVMCodeGenLevel(Conf.getCompilerConfigure().getOptimizationLevel()),
       LLVMRelocPIC, LLVMCodeModelDefault);
-#if LLVM_VERSION_MAJOR < 16
+#if LLVM_VERSION_MAJOR < 16 || UINTPTR_MAX == UINT32_MAX || defined(__s390x__)
   TM.setModuleDataLayout(LLModule);
 #endif
+  return {};
+}
+
+Expect<void> Compiler::optimize(LLVM::Module &LLModule,
+                                LLVM::TargetMachine &TM) noexcept {
+  spdlog::info("optimize start"sv);
 
 #if LLVM_VERSION_MAJOR < 13
   auto FP = LLVM::PassManager::createForModule(LLModule);
   auto MP = LLVM::PassManager::create();
+#if LLVM_VERSION_MAJOR < 10
+  disableLibraryCalls(LLModule, FP);
+  disableLibraryCalls(LLModule, MP);
+#endif
 
   TM.addAnalysisPasses(MP);
   TM.addAnalysisPasses(FP);
@@ -231,7 +245,8 @@ static LLVM::Context initLLVMModule(LLVM::Data &D) noexcept {
   return LLContext;
 }
 
-Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
+Expect<Data> Compiler::compile(const AST::Module &Module,
+                               Consumer Destination) noexcept {
   // Check that the module is validated.
   if (unlikely(!Module.getIsValidated())) {
     spdlog::error(ErrCode::Value::NotValidated);
@@ -244,6 +259,9 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
   LLVM::Data D;
   auto LLContext = initLLVMModule(D);
   auto &LLModule = D.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = D.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -261,6 +279,20 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
   compile(Module.getExportSection());
   // StartSection is not required for compilation.
 
+  D.extract().NativeLinker =
+      Destination == Consumer::CodeGen && CodeGen::usesNativeLinker(Conf);
+  if (Destination == Consumer::CodeGen) {
+    const auto Profile = getHostARMRuntimeLibcallProfile();
+    EXPECTED_TRY(validateARMTargetFloatABI(Profile, LLModule.getTarget()));
+    EXPECTED_TRY(addARMRuntimeLibcalls(LLModule, Profile));
+    if (needsRoundingLibcalls(TM)) {
+      EXPECTED_TRY(addRoundingLibcalls(LLModule));
+    }
+    if (needsMinMaxLibcalls(TM)) {
+      EXPECTED_TRY(addMinMaxLibcalls(LLModule));
+    }
+  }
+
   spdlog::info("verify start"sv);
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed: {}"sv,
@@ -268,7 +300,6 @@ Expect<Data> Compiler::compile(const AST::Module &Module) noexcept {
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
-  auto &TM = D.extract().TM;
   EXPECTED_TRY(optimize(LLModule, TM));
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
@@ -300,6 +331,7 @@ void Compiler::compile(const AST::TypeSection &TypeSec,
     FDecl.setVisibility(LLVMProtectedVisibility);
     FDecl.setDSOLocal(true);
     FDecl.setDLLStorageClass(LLVMDLLExportStorageClass);
+    FDecl.addFnAttr(Context->NoBuiltins);
     FDecl.addFnAttr(Context->NoStackArgProbe);
     FDecl.addFnAttr(Context->StrictFP);
     FDecl.addFnAttr(Context->UWTable);
@@ -368,7 +400,7 @@ void Compiler::compile(const AST::TypeSection &TypeSec,
           std::vector<LLVM::Type> FPTy(FTy.getNumParams());
           FTy.getParamTypes(FPTy);
 
-          const size_t ArgCount = FPTy.size() - 2;
+          const size_t ArgCount = CompType.getFuncType().getParamTypes().size();
           auto ModCtxPtr = F.getFirstParam();
           auto ExecCtxPtr = ModCtxPtr.getNextParam();
           auto RawFunc = LLVM::FunctionCallee{
@@ -386,14 +418,11 @@ void Compiler::compile(const AST::TypeSection &TypeSec,
                 FPTy[J + 2], RawArgs, Context->Int8Ty, J * LLVM::kValSize));
           }
 
+          if (CompType.getFuncType().getReturnTypes().size() > 1) {
+            Args.push_back(RawRets);
+          }
           auto Ret = Builder.createCall(RawFunc, Args);
-          if (RTy.isVoidTy()) {
-            // nothing to do
-          } else if (RTy.isStructTy()) {
-            auto Rets = unpackStruct(Builder, Ret);
-            Builder.createArrayPtrStore(Rets, RawRets, Context->Int8Ty,
-                                        LLVM::kValSize);
-          } else {
+          if (!RTy.isVoidTy()) {
             Builder.createValuePtrStore(Ret, RawRets, Context->Int8Ty);
           }
           Builder.createRetVoid();
@@ -445,6 +474,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
                                         FTy, LLVMInternalLinkage,
                                         fmt::format("f{}"sv, FuncID).c_str())};
       F.Fn.setDSOLocal(true);
+      F.Fn.addFnAttr(Context->NoBuiltins);
       F.Fn.addFnAttr(Context->NoStackArgProbe);
       F.Fn.addFnAttr(Context->StrictFP);
       F.Fn.addFnAttr(Context->UWTable);
@@ -456,11 +486,11 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
           LLVM::BasicBlock::create(Context->LLContext, F.Fn, "entry"));
 
       const auto ArgSize = FuncType.getParamTypes().size();
-      const auto RetSize =
-          RTy.isVoidTy() ? 0 : FuncType.getReturnTypes().size();
+      const auto RetSize = FuncType.getReturnTypes().size();
 
       LLVM::Value Args = Builder.createArray(ArgSize, LLVM::kValSize);
-      LLVM::Value Rets = Builder.createArray(RetSize, LLVM::kValSize);
+      LLVM::Value Rets =
+          Builder.createArray(RetSize > 1 ? 0 : RetSize, LLVM::kValSize);
 
       auto ModCtx = Builder.createLoad(Context->ModCtxTy, F.Fn.getFirstParam());
       auto Arg = F.Fn.getFirstParam().getNextParam();
@@ -468,6 +498,10 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
         Arg = Arg.getNextParam();
         Builder.createValuePtrStore(Arg, Args, Context->Int8Ty,
                                     I * LLVM::kValSize);
+      }
+
+      if (RetSize > 1) {
+        Rets = Arg.getNextParam();
       }
 
       Builder.createCall(
@@ -480,14 +514,11 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
           {Context->getModuleInst(Builder, ModCtx),
            Context->LLContext.getInt32(FuncID), Args, Rets});
 
-      if (RetSize == 0) {
-        Builder.createRetVoid();
-      } else if (RetSize == 1) {
+      if (RetSize == 1) {
         Builder.createRet(
             Builder.createValuePtrLoad(RTy, Rets, Context->Int8Ty));
       } else {
-        Builder.createAggregateRet(Builder.createArrayPtrLoad(
-            RetSize, RTy, Rets, Context->Int8Ty, LLVM::kValSize));
+        Builder.createRetVoid();
       }
 
       Context->Functions.emplace_back(TypeIdx, F, nullptr);
@@ -610,6 +641,7 @@ void Compiler::compileFunctionDeclarations(
     F.Fn.setVisibility(LLVMProtectedVisibility);
     F.Fn.setDSOLocal(true);
     F.Fn.setDLLStorageClass(LLVMDLLExportStorageClass);
+    F.Fn.addFnAttr(Context->NoBuiltins);
     F.Fn.addFnAttr(Context->NoStackArgProbe);
     F.Fn.addFnAttr(Context->StrictFP);
     F.Fn.addFnAttr(Context->UWTable);
@@ -674,12 +706,13 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                                             return false;
                                           }
                                         });
-  FunctionCompiler FC(
-      *Context, F, Locals, Conf.getCompilerConfigure().isInterruptible(),
-      Conf.getStatisticsConfigure().isInstructionCounting(),
-      Conf.getStatisticsConfigure().isCostMeasuring(),
-      Conf.getRuntimeConfigure().getRunMode() == RunMode::LazyJIT,
-      !IsSmallLeaf);
+  FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
+                      Conf.getCompilerConfigure().isInterruptible(),
+                      Conf.getStatisticsConfigure().isInstructionCounting(),
+                      Conf.getStatisticsConfigure().isCostMeasuring(),
+                      Conf.getRuntimeConfigure().getRunMode() ==
+                          RunMode::LazyJIT,
+                      !IsSmallLeaf);
   EXPECTED_TRY(FC.compile(*Code, std::move(Type)));
   F.Fn.eliminateUnreachableBlocks();
 
@@ -700,6 +733,9 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
   Data D;
   auto LLContext = initLLVMModule(D);
   auto &LLModule = D.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = D.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -752,6 +788,9 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   LLData.extract().resetModule();
   auto LLContext = initLLVMModule(LLData);
   auto &LLModule = LLData.extract().LLModule;
+  // The builder takes the alignment of loads and stores from the data layout.
+  auto &TM = LLData.extract().TM;
+  EXPECTED_TRY(createTargetMachine(LLModule, TM));
 
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
@@ -774,7 +813,6 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   }
   spdlog::info("[lazy-jit]: verify batch ({} funcs) done"sv, Sorted.size());
 
-  auto &TM = LLData.extract().TM;
   EXPECTED_TRY(optimize(LLModule, TM));
   if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,

@@ -41,16 +41,6 @@ if(WASMEDGE_PLUGIN_IMAGE)
   endif()
 endif()
 
-# WasmEdge plug-in: OpenCV-mini.
-if(WASMEDGE_PLUGIN_OPENCVMINI)
-  # wasmedge_opencvmini is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
-    add_subdirectory(wasmedge_opencvmini)
-  else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_OpenCVMini plug-in now.")
-  endif()
-endif()
-
 # WasmEdge plug-in: Stable-diffusion.
 if(WASMEDGE_PLUGIN_STABLEDIFFUSION)
   # wasmedge_stablediffusion is currently supported only on Linux and macOS.
@@ -72,13 +62,8 @@ if(WASMEDGE_PLUGIN_TENSORFLOW)
 endif()
 
 # WasmEdge plug-in: TensorFlow-Lite.
-if(WASMEDGE_PLUGIN_TENSORFLOWLITE)
-  # wasmedge_tensorflowlite is currently supported only on Linux and macOS.
-  if(CMAKE_SYSTEM_NAME MATCHES "Linux|Darwin")
-    add_subdirectory(wasmedge_tensorflowlite)
-  else()
-    message(WARNING "Only Linux and Darwin platforms support WasmEdge_TensorflowLite plug-in now.")
-  endif()
+if(TARGET wasmedgePluginWasmEdgeTensorflowLite)
+  add_subdirectory(wasmedge_tensorflowlite)
 endif()
 
 # WasmEdge plug-in: zlib.

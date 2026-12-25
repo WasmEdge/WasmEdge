@@ -33,6 +33,7 @@ struct Compiler::CompileContext {
   std::reference_wrapper<LLVM::Module> LLModule;
   LLVM::Attribute Cold;
   LLVM::Attribute NoAlias;
+  LLVM::Attribute NoBuiltins;
   LLVM::Attribute NoInline;
   LLVM::Attribute NoReturn;
   LLVM::Attribute ReadOnly;
@@ -68,37 +69,9 @@ struct Compiler::CompileContext {
   LLVM::Message SubtargetFeatures;
 
 #if defined(__x86_64__)
-#if defined(__XOP__)
-  bool SupportXOP = true;
-#else
   bool SupportXOP = false;
-#endif
-
-#if defined(__SSE4_1__)
-  bool SupportSSE4_1 = true;
-#else
   bool SupportSSE4_1 = false;
-#endif
-
-#if defined(__SSSE3__)
-  bool SupportSSSE3 = true;
-#else
   bool SupportSSSE3 = false;
-#endif
-
-#if defined(__SSE2__)
-  bool SupportSSE2 = true;
-#else
-  bool SupportSSE2 = false;
-#endif
-#endif
-
-#if defined(__aarch64__)
-#if defined(__ARM_NEON__) || defined(__ARM_NEON) || defined(__ARM_NEON_FP)
-  bool SupportNEON = true;
-#else
-  bool SupportNEON = false;
-#endif
 #endif
 
   std::vector<const AST::CompositeType *> CompositeTypes;
@@ -181,7 +154,7 @@ struct Compiler::CompileContext {
     auto Ty = Globals[Index];
     auto Array = Builder.createExtractValue(ModCtx, 4);
     auto VPtr = Builder.createLoad(
-        Int128PtrTy, Builder.createInBoundsGEP1(Int8PtrTy, Array,
+        Int128PtrTy, Builder.createInBoundsGEP1(Int128PtrTy, Array,
                                                 LLContext.getInt64(Index)));
     VPtr.setMetadata(LLContext, LLVM::Core::InvariantGroup,
                      LLVM::Metadata(LLContext, {}));
@@ -289,13 +262,6 @@ struct Compiler::CompileContext {
 bool isVoidReturn(WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const WasmEdge::ValType &ValType) noexcept;
-std::vector<LLVM::Type>
-toLLVMArgsType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
-               LLVM::Type ExecCtxPtrTy,
-               WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
-LLVM::Type
-toLLVMRetsType(LLVM::Context LLContext,
-               WasmEdge::Span<const WasmEdge::ValType> ValTypes) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const WasmEdge::AST::FunctionType &FuncType) noexcept;
@@ -303,8 +269,6 @@ LLVM::Value
 toLLVMConstantZero(LLVM::Context LLContext, const WasmEdge::ValType &ValType,
                    WasmEdge::Span<const WasmEdge::AST::CompositeType *const>
                        CompositeTypes) noexcept;
-std::vector<LLVM::Value> unpackStruct(LLVM::Builder &Builder,
-                                      LLVM::Value Struct) noexcept;
 LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const WasmEdge::AddressType AddrType) noexcept;
 std::vector<LLVM::Type>

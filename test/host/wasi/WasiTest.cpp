@@ -5482,6 +5482,75 @@ TEST(WasiTest, FdWriteAppendMovesOffsetToEnd) {
   Env.fini();
 }
 
+TEST(WasiTest, FdReadEndOfFile) {
+  SymlinkTestRoot Root("wasmedge-wasi-read-end");
+  std::ofstream(Root.Path / "data.txt", std::ios::binary) << "hello";
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto FdResult = Env.pathOpen(
+      RootFd, "data.txt"sv, static_cast<__wasi_lookupflags_t>(0),
+      static_cast<__wasi_oflags_t>(0),
+      __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_SEEK,
+      static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+  ASSERT_TRUE(FdResult);
+  const __wasi_fd_t Fd = *FdResult;
+
+  // The second buffer starts at the end of the file, then nothing is left.
+  std::array<uint8_t, 5> First{};
+  std::array<uint8_t, 5> Second{};
+  std::array<WasmEdge::Span<uint8_t>, 2> IOVs = {First, Second};
+  __wasi_size_t NRead = 0;
+  ASSERT_TRUE(Env.fdRead(Fd, IOVs, NRead));
+  EXPECT_EQ(WasmEdge::EndianValue(NRead).le(), UINT32_C(5));
+  EXPECT_EQ(std::string(First.begin(), First.end()), "hello");
+  ASSERT_TRUE(Env.fdRead(Fd, IOVs, NRead));
+  EXPECT_EQ(NRead, UINT32_C(0));
+
+  ASSERT_TRUE(Env.fdPread(Fd, IOVs, 1, NRead));
+  EXPECT_EQ(WasmEdge::EndianValue(NRead).le(), UINT32_C(4));
+  ASSERT_TRUE(Env.fdPread(Fd, IOVs, 5, NRead));
+  EXPECT_EQ(NRead, UINT32_C(0));
+
+  EXPECT_TRUE(Env.fdClose(Fd));
+  Env.fini();
+}
+
+TEST(WasiTest, PathOpenTruncate) {
+  // Test path_open with the truncate flag and without the create flag.
+  //
+  //   1.  A file that exists is emptied.
+  //   2.  A file that is missing is not created.
+  SymlinkTestRoot Root("wasmedge-wasi-open-truncate");
+  writeFile(Root.Path / "data.txt", "hello");
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  const auto Truncate = [&](std::string_view Name) -> __wasi_errno_t {
+    auto Fd = Env.pathOpen(RootFd, Name, static_cast<__wasi_lookupflags_t>(0),
+                           __WASI_OFLAGS_TRUNC, __WASI_RIGHTS_FD_WRITE,
+                           static_cast<__wasi_rights_t>(0),
+                           static_cast<__wasi_fdflags_t>(0));
+    if (!Fd) {
+      return Fd.error();
+    }
+    EXPECT_TRUE(Env.fdClose(*Fd));
+    return __WASI_ERRNO_SUCCESS;
+  };
+
+  // A file that exists is emptied.
+  EXPECT_EQ(Truncate("data.txt"sv), __WASI_ERRNO_SUCCESS);
+  EXPECT_EQ(readFile(Root.Path / "data.txt"), "");
+
+  // A file that is missing is not created.
+  EXPECT_EQ(Truncate("none.txt"sv), __WASI_ERRNO_NOENT);
+  EXPECT_FALSE(std::filesystem::exists(Root.Path / "none.txt"));
+
+  Env.fini();
+}
+
 TEST(WasiTest, PathNoFollowSymlink) {
   // Test the path functions that must not follow symlinks.
   //
@@ -6054,6 +6123,15 @@ TEST(WasiTest, CustomFds) {
     std::string_view ReadString(MemInst.getPointer<const char *>(BufPtr),
                                 TestString.length());
     EXPECT_EQ(ReadString, TestString);
+
+    // Nothing is left to read.
+    EXPECT_TRUE(
+        WasiFdRead.run(CallFrame,
+                       std::initializer_list<WasmEdge::ValVariant>{
+                           UINT32_C(0), IOVecPtr, UINT32_C(1), NReadPtr},
+                       Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(*MemInst.getPointer<const uint32_t *>(NReadPtr), UINT32_C(0));
 
     Cleanup(TestFd);
     Env.fini();
@@ -7187,7 +7265,7 @@ TEST(WasiTest, PointerAlignment) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // Clean up the created socket
-      __wasi_fd_t CreatedFd;
+      __wasi_fd_t CreatedFd = 0;
       EXPECT_TRUE(MemInst.loadValue(CreatedFd, AlignedRoFdPtr));
       WasmEdge::Host::WasiFdClose WasiFdClose(Env);
       std::array<WasmEdge::ValVariant, 1> CloseErrno;

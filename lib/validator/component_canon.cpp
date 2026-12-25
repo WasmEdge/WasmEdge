@@ -455,18 +455,29 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
   case ComponentCanonOpCode::Waitable__join:
     return PushBuiltin(I32V);
   case ComponentCanonOpCode::Thread__new_indirect: {
-    // The start type must be (func (param i32)) and the target a core table.
+    // The start type must be (func (param i32)) or (func (param i64)), and
+    // the target a core table.
     const auto *CT = S.getCoreType(Canon.getIndex());
-    const bool TypeOk =
+    const AST::FunctionType *Start =
         CT != nullptr && CT->Func != nullptr &&
-        CT->Func->getCompositeType().isFunc() &&
-        CT->Func->getCompositeType().getFuncType().getParamTypes() ==
-            std::vector<ValType>{I32V} &&
-        CT->Func->getCompositeType().getFuncType().getReturnTypes().empty();
-    if (!TypeOk) {
+                CT->Func->getCompositeType().isFunc()
+            ? &CT->Func->getCompositeType().getFuncType()
+            : nullptr;
+    if (Start == nullptr || !Start->getReturnTypes().empty() ||
+        (Start->getParamTypes() != std::vector<ValType>{I32V} &&
+         Start->getParamTypes() != std::vector<ValType>{I64V})) {
       spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
-      spdlog::error(
-          "    thread.new-indirect start type must be (func (param i32))."sv);
+      spdlog::error("    thread.new-indirect start type must be (func (param "
+                    "i32)) or (func (param i64))."sv);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
+    }
+    const ValType Ctx = Start->getParamTypes()[0];
+    // A 64-bit context is gated the same way a 64-bit context slot is.
+    if (Ctx == I64V && !Conf.hasProposal(Proposal::Memory64)) {
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      spdlog::error(ErrInfo::InfoProposal(Proposal::Memory64));
+      spdlog::error("    a 64-bit thread.new-indirect start type needs the "
+                    "memory64 proposal."sv);
       return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (Canon.getTargetIndex() >= S.CoreTables.size()) {
@@ -481,10 +492,11 @@ Validator::validate(const AST::Component::Canonical &Canon) noexcept {
       spdlog::error(ErrCode::Value::ComponentThreadTableType);
       return Unexpect(ErrCode::Value::ComponentThreadTableType);
     }
-    // The thread index carries the address type of the table.
-    return PushBuiltin(ValType(Tab != nullptr && Tab->getLimit().is64()
-                                   ? TypeCode::I64
-                                   : TypeCode::I32));
+    // The function index carries the address type of the table.
+    auto [Params, Results] = AST::Component::Canonical::getBuiltinCoreFuncType(
+        Canon.getOpCode(),
+        Tab != nullptr && Tab->getLimit().is64() ? I64V : I32V, Ctx);
+    return PushCoreFunc(std::move(Params), std::move(Results));
   }
   case ComponentCanonOpCode::Thread__resume_later:
     return PushBuiltin(I32V);

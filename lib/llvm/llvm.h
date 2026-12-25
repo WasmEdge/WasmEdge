@@ -15,7 +15,10 @@
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/Error.h>
+#include <llvm/Config/llvm-config.h>
+#ifdef WASMEDGE_USE_LLD
 #include <llvm-c/Object.h>
+#endif
 #if LLVM_VERSION_MAJOR < 11
 #else
 #include <llvm-c/Orc.h>
@@ -242,6 +245,7 @@ private:
 #endif
     LLVMInitializeNativeTarget();
     LLVMInitializeNativeAsmPrinter();
+    LLVMInitializeNativeAsmParser();
 
     Abs = getIntrinsicID("llvm.abs"sv);
     Ceil = getIntrinsicID("llvm.ceil"sv);
@@ -417,6 +421,9 @@ public:
   const char *getTarget() noexcept { return LLVMGetTarget(Ref); }
   void setTarget(const char *Triple) noexcept { LLVMSetTarget(Ref, Triple); }
   Context getContext() const noexcept { return LLVMGetModuleContext(Ref); }
+  void setModuleInlineAsm(std::string_view Assembly) noexcept {
+    LLVMSetModuleInlineAsm2(Ref, Assembly.data(), Assembly.size());
+  }
   inline Value addFunction(Type Ty, LLVMLinkage Linkage,
                            const char *Name = "") noexcept;
   inline Value addGlobal(Type Ty, bool IsConstant, LLVMLinkage Linkage,
@@ -558,12 +565,14 @@ public:
     swap(LHS.Ref, RHS.Ref);
   }
 
+#ifdef WASMEDGE_USE_LLD
   static std::pair<MemoryBuffer, Message> getFile(const char *Path) noexcept {
     std::pair<MemoryBuffer, Message> Result;
     LLVMCreateMemoryBufferWithContentsOfFile(Path, &Result.first.unwrap(),
                                              &Result.second.unwrap());
     return Result;
   }
+#endif
   const char *data() const noexcept { return LLVMGetBufferStart(Ref); }
   size_t size() const noexcept { return LLVMGetBufferSize(Ref); }
 
@@ -642,9 +651,6 @@ public:
   bool isIntegerTy() const noexcept {
     return LLVMGetTypeKind(Ref) == LLVMIntegerTypeKind;
   }
-  bool isStructTy() const noexcept {
-    return LLVMGetTypeKind(Ref) == LLVMStructTypeKind;
-  }
   bool isVectorTy() const noexcept {
     return LLVMGetTypeKind(Ref) == LLVMVectorTypeKind;
   }
@@ -713,12 +719,6 @@ public:
   Type getIntegerTruncatedType() const noexcept {
     return LLVMIntTypeInContext(LLVMGetTypeContext(Ref),
                                 getIntegerBitWidth() / 2);
-  }
-  unsigned int getStructNumElements() const noexcept {
-    return LLVMCountStructElementTypes(Ref);
-  }
-  Type getStructElementType(unsigned int Index) const noexcept {
-    return LLVMStructGetTypeAtIndex(Ref, Index);
   }
   Type getPointerTo(unsigned int AddressSpace = 0) const noexcept {
     return LLVMPointerType(Ref, AddressSpace);
@@ -1157,7 +1157,8 @@ void Value::setNoTailCall() noexcept {
 }
 
 static inline Message getDefaultTargetTriple() noexcept {
-  return LLVMGetDefaultTargetTriple();
+  Message Triple(LLVMGetDefaultTargetTriple());
+  return LLVMNormalizeTargetTriple(Triple.string_view().data());
 }
 static inline Message getHostCPUName() noexcept { return LLVMGetHostCPUName(); }
 static inline Message getHostCPUFeatures() noexcept {
@@ -1257,12 +1258,6 @@ public:
 
   Value createRetVoid() noexcept { return LLVMBuildRetVoid(Ref); }
   Value createRet(Value V) noexcept { return LLVMBuildRet(Ref, V.unwrap()); }
-  Value createAggregateRet(Span<const Value> RetVals) noexcept {
-    const auto Data = const_cast<LLVMValueRef *>(
-        reinterpret_cast<const LLVMValueRef *>(RetVals.data()));
-    const auto Size = static_cast<unsigned int>(RetVals.size());
-    return LLVMBuildAggregateRet(Ref, Data, Size);
-  }
   Value createBr(BasicBlock Dest) noexcept {
     return LLVMBuildBr(Ref, Dest.unwrap());
   }
@@ -1774,16 +1769,15 @@ public:
     createStore(V, createBitCast(VPtr, V.getType().getPointerTo(), Name));
   }
 
-  std::vector<Value> createArrayPtrLoad(size_t RetSize, Type Ty, Value Ptr,
+  std::vector<Value> createArrayPtrLoad(Span<const Type> Tys, Value Ptr,
                                         Type PtrTy, uint32_t Align = 1,
                                         const char *Name = "") noexcept {
     std::vector<Value> ValVec;
-    ValVec.reserve(RetSize);
-    for (size_t I = 0; I < RetSize; ++I) {
+    ValVec.reserve(Tys.size());
+    for (size_t I = 0; I < Tys.size(); ++I) {
       auto VPtr = createConstInBoundsGEP1_64(PtrTy, Ptr, I * Align, Name);
-      auto TargetTy = Ty.getStructElementType(static_cast<unsigned int>(I));
       ValVec.push_back(
-          createLoad(TargetTy, createBitCast(VPtr, TargetTy.getPointerTo())));
+          createLoad(Tys[I], createBitCast(VPtr, Tys[I].getPointerTo())));
     }
     return ValVec;
   }
@@ -1793,7 +1787,7 @@ public:
     for (size_t I = 0; I < Vals.size(); ++I) {
       auto VPtr = createConstInBoundsGEP1_64(PtrTy, Ptr, I * Align, Name);
       auto Val = Vals[I];
-      createStore(Val, createBitCast(VPtr, Val.getType().getPointerTo()), Name);
+      createStore(Val, createBitCast(VPtr, Val.getType().getPointerTo()));
     }
   }
 
@@ -1959,7 +1953,7 @@ public:
                                    Reloc, CodeModel);
   }
 
-#if LLVM_VERSION_MAJOR < 16
+#if LLVM_VERSION_MAJOR < 16 || UINTPTR_MAX == UINT32_MAX || defined(__s390x__)
   void setModuleDataLayout(Module &M) noexcept {
     auto DL = LLVMCreateTargetDataLayout(Ref);
     LLVMSetModuleDataLayout(M.unwrap(), DL);
@@ -1971,6 +1965,11 @@ public:
   void addAnalysisPasses(PassManager &P) noexcept {
     LLVMAddAnalysisPasses(Ref, P.unwrap());
   }
+#endif
+
+#if LLVM_VERSION_MAJOR < 15
+#else
+  void setEmitDwarfUnwindAlways() noexcept;
 #endif
 
   std::pair<MemoryBuffer, Message>
@@ -2072,6 +2071,7 @@ private:
 };
 #endif
 
+#ifdef WASMEDGE_USE_LLD
 class SectionIterator {
 public:
   constexpr SectionIterator() noexcept = default;
@@ -2198,6 +2198,7 @@ public:
 private:
   LLVMBinaryRef Ref = nullptr;
 };
+#endif
 
 class OrcThreadSafeContext {
 public:

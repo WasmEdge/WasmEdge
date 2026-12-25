@@ -321,9 +321,9 @@ TEST(ComponentRegressionTest, SampleBinaries) {
     //     )
     //     (core instance $indirect (;0;) (instantiate $Indirect))
     //     (alias core export $indirect "R1-dtor" (core func (;0;)))
-    //     (type $R1' (;0;) (resource (rep i32) (dtor (func 0))))
+    //     (type $R1' (;0;) (resource (rep i32) (dtor (core func 0))))
     //     (alias core export $indirect "R2-dtor" (core func (;1;)))
-    //     (type $R2' (;1;) (resource (rep i32) (dtor (func 1))))
+    //     (type $R2' (;1;) (resource (rep i32) (dtor (core func 1))))
     //     (export $R1 (;2;) "R1" (type $R1'))
     //     (export $R2 (;3;) "R2" (type $R2'))
     //     (core func $R1.resource.new (;2;) (canon resource.new $R1'))
@@ -965,8 +965,10 @@ TEST(ComponentRegressionTest, AliasIndexSpace) {
     //     (export "nested" (component $nested))     ;; exportComponent()
     //   )
     //   (instance $inst (instantiate (component $c)))
-    //   (alias export $inst "nested" (component $a)) ;; addComponent()
-    //   (export "comp2" (component $a))              ;; exportComponent()
+    //   ;; addComponent()
+    //   (alias export $inst "nested" (component $nested_alias))
+    //   ;; exportComponent()
+    //   (export "comp2" (component $nested_alias))
     // )
     std::array<WasmEdge::Byte, 181> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x04, 0x5b, 0x00, 0x61,
@@ -1428,8 +1430,8 @@ TEST(ComponentRegressionTest, OuterAliasResourceType) {
     //       (alias export 0 "sc" (type (;1;)))        ;; resource at type[1]
     //       (type (;2;)
     //         (instance
-    //           (alias outer 1 1 (type (;0;)))        ;; refers to resource
-    //           type[1] (export "n" (type (eq 0)))))
+    //           (alias outer 1 1 (type (;0;))) ;; refers to resource type[1]
+    //           (export "n" (type (eq 0)))))
     //       (export "a:b/d" (instance (type 2))))))
     std::array<WasmEdge::Byte, 65> Wasm{
         0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x37, 0x01,
@@ -1478,7 +1480,12 @@ TEST(ComponentRegressionTest, OuterAliasResourceType) {
 TEST(ComponentRegressionTest, ValueSectionStartArgumentRoundtrip) {
   // A value definition (u32 12345) passed to the start function, observed
   // through an exported getter.
-  //
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  VM::ComponentVM VM(Conf);
+
+  // wasm-tools cannot yet emit or read value sections; the value and start
+  // sections are hand-encoded per Binary.md.
   // (component
   //   (core module $M
   //     (global $g (mut i32) (i32.const 0))
@@ -1492,12 +1499,6 @@ TEST(ComponentRegressionTest, ValueSectionStartArgumentRoundtrip) {
   //   (value $v u32 12345)          ;; value section, hand-encoded
   //   (start $set (value $v))       ;; start section, hand-encoded
   //   (export "get" (func $get)))
-  // wasm-tools cannot yet emit or read value sections; the value and start
-  // sections are hand-encoded per Binary.md.
-  Configure Conf;
-  Conf.addProposal(Proposal::Component);
-  VM::ComponentVM VM(Conf);
-
   std::array<WasmEdge::Byte, 233> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x4f, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x01, 0x7f,
@@ -1534,12 +1535,20 @@ TEST(ComponentRegressionTest, ValueSectionStartArgumentRoundtrip) {
 TEST(ComponentRegressionTest, Memory64StringRoundtrip) {
   // A component over a 64-bit memory: the string parameter lowers through the
   // all-i64 realloc, and the result comes back through an i64 return area.
-  //
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  Conf.addProposal(Proposal::Memory64);
+  VM::ComponentVM VM(Conf);
+
   // (component
   //   (core module $M
   //     (memory (export "mem") i64 1)
   //     (global $next (mut i64) (i64.const 256))
-  //     (func (export "realloc") (param i64 i64 i64 i64) (result i64) ...)
+  //     (func (export "realloc") (param $oldp i64) (param $olds i64)
+  //       (param $align i64) (param $news i64) (result i64) (local $r i64)
+  //       (local.set $r (global.get $next))
+  //       (global.set $next (i64.add (global.get $next) (local.get $news)))
+  //       (local.get $r))
   //     (func (export "f") (param $p i64) (param $n i64) (result i64)
   //       (i64.store (i64.const 16) (local.get $p))
   //       (i64.store (i64.const 24) (local.get $n))
@@ -1549,11 +1558,6 @@ TEST(ComponentRegressionTest, Memory64StringRoundtrip) {
   //   (alias core export $m "realloc" (core func $realloc))
   //   (func (export "echo") (param "s" string) (result string)
   //     (canon lift (core func $m "f") (memory $mem) (realloc $realloc))))
-  Configure Conf;
-  Conf.addProposal(Proposal::Component);
-  Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
-
   std::array<WasmEdge::Byte, 308> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0xa8, 0x01, 0x00,
       0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x02, 0x60, 0x04,
@@ -1597,22 +1601,32 @@ TEST(ComponentRegressionTest, Memory64StringRoundtrip) {
 TEST(ComponentRegressionTest, ResourceRepI64Roundtrip) {
   // A resource represented by i64 (memory64 proposal): resource.new takes the
   // full 64-bit representation and resource.rep hands it back unchanged.
-  //
-  // (component
-  //   (core module $M
-  //     (import "" "resource.new" (func $new (param i64) (result i32)))
-  //     (import "" "resource.rep" (func $rep (param i32) (result i64)))
-  //     (import "" "resource.drop" (func $drop (param i32)))
-  //     (func (export "roundtrip") (param $v i64) (result i64) ...))
-  //   (type $r (resource (rep i64)))
-  //   (core func $new (canon resource.new $r)) ...
-  //   (func (export "roundtrip") (param "v" u64) (result u64)
-  //     (canon lift (core func $m "roundtrip"))))
   Configure Conf;
   Conf.addProposal(Proposal::Component);
   Conf.addProposal(Proposal::Memory64);
   VM::ComponentVM VM(Conf);
 
+  // (component
+  //   (core module $M
+  //     (import "" "resource.new" (func $new (param i64) (result i32)))
+  //     (import "" "resource.rep" (func $rep (param i32) (result i64)))
+  //     (import "" "resource.drop" (func $drop (param i32)))
+  //     (func (export "roundtrip") (param $v i64) (result i64)
+  //       (local $h i32) (local $r i64)
+  //       (local.set $h (call $new (local.get $v)))
+  //       (local.set $r (call $rep (local.get $h)))
+  //       (call $drop (local.get $h))
+  //       (local.get $r)))
+  //   (type $r (resource (rep i64)))
+  //   (core func $new (canon resource.new $r))
+  //   (core func $rep (canon resource.rep $r))
+  //   (core func $drop (canon resource.drop $r))
+  //   (core instance $m (instantiate $M (with "" (instance
+  //     (export "resource.new" (func $new))
+  //     (export "resource.rep" (func $rep))
+  //     (export "resource.drop" (func $drop))))))
+  //   (func (export "roundtrip") (param "v" u64) (result u64)
+  //     (canon lift (core func $m "roundtrip"))))
   std::array<WasmEdge::Byte, 369> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0xad, 0x01, 0x00,
       0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x14, 0x04, 0x60, 0x01,
@@ -1663,7 +1677,11 @@ TEST(ComponentRegressionTest, Context64Roundtrip) {
   // and context.get hands it back, so neither end truncates to 32 bits. The
   // core signatures follow the declared slot type, which is what makes the
   // core module's (param i64)/(result i64) imports match.
-  //
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+  Conf.addProposal(Proposal::Memory64);
+  VM::ComponentVM VM(Conf);
+
   // (component
   //   (core module $M
   //     (import "" "ctx-set" (func $set (param i64)))
@@ -1672,13 +1690,12 @@ TEST(ComponentRegressionTest, Context64Roundtrip) {
   //       local.get $v call $set call $get))
   //   (core func $set (canon context.set i64 0))
   //   (core func $get (canon context.get i64 0))
+  //   (core instance $args
+  //     (export "ctx-set" (func $set))
+  //     (export "ctx-get" (func $get)))
+  //   (core instance $m (instantiate $M (with "" (instance $args))))
   //   (func (export "roundtrip") (param "v" u64) (result u64)
   //     (canon lift (core func $m "roundtrip"))))
-  Configure Conf;
-  Conf.addProposal(Proposal::Component);
-  Conf.addProposal(Proposal::Memory64);
-  VM::ComponentVM VM(Conf);
-
   std::array<WasmEdge::Byte, 268> Wasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x70, 0x00, 0x61,
       0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e,
@@ -1728,6 +1745,7 @@ TEST(ComponentRegressionTest, RegisteredComponentExportResolves) {
   //   (component $C
   //     (import "m" (core module $M (export "get" (func (result i32)))))
   //     (component $Inner
+  //       (alias outer $C $M (core module $M))
   //       (core instance $m (instantiate $M))
   //       (func (export "get") (result u32) (canon lift (core func $m "get"))))
   //     (export "inner" (component $Inner)))
@@ -2079,8 +2097,10 @@ TEST(ComponentRegressionTest, StreamElemTypeMismatchTraps) {
   //   (type $s8 (stream u8))
   //   (type $s32 (stream u32))
   //   (core func $new (canon stream.new $s8))
-  //   (core func $read (canon stream.read $s32 async (memory $libc "mem")))
-  //   (core func $write (canon stream.write $s32 async (memory $libc "mem")))
+  //   (core func $read
+  //     (canon stream.read $s32 async (memory (core memory $libc "mem"))))
+  //   (core func $write
+  //     (canon stream.write $s32 async (memory (core memory $libc "mem"))))
   //   (core func $cancel (canon stream.cancel-read $s32))
   //   (core func $drop (canon stream.drop-readable $s32))
   //   (core module $m
@@ -2181,7 +2201,8 @@ TEST(ComponentRegressionTest, StreamElemTypeMismatchTraps) {
   //   (type $s1 (stream (own $r1)))
   //   (type $s2 (stream (own $r2)))
   //   (core func $new (canon stream.new $s1))
-  //   (core func $read (canon stream.read $s2 async (memory $libc "mem")))
+  //   (core func $read
+  //     (canon stream.read $s2 async (memory (core memory $libc "mem"))))
   //   (core module $m
   //     (import "c" "new" (func $new (result i64)))
   //     (import "c" "read" (func $read (param i32 i32 i32) (result i32)))
@@ -2495,7 +2516,7 @@ TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
   //   (alias export $i "m" (core module $m))
   //   (core instance $ci (instantiate $m))
   //   (func (export "run") (param "x" u32) (result u32)
-  //     (canon lift (core func $ci "g") (post-return (func $ci "post")))))
+  //     (canon lift (core func $ci "g") (post-return (core func $ci "post")))))
   std::array<WasmEdge::Byte, 127> PostWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x25, 0x01, 0x41,
       0x02, 0x00, 0x50, 0x04, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x01,
@@ -2519,8 +2540,8 @@ TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
   //   (alias export $i "m" (core module $m))
   //   (core instance $ci (instantiate $m))
   //   (func (export "run") (param "x" u32) (result u32)
-  //     (canon lift (core func $ci "g") (memory $ci "mem")
-  //       (realloc (func $ci "realloc")))))
+  //     (canon lift (core func $ci "g") (memory (core memory $ci "mem"))
+  //       (realloc (core func $ci "realloc")))))
   std::array<WasmEdge::Byte, 155> ReallocWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x34, 0x01, 0x41,
       0x02, 0x00, 0x50, 0x05, 0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01,
@@ -2545,7 +2566,8 @@ TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
   //   (alias export $i "m" (core module $m))
   //   (core instance $ci (instantiate $m))
   //   (func (export "run") async (param "x" u32) (result u32)
-  //     (canon lift (core func $ci "g") async (callback (func $ci "cb")))))
+  //     (canon lift (core func $ci "g") async
+  //       (callback (core func $ci "cb")))))
   std::array<WasmEdge::Byte, 127> CallbackWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x26, 0x01, 0x41,
       0x02, 0x00, 0x50, 0x04, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x01,
@@ -2565,7 +2587,7 @@ TEST(ComponentRegressionTest, ImportedCoreModuleTypeMismatchRejected) {
   //   (instance $i (instantiate $c))
   //   (alias export $i "m" (core module $m))
   //   (core instance $ci (instantiate $m))
-  //   (type $r (resource (rep i32) (dtor (func $ci "dtor")))))
+  //   (type $r (resource (rep i32) (dtor (core func $ci "dtor")))))
   std::array<WasmEdge::Byte, 86> DtorWasm{
       0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x1a, 0x01,
       0x41, 0x02, 0x00, 0x50, 0x02, 0x01, 0x60, 0x01, 0x7f, 0x00, 0x03,
@@ -3591,8 +3613,8 @@ TEST(ComponentRegressionTest, ImportedFuncValueTypesMatched) {
   //   (func (export "lst") (param "x" (list u32 2))
   //     (canon lift (core func $m "f2")))
   //   (func (export "map") (param "x" (map u32 u32))
-  //     (canon lift (core func $m "f2") (memory $m "mem")
-  //       (realloc (func $m "realloc"))))
+  //     (canon lift (core func $m "f2") (memory (core memory $m "mem"))
+  //       (realloc (core func $m "realloc"))))
   //   (func (export "opt") (param "x" (option u32))
   //     (canon lift (core func $m "f2")))
   //   (func (export "res") (param "x" (result u32 (error u32)))
@@ -3911,7 +3933,7 @@ TEST(ComponentRegressionTest, ReallocCannotLeaveInstance) {
   //         (i32.const 0)))
   //     (core instance $i (instantiate $m))
   //     (func (export "f") (result string)
-  //       (canon lift (core func $i "f") (memory $i "mem"))))
+  //       (canon lift (core func $i "f") (memory (core memory $i "mem")))))
   //   (instance $d (instantiate $D))
   //   (core func $new (canon waitable-set.new))
   //   (core module $libc
@@ -3923,7 +3945,8 @@ TEST(ComponentRegressionTest, ReallocCannotLeaveInstance) {
   //   (core instance $libc (instantiate $libc
   //     (with "c" (instance (export "new" (func $new))))))
   //   (core func $f (canon lower (func $d "f")
-  //     (memory $libc "mem") (realloc (func $libc "realloc"))))
+  //     (memory (core memory $libc "mem"))
+  //     (realloc (core func $libc "realloc"))))
   //   (core module $main
   //     (import "c" "f" (func $f (param i32)))
   //     (func (export "run") (call $f (i32.const 0))))
@@ -3982,7 +4005,7 @@ TEST(ComponentRegressionTest, ExplicitThreadReturnsAfterImplicitExit) {
   //   (core module $T (table (export "tbl") 1 funcref))
   //   (core instance $t (instantiate $T))
   //   (core type $ft (func (param i32)))
-  //   (core func $new (canon thread.new-indirect $ft (table $t "tbl")))
+  //   (core func $new (canon thread.new-indirect $ft (core table $t "tbl")))
   //   (core func $later (canon thread.resume-later))
   //   (core func $ret (canon task.return (result u32)))
   //   (core module $M
@@ -4034,6 +4057,224 @@ TEST(ComponentRegressionTest, ExplicitThreadReturnsAfterImplicitExit) {
   EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), 42U);
 }
 
+TEST(ComponentRegressionTest, ThreadNewIndirectContext64) {
+  // Test thread.new-indirect with a start type of an i64 context.
+  //
+  //   1.  The context reaches the thread whole.
+  //   2.  A 64-bit table takes an i64 index as well.
+  //   3.  A start function of another type traps.
+  //   4.  An empty slot of the table traps.
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+
+  // The context reaches the thread whole: it returns the upper half, 42.
+  {
+    // (component
+    //   (core module $T (table (export "tbl") 1 funcref))
+    //   (core instance $t (instantiate $T))
+    //   (core type $ft (func (param i64)))
+    //   (core func $new (canon thread.new-indirect $ft (core table $t "tbl")))
+    //   (core func $later (canon thread.resume-later))
+    //   (core func $ret (canon task.return (result u32)))
+    //   (core module $M
+    //     (import "" "tbl" (table 1 funcref))
+    //     (import "" "new" (func $new (param i32 i64) (result i32)))
+    //     (import "" "later" (func $later (param i32)))
+    //     (import "" "ret" (func $ret (param i32)))
+    //     (func $worker (param i64)
+    //       (call $ret (i32.wrap_i64 (i64.shr_u (local.get 0) (i64.const
+    //       32)))))
+    //     (elem (i32.const 0) $worker)
+    //     (func (export "f")
+    //       (call $later (call $new (i32.const 0) (i64.const 0x2a00000000)))))
+    //   (core instance $m (instantiate $M (with "" (instance
+    //     (export "tbl" (table $t "tbl"))
+    //     (export "new" (func $new))
+    //     (export "later" (func $later))
+    //     (export "ret" (func $ret))))))
+    //   (func (export "f") async (result u32)
+    //     (canon lift (core func $m "f") async)))
+    std::array<WasmEdge::Byte, 266> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x17, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
+        0x07, 0x07, 0x01, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x00, 0x02, 0x04, 0x01,
+        0x00, 0x00, 0x00, 0x03, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x06, 0x09,
+        0x01, 0x00, 0x01, 0x01, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x08, 0x09, 0x03,
+        0x27, 0x00, 0x00, 0x28, 0x09, 0x00, 0x79, 0x00, 0x01, 0x72, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x02, 0x7f,
+        0x7e, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7e, 0x00, 0x60,
+        0x00, 0x00, 0x02, 0x21, 0x04, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x70,
+        0x00, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x00, 0x05, 0x6c,
+        0x61, 0x74, 0x65, 0x72, 0x00, 0x01, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00,
+        0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00,
+        0x04, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x03, 0x0a, 0x1c,
+        0x02, 0x0a, 0x00, 0x20, 0x00, 0x42, 0x20, 0x88, 0xa7, 0x10, 0x02, 0x0b,
+        0x0f, 0x00, 0x41, 0x00, 0x42, 0x80, 0x80, 0x80, 0x80, 0xa0, 0x05, 0x10,
+        0x00, 0x10, 0x01, 0x0b, 0x06, 0x09, 0x01, 0x00, 0x01, 0x01, 0x00, 0x03,
+        0x74, 0x62, 0x6c, 0x02, 0x23, 0x02, 0x01, 0x04, 0x03, 0x74, 0x62, 0x6c,
+        0x01, 0x01, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x05, 0x6c, 0x61, 0x74,
+        0x65, 0x72, 0x00, 0x01, 0x03, 0x72, 0x65, 0x74, 0x00, 0x02, 0x00, 0x01,
+        0x01, 0x00, 0x12, 0x01, 0x07, 0x05, 0x01, 0x43, 0x00, 0x00, 0x79, 0x06,
+        0x07, 0x01, 0x00, 0x00, 0x01, 0x02, 0x01, 0x66, 0x08, 0x07, 0x01, 0x00,
+        0x00, 0x03, 0x01, 0x06, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01,
+        0x00, 0x00};
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Res = VM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), 42U);
+  }
+
+  // A 64-bit table takes an i64 index as well.
+  {
+    // (component
+    //   (core module $T (table (export "tbl") i64 1 funcref))
+    //   (core instance $t (instantiate $T))
+    //   (core type $ft (func (param i64)))
+    //   (core func $new (canon thread.new-indirect $ft (core table $t "tbl")))
+    //   (core func $later (canon thread.resume-later))
+    //   (core func $ret (canon task.return (result u32)))
+    //   (core module $M
+    //     (import "" "tbl" (table i64 1 funcref))
+    //     (import "" "new" (func $new (param i64 i64) (result i32)))
+    //     (import "" "later" (func $later (param i32)))
+    //     (import "" "ret" (func $ret (param i32)))
+    //     (func $worker (param i64)
+    //       (call $ret (i32.wrap_i64 (i64.shr_u (local.get 0) (i64.const
+    //       32)))))
+    //     (elem (i64.const 0) $worker)
+    //     (func (export "f")
+    //       (call $later (call $new (i64.const 0) (i64.const 0x2a00000000)))))
+    //   (core instance $m (instantiate $M (with "" (instance
+    //     (export "tbl" (table $t "tbl"))
+    //     (export "new" (func $new))
+    //     (export "later" (func $later))
+    //     (export "ret" (func $ret))))))
+    //   (func (export "f") async (result u32)
+    //     (canon lift (core func $m "f") async)))
+    std::array<WasmEdge::Byte, 266> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x17, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x04, 0x01,
+        0x07, 0x07, 0x01, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x00, 0x02, 0x04, 0x01,
+        0x00, 0x00, 0x00, 0x03, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x06, 0x09,
+        0x01, 0x00, 0x01, 0x01, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x08, 0x09, 0x03,
+        0x27, 0x00, 0x00, 0x28, 0x09, 0x00, 0x79, 0x00, 0x01, 0x72, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x02, 0x7e,
+        0x7e, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x01, 0x7e, 0x00, 0x60,
+        0x00, 0x00, 0x02, 0x21, 0x04, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x70,
+        0x04, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x00, 0x05, 0x6c,
+        0x61, 0x74, 0x65, 0x72, 0x00, 0x01, 0x00, 0x03, 0x72, 0x65, 0x74, 0x00,
+        0x01, 0x03, 0x03, 0x02, 0x02, 0x03, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00,
+        0x04, 0x09, 0x07, 0x01, 0x00, 0x42, 0x00, 0x0b, 0x01, 0x03, 0x0a, 0x1c,
+        0x02, 0x0a, 0x00, 0x20, 0x00, 0x42, 0x20, 0x88, 0xa7, 0x10, 0x02, 0x0b,
+        0x0f, 0x00, 0x42, 0x00, 0x42, 0x80, 0x80, 0x80, 0x80, 0xa0, 0x05, 0x10,
+        0x00, 0x10, 0x01, 0x0b, 0x06, 0x09, 0x01, 0x00, 0x01, 0x01, 0x00, 0x03,
+        0x74, 0x62, 0x6c, 0x02, 0x23, 0x02, 0x01, 0x04, 0x03, 0x74, 0x62, 0x6c,
+        0x01, 0x01, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x05, 0x6c, 0x61, 0x74,
+        0x65, 0x72, 0x00, 0x01, 0x03, 0x72, 0x65, 0x74, 0x00, 0x02, 0x00, 0x01,
+        0x01, 0x00, 0x12, 0x01, 0x07, 0x05, 0x01, 0x43, 0x00, 0x00, 0x79, 0x06,
+        0x07, 0x01, 0x00, 0x00, 0x01, 0x02, 0x01, 0x66, 0x08, 0x07, 0x01, 0x00,
+        0x00, 0x03, 0x01, 0x06, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01,
+        0x00, 0x00};
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Res = VM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ(std::get<uint32_t>((*Res)[0].first), 42U);
+  }
+
+  // A start function of another type traps.
+  {
+    // (component
+    //   (core module $T (table (export "tbl") 1 funcref))
+    //   (core instance $t (instantiate $T))
+    //   (core type $ft (func (param i64)))
+    //   (core func $new (canon thread.new-indirect $ft (core table $t "tbl")))
+    //   (core module $M
+    //     (import "" "tbl" (table 1 funcref))
+    //     (import "" "new" (func $new (param i32 i64) (result i32)))
+    //     (func $worker (param i32))
+    //     (elem (i32.const 0) $worker)
+    //     (func (export "f")
+    //       (drop (call $new (i32.const 0) (i64.const 42)))))
+    //   (core instance $m (instantiate $M (with "" (instance
+    //     (export "tbl" (table $t "tbl"))
+    //     (export "new" (func $new))))))
+    //   (func (export "f") (canon lift (core func $m "f"))))
+    std::array<WasmEdge::Byte, 212> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x17, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
+        0x07, 0x07, 0x01, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x00, 0x02, 0x04, 0x01,
+        0x00, 0x00, 0x00, 0x03, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x06, 0x09,
+        0x01, 0x00, 0x01, 0x01, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x08, 0x04, 0x01,
+        0x27, 0x00, 0x00, 0x01, 0x50, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x0e, 0x03, 0x60, 0x02, 0x7f, 0x7e, 0x01, 0x7f, 0x60, 0x01,
+        0x7f, 0x00, 0x60, 0x00, 0x00, 0x02, 0x11, 0x02, 0x00, 0x03, 0x74, 0x62,
+        0x6c, 0x01, 0x70, 0x00, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00,
+        0x03, 0x03, 0x02, 0x01, 0x02, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x02,
+        0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x01, 0x0a, 0x0e, 0x02,
+        0x02, 0x00, 0x0b, 0x09, 0x00, 0x41, 0x00, 0x42, 0x2a, 0x10, 0x00, 0x1a,
+        0x0b, 0x06, 0x09, 0x01, 0x00, 0x01, 0x01, 0x00, 0x03, 0x74, 0x62, 0x6c,
+        0x02, 0x15, 0x02, 0x01, 0x02, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x01, 0x03,
+        0x6e, 0x65, 0x77, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x12, 0x01, 0x07,
+        0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06, 0x07, 0x01, 0x00, 0x00, 0x01,
+        0x02, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x0b,
+        0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00, 0x00};
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Res = VM.execute("f");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentThreadStartTypeMismatch);
+  }
+
+  // An empty slot of the table traps.
+  {
+    // (component
+    //   (core module $T (table (export "tbl") 1 funcref))
+    //   (core instance $t (instantiate $T))
+    //   (core type $ft (func (param i64)))
+    //   (core func $new (canon thread.new-indirect $ft (core table $t "tbl")))
+    //   (core module $M
+    //     (import "" "new" (func $new (param i32 i64) (result i32)))
+    //     (func (export "f")
+    //       (drop (call $new (i32.const 0) (i64.const 42)))))
+    //   (core instance $m (instantiate $M (with "" (instance
+    //     (export "new" (func $new))))))
+    //   (func (export "f") (canon lift (core func $m "f"))))
+    std::array<WasmEdge::Byte, 169> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x17, 0x00, 0x61,
+        0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
+        0x07, 0x07, 0x01, 0x03, 0x74, 0x62, 0x6c, 0x01, 0x00, 0x02, 0x04, 0x01,
+        0x00, 0x00, 0x00, 0x03, 0x05, 0x01, 0x60, 0x01, 0x7e, 0x00, 0x06, 0x09,
+        0x01, 0x00, 0x01, 0x01, 0x00, 0x03, 0x74, 0x62, 0x6c, 0x08, 0x04, 0x01,
+        0x27, 0x00, 0x00, 0x01, 0x36, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x0a, 0x02, 0x60, 0x02, 0x7f, 0x7e, 0x01, 0x7f, 0x60, 0x00,
+        0x00, 0x02, 0x08, 0x01, 0x00, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x03,
+        0x02, 0x01, 0x01, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x01, 0x0a, 0x0b,
+        0x01, 0x09, 0x00, 0x41, 0x00, 0x42, 0x2a, 0x10, 0x00, 0x1a, 0x0b, 0x02,
+        0x0f, 0x02, 0x01, 0x01, 0x03, 0x6e, 0x65, 0x77, 0x00, 0x00, 0x00, 0x01,
+        0x01, 0x00, 0x12, 0x01, 0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00, 0x06,
+        0x07, 0x01, 0x00, 0x00, 0x01, 0x02, 0x01, 0x66, 0x08, 0x06, 0x01, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x0b, 0x07, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00,
+        0x00};
+    VM::ComponentVM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Res = VM.execute("f");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ComponentThreadStartTypeMismatch);
+  }
+}
+
 TEST(ComponentRegressionTest, BadCallbackCodeTrapsWithPendingCancel) {
   Configure Conf;
   Conf.addProposal(Proposal::Component);
@@ -4058,7 +4299,7 @@ TEST(ComponentRegressionTest, BadCallbackCodeTrapsWithPendingCancel) {
   //       (export "cancel" (func $cancel))))))
   //     (func (export "f") async
   //       (canon lift (core func $m "f") async
-  //         (callback (func $m "cb")))))
+  //         (callback (core func $m "cb")))))
   //   (component $Caller
   //     (import "f" (func $f async))
   //     (core func $f (canon lower (func $f) async))

@@ -61,15 +61,14 @@ using uint8x16_t = SIMDArray<uint8_t, 16>;
 using doublex2_t = SIMDArray<double, 16>;
 using floatx4_t = SIMDArray<float, 16>;
 
-/// Raw 128-bit storage passed in a vector register across the AOT boundary.
-/// It does not depend on the cxx26::simd backend, so CXX26_SIMD_FORCE_GENERIC
-/// keeps the AOT and JIT calling convention.
+/// 128-bit AOT boundary type, independent of the cxx26::simd backend.
 #if defined(__GNUC__) || defined(__clang__)
+// Matches the LLVM <2 x i64> return on x86-64, AArch64 and RV64 without V.
 using RawV128 [[gnu::vector_size(16)]] = uint64_t;
 #elif defined(_M_X64)
 using RawV128 = __m128i;
 #else
-// Returned as an aggregate, which can break the vector return of ref.func.
+// The aggregate return can differ from the LLVM vector return.
 using RawV128 = std::array<uint64_t, 2>;
 #endif
 
@@ -323,6 +322,9 @@ public:
 
 private:
   union {
+    // Compiled code passes a ValType to the runtime as an i64, so both need the
+    // same alignment.
+    uint64_t Value;
     uint8_t Raw[8];
     struct {
       uint16_t Padding;
@@ -632,8 +634,11 @@ retrieveFuncRef(const RefVariant &Val) {
   return Val.getPtr<Runtime::Instance::FunctionInstance>();
 }
 
-template <typename T> inline T &retrieveExternRef(const RefVariant &Val) {
-  return *Val.getPtr<T>();
+template <typename T> inline T *retrieveExternRef(const RefVariant &Val) {
+  if (!Val.getType().isExternRefType()) {
+    return nullptr;
+  }
+  return Val.getPtr<T>();
 }
 
 // <<<<<<<< Functions to retrieve reference inners <<<<<<<<<<<<<<<<<<<<<<<<<<<<<

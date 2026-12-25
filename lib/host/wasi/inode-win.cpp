@@ -129,6 +129,8 @@ WasiExpect<std::tuple<DWORD_, DWORD_, DWORD_>> inline constexpr getOpenFlags(
   case __WASI_OFLAGS_TRUNC:
   case __WASI_OFLAGS_EXCL | __WASI_OFLAGS_TRUNC:
     if (VFSFlags & VFS::Write) {
+      // TRUNCATE_EXISTING is refused without the GENERIC_WRITE bit itself.
+      AccessFlags |= GENERIC_WRITE_;
       CreationDisposition = TRUNCATE_EXISTING_;
     } else {
       CreationDisposition = OPEN_EXISTING_;
@@ -395,7 +397,7 @@ bool HandleHolder::reopen(const DWORD_ AccessFlags, const DWORD_ ShareFlags,
 }
 
 void HandleHolder::reset() noexcept {
-  if (likely(ok())) {
+  if (unlikely(ok())) {
     switch (Type) {
     case HandleType::NormalHandle:
       CloseHandle(Handle);
@@ -944,8 +946,12 @@ WasiExpect<void> INode::fdPread(Span<Span<uint8_t>> IOVs,
     Query.hEvent = nullptr;
     if (!ReadFile(Handle, IOV.data(), static_cast<uint32_t>(IOV.size()),
                   nullptr, &Query)) {
-      if (unlikely(GetLastError() != ERROR_IO_PENDING_)) {
-        Result = WasiUnexpect(detail::fromLastError(GetLastError()));
+      if (const auto Error = GetLastError();
+          unlikely(Error != ERROR_IO_PENDING_)) {
+        // At the end of the file, no read is pending and nothing is left.
+        if (Error != ERROR_HANDLE_EOF_) {
+          Result = WasiUnexpect(detail::fromLastError(Error));
+        }
         Queries.resize(I);
         break;
       }
@@ -1041,8 +1047,12 @@ WasiExpect<void> INode::fdRead(Span<Span<uint8_t>> IOVs,
     Query.hEvent = nullptr;
     if (!ReadFile(Handle, IOV.data(), static_cast<uint32_t>(IOV.size()),
                   nullptr, &Query)) {
-      if (unlikely(GetLastError() != ERROR_IO_PENDING_)) {
-        Result = WasiUnexpect(detail::fromLastError(GetLastError()));
+      if (const auto Error = GetLastError();
+          unlikely(Error != ERROR_IO_PENDING_)) {
+        // At the end of the file, no read is pending and nothing is left.
+        if (Error != ERROR_HANDLE_EOF_) {
+          Result = WasiUnexpect(detail::fromLastError(Error));
+        }
         Queries.resize(I);
         break;
       }

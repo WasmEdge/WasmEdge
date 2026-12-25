@@ -17,13 +17,20 @@
       let
         pkgs = import nixpkgs { inherit system; };
         llvmPackages = pkgs.llvmPackages_18;
+        openssl_3_5 = pkgs.openssl_3_3.overrideAttrs (_: rec {
+          version = "3.5.10";
+          src = pkgs.fetchurl {
+            url = "https://github.com/openssl/openssl/releases/download/openssl-${version}/openssl-${version}.tar.gz";
+            sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03";
+          };
+          patches = [ ];
+        });
 
         wasmedge_buildInputs = with pkgs; [
           cmake
           llvmPackages.clang-unwrapped
           llvmPackages.lld
           llvmPackages.llvm
-          openssl
           pkg-config
           libxml2
           spdlog
@@ -52,6 +59,7 @@
             wasmedge
             ninja
             gcovr
+            openssl_3_5
           ] ++ wasmedge_buildInputs;
 
           LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";

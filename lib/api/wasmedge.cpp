@@ -558,7 +558,9 @@ WasmEdge::Expect<void> compileBytes(WasmEdge_CompilerContext &Cxt,
   EXPECTED_TRY(auto Input, Cxt.Load.parseCompileInput(Data));
   EXPECTED_TRY(Cxt.Valid.validate(*Input.Module));
   EXPECTED_TRY(auto Binary, Cxt.Load.compileBinary(Input));
-  EXPECTED_TRY(auto Compiled, Cxt.Compiler.compile(*Input.Module));
+  EXPECTED_TRY(auto Compiled,
+               Cxt.Compiler.compile(
+                   *Input.Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen));
   return Cxt.CodeGen.codegen(Binary, std::move(Compiled), OutputPath);
 }
 #endif
@@ -839,7 +841,7 @@ WasmEdge_ValueGetExternRef(const WasmEdge_Value Val) noexcept {
   if (!genValType(Val.Type).isExternRefType()) {
     return nullptr;
   }
-  return Ref.getPtr<void>();
+  return WasmEdge::retrieveExternRef<void>(Ref);
 }
 
 // <<<<<<<< WasmEdge value functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

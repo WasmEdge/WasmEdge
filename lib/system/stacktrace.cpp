@@ -12,14 +12,43 @@
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
 #elif WASMEDGE_OS_LINUX
+#include <dlfcn.h>
 #include <pthread.h>
 #include <unwind.h>
 #elif WASMEDGE_OS_MACOS
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <pthread.h>
+#include <unwind.h>
 #endif
 
 namespace WasmEdge {
+
+namespace {
+
+// Start of the function that holds Address. Null if the unwinder knows no
+// function there.
+void *getFunctionStart([[maybe_unused]] void *Address) noexcept {
+#if (WASMEDGE_OS_LINUX && !defined(__ARM_EABI__)) || WASMEDGE_OS_MACOS
+  return _Unwind_FindEnclosingFunction(Address);
+#else
+  return nullptr;
+#endif
+}
+
+// Base address of the image that holds Address. Null if no image holds it, as
+// for the code that is compiled or mapped at run time.
+const void *getImageBase([[maybe_unused]] const void *Address) noexcept {
+#if WASMEDGE_OS_LINUX || WASMEDGE_OS_MACOS
+  Dl_info Info;
+  if (dladdr(Address, &Info) != 0) {
+    return Info.dli_fbase;
+  }
+#endif
+  return nullptr;
+}
+
+} // namespace
 
 Span<void *const> stackTrace(Span<void *> Buffer) noexcept {
 #if WASMEDGE_OS_WINDOWS
@@ -192,12 +221,27 @@ compiledStackTrace(Span<const Runtime::Instance::ModuleInstance *const> Modules,
   for (auto Address : Stack) {
     auto Probe =
         reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(Address) - 1);
-    auto Iter = Funcs.lower_bound(Probe);
-    if ((Iter == Funcs.end() || Iter->first > Probe) && Iter != Funcs.begin()) {
-      --Iter;
+    auto Iter = Funcs.end();
+    if (void *Start = getFunctionStart(Probe); Start != nullptr) {
+      // The runtime and the helpers of the compiled code are no functions of
+      // a module, so their frames match no symbol.
+      Iter = Funcs.find(Start);
+    } else {
+      // An unknown frame takes the closest function below it in its image,
+      // which leaves out the signal trampoline.
+      Iter = Funcs.lower_bound(Probe);
+      if ((Iter == Funcs.end() || Iter->first > Probe) &&
+          Iter != Funcs.begin()) {
+        --Iter;
+      }
+      if (Iter != Funcs.end() &&
+          (Iter->first >= Probe ||
+           getImageBase(Iter->first) != getImageBase(Probe))) {
+        Iter = Funcs.end();
+      }
     }
-    if (Iter != Funcs.end() && Iter->first < Probe &&
-        Iter->second.Index >= INT64_C(0) && Index < Buffer.size()) {
+    if (Iter != Funcs.end() && Iter->second.Index >= INT64_C(0) &&
+        Index < Buffer.size()) {
       Buffer[Index++] = StackTraceEntry{
           Iter->second.Module, static_cast<uint32_t>(Iter->second.Index)};
     }

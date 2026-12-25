@@ -20,6 +20,7 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),
+      NoBuiltins(LLVM::Attribute::createString(C, "no-builtins"sv, {})),
       NoInline(LLVM::Attribute::createEnum(C, LLVM::Core::NoInline, 0)),
       NoReturn(LLVM::Attribute::createEnum(C, LLVM::Core::NoReturn, 0)),
       ReadOnly(LLVM::Attribute::createEnum(C, LLVM::Core::ReadOnly, 0)),
@@ -42,24 +43,29 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       Int8PtrTy(Int8Ty.getPointerTo()), Int32PtrTy(Int32Ty.getPointerTo()),
       Int64PtrTy(Int64Ty.getPointerTo()), Int128PtrTy(Int128Ty.getPointerTo()),
       Int8PtrPtrTy(Int8PtrTy.getPointerTo()),
-      ModCtxTy(
-          LLVM::Type::getStructType("ModCtx",
-                                    std::initializer_list<LLVM::Type>{
-                                        // MemoryPtrs
-                                        Int8PtrTy.getPointerTo(),
-                                        // MemorySizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // TableRefs
-                                        Int64x2Ty.getPointerTo().getPointerTo(),
-                                        // TableSizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // Globals
-                                        Int128PtrTy.getPointerTo(),
-                                        // ModuleInst
-                                        Int8PtrTy,
-                                        // Tags
-                                        Int8PtrPtrTy,
-                                    })),
+      ModCtxTy(LLVM::Type::getStructType(
+          "ModCtx",
+          std::initializer_list<LLVM::Type>{
+#if WASMEDGE_ALLOCATOR_IS_STABLE
+              // MemoryPtrs
+              Int8PtrTy.getPointerTo(),
+#else
+              // MemoryPtrs
+              Int8PtrPtrTy.getPointerTo(),
+#endif
+              // MemorySizes
+              Int64PtrTy.getPointerTo(),
+              // TableRefs
+              Int64x2Ty.getPointerTo().getPointerTo().getPointerTo(),
+              // TableSizes
+              Int64PtrTy.getPointerTo(),
+              // Globals
+              Int128PtrTy.getPointerTo(),
+              // ModuleInst
+              Int8PtrTy,
+              // Tags
+              Int8PtrPtrTy,
+          })),
       ModCtxPtrTy(ModCtxTy.getPointerTo()),
       ExecCtxTy(LLVM::Type::getStructType(
           "ExecCtx",
@@ -123,13 +129,6 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       if (!SupportSSSE3 && Feature == "ssse3"sv) {
         SupportSSSE3 = true;
       }
-      if (!SupportSSE2 && Feature == "sse2"sv) {
-        SupportSSE2 = true;
-      }
-#elif defined(__aarch64__)
-      if (!SupportNEON && Feature == "neon"sv) {
-        SupportNEON = true;
-      }
 #endif
     }
   }
@@ -184,38 +183,19 @@ toLLVMTypeVector(LLVM::Context LLContext,
   return Result;
 }
 
-std::vector<LLVM::Type> toLLVMArgsType(LLVM::Context LLContext,
-                                       LLVM::Type ModCtxPtrTy,
-                                       LLVM::Type ExecCtxPtrTy,
-                                       Span<const ValType> ValTypes) noexcept {
-  auto Result = toLLVMTypeVector(LLContext, ValTypes);
-  Result.insert(Result.begin(), ExecCtxPtrTy);
-  Result.insert(Result.begin(), ModCtxPtrTy);
-  return Result;
-}
-
-LLVM::Type toLLVMRetsType(LLVM::Context LLContext,
-                          Span<const ValType> ValTypes) noexcept {
-  if (isVoidReturn(ValTypes)) {
-    return LLContext.getVoidTy();
-  }
-  if (ValTypes.size() == 1) {
-    return toLLVMType(LLContext, ValTypes.front());
-  }
-  std::vector<LLVM::Type> Result;
-  Result.reserve(ValTypes.size());
-  for (const auto &Type : ValTypes) {
-    Result.push_back(toLLVMType(LLContext, Type));
-  }
-  return LLVM::Type::getStructType(Result);
-}
-
 LLVM::Type toLLVMType(LLVM::Context LLContext, LLVM::Type ModCtxPtrTy,
                       LLVM::Type ExecCtxPtrTy,
                       const AST::FunctionType &FuncType) noexcept {
-  auto ArgsTy = toLLVMArgsType(LLContext, ModCtxPtrTy, ExecCtxPtrTy,
-                               FuncType.getParamTypes());
-  auto RetTy = toLLVMRetsType(LLContext, FuncType.getReturnTypes());
+  const auto &ReturnTypes = FuncType.getReturnTypes();
+  auto ArgsTy = toLLVMTypeVector(LLContext, FuncType.getParamTypes());
+  ArgsTy.insert(ArgsTy.begin(), ExecCtxPtrTy);
+  ArgsTy.insert(ArgsTy.begin(), ModCtxPtrTy);
+  if (ReturnTypes.size() > 1) {
+    ArgsTy.push_back(LLContext.getInt8Ty().getPointerTo());
+  }
+  auto RetTy = ReturnTypes.size() == 1
+                   ? toLLVMType(LLContext, ReturnTypes.front())
+                   : LLContext.getVoidTy();
   return LLVM::Type::getFunctionType(RetTy, ArgsTy);
 }
 
@@ -255,17 +235,6 @@ LLVM::Value toLLVMConstantZero(
   default:
     assumingUnreachable();
   }
-}
-
-std::vector<LLVM::Value> unpackStruct(LLVM::Builder &Builder,
-                                      LLVM::Value Struct) noexcept {
-  const auto N = Struct.getType().getStructNumElements();
-  std::vector<LLVM::Value> Ret;
-  Ret.reserve(N);
-  for (unsigned I = 0; I < N; ++I) {
-    Ret.push_back(Builder.createExtractValue(Struct, I));
-  }
-  return Ret;
 }
 
 } // namespace WasmEdge::LLVM

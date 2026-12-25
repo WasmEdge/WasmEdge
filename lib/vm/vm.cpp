@@ -439,7 +439,9 @@ VM::unsafeLoadJITExecutable(const std::shared_ptr<AST::Module> &Module) {
         }
         return ErrCode::Value::Success;
       })
-      .and_then([&]() { return Compiler.compile(*Module); })
+      .and_then([&]() {
+        return Compiler.compile(*Module, LLVM::Compiler::Consumer::JIT);
+      })
       .map_error([](uint32_t Err) {
         if (Err != ErrCode::Value::Success) {
           spdlog::error("Compilation failed. Error code: {}, use "

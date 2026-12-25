@@ -6,6 +6,7 @@
 #include "aot/version.h"
 #include "runtime/refheap.h"
 #ifdef WASMEDGE_BUILD_WAT
+#include "wat/lexical.h"
 #include "wat/parser.h"
 #endif
 
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
@@ -194,9 +196,11 @@ bool Loader::isWatInput([[maybe_unused]] Span<const uint8_t> Code) const {
 #endif
 }
 
-// Convert the WAT text Code into a module.
+// Convert the WAT text Code into a module. An error is logged with the line
+// and the column of the token that the parser read last.
 Expect<std::unique_ptr<AST::Module>>
-Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
+Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code,
+                     [[maybe_unused]] Span<const WAT::TextPlace> Places) {
 #ifdef WASMEDGE_BUILD_WAT
   // The text is a WASM module, so the input type is WASM.
   WASMType = InputType::WASM;
@@ -205,11 +209,17 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
     spdlog::error(ErrCode::Value::ModuleTooLarge);
     return Unexpect(ErrCode::Value::ModuleTooLarge);
   }
-  EXPECTED_TRY(auto Mod,
-               WAT::Parser(Conf).parseModule(Code).map_error([](auto E) {
-                 spdlog::error(E);
-                 return E;
-               }));
+  const std::string_view Text(reinterpret_cast<const char *>(Code.data()),
+                              Code.size());
+  WAT::Parser Parser(Conf);
+  auto Mod = Parser.parseModule(Text);
+  if (!Mod) {
+    const auto [Line, Column] =
+        WAT::getLineColumn(Text, Parser.getLastOffset(), Places);
+    spdlog::error(Mod.error());
+    spdlog::error("    At line {}, column {}"sv, Line, Column);
+    return Unexpect(Mod);
+  }
   // The limits of the types apply to the text format as well.
   const auto &RuntimeConf = Conf.getRuntimeConfigure();
   auto ReportError = [](ErrCode::Value E, ASTNodeAttr Node) {
@@ -217,7 +227,7 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
     spdlog::error(ErrInfo::InfoAST(Node));
     return Unexpect(E);
   };
-  for (const auto &Type : Mod.getTypeSection().getContent()) {
+  for (const auto &Type : Mod->getTypeSection().getContent()) {
     const auto &CompType = Type.getCompositeType();
     if (CompType.isFunc()) {
       const auto &FuncType = CompType.getFuncType();
@@ -238,7 +248,7 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
                          ASTNodeAttr::Type_Rec);
     }
   }
-  return std::make_unique<AST::Module>(std::move(Mod));
+  return std::make_unique<AST::Module>(std::move(*Mod));
 #else
   return Unexpect(ErrCode::Value::MalformedMagic);
 #endif
@@ -253,10 +263,7 @@ Loader::parseWasmUnit(Span<const uint8_t> Code) {
   // Find if the buffer holds WAT text. The text format loader is
   // experimental, so it is on only by request.
   if (isWatInput(Code)) {
-    // Drop the state of an earlier parse, which can still hold a mapped
-    // file.
-    FMgr.reset();
-    EXPECTED_TRY(auto Mod, parseWatUnit(Code));
+    EXPECTED_TRY(auto Mod, parseWatModule(Code));
     return Mod;
   }
   return parseBinaryUnit(Code);
@@ -332,6 +339,16 @@ Loader::parseComponent(Span<const uint8_t> Code) {
   return Unexpect(ErrCode::Value::MalformedVersion);
 }
 
+// Parse module from WAT text. See "include/loader/loader.h".
+Expect<std::unique_ptr<AST::Module>>
+Loader::parseWatModule(Span<const uint8_t> Code,
+                       Span<const WAT::TextPlace> Places) {
+  std::lock_guard Lock(Mutex);
+  // Drop the state of an earlier parse, which can still hold a mapped file.
+  FMgr.reset();
+  return parseWatUnit(Code, Places);
+}
+
 // Load module or component unit. See "include/loader/loader.h".
 Expect<std::variant<std::unique_ptr<AST::Component::Component>,
                     std::unique_ptr<AST::Module>>>
@@ -398,10 +415,7 @@ Loader::parseCompileInput(Span<const uint8_t> Code) {
   In.IsWat = isWatInput(Code);
   std::lock_guard Lock(Mutex);
   if (In.IsWat) {
-    // Drop the state of an earlier parse, which can still hold a mapped
-    // file.
-    FMgr.reset();
-    EXPECTED_TRY(In.Module, parseWatUnit(Code));
+    EXPECTED_TRY(In.Module, parseWatModule(Code));
     return In;
   }
   // The format is known, so the binary parse does not test it again.

@@ -53,6 +53,7 @@ public:
   uint32_t startByte() const;
   uint32_t endByte() const;
   uint32_t startRow() const;
+  uint32_t startColumn() const;
 
   Node parent() const;
 

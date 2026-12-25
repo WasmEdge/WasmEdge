@@ -13,6 +13,7 @@ wasmedge_add_executable(wasmedgeLoaderTests
   FileMgrTest.cpp
   InstructionTest.cpp
   ModuleTest.cpp
+  PrintModuleTest.cpp
   SectionTest.cpp
   SegmentTest.cpp
   SerializeDescriptionTest.cpp

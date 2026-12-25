@@ -26,7 +26,7 @@ implementation-only areas such as `lib/wasi_nn_rpc/`.
 
 | Module | Purpose |
 |--------|---------|
-| `loader/` | Parses core modules and components into ASTs |
+| `loader/` | Parses core modules and components into ASTs, and serializes or prints a module AST |
 | `wat/` | Experimental WAT text format parser (`.wat` text into a module AST) |
 | `validator/` | Validates core modules and in-progress Component Model support |
 | `executor/` | Interprets instructions and handles instantiation/invocation paths for core modules and components |
@@ -228,7 +228,7 @@ Test files are located in `test/`, with a structure mirroring `lib/`:
 | Directory | Target | Covers |
 |-----------|--------|--------|
 | `common/` | `wasmedgeCommonTests` | Shared types and utilities |
-| `loader/` | `wasmedgeLoaderTests` | Binary loader and serializer, one source per AST section |
+| `loader/` | `wasmedgeLoaderTests` | Binary loader and serializer, one source per AST section, and the text printer |
 | `validator/` | `wasmedgeValidatorTests` | Validator regression tests |
 | `executor/` | `wasmedgeExecutorTests` | Executor regression tests, interruption, coredump |
 | `runtime/` | `wasmedgeRuntimeTests` | Runtime instances |

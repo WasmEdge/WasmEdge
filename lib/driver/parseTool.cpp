@@ -76,10 +76,10 @@ NameSection parseNameSection(Span<const Byte> Data) {
 }
 
 std::string getInitExprStr(const AST::Expression &Expr) {
-  const auto Instrs = Expr.getInstrs();
+  const auto &Instrs = Expr.getInstrs();
   if (Instrs.empty())
     return {};
-  const auto &Instr = Instrs[0];
+  const auto &Instr = Instrs.front();
   switch (Instr.getOpCode()) {
   case OpCode::I32__const:
     return fmt::format("i32={}"sv, Instr.getNum().get<int32_t>());
@@ -103,10 +103,10 @@ std::string getInitExprStr(const AST::Expression &Expr) {
 // Renders a single element segment entry, i.e. one of the init expressions
 // in an element segment's `getInitExprs()` list.
 std::string getElemEntryStr(const AST::Expression &Expr) {
-  const auto Instrs = Expr.getInstrs();
+  const auto &Instrs = Expr.getInstrs();
   if (Instrs.empty())
     return "ref.null";
-  const auto &Instr = Instrs[0];
+  const auto &Instr = Instrs.front();
   switch (Instr.getOpCode()) {
   case OpCode::Ref__func:
     return fmt::format("func[{}]"sv, Instr.getTargetIndex());

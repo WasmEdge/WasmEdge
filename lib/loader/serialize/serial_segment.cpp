@@ -3,6 +3,8 @@
 
 #include "loader/serialize.h"
 
+#include <iterator>
+
 namespace WasmEdge {
 namespace Loader {
 
@@ -11,7 +13,7 @@ void Serializer::serializeSegment(const AST::TableSegment &Seg,
                                   std::vector<uint8_t> &OutVec) const noexcept {
   // Table segment: tabletype
   //               |0x40 + 0x00 + tabletype + expr
-  if (Seg.getExpr().getInstrs().size() > 0) {
+  if (!Seg.getExpr().getInstrs().empty()) {
     OutVec.push_back(0x40U);
     OutVec.push_back(0x00U);
     serializeType(Seg.getTableType(), OutVec);
@@ -45,8 +47,9 @@ void Serializer::serializeSegment(const AST::ElementSegment &Seg,
   bool AllRefFunc = true;
   for (const auto &Expr : Seg.getInitExprs()) {
     const auto &Instrs = Expr.getInstrs();
-    if (Instrs.size() != 2 || Instrs[0].getOpCode() != OpCode::Ref__func ||
-        Instrs[1].getOpCode() != OpCode::End) {
+    if (std::distance(Instrs.begin(), Instrs.end()) != 2 ||
+        Instrs.front().getOpCode() != OpCode::Ref__func ||
+        std::next(Instrs.begin()).getOpCode() != OpCode::End) {
       AllRefFunc = false;
       break;
     }
@@ -98,7 +101,7 @@ void Serializer::serializeSegment(const AST::ElementSegment &Seg,
     if (Mode & 0x04U) {
       serializeExpression(Expr, OutVec);
     } else {
-      serializeU32(Expr.getInstrs()[0].getTargetIndex(), OutVec);
+      serializeU32(Expr.getInstrs().front().getTargetIndex(), OutVec);
     }
   }
 }

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace LLVM = WasmEdge::LLVM;
@@ -689,9 +690,9 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
   auto Type = Context->resolveBlockType(T);
   // A small leaf cannot recurse and its frame fits in the stack margin kept
   // below the limit, so it skips the stack limit check.
-  const auto Instrs = Code->getExpr().getInstrs();
+  const auto &Instrs = Code->getExpr().getInstrs();
   const bool IsSmallLeaf = Type.first.size() + Locals.size() <= 64 &&
-                           Instrs.size() <= 256 &&
+                           std::distance(Instrs.begin(), Instrs.end()) <= 256 &&
                            std::none_of(Instrs.begin(), Instrs.end(),
                                         [](const AST::Instruction &Instr) {
                                           switch (Instr.getOpCode()) {

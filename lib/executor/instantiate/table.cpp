@@ -32,7 +32,7 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
   // Iterate through the table segments to instantiate and initialize table
   // instances.
   for (const auto &TabSeg : TabSec.getContent()) {
-    if (TabSeg.getExpr().getInstrs().size() > 0) {
+    if (!TabSeg.getExpr().getInstrs().empty()) {
       // Run the initialization expression.
       EXPECTED_TRY(runExpression(StackMgr, TabSeg.getExpr().getInstrs())
                        .map_error([](auto E) {

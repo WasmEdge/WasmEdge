@@ -145,7 +145,7 @@ Expect<void> FunctionCompiler::compile(
   return {};
 }
 
-Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
+Expect<void> FunctionCompiler::compile(const AST::InstrBuf &Instrs) noexcept {
   auto Dispatch = [this](const AST::Instruction &Instr) -> Expect<void> {
     switch (Instr.getOpCode()) {
     // Control instructions (for blocks)
@@ -1277,7 +1277,7 @@ void FunctionCompiler::compileTryTableOp(
   Builder.createBr(Block);
 
   LLVM::BasicBlock DispatchBB = {};
-  const auto &Catch = TryDesc.Catch;
+  const auto Catch = Instr.getCatchList();
   if (!Catch.empty()) {
     // Emit the dispatch in the outer label context: the catch clause label
     // indices are relative to the block enclosing this try_table.
@@ -1352,8 +1352,8 @@ void FunctionCompiler::compileTryTableOp(
             static_cast<uint64_t>(OutIdx) * LLVM::kValSize));
       }
       endTmpValues();
-      setLableJumpPHI(C->LabelIndex);
-      Builder.createBr(getLabel(C->LabelIndex));
+      setLableJumpPHI(C->Jump.TargetIndex);
+      Builder.createBr(getLabel(C->Jump.TargetIndex));
       Stack.erase(Stack.begin() + static_cast<int64_t>(StackSizeBefore),
                   Stack.end());
     }

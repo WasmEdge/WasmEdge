@@ -27,22 +27,22 @@ public:
   using Value = ValVariant;
 
   struct Handler {
-    Handler(AST::InstrView::iterator TryIt, uint32_t V,
+    Handler(AST::Instruction TryIt, uint32_t V,
             Span<const AST::Instruction::CatchDescriptor> C)
         : Try(TryIt), VPos(V), CatchClause(C) {}
-    AST::InstrView::iterator Try;
+    AST::Instruction Try;
     uint32_t VPos;
     Span<const AST::Instruction::CatchDescriptor> CatchClause;
   };
 
   struct Frame {
     Frame() = delete;
-    Frame(const Instance::ModuleInstance *Mod, AST::InstrView::iterator FromIt,
+    Frame(const Instance::ModuleInstance *Mod, AST::Instruction FromIt,
           uint32_t L, uint32_t A, uint32_t V, bool E) noexcept
         : Module(Mod), From(FromIt), Locals(L), Arity(A), VPos(V),
           NativeEntry(E) {}
     const Instance::ModuleInstance *Module;
-    AST::InstrView::iterator From;
+    AST::Instruction From;
     uint32_t Locals;
     uint32_t Arity;
     uint32_t VPos;
@@ -105,10 +105,9 @@ public:
   /// Push a new frame entry to the stack. Set `IsNativeEntry` for the frames
   /// entered from the native code, which the exception handler walk never
   /// crosses; tail calls inherit the flag from the replaced frame.
-  void pushFrame(const Instance::ModuleInstance *Module,
-                 AST::InstrView::iterator From, uint32_t LocalNum = 0,
-                 uint32_t Arity = 0, bool IsTailCall = false,
-                 bool IsNativeEntry = false) noexcept {
+  void pushFrame(const Instance::ModuleInstance *Module, AST::Instruction From,
+                 uint32_t LocalNum = 0, uint32_t Arity = 0,
+                 bool IsTailCall = false, bool IsNativeEntry = false) noexcept {
     if (!IsTailCall) {
       FrameStack.emplace_back(Module, From, LocalNum, Arity,
                               static_cast<uint32_t>(ValueStack.size()),
@@ -130,7 +129,7 @@ public:
   }
 
   /// Unsafe pop top frame.
-  AST::InstrView::iterator popFrame() noexcept {
+  AST::Instruction popFrame() noexcept {
     assuming(!FrameStack.empty());
     assuming(FrameStack.back().VPos >= FrameStack.back().Locals);
     assuming(FrameStack.back().VPos - FrameStack.back().Locals <=
@@ -153,7 +152,7 @@ public:
 
   /// Push handler for try-catch block.
   void
-  pushHandler(AST::InstrView::iterator TryIt, uint32_t BlockParamNum,
+  pushHandler(AST::Instruction TryIt, uint32_t BlockParamNum,
               Span<const AST::Instruction::CatchDescriptor> Catch) noexcept {
     assuming(!FrameStack.empty());
     FrameStack.back().HandlerStack.emplace_back(
@@ -182,7 +181,7 @@ public:
   }
 
   /// Unsafe remove inactive handler.
-  void removeInactiveHandler(AST::InstrView::iterator PC) noexcept {
+  void removeInactiveHandler(AST::Instruction PC) noexcept {
     assuming(!FrameStack.empty());
     // Pop the handlers the branch left behind. Callers must run this while the
     // inactive handlers are still on top: a handler buried under a later
@@ -192,7 +191,7 @@ public:
     while (!HandlerStack.empty()) {
       auto &Handler = HandlerStack.back();
       if (PC < Handler.Try ||
-          PC > Handler.Try + Handler.Try->getTryCatch().JumpEnd) {
+          PC > Handler.Try.getSeekTarget(Handler.Try.getTryCatch().JumpEnd)) {
         HandlerStack.pop_back();
       } else {
         break;
@@ -210,14 +209,14 @@ public:
   // Get all Value
   Span<const Value> getValueSpan() const { return ValueStack; }
 
-  /// Unsafe leave top label.
-  AST::InstrView::iterator
-  maybePopFrameOrHandler(AST::InstrView::iterator PC) noexcept {
-    if (FrameStack.size() > 1 && PC->isExprLast()) {
+  /// Unsafe leave top label at the End instruction `Instr`.
+  AST::Instruction maybePopFrameOrHandler(const AST::Instruction Instr,
+                                          AST::Instruction PC) noexcept {
+    if (Instr.isExprLast() && FrameStack.size() > 1) {
       // Noted that there's always a base frame in stack.
       return popFrame();
     }
-    if (PC->isTryBlockLast()) {
+    if (Instr.isTryBlockLast()) {
       FrameStack.back().HandlerStack.pop_back();
     }
     return PC;

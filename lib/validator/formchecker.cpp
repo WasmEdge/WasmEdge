@@ -61,7 +61,7 @@ void FormChecker::reset(bool CleanGlobal) {
   }
 }
 
-Expect<void> FormChecker::validate(AST::InstrView Instrs,
+Expect<void> FormChecker::validate(const AST::InstrBuf &Instrs,
                                    Span<const ValType> RetVals) {
   for (const ValType &Val : RetVals) {
     Returns.push_back(Val);
@@ -142,16 +142,16 @@ ValType FormChecker::VTypeToAST(const VType &V) {
                       : ValType(TypeCode::Ref, TypeCode::NullRef);
 }
 
-Expect<void> FormChecker::checkExpr(AST::InstrView Instrs) {
-  if (Instrs.size() > 0) {
+Expect<void> FormChecker::checkExpr(const AST::InstrBuf &Instrs) {
+  if (!Instrs.empty()) {
     // Push ctrl frame ([] -> [Returns])
-    pushCtrl({}, Returns, &*Instrs.rbegin());
+    pushCtrl({}, Returns, Instrs.back());
     return checkInstrs(Instrs);
   }
   return {};
 }
 
-Expect<void> FormChecker::checkInstrs(AST::InstrView Instrs) {
+Expect<void> FormChecker::checkInstrs(const AST::InstrBuf &Instrs) {
   // Validate instructions
   for (auto &Instr : Instrs) {
     EXPECTED_TRY(checkInstr(Instr).map_error([&Instr](auto E) {
@@ -273,10 +273,9 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
   auto checkLaneAndTrans = [this,
                             &Instr](uint32_t N, Span<const ValType> Take,
                                     Span<const ValType> Put) -> Expect<void> {
-    if (Instr.getMemoryLane() >= N) {
+    if (Instr.getLane() >= N) {
       return logOutOfRange(ErrCode::Value::InvalidLaneIdx,
-                           ErrInfo::IndexCategory::Lane, Instr.getMemoryLane(),
-                           N);
+                           ErrInfo::IndexCategory::Lane, Instr.getLane(), N);
     }
     return StackTrans(Take, Put);
   };
@@ -350,7 +349,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
         static_cast<uint32_t>(ValStack.size() - CtrlStack[D].Height);
     Jump.StackEraseBegin = Remain + Arity;
     Jump.StackEraseEnd = Arity;
-    Jump.PCOffset = static_cast<int32_t>(CtrlStack[D].Jump - &Instr);
+    Jump.PCOffset =
+        static_cast<int32_t>(Instr.getSeekOffset(CtrlStack[D].Jump));
   };
 
   // Helper lambda for unpacking a value type.
@@ -391,15 +391,15 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       const_cast<AST::Instruction::TryDescriptor &>(TryDesc).BlockParamNum =
           static_cast<uint32_t>(T1.size());
       // Validate catch clause.
-      for (const auto &C : TryDesc.Catch) {
+      for (const auto &C : Instr.getCatchList()) {
         if (!C.IsAll) {
           // Check tag index.
           EXPECTED_TRY(checkTagIdx(C.TagIndex));
           // Result types of tag indices are checked in the tag section.
         }
-        EXPECTED_TRY(auto D, checkCtrlStackDepth(C.LabelIndex));
-        pushCtrl({}, getLabelTypes(CtrlStack[D]), &Instr + TryDesc.JumpEnd,
-                 Instr.getOpCode());
+        EXPECTED_TRY(auto D, checkCtrlStackDepth(C.Jump.TargetIndex));
+        pushCtrl({}, getLabelTypes(CtrlStack[D]),
+                 Instr.getSeekTarget(TryDesc.JumpEnd), Instr.getOpCode());
         std::vector<ValType> NTypes;
         if (!C.IsAll) {
           // The type is checked as a function type.
@@ -418,13 +418,13 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       }
     }
     // Push ctrl frame ([t1*], [t2*])
-    const AST::Instruction *From = nullptr;
+    AST::Instruction From;
     if (Instr.getOpCode() == OpCode::Loop) {
-      From = &Instr;
+      From = Instr;
     } else if (Instr.getOpCode() == OpCode::Try_table) {
-      From = &Instr + Instr.getTryCatch().JumpEnd;
+      From = Instr.getSeekTarget(Instr.getTryCatch().JumpEnd);
     } else {
-      From = &Instr + Instr.getJumpEnd();
+      From = Instr.getSeekTarget(Instr.getJumpEnd());
     }
     pushCtrl(T1, T2, From, Instr.getOpCode());
     if (Instr.getOpCode() == OpCode::If &&
@@ -743,6 +743,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       spdlog::error(ErrCode::Value::InvalidUnpackedField);
       return Unexpect(ErrCode::Value::InvalidUnpackedField);
     }
+    const_cast<AST::Instruction &>(Instr).getStorageType() =
+        FType.getStorageType();
     return StackTrans({ValType(TypeCode::RefNull, Instr.getTargetIndex())},
                       {unpackType(FType.getStorageType())});
   }
@@ -760,6 +762,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       spdlog::error(ErrCode::Value::ImmutableField);
       return Unexpect(ErrCode::Value::ImmutableField);
     }
+    const_cast<AST::Instruction &>(Instr).getStorageType() =
+        FType.getStorageType();
     return StackTrans({ValType(TypeCode::RefNull, Instr.getTargetIndex()),
                        unpackType(FType.getStorageType())},
                       {});
@@ -867,6 +871,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       spdlog::error(ErrCode::Value::InvalidUnpackedArray);
       return Unexpect(ErrCode::Value::InvalidUnpackedArray);
     }
+    const_cast<AST::Instruction &>(Instr).getStorageType() =
+        FType.getStorageType();
     return StackTrans({ValType(TypeCode::RefNull, Instr.getTargetIndex()),
                        ValType(TypeCode::I32)},
                       {unpackType(FType.getStorageType())});
@@ -880,6 +886,8 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       spdlog::error(ErrCode::Value::ImmutableArray);
       return Unexpect(ErrCode::Value::ImmutableArray);
     }
+    const_cast<AST::Instruction &>(Instr).getStorageType() =
+        FType.getStorageType();
     std::vector<ValType> Fields = {
         ValType(TypeCode::RefNull, Instr.getTargetIndex()),
         ValType(TypeCode::I32), unpackType(FType.getStorageType())};
@@ -1477,7 +1485,7 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
     // Check that all lane indices are less than 32 by masking.
     const uint128_t Mask = (uint128_t(0xe0e0e0e0e0e0e0e0U) << 64U) |
                            uint128_t(0xe0e0e0e0e0e0e0e0U);
-    const uint128_t Result = Instr.getNum().get<uint128_t>() & Mask;
+    const uint128_t Result = Instr.getNum128().get<uint128_t>() & Mask;
     if (Result) {
       spdlog::error(ErrCode::Value::InvalidLaneIdx);
       return Unexpect(ErrCode::Value::InvalidLaneIdx);
@@ -2053,7 +2061,7 @@ Expect<void> FormChecker::popTypes(Span<const ValType> Input) {
 }
 
 void FormChecker::pushCtrl(Span<const ValType> In, Span<const ValType> Out,
-                           const AST::Instruction *Jump, OpCode Code) {
+                           AST::Instruction Jump, OpCode Code) {
   CtrlStack.emplace_back(In, Out, Jump, ValStack.size(), LocalInits.size(),
                          Code);
   pushTypes(In);

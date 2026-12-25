@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -341,9 +342,10 @@ TEST(CoredumpTest, Sections) {
   const auto &Seg = Mod.getDataSection().getContent()[0];
   EXPECT_EQ(Seg.getMode(), AST::DataSegment::DataMode::Active);
   EXPECT_EQ(Seg.getIdx(), 0U);
-  ASSERT_EQ(Seg.getExpr().getInstrs().size(), 2U);
-  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getOpCode(), OpCode::I32__const);
-  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<int32_t>(), 16);
+  const auto &SegInstrs = Seg.getExpr().getInstrs();
+  ASSERT_EQ(std::distance(SegInstrs.begin(), SegInstrs.end()), 2);
+  EXPECT_EQ(SegInstrs.front().getOpCode(), OpCode::I32__const);
+  EXPECT_EQ(SegInstrs.front().getNum().get<int32_t>(), 16);
   ASSERT_EQ(Seg.getData().size(), 2U);
   EXPECT_EQ(Seg.getData()[0], 0xFE);
   EXPECT_EQ(Seg.getData()[1], 0xCA);
@@ -353,15 +355,16 @@ TEST(CoredumpTest, Sections) {
   const auto &GlobI32 = Mod.getGlobalSection().getContent()[0];
   EXPECT_EQ(GlobI32.getGlobalType().getValMut(), ValMut::Const);
   EXPECT_EQ(GlobI32.getGlobalType().getValType().getCode(), TypeCode::I32);
-  ASSERT_EQ(GlobI32.getExpr().getInstrs().size(), 2U);
-  EXPECT_EQ(GlobI32.getExpr().getInstrs()[0].getOpCode(), OpCode::I32__const);
-  EXPECT_EQ(GlobI32.getExpr().getInstrs()[0].getNum().get<int32_t>(), 42);
+  const auto &I32Instrs = GlobI32.getExpr().getInstrs();
+  ASSERT_EQ(std::distance(I32Instrs.begin(), I32Instrs.end()), 2);
+  EXPECT_EQ(I32Instrs.front().getOpCode(), OpCode::I32__const);
+  EXPECT_EQ(I32Instrs.front().getNum().get<int32_t>(), 42);
   const auto &GlobF64 = Mod.getGlobalSection().getContent()[1];
   EXPECT_EQ(GlobF64.getGlobalType().getValMut(), ValMut::Const);
-  ASSERT_EQ(GlobF64.getExpr().getInstrs().size(), 2U);
-  EXPECT_EQ(GlobF64.getExpr().getInstrs()[0].getOpCode(), OpCode::F64__const);
-  EXPECT_DOUBLE_EQ(GlobF64.getExpr().getInstrs()[0].getNum().get<double>(),
-                   3.5);
+  const auto &F64Instrs = GlobF64.getExpr().getInstrs();
+  ASSERT_EQ(std::distance(F64Instrs.begin(), F64Instrs.end()), 2);
+  EXPECT_EQ(F64Instrs.front().getOpCode(), OpCode::F64__const);
+  EXPECT_DOUBLE_EQ(F64Instrs.front().getNum().get<double>(), 3.5);
 
   // core ::= customsec(0x0 executable-name:name)
   const auto *Core = findCustomSection(Mod, "core"sv);
@@ -459,7 +462,7 @@ TEST(CoredumpTest, Wasmgdb) {
   // offset, hence the whole memory must be dumped as a single segment.
   ASSERT_EQ(Mod.getDataSection().getContent().size(), 1U);
   const auto &Seg = Mod.getDataSection().getContent()[0];
-  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<int32_t>(), 0);
+  EXPECT_EQ(Seg.getExpr().getInstrs().front().getNum().get<int32_t>(), 0);
   ASSERT_EQ(Seg.getData().size(), UINT32_C(65536));
   EXPECT_EQ(Seg.getData()[16], 0xFE);
   EXPECT_EQ(Seg.getData()[17], 0xCA);
@@ -661,7 +664,7 @@ TEST(CoredumpTest, Modules) {
       for (const auto &Seg : Segments) {
         EXPECT_EQ(Seg.getIdx(), 0U);
         const auto Offset =
-            Seg.getExpr().getInstrs()[0].getNum().get<uint32_t>();
+            Seg.getExpr().getInstrs().front().getNum().get<uint32_t>();
         ASSERT_LE(Offset + Seg.getData().size(), Restored.size());
         std::copy(Seg.getData().begin(), Seg.getData().end(),
                   Restored.begin() + Offset);
@@ -671,10 +674,11 @@ TEST(CoredumpTest, Modules) {
       const auto &DumpGlobals = Mod.getGlobalSection().getContent();
       ASSERT_EQ(DumpGlobals.size(), Globals.size());
       ASSERT_EQ(DumpGlobals.size(), 2U);
-      EXPECT_EQ(DumpGlobals[0].getExpr().getInstrs()[0].getNum().get<int32_t>(),
-                Globals[0]->getValue().get<int32_t>());
+      EXPECT_EQ(
+          DumpGlobals[0].getExpr().getInstrs().front().getNum().get<int32_t>(),
+          Globals[0]->getValue().get<int32_t>());
       EXPECT_DOUBLE_EQ(
-          DumpGlobals[1].getExpr().getInstrs()[0].getNum().get<double>(),
+          DumpGlobals[1].getExpr().getInstrs().front().getNum().get<double>(),
           Globals[1]->getValue().get<double>());
     }
   }
@@ -724,12 +728,13 @@ TEST(CoredumpTest, Modules) {
     EXPECT_TRUE(InstanceReader.isEnd());
     ASSERT_EQ(Mod.getGlobalSection().getContent().size(), 3U);
     const auto &Global = Mod.getGlobalSection().getContent()[2];
-    EXPECT_EQ(Global.getExpr().getInstrs()[0].getNum().get<int32_t>(), 0x1234);
+    EXPECT_EQ(Global.getExpr().getInstrs().front().getNum().get<int32_t>(),
+              0x1234);
     ASSERT_EQ(Mod.getMemorySection().getContent().size(), 2U);
     ASSERT_EQ(Mod.getDataSection().getContent().size(), 1U);
     const auto &Seg = Mod.getDataSection().getContent()[0];
     EXPECT_EQ(Seg.getIdx(), 1U);
-    EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<int32_t>(), 0);
+    EXPECT_EQ(Seg.getExpr().getInstrs().front().getNum().get<int32_t>(), 0);
     ASSERT_EQ(Seg.getData().size(), 1U);
     EXPECT_EQ(Seg.getData()[0], 0x42);
 
@@ -807,7 +812,7 @@ TEST(CoredumpTest, Modules) {
     const auto *B = State.VM->getStoreManager().findModule("B"sv);
     const std::array Modules{B};
     Runtime::StackManager Stack;
-    Stack.pushFrame(Active, nullptr);
+    Stack.pushFrame(Active, AST::Instruction());
     Coredump::Request Req;
     Req.Modules = Modules;
     Req.Stack = &Stack;
@@ -1151,9 +1156,10 @@ TEST(CoredumpTest, Memory64) {
   ASSERT_NO_FATAL_FAILURE(State.generate(Req, Mod));
   ASSERT_EQ(Mod.getDataSection().getContent().size(), 1U);
   const auto &Seg = Mod.getDataSection().getContent()[0];
-  ASSERT_EQ(Seg.getExpr().getInstrs().size(), 2U);
-  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getOpCode(), OpCode::I64__const);
-  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<uint64_t>(), 1024U);
+  const auto &SegInstrs = Seg.getExpr().getInstrs();
+  ASSERT_EQ(std::distance(SegInstrs.begin(), SegInstrs.end()), 2);
+  EXPECT_EQ(SegInstrs.front().getOpCode(), OpCode::I64__const);
+  EXPECT_EQ(SegInstrs.front().getNum().get<uint64_t>(), 1024U);
 
   // A restore puts the data back at its offset.
   auto *Target = const_cast<Runtime::Instance::ModuleInstance *>(Modules[0]);
@@ -1282,7 +1288,7 @@ TEST(CoredumpTest, References) {
       ASSERT_NO_FATAL_FAILURE(State.generate(Req, Mod));
       ASSERT_EQ(Mod.getGlobalSection().getContent().size(), 2U);
       const auto &Init =
-          Mod.getGlobalSection().getContent()[0].getExpr().getInstrs()[0];
+          Mod.getGlobalSection().getContent()[0].getExpr().getInstrs().front();
       EXPECT_EQ(Init.getOpCode(), OpCode::Ref__null);
       EXPECT_EQ(Init.getValType(), ValType(TypeCode::FuncRef));
       const auto *Section = findCustomSection(Mod, "wasmedge.globals"sv);
@@ -1371,8 +1377,8 @@ TEST(CoredumpTest, References) {
         const ValType Top(I == 0 ? TypeCode::AnyRef : TypeCode::FuncRef);
         EXPECT_EQ(Globals[I].getGlobalType().getValType(), Top);
         EXPECT_EQ(Globals[I].getGlobalType().getValMut(), ValMut::Const);
-        const auto Instrs = Globals[I].getExpr().getInstrs();
-        const auto &Init = Instrs[0];
+        const auto &Instrs = Globals[I].getExpr().getInstrs();
+        const auto &Init = Instrs.front();
         EXPECT_EQ(Init.getOpCode(), OpCode::Ref__null);
         EXPECT_EQ(Init.getValType(), Top);
         EXPECT_EQ(GlobalReader.readU32(), I);
@@ -1549,9 +1555,9 @@ TEST(CoredumpTest, References) {
       const ValType Expected(ForWasmgdb ? TypeCode::StructRef
                                         : TypeCode::AnyRef);
       EXPECT_EQ(Global.getGlobalType().getValType(), Expected);
-      const auto Instrs = Global.getExpr().getInstrs();
-      EXPECT_EQ(Instrs[0].getOpCode(), OpCode::Ref__null);
-      EXPECT_EQ(Instrs[0].getValType(), Expected);
+      const auto &Instrs = Global.getExpr().getInstrs();
+      EXPECT_EQ(Instrs.front().getOpCode(), OpCode::Ref__null);
+      EXPECT_EQ(Instrs.front().getValType(), Expected);
       EXPECT_EQ(Mod.getCustomSections().size(), ForWasmgdb ? 4U : 7U);
     }
   }
@@ -1617,7 +1623,8 @@ TEST(CoredumpTest, ReadBack) {
     std::vector<Byte> Bytes(Memory->getSize(), 0);
     for (const auto &Seg : Mod.getDataSection().getContent()) {
       EXPECT_EQ(Seg.getIdx(), MemoryIdx);
-      const auto Offset = Seg.getExpr().getInstrs()[0].getNum().get<uint32_t>();
+      const auto Offset =
+          Seg.getExpr().getInstrs().front().getNum().get<uint32_t>();
       ASSERT_LE(Offset + Seg.getData().size(), Bytes.size());
       std::copy(Seg.getData().begin(), Seg.getData().end(),
                 Bytes.begin() + Offset);
@@ -1629,9 +1636,9 @@ TEST(CoredumpTest, ReadBack) {
     EXPECT_EQ(Bytes[1025], Setup ? 0xCA : 0);
     const auto &Globals = Mod.getGlobalSection().getContent();
     ASSERT_LT(NumGlobalIdx, Globals.size());
-    EXPECT_EQ(
-        Globals[NumGlobalIdx].getExpr().getInstrs()[0].getNum().get<int32_t>(),
-        Active->getGlobalInstances()[1]->getValue().get<int32_t>());
+    const auto &NumInstrs = Globals[NumGlobalIdx].getExpr().getInstrs();
+    EXPECT_EQ(NumInstrs.front().getNum().get<int32_t>(),
+              Active->getGlobalInstances()[1]->getValue().get<int32_t>());
     Section = findCustomSection(Mod, "wasmedge.globals"sv);
     ASSERT_NE(Section, nullptr);
     CoredumpReader GlobalReader(Section->getContent());
@@ -1861,8 +1868,11 @@ TEST(CoredumpTest, Restore) {
          [&](auto &D) { Custom(D, "wasmedge.globals").back() = 99; }},
         {ErrCode::Value::CoredumpMalformed,
          [](auto &D) {
-           D.getDataSection().getContent()[0].getExpr().getInstrs()[0].setNum(
-               uint32_t(65536));
+           auto &Instrs =
+               D.getDataSection().getContent()[0].getExpr().getInstrs();
+           Instrs.clear();
+           Instrs.appendNum(OpCode::I32__const, uint32_t(65536));
+           Instrs.append(OpCode::End);
          }},
         {ErrCode::Value::CoredumpMalformed,
          [](auto &D) {

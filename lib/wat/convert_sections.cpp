@@ -24,16 +24,14 @@ constexpr uint64_t WasmPageSize = 65536;
 
 // Write the constant offset 0 of an active segment that an inline abbreviation
 // makes.
-void makeZeroOffset(AST::Expression &Expr, bool Is64) {
+Expect<void> makeZeroOffset(AST::Expression &Expr, bool Is64) {
   auto &Instrs = Expr.getInstrs();
   if (Is64) {
-    Instrs.emplace_back(OpCode::I64__const);
-    Instrs.back().setNum(static_cast<uint128_t>(static_cast<uint64_t>(0)));
+    Instrs.appendNum(OpCode::I64__const, static_cast<uint64_t>(0));
   } else {
-    Instrs.emplace_back(OpCode::I32__const);
-    Instrs.back().setNum(static_cast<uint128_t>(static_cast<uint32_t>(0)));
+    Instrs.appendNum(OpCode::I32__const, static_cast<uint32_t>(0));
   }
-  appendExprEnd(Instrs);
+  return appendExprEnd(Instrs);
 }
 
 } // namespace
@@ -692,7 +690,7 @@ Expect<void> Converter::convertTableInlineElem(Cursor &C, uint32_t TableIdx,
                       ? ValType(TypeCode::Ref, TypeCode::FuncRef)
                       : RefTy);
   ESeg.setIdx(TableIdx);
-  makeZeroOffset(ESeg.getExpr(), Is64);
+  EXPECTED_TRY(makeZeroOffset(ESeg.getExpr(), Is64));
   ESeg.getInitExprs() = std::move(InitExprs);
   Mod.getElementSection().getContent().push_back(std::move(ESeg));
   return {};
@@ -746,7 +744,7 @@ Expect<void> Converter::convertMemory(Node N, AST::Module &Mod) {
     AST::DataSegment DSeg;
     DSeg.setMode(AST::DataSegment::DataMode::Active);
     DSeg.setIdx(*MemIdx);
-    makeZeroOffset(DSeg.getExpr(), Is64);
+    EXPECTED_TRY(makeZeroOffset(DSeg.getExpr(), Is64));
     DSeg.getData() = std::move(DataBytes);
     Mod.getDataSection().getContent().push_back(std::move(DSeg));
   }
@@ -801,8 +799,7 @@ Expect<void> Converter::convertWrappedExpr(Node N, std::string_view KW,
   // hold operands, so the whole sexpr goes to the folded converter.
   auto &Instrs = Expr.getInstrs();
   EXPECTED_TRY(convertFoldedInstr(N, Instrs));
-  appendExprEnd(Instrs);
-  return {};
+  return appendExprEnd(Instrs);
 }
 
 // The offset of an active segment. The form is (offset expr) or one folded
@@ -827,9 +824,8 @@ Expect<AST::Expression> Converter::convertElemItem(Node N) {
   }
   EXPECTED_TRY(auto Idx,
                Syms.resolve(SymbolTable::IndexSpace::Func, nodeText(N)));
-  Instrs.emplace_back(OpCode::Ref__func);
-  Instrs.back().getTargetIndex() = Idx;
-  appendExprEnd(Instrs);
+  Instrs.appendIndex(OpCode::Ref__func, Idx);
+  EXPECTED_TRY(appendExprEnd(Instrs));
   return Expr;
 }
 

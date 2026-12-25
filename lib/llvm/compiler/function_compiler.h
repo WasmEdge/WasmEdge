@@ -28,7 +28,7 @@ public:
   compile(const AST::CodeSegment &Code,
           std::pair<std::vector<ValType>, std::vector<ValType>> Type) noexcept;
 
-  Expect<void> compile(AST::InstrView Instrs) noexcept;
+  Expect<void> compile(const AST::InstrBuf &Instrs) noexcept;
   Expect<void> compileAtomicOp(const AST::Instruction &Instr) noexcept;
   Expect<void> compileVectorOp(const AST::Instruction &Instr) noexcept;
   Expect<void> compileMemoryOp(const AST::Instruction &Instr) noexcept;

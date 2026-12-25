@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -842,7 +843,8 @@ TEST(SectionTest, LoadAOTSection) {
         ASSERT_TRUE(Res);
         const auto &Codes = (*Res)->getCodeSection().getContent();
         ASSERT_EQ(Codes.size(), 1U);
-        EXPECT_EQ(Codes[0].getExpr().getInstrs().size(), 1U);
+        const auto &Instrs = Codes[0].getExpr().getInstrs();
+        EXPECT_EQ(std::distance(Instrs.begin(), Instrs.end()), 1);
       }
     }
   }

@@ -16,7 +16,7 @@ namespace WasmEdge {
 namespace Executor {
 
 Expect<void> Executor::runExpression(Runtime::StackManager &StackMgr,
-                                     AST::InstrView Instrs) {
+                                     const AST::InstrBuf &Instrs) {
   return execute(StackMgr, Instrs.begin(), Instrs.end());
 }
 
@@ -34,7 +34,7 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
   StackTraceSize = 0;
 
   // Reset and push a dummy frame into stack.
-  StackMgr.pushFrame(nullptr, AST::InstrView::iterator(), 0, 0);
+  StackMgr.pushFrame(nullptr, AST::Instruction(), 0, 0);
 
   // Push arguments.
   for (uint32_t I = 0; I < Params.size(); I++) {
@@ -43,13 +43,12 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
 
   // Enter and execute function.
   Expect<void> Res =
-      enterFunction(StackMgr, Func, Func.getInstrs().end(), false, true)
-          .and_then([&](AST::InstrView::iterator StartIt) {
+      enterFunction(StackMgr, Func, AST::Instruction(), false, true)
+          .and_then([&](AST::Instruction StartIt) {
             // If not terminated, execute the instructions in interpreter mode.
-            // For the entered AOT or host functions, `StartIt` is equal to
-            // the end of instruction list, therefore the execution will return
-            // immediately.
-            return execute(StackMgr, StartIt, Func.getInstrs().end());
+            // The entered frame returns to the null position, which ends the
+            // execution. The entered AOT or host functions return it at once.
+            return execute(StackMgr, StartIt, AST::Instruction());
           });
 
   if (unlikely(!Res && Res.error() == ErrCode::Value::PendingException)) {
@@ -84,19 +83,19 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
 }
 
 Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
-                               const AST::InstrView::iterator Start,
-                               const AST::InstrView::iterator End) {
-  AST::InstrView::iterator PC = Start;
-  AST::InstrView::iterator PCEnd = End;
+                               const AST::Instruction Start,
+                               const AST::Instruction End) {
+  AST::Instruction PC = Start;
+  AST::Instruction PCEnd = End;
 
   // Force the per-instruction dispatch inline; otherwise the compiler may emit
   // this switch out-of-line as one call per instruction (MSVC: see use site).
-  auto Dispatch = [this, &PC, &StackMgr]()
+  // The PC is at the next record. The control handlers return the new PC.
+  auto Dispatch = [this, &PC, &StackMgr](const AST::Instruction Instr)
 #if defined(__GNUC__) || defined(__clang__)
                       __attribute__((always_inline))
 #endif
   -> Expect<void> {
-    const AST::Instruction &Instr = *PC;
     switch (Instr.getOpCode()) {
     // Control instructions
     case OpCode::Unreachable:
@@ -110,8 +109,10 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       return {};
     case OpCode::Loop:
       return {};
-    case OpCode::If:
-      return runIfElseOp(StackMgr, Instr, PC);
+    case OpCode::If: {
+      EXPECTED_TRY(PC, runIfElseOp(StackMgr, Instr, PC));
+      return {};
+    }
     case OpCode::Else:
       if (Stat && Conf.getStatisticsConfigure().isCostMeasuring()) {
         // Reach here means end of if-statement.
@@ -128,45 +129,77 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
           return Unexpect(ErrCode::Value::CostLimitExceeded);
         }
       }
-      PC += PC->getJumpEnd() - 1;
+      PC = Instr.getSeekTarget(Instr.getJumpEnd());
       return {};
     case OpCode::End:
-      PC = StackMgr.maybePopFrameOrHandler(PC);
+      PC = StackMgr.maybePopFrameOrHandler(Instr, PC);
       return {};
-    case OpCode::Throw:
-      return runThrowOp(StackMgr, Instr, PC);
-    case OpCode::Throw_ref:
-      return runThrowRefOp(StackMgr, Instr, PC);
-    case OpCode::Br:
-      return runBrOp(StackMgr, Instr, PC);
-    case OpCode::Br_if:
-      return runBrIfOp(StackMgr, Instr, PC);
-    case OpCode::Br_table:
-      return runBrTableOp(StackMgr, Instr, PC);
-    case OpCode::Br_on_null:
-      return runBrOnNullOp(StackMgr, Instr, PC);
-    case OpCode::Br_on_non_null:
-      return runBrOnNonNullOp(StackMgr, Instr, PC);
-    case OpCode::Br_on_cast:
-      return runBrOnCastOp(StackMgr, Instr, PC);
-    case OpCode::Br_on_cast_fail:
-      return runBrOnCastOp(StackMgr, Instr, PC, true);
-    case OpCode::Return:
-      return runReturnOp(StackMgr, PC);
-    case OpCode::Call:
-      return runCallOp(StackMgr, Instr, PC);
-    case OpCode::Call_indirect:
-      return runCallIndirectOp(StackMgr, Instr, PC);
-    case OpCode::Return_call:
-      return runCallOp(StackMgr, Instr, PC, true);
-    case OpCode::Return_call_indirect:
-      return runCallIndirectOp(StackMgr, Instr, PC, true);
-    case OpCode::Call_ref:
-      return runCallRefOp(StackMgr, Instr, PC);
-    case OpCode::Return_call_ref:
-      return runCallRefOp(StackMgr, Instr, PC, true);
+    case OpCode::Throw: {
+      EXPECTED_TRY(PC, runThrowOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Throw_ref: {
+      EXPECTED_TRY(PC, runThrowRefOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Br: {
+      EXPECTED_TRY(PC, runBrOp(StackMgr, Instr));
+      return {};
+    }
+    case OpCode::Br_if: {
+      EXPECTED_TRY(PC, runBrIfOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Br_table: {
+      EXPECTED_TRY(PC, runBrTableOp(StackMgr, Instr));
+      return {};
+    }
+    case OpCode::Br_on_null: {
+      EXPECTED_TRY(PC, runBrOnNullOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Br_on_non_null: {
+      EXPECTED_TRY(PC, runBrOnNonNullOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Br_on_cast: {
+      EXPECTED_TRY(PC, runBrOnCastOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Br_on_cast_fail: {
+      EXPECTED_TRY(PC, runBrOnCastOp(StackMgr, Instr, PC, true));
+      return {};
+    }
+    case OpCode::Return: {
+      EXPECTED_TRY(PC, runReturnOp(StackMgr));
+      return {};
+    }
+    case OpCode::Call: {
+      EXPECTED_TRY(PC, runCallOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Call_indirect: {
+      EXPECTED_TRY(PC, runCallIndirectOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Return_call: {
+      EXPECTED_TRY(PC, runCallOp(StackMgr, Instr, PC, true));
+      return {};
+    }
+    case OpCode::Return_call_indirect: {
+      EXPECTED_TRY(PC, runCallIndirectOp(StackMgr, Instr, PC, true));
+      return {};
+    }
+    case OpCode::Call_ref: {
+      EXPECTED_TRY(PC, runCallRefOp(StackMgr, Instr, PC));
+      return {};
+    }
+    case OpCode::Return_call_ref: {
+      EXPECTED_TRY(PC, runCallRefOp(StackMgr, Instr, PC, true));
+      return {};
+    }
     case OpCode::Try_table:
-      return runTryTableOp(StackMgr, Instr, PC);
+      return runTryTableOp(StackMgr, Instr);
 
     // Reference Instructions
     case OpCode::Ref__null:
@@ -189,14 +222,12 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       return runStructNewOp(StackMgr, Instr.getTargetIndex(), true);
     case OpCode::Struct__get:
     case OpCode::Struct__get_u:
-      return runStructGetOp(StackMgr, Instr.getTargetIndex(),
-                            Instr.getSourceIndex(), Instr);
+      return runStructGetOp(StackMgr, Instr.getSourceIndex(), Instr);
     case OpCode::Struct__get_s:
-      return runStructGetOp(StackMgr, Instr.getTargetIndex(),
-                            Instr.getSourceIndex(), Instr, true);
+      return runStructGetOp(StackMgr, Instr.getSourceIndex(), Instr, true);
     case OpCode::Struct__set:
-      return runStructSetOp(StackMgr, StackMgr.pop(), Instr.getTargetIndex(),
-                            Instr.getSourceIndex(), Instr);
+      return runStructSetOp(StackMgr, StackMgr.pop(), Instr.getSourceIndex(),
+                            Instr);
     case OpCode::Array__new:
       return runArrayNewOp(StackMgr, Instr.getTargetIndex(), 1,
                            StackMgr.pop().get<uint32_t>(), Instr);
@@ -215,18 +246,16 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
                                Instr.getSourceIndex(), Instr);
     case OpCode::Array__get:
     case OpCode::Array__get_u:
-      return runArrayGetOp(StackMgr, Instr.getTargetIndex(), Instr);
+      return runArrayGetOp(StackMgr, Instr);
     case OpCode::Array__get_s:
-      return runArrayGetOp(StackMgr, Instr.getTargetIndex(), Instr, true);
+      return runArrayGetOp(StackMgr, Instr, true);
     case OpCode::Array__set:
-      return runArraySetOp(StackMgr, StackMgr.pop(), Instr.getTargetIndex(),
-                           Instr);
+      return runArraySetOp(StackMgr, StackMgr.pop(), Instr);
     case OpCode::Array__len:
       return runArrayLenOp(StackMgr.getTop(), Instr);
     case OpCode::Array__fill: {
       const uint32_t Cnt = StackMgr.pop().get<uint32_t>();
-      return runArrayFillOp(StackMgr, Cnt, StackMgr.pop(),
-                            Instr.getTargetIndex(), Instr);
+      return runArrayFillOp(StackMgr, Cnt, StackMgr.pop(), Instr);
     }
     case OpCode::Array__copy:
       return runArrayCopyOp(StackMgr, StackMgr.pop().get<uint32_t>(),
@@ -1026,7 +1055,7 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // SIMD Const Instructions
     case OpCode::V128__const:
-      StackMgr.push(Instr.getNum());
+      StackMgr.push(Instr.getNum128());
       return {};
 
     // SIMD Shuffle Instructions
@@ -1037,7 +1066,7 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       std::array<uint8_t, 16> Result;
       std::memcpy(&Data[0], &Val1, 16);
       std::memcpy(&Data[16], &Val2, 16);
-      const auto V3 = Instr.getNum().get<uint128_t>();
+      const auto V3 = Instr.getNum128().get<uint128_t>();
       for (size_t I = 0; I < 16; ++I) {
         const uint8_t Index = static_cast<uint8_t>(V3 >> (I * 8));
         if constexpr (Endian::native == Endian::little) {
@@ -1053,55 +1082,51 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
     // SIMD Lane Instructions
     case OpCode::I8x16__extract_lane_s:
       return runExtractLaneOp<int8_t, int32_t>(StackMgr.getTop(),
-                                               Instr.getMemoryLane());
+                                               Instr.getLane());
     case OpCode::I8x16__extract_lane_u:
       return runExtractLaneOp<uint8_t, uint32_t>(StackMgr.getTop(),
-                                                 Instr.getMemoryLane());
+                                                 Instr.getLane());
     case OpCode::I16x8__extract_lane_s:
       return runExtractLaneOp<int16_t, int32_t>(StackMgr.getTop(),
-                                                Instr.getMemoryLane());
+                                                Instr.getLane());
     case OpCode::I16x8__extract_lane_u:
       return runExtractLaneOp<uint16_t, uint32_t>(StackMgr.getTop(),
-                                                  Instr.getMemoryLane());
+                                                  Instr.getLane());
     case OpCode::I32x4__extract_lane:
-      return runExtractLaneOp<uint32_t>(StackMgr.getTop(),
-                                        Instr.getMemoryLane());
+      return runExtractLaneOp<uint32_t>(StackMgr.getTop(), Instr.getLane());
     case OpCode::I64x2__extract_lane:
-      return runExtractLaneOp<uint64_t>(StackMgr.getTop(),
-                                        Instr.getMemoryLane());
+      return runExtractLaneOp<uint64_t>(StackMgr.getTop(), Instr.getLane());
     case OpCode::F32x4__extract_lane:
-      return runExtractLaneOp<float>(StackMgr.getTop(), Instr.getMemoryLane());
+      return runExtractLaneOp<float>(StackMgr.getTop(), Instr.getLane());
     case OpCode::F64x2__extract_lane:
-      return runExtractLaneOp<double>(StackMgr.getTop(), Instr.getMemoryLane());
+      return runExtractLaneOp<double>(StackMgr.getTop(), Instr.getLane());
     case OpCode::I8x16__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
       return runReplaceLaneOp<uint32_t, uint8_t>(StackMgr.getTop(), Rhs,
-                                                 Instr.getMemoryLane());
+                                                 Instr.getLane());
     }
     case OpCode::I16x8__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
       return runReplaceLaneOp<uint32_t, uint16_t>(StackMgr.getTop(), Rhs,
-                                                  Instr.getMemoryLane());
+                                                  Instr.getLane());
     }
     case OpCode::I32x4__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
       return runReplaceLaneOp<uint32_t>(StackMgr.getTop(), Rhs,
-                                        Instr.getMemoryLane());
+                                        Instr.getLane());
     }
     case OpCode::I64x2__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
       return runReplaceLaneOp<uint64_t>(StackMgr.getTop(), Rhs,
-                                        Instr.getMemoryLane());
+                                        Instr.getLane());
     }
     case OpCode::F32x4__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
-      return runReplaceLaneOp<float>(StackMgr.getTop(), Rhs,
-                                     Instr.getMemoryLane());
+      return runReplaceLaneOp<float>(StackMgr.getTop(), Rhs, Instr.getLane());
     }
     case OpCode::F64x2__replace_lane: {
       ValVariant Rhs = StackMgr.pop();
-      return runReplaceLaneOp<double>(StackMgr.getTop(), Rhs,
-                                      Instr.getMemoryLane());
+      return runReplaceLaneOp<double>(StackMgr.getTop(), Rhs, Instr.getLane());
     }
 
     // SIMD Numeric Instructions
@@ -2245,32 +2270,32 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       Stat && Conf.getStatisticsConfigure().isCostMeasuring();
 
   while (PC != PCEnd) {
+    const AST::Instruction Instr = PC;
     if (unlikely(IsCounting || IsCostMeasuring)) {
       if (IsCounting) {
         Stat->incInstrCount();
       }
       // Add cost. Note: if-else cases should be processed additionally.
-      if (IsCostMeasuring && unlikely(!Stat->addInstrCost(PC->getOpCode()))) {
-        const AST::Instruction &Instr = *PC;
+      if (IsCostMeasuring && unlikely(!Stat->addInstrCost(Instr.getOpCode()))) {
         spdlog::error(
             ErrInfo::InfoInstruction(Instr.getOpCode(), Instr.getOffset()));
         return Unexpect(ErrCode::Value::CostLimitExceeded);
       }
     }
+    ++PC;
 #if defined(_MSC_VER) && !defined(__clang__) &&                                \
     __has_cpp_attribute(msvc::forceinline_calls)
     [[msvc::forceinline_calls]]
 #endif
-    if (auto Res = Dispatch(); unlikely(!Res)) {
+    if (auto Res = Dispatch(Instr); unlikely(!Res)) {
       StackTraceSize = interpreterStackTrace(StackMgr, StackTrace).size();
       if (Conf.getRuntimeConfigure().isEnableCoredump() &&
           Res.error().getErrCodePhase() == WasmPhase::Execution) {
         Coredump::generateCoredump(
-            StackMgr, PC, Conf.getRuntimeConfigure().isCoredumpWasmgdb());
+            StackMgr, Instr, Conf.getRuntimeConfigure().isCoredumpWasmgdb());
       }
       return Unexpect(Res.error());
     }
-    PC++;
   }
   return {};
 }

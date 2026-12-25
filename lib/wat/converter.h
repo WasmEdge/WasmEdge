@@ -24,7 +24,7 @@ namespace WasmEdge {
 namespace WAT {
 
 /// Append the End instruction that closes the expression of Instrs.
-void appendExprEnd(AST::InstrVec &Instrs, uint32_t Offset = 0);
+Expect<void> appendExprEnd(AST::InstrBuf &Instrs, uint32_t Offset = 0);
 
 class Converter {
 public:
@@ -202,52 +202,55 @@ private:
   /// append the implicit end at the byte offset EndOffset.
   Expect<void> convertExpression(Cursor C, AST::Expression &Expr,
                                  uint32_t EndOffset = 0);
-  Expect<void> convertMixedInstrSeq(Cursor C, AST::InstrVec &Instrs);
+  Expect<void> convertMixedInstrSeq(Cursor C, AST::InstrBuf &Instrs);
 
-  Expect<AST::Instruction> convertPlainInstr(Cursor &C, OpCode Code,
-                                             uint32_t Offset);
-  Expect<AST::Instruction> dispatchPlainInstr(Cursor &C, OpCode Code,
-                                              uint32_t Offset);
-  Expect<void> convertFoldedInstr(Node N, AST::InstrVec &Instrs);
+  Expect<void> convertPlainInstr(Cursor &C, OpCode Code, uint32_t Offset,
+                                 AST::InstrBuf &Instrs);
+  Expect<uint32_t> dispatchPlainInstr(Cursor &C, OpCode Code, uint32_t Offset,
+                                      AST::InstrBuf &Instrs);
+  Expect<void> convertFoldedInstr(Node N, AST::InstrBuf &Instrs);
 
   // The explicit stack of the instruction converter.
   struct InstrFrame;
   Expect<void> runInstrFrames(std::vector<InstrFrame> &Stack,
-                              AST::InstrVec &Instrs);
+                              AST::InstrBuf &Instrs);
   Expect<void> convertFlatInstr(InstrFrame &F, Node Child,
-                                AST::InstrVec &Instrs);
+                                AST::InstrBuf &Instrs);
   Expect<void> convertFoldedBlock(std::vector<InstrFrame> &Stack,
-                                  AST::InstrVec &Instrs);
+                                  AST::InstrBuf &Instrs);
   Expect<void> checkClosingLabel(Cursor &C);
-  Expect<void> parseCatchClauses(Cursor &C,
-                                 AST::Instruction::TryDescriptor &TryDesc);
+  Expect<void>
+  parseCatchClauses(Cursor &C,
+                    std::vector<AST::Instruction::CatchDescriptor> &CatchList);
 
   // The category functions. The flat path (convertMixedInstrSeq) and the
   // folded path (convertPlainInstr) both use them. The cursor points at the
-  // first immediate after the opcode keyword.
-  Expect<AST::Instruction> convertSelectOp(Cursor &C, uint32_t Offset);
-  Expect<AST::Instruction> convertConstOp(Cursor &C, OpCode Code,
-                                          uint32_t Offset);
-  Expect<AST::Instruction> convertVarOp(Cursor &C, OpCode Code,
-                                        uint32_t Offset);
-  Expect<AST::Instruction> convertBranchOp(Cursor &C, OpCode Code,
-                                           uint32_t Offset);
-  Expect<AST::Instruction> convertCallOp(Cursor &C, OpCode Code,
-                                         uint32_t Offset);
-  Expect<AST::Instruction> convertRefOp(Cursor &C, OpCode Code,
-                                        uint32_t Offset);
-  Expect<AST::Instruction> convertTableOp(Cursor &C, OpCode Code,
-                                          uint32_t Offset);
-  Expect<AST::Instruction> convertMemControlOp(Cursor &C, OpCode Code,
-                                               uint32_t Offset);
-  Expect<AST::Instruction> convertGCOp(Cursor &C, OpCode Code, uint32_t Offset);
-  Expect<AST::Instruction> convertSimdConstOp(Cursor &C, OpCode Code,
-                                              uint32_t Offset);
-  Expect<AST::Instruction> convertMemLoadStoreOp(Cursor &C, OpCode Code,
-                                                 uint32_t Align,
-                                                 uint32_t Offset);
-  Expect<AST::Instruction> convertSimdLaneOp(Cursor &C, OpCode Code,
-                                             uint32_t Offset);
+  // first immediate after the opcode keyword. They give the record position.
+  Expect<uint32_t> convertSelectOp(Cursor &C, uint32_t Offset,
+                                   AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertConstOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                  AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertVarOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertBranchOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                   AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertCallOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                 AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertRefOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertTableOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                  AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertMemControlOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                       AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
+                               AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertSimdConstOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                      AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertMemLoadStoreOp(Cursor &C, OpCode Code, uint32_t Align,
+                                         uint32_t Offset,
+                                         AST::InstrBuf &Instrs);
+  Expect<uint32_t> convertSimdLaneOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                     AST::InstrBuf &Instrs);
 
   // ERROR node classification
   ErrCode::Value classifyError(Node Root,

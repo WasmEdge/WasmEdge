@@ -21,6 +21,10 @@ enum class ToolType : char {
   Compiler,
   Tool,
   Parse,
+  Encode,
+  Objdump,
+  Strip,
+  Wast,
   Validate,
   Instantiate
 };

@@ -152,8 +152,8 @@ interpreterStackTrace(const Runtime::StackManager &StackMgr,
       Cache;
   const auto Frames = StackMgr.getFramesSpan();
   for (size_t I = 1; I < Frames.size(); ++I) {
-    // A native-entry frame carries the callee's own end iterator instead of a
-    // return address in the caller, so it resolves against no module.
+    // A native-entry frame carries the null position instead of a return
+    // address in the caller, so it resolves against no module.
     if (Frames[I].NativeEntry) {
       continue;
     }
@@ -169,8 +169,9 @@ interpreterStackTrace(const Runtime::StackManager &StackMgr,
         const auto &Func = FuncInsts[J];
         if (Func && Func->isWasmFunction()) {
           const auto &Instrs = Func->getInstrs();
+          // A function begin wins over the end mark of the function it abuts.
           Funcs.emplace(Instrs.end(), INT64_C(-1));
-          Funcs.emplace(Instrs.begin(), static_cast<int64_t>(J));
+          Funcs.insert_or_assign(Instrs.begin(), static_cast<int64_t>(J));
         }
       }
     }

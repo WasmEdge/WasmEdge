@@ -390,17 +390,14 @@ public:
 
   InstrBuf() noexcept = default;
 
-  /// Copy constructor. The spare byte keeps the end apart from other buffers.
-  explicit InstrBuf(const InstrBuf &Buf) {
-    Data.reserve(Buf.Data.size() + 1);
-    Data.assign(Buf.Data.begin(), Buf.Data.end());
-  }
+  /// Copy constructor.
+  explicit InstrBuf(const InstrBuf &Buf) = default;
 
   /// Move constructor.
   InstrBuf(InstrBuf &&Buf) noexcept = default;
 
   /// Copy assignment.
-  InstrBuf &operator=(const InstrBuf &Buf) { return *this = InstrBuf(Buf); }
+  InstrBuf &operator=(const InstrBuf &Buf) = default;
 
   /// Move assignment.
   InstrBuf &operator=(InstrBuf &&Buf) noexcept = default;

@@ -16,7 +16,6 @@ on:
       - 'utils/install_v2.sh'
       - 'utils/install.py'
       - 'utils/uninstall.sh'
-      - '.github/scripts/test-uninstall.sh'
   pull_request:
     branches:
       - master
@@ -28,7 +27,7 @@ on:
       - 'utils/install_v2.sh'
       - 'utils/install.py'
       - 'utils/uninstall.sh'
-      - '.github/scripts/test-uninstall.sh'
+
 permissions:
   contents: read
 
@@ -43,23 +42,6 @@ env:
   DEPRECATED_TEST_VERSION: "0.9.0"
 
 jobs:
-  test-uninstall:
-    name: Uninstaller regression tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
-        with:
-          egress-policy: audit
-
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Test uninstaller
-        run: bash .github/scripts/test-uninstall.sh
-
   # Get latest release version
   get-latest-version:
     needs: lint-python
@@ -866,3 +848,98 @@ jobs:
         verify_version "${TEST_2014_VERSION}"
         verify_plugin "libwasmedgePluginWasmEdgeTensorflow.dylib"
         bash utils/uninstall.sh -q -V
+
+  # Test uninstallation behaviour
+  test-uninstall:
+    needs: get-latest-version
+    name: Uninstaller regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+      with:
+        egress-policy: audit
+
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Test uninstaller functionality
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        TEST_ROOT=$(mktemp -d)
+        trap 'rm -rf -- "$TEST_ROOT"' EXIT
+
+        mkdir -p "$TEST_ROOT/home"
+
+        setup_fixture() {
+          PREFIX="$TEST_ROOT/$1"
+          mkdir -p "$PREFIX/bin"
+          touch "$PREFIX/bin/wasmedge"
+
+          printf '# Please do not edit\n#%s\n' \
+            "$PREFIX/bin/wasmedge" > "$PREFIX/env"
+
+          printf 'export DUMMY_VAR=1\nsource "%s/env"\n' \
+            "$PREFIX" > "$TEST_ROOT/home/.bashrc"
+
+          cp "$TEST_ROOT/home/.bashrc" "$TEST_ROOT/original"
+        }
+
+        run_uninstaller() {
+          HOME="$TEST_ROOT/home" \
+          __HOME__="$TEST_ROOT/home" \
+          SHELL=/bin/bash \
+          bash utils/uninstall.sh -p "$PREFIX" "$@"
+        }
+
+        # Test cancellation
+        printf "\n=== Test 1: Cancelled uninstallation ===\n"
+        setup_fixture cancelled
+        printf 'n\n' | run_uninstaller
+
+        test -f "$PREFIX/bin/wasmedge"
+        test -f "$PREFIX/env"
+        cmp "$TEST_ROOT/original" "$TEST_ROOT/home/.bashrc"
+
+        echo "[PASS] Cancelled uninstallation"
+
+        # Test normal uninstallation
+        printf "\n=== Test 2: Normal uninstallation ===\n"
+        setup_fixture confirmed
+        printf 'y\n' | run_uninstaller
+
+        test ! -e "$PREFIX/bin/wasmedge"
+        test ! -e "$PREFIX/env"
+        test "$(cat "$TEST_ROOT/home/.bashrc")" = "export DUMMY_VAR=1"
+
+        echo "[PASS] Normal uninstallation"
+
+        # Test quick uninstallation
+        printf "\n=== Test 3: Quick uninstallation ===\n"
+        setup_fixture quick
+        run_uninstaller -q
+
+        test ! -e "$PREFIX/bin/wasmedge"
+        test ! -e "$PREFIX/env"
+        test "$(cat "$TEST_ROOT/home/.bashrc")" = "export DUMMY_VAR=1"
+
+        echo "[PASS] Quick uninstallation"
+
+        # Test optional directory cancellation
+        printf "\n=== Test 4: Optional directory cancellation ===\n"
+        setup_fixture .wasmedge
+        printf 'y\nn\nn\n' | run_uninstaller
+
+        test ! -e "$PREFIX/bin/wasmedge"
+        test ! -e "$PREFIX/env"
+        test -d "$PREFIX/bin"
+        test "$(cat "$TEST_ROOT/home/.bashrc")" = "export DUMMY_VAR=1"
+
+        echo "[PASS] Optional directory cancellation"
+        echo "All uninstall tests passed"

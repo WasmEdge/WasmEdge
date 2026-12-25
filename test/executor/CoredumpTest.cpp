@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -34,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -906,6 +908,66 @@ TEST(CoredumpTest, InvalidPath) {
   ASSERT_FALSE(Result);
   EXPECT_EQ(Result.error(), ErrCode::Value::IllegalPath);
   EXPECT_TRUE(std::filesystem::is_empty(State.Dir));
+}
+
+TEST(CoredumpTest, DefaultPath) {
+  // Test the default path of a coredump.
+  //
+  //   1.  Name in the working directory.
+  //   2.  Taken names are kept.
+  //   3.  Coredumps at the same time take different names.
+  CoredumpState State;
+  ASSERT_TRUE(State.VM->loadWasm(CoredumpModuleB));
+  ASSERT_TRUE(State.VM->validate());
+  ASSERT_TRUE(State.VM->instantiate());
+  const std::array Modules{State.VM->getActiveModule()};
+  Coredump::Request Req;
+  Req.Modules = Modules;
+  ScopedWorkingDirectory Guard(State.Dir);
+  auto CountFiles = [&State]() {
+    const std::filesystem::directory_iterator Files(State.Dir);
+    return static_cast<size_t>(std::distance(begin(Files), end(Files)));
+  };
+
+  // Name in the working directory.
+  const auto First = Coredump::generate(Req);
+  ASSERT_TRUE(First);
+  EXPECT_EQ(First->filename().string().rfind("coredump."s, 0), 0U);
+  EXPECT_TRUE(std::filesystem::exists(State.Dir / *First));
+
+  // Taken names are kept.
+  {
+    std::vector<std::filesystem::path> Paths{*First};
+    for (uint32_t I = 0; I < 3; ++I) {
+      const auto Next = Coredump::generate(Req);
+      ASSERT_TRUE(Next);
+      EXPECT_EQ(Next->filename().string().rfind("coredump."s, 0), 0U);
+      EXPECT_EQ(std::find(Paths.begin(), Paths.end(), *Next), Paths.end());
+      Paths.push_back(*Next);
+    }
+    EXPECT_EQ(CountFiles(), Paths.size());
+  }
+
+  // Coredumps at the same time take different names.
+  {
+    const auto Before = CountFiles();
+    std::atomic<size_t> Generated = 0;
+    std::vector<std::thread> Threads;
+    for (uint32_t I = 0; I < 8; ++I) {
+      Threads.emplace_back([&]() {
+        for (uint32_t J = 0; J < 10; ++J) {
+          if (Coredump::generate(Req)) {
+            ++Generated;
+          }
+        }
+      });
+    }
+    for (auto &Thread : Threads) {
+      Thread.join();
+    }
+    EXPECT_EQ(Generated, 80U);
+    EXPECT_EQ(CountFiles(), Before + 80U);
+  }
 }
 
 TEST(CoredumpTest, Tables) {

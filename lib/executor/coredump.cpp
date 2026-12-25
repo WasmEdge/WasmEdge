@@ -16,7 +16,9 @@
 #include "runtime/instance/table.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -723,6 +725,22 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
   return Globals;
 }
 
+/// Create an empty file to take its name. Checking and creating are one step,
+/// so that no other coredump takes the same name in between. Return false only
+/// when the name is taken; any other failure shows when the file is written.
+bool takeFileName(const std::filesystem::path &Path) noexcept {
+#if WASMEDGE_OS_WINDOWS
+  std::FILE *File = _wfopen(Path.c_str(), L"wbx");
+#else
+  std::FILE *File = std::fopen(Path.c_str(), "wbx");
+#endif
+  if (File == nullptr) {
+    return errno != EEXIST;
+  }
+  std::fclose(File);
+  return true;
+}
+
 } // namespace
 
 Expect<std::filesystem::path> generate(const Request &Req) noexcept {
@@ -803,11 +821,14 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept {
     return Unexpect(Res);
   }
 
-  const std::filesystem::path Path =
-      Req.Path.empty()
-          ? u8path("coredump." +
-                   std::to_string(static_cast<uint64_t>(std::time(nullptr))))
-          : Req.Path;
+  std::filesystem::path Path = Req.Path;
+  if (Path.empty()) {
+    const auto Time = std::to_string(static_cast<uint64_t>(std::time(nullptr)));
+    Path = u8path("coredump." + Time);
+    for (uint32_t Index = 1; !takeFileName(Path); ++Index) {
+      Path = u8path("coredump." + std::to_string(Index) + "." + Time);
+    }
+  }
   const auto Name = u8string(Path);
   std::ofstream File(Path, std::ios::out | std::ios::binary);
   if (!File.is_open()) {

@@ -70,8 +70,9 @@ TEST(HelpTest, SubcommandHelp) {
 
 TEST(HelpTest, OptionFormatting) {
   Option<Toggle> A(Description("option a description"sv));
+  Option<Toggle> B(Description("option b values:\n  first\n  second"sv));
   ArgumentParser Parser;
-  Parser.add_option("opt-a"sv, A);
+  Parser.add_option("opt-a"sv, A).add_option("opt-b"sv, B);
 
   std::FILE *Fp = std::tmpfile();
   ASSERT_NE(Fp, nullptr);
@@ -90,6 +91,11 @@ TEST(HelpTest, OptionFormatting) {
   EXPECT_NE(Out.find("--opt-a"), std::string::npos);
   EXPECT_NE(Out.find("\t\toption a description\n"), std::string::npos);
   EXPECT_NE(Out.find("Show this help message\n"), std::string::npos);
+
+  // A line break of a description starts an indented line and keeps the
+  // spaces after it.
+  EXPECT_NE(Out.find("\t\toption b values:\n\t\t  first\n\t\t  second\n"),
+            std::string::npos);
 }
 
 TEST(HelpTest, WrapLongWord) {

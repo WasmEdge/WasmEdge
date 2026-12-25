@@ -6,10 +6,12 @@
 #include "common/spdlog.h"
 #include "driver/options.h"
 #include "driver/tool.h"
+#include "loader/filemgr.h"
 #include "vm/component_vm.h"
 #include "vm/vm.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
@@ -192,13 +194,21 @@ ModuleLimitParser::parse(std::string Value) noexcept {
   return Limits;
 }
 
-void setModuleLimits(const struct DriverLimitOptions &Opt,
-                     Configure &Conf) noexcept {
+void setLimitConfigure(const struct DriverLimitOptions &Opt,
+                       Configure &Conf) noexcept {
   for (const auto &Limits : Opt.ModuleLim.value()) {
     for (const auto &Limit : Limits) {
       (Conf.getRuntimeConfigure().*Limit.Set)(Limit.Value);
     }
   }
+  // An option that the tool does not add keeps the default of its limit.
+  if (Opt.MemLim.value().size() > 0) {
+    Conf.getRuntimeConfigure().setMaxMemoryPage(Opt.MemLim.value().back());
+  }
+  if (Opt.TabLim.value().size() > 0) {
+    Conf.getRuntimeConfigure().setMaxTableSize(Opt.TabLim.value().back());
+  }
+  Conf.getRuntimeConfigure().setMaxStackSize(Opt.StackLim.value());
 }
 
 void setStatisticsConfigure(const struct DriverStatisticsOptions &Opt,
@@ -231,33 +241,38 @@ void setLoggingLevel(const struct DriverLoggingOptions &Opt) noexcept {
   }
 }
 
+void setForbiddenPlugins(const struct DriverGlobalOptions &Opt,
+                         Configure &Conf) noexcept {
+  for (const auto &Name : Opt.ForbiddenPlugins.value()) {
+    Conf.addForbiddenPlugins(Name);
+  }
+}
+
+void enableWATInput(Configure &Conf) noexcept {
+  Conf.setEnableWAT(true);
+#ifdef WASMEDGE_BUILD_WAT
+  spdlog::warn("WAT text format input is enabled, this is experimental."sv);
+#else
+  spdlog::warn("WAT text format input is not in this build. The option "
+               "has no effect."sv);
+#endif
+}
+
 Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
   setLoggingLevel(Opt);
 
   Configure Conf = createProposalConfigure(Opt);
-  setModuleLimits(Opt, Conf);
+  setLimitConfigure(Opt, Conf);
+  setForbiddenPlugins(Opt, Conf);
 
-  if (Opt.PropComponent.value()) {
-    Conf.addProposal(Proposal::Component);
-  }
-  if (Opt.PropAll.value()) {
+  if (Opt.PropComponent.value() || Opt.PropAll.value()) {
     Conf.addProposal(Proposal::Component);
   }
   if (Conf.hasProposal(Proposal::Component)) {
     spdlog::warn("component model is enabled, this is experimental."sv);
   }
   if (Opt.EnableWAT.value()) {
-    Conf.setEnableWAT(true);
-#ifdef WASMEDGE_BUILD_WAT
-    spdlog::warn("WAT text format input is enabled, this is experimental."sv);
-#else
-    spdlog::warn("WAT text format input is not in this build. The option "
-                 "has no effect."sv);
-#endif
-  }
-
-  for (const auto &Name : Opt.ForbiddenPlugins.value()) {
-    Conf.addForbiddenPlugins(Name);
+    enableWATInput(Conf);
   }
 
   return Conf;
@@ -285,22 +300,13 @@ getInputPath(const struct DriverToolOptions &Opt) noexcept {
   return getAbsolutePath(Opt.SoName.value(), "input wasm file"sv);
 }
 
-void setMemoryPageLimit(const struct DriverToolOptions &Opt,
-                        Configure &Conf) noexcept {
-  if (Opt.MemLim.value().size() > 0) {
-    Conf.getRuntimeConfigure().setMaxMemoryPage(Opt.MemLim.value().back());
-  }
-}
+namespace {
 
-void setTableSizeLimit(const struct DriverToolOptions &Opt,
-                       Configure &Conf) noexcept {
-  if (Opt.TabLim.value().size() > 0) {
-    Conf.getRuntimeConfigure().setMaxTableSize(Opt.TabLim.value().back());
-  }
-}
-
-bool registerLinkedModules(const struct DriverToolOptions &Opt,
-                           VM::VM &VM) noexcept {
+// Register the entries of the --module option with Register: each entry is
+// the name and the path of a file of the kind Kind.
+template <typename FuncT>
+bool registerLinked(const struct DriverToolOptions &Opt, std::string_view Kind,
+                    FuncT &&Register) noexcept {
   for (const auto &ModEntry : Opt.LinkedModules.value()) {
     const auto Pos = ModEntry.find(':');
     if (Pos == std::string::npos || Pos == 0 || Pos + 1 == ModEntry.size()) {
@@ -309,42 +315,66 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
       return false;
     }
     const auto Name = ModEntry.substr(0, Pos);
-    const auto Path =
-        getAbsolutePath(ModEntry.substr(Pos + 1), "module file"sv);
+    const auto Path = getAbsolutePath(ModEntry.substr(Pos + 1),
+                                      fmt::format("{} file"sv, Kind));
     if (!Path) {
       return false;
     }
-    if (auto Result = VM.registerModule(Name, *Path); !Result) {
-      spdlog::error("Failed to register module \"{}\" from: {}"sv, Name,
+    if (!Register(Name, *Path)) {
+      spdlog::error("Failed to register {} \"{}\" from: {}"sv, Kind, Name,
                     u8string(*Path));
       return false;
     }
   }
   return true;
+}
+
+} // namespace
+
+bool registerLinkedModules(const struct DriverToolOptions &Opt,
+                           VM::VM &VM) noexcept {
+  return registerLinked(
+      Opt, "module"sv, [&VM](const auto &Name, const auto &Path) {
+        return static_cast<bool>(VM.registerModule(Name, Path));
+      });
 }
 
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::ComponentVM &VM) noexcept {
-  for (const auto &ModEntry : Opt.LinkedModules.value()) {
-    const auto Pos = ModEntry.find(':');
-    if (Pos == std::string::npos || Pos == 0 || Pos + 1 == ModEntry.size()) {
-      spdlog::error("Invalid --module format: \"{}\". Expected name:path."sv,
-                    ModEntry);
-      return false;
-    }
-    const auto Name = ModEntry.substr(0, Pos);
-    const auto Path =
-        getAbsolutePath(ModEntry.substr(Pos + 1), "component file"sv);
-    if (!Path) {
-      return false;
-    }
-    if (auto Result = VM.registerComponent(Name, *Path); !Result) {
-      spdlog::error("Failed to register component \"{}\" from: {}"sv, Name,
-                    u8string(*Path));
-      return false;
-    }
+  return registerLinked(
+      Opt, "component"sv, [&VM](const auto &Name, const auto &Path) {
+        return static_cast<bool>(VM.registerComponent(Name, Path));
+      });
+}
+
+std::optional<std::vector<BinarySection>>
+scanSections(Span<const Byte> Data) noexcept {
+  // The binary of a module starts with the magic and the version 1.
+  static constexpr std::array<Byte, 8> Preamble = {0x00U, 0x61U, 0x73U, 0x6DU,
+                                                   0x01U, 0x00U, 0x00U, 0x00U};
+  FileMgr Mgr;
+  if (Data.size() < Preamble.size() ||
+      !std::equal(Preamble.begin(), Preamble.end(), Data.begin()) ||
+      !Mgr.setCode(Data)) {
+    spdlog::error("The file is not the binary of a WASM module."sv);
+    return std::nullopt;
   }
-  return true;
+  Mgr.seek(Preamble.size());
+
+  // A section is its id, the size of its content, and the content.
+  std::vector<BinarySection> Sections;
+  while (Mgr.getRemainSize() > 0) {
+    const uint64_t Offset = Mgr.getOffset();
+    const auto Id = Mgr.readByte();
+    const auto Size = Mgr.readU32();
+    if (!Id || !Size || *Size > Mgr.getRemainSize()) {
+      spdlog::error("Malformed section at offset {}."sv, Offset);
+      return std::nullopt;
+    }
+    Sections.push_back({*Id, Offset, Mgr.getOffset(), *Size});
+    Mgr.seek(Mgr.getOffset() + *Size);
+  }
+  return Sections;
 }
 
 } // namespace Driver

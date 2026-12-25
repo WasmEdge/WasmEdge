@@ -61,18 +61,18 @@ struct DriverCompilerOptions : public DriverProposalOptions,
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLoggingOptions(Parser);
+    addProposalOptions(Parser);
+    addLimitOptions(Parser);
+    Parser.add_option("enable-wat"sv, EnableWAT);
+    addStatisticsOptions(Parser);
     Parser.add_option(WasmName)
         .add_option(SoName)
         .add_option("dump"sv, ConfDumpIR)
         .add_option("interruptible"sv, ConfInterruptible)
-        .add_option("enable-deterministic-profile"sv, ConfDeterministicProfile);
-    addStatisticsOptions(Parser);
-    Parser.add_option("generic-binary"sv, ConfGenericBinary);
-    Parser.add_option("enable-native-linker"sv, ConfNativeLinker);
-    addProposalOptions(Parser);
-    addLimitOptions(Parser);
-    Parser.add_option("optimize"sv, PropOptimizationLevel)
-        .add_option("enable-wat"sv, EnableWAT);
+        .add_option("enable-deterministic-profile"sv, ConfDeterministicProfile)
+        .add_option("generic-binary"sv, ConfGenericBinary)
+        .add_option("enable-native-linker"sv, ConfNativeLinker)
+        .add_option("optimize"sv, PropOptimizationLevel);
   }
 };
 

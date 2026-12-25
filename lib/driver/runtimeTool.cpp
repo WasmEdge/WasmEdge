@@ -420,25 +420,50 @@ static int ToolOnComponent(WasmEdge::VM::ComponentVM &VM,
   }
 }
 
+namespace {
+
+// The last step that a tool runs on its input.
+enum class ToolStep { Validate, Instantiate, Execute };
+
+// Register the modules of the --module option, then load, validate, and
+// instantiate the AST on the VM. Give the exit code if the tool ends here.
+template <typename VMType, typename ASTType>
+std::optional<int> prepareVM(VMType &VM, ASTType &&AST,
+                             const struct DriverToolOptions &Opt,
+                             const ToolStep LastStep) noexcept {
+  if (!registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.loadWasm(std::forward<ASTType>(AST)); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.validate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Validate) {
+    spdlog::info("Validation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  if (auto Result = VM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Instantiate) {
+    spdlog::info("Instantiation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 // Run a component on its own VM: the named exported function.
 static int runComponent(const Configure &Conf,
                         std::unique_ptr<AST::Component::Component> CompAST,
-                        struct DriverToolOptions &Opt) noexcept {
+                        struct DriverToolOptions &Opt,
+                        const ToolStep LastStep) noexcept {
   VM::ComponentVM CompVM(Conf);
-
-  if (!registerLinkedModules(Opt, CompVM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the component.
-  if (auto Result = CompVM.loadWasm(std::move(CompAST)); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code = prepareVM(CompVM, std::move(CompAST), Opt, LastStep)) {
+    return *Code;
   }
 
   // reactor mode
@@ -463,9 +488,10 @@ static int runComponent(const Configure &Conf,
   return ToolOnComponent(CompVM, FuncName, Opt, *FuncType);
 }
 
-int Tool(struct DriverToolOptions &Opt) noexcept {
-  std::ios::sync_with_stdio(false);
-
+// The flow of the run, the instantiate, and the validate tools, which ends
+// after the step LastStep. An option that a tool does not add has no effect.
+static int runTool(struct DriverToolOptions &Opt,
+                   const ToolStep LastStep) noexcept {
   Configure Conf = createConfigure(Opt);
 
   if (Opt.TimeLim.value() > 0) {
@@ -475,9 +501,6 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     Conf.getStatisticsConfigure().setCostMeasuring(true);
     Conf.getStatisticsConfigure().setCostLimit(Opt.GasLim.value().back());
   }
-  setMemoryPageLimit(Opt, Conf);
-  setTableSizeLimit(Opt, Conf);
-  Conf.getRuntimeConfigure().setMaxStackSize(Opt.StackLim.value());
   setStatisticsConfigure(Opt, Conf);
   // Determine the effective run mode.
   // Precedence: --run-mode > deprecated --enable-jit / --force-interpreter.
@@ -523,12 +546,9 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     }
     Conf.getRuntimeConfigure().setCoredumpPath(Opt.ConfCoredumpPath.value());
   }
-  if (Opt.ConfAFUNIX.value()) {
-    Conf.getRuntimeConfigure().setAllowAFUNIX(true);
-  }
-  if (Opt.ConfDeterministicProfile.value()) {
-    Conf.getRuntimeConfigure().setDeterministicProfile(true);
-  }
+  Conf.getRuntimeConfigure().setAllowAFUNIX(Opt.ConfAFUNIX.value());
+  Conf.getRuntimeConfigure().setDeterministicProfile(
+      Opt.ConfDeterministicProfile.value());
 
   Conf.addHostRegistration(HostRegistration::Wasi);
   const auto InputPath = getInputPath(Opt);
@@ -544,7 +564,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
-    return runComponent(Conf, std::move(*CompAST), Opt);
+    return runComponent(Conf, std::move(*CompAST), Opt, LastStep);
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 
@@ -552,19 +572,8 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
 
-  if (!registerLinkedModules(Opt, VM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the WASM module.
-  if (auto Result = VM.loadWasm(*ModAST); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code = prepareVM(VM, *ModAST, Opt, LastStep)) {
+    return *Code;
   }
 
   auto HasValidCommandModStartFunc = [&]() {
@@ -648,6 +657,18 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     }
   }
   return ToolOnModule(VM, FuncName, Opt, *FuncType);
+}
+
+int Tool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Execute);
+}
+
+int InstantiateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Instantiate);
+}
+
+int ValidateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Validate);
 }
 
 } // namespace Driver

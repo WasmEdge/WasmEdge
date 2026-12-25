@@ -28,6 +28,14 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
       PO::Description("Wasmedge compiler subcommand"sv));
   PO::SubCommand ParseSubCommand(
       PO::Description("Wasmedge parse tool subcommand"sv));
+  PO::SubCommand EncodeSubCommand(
+      PO::Description("Wasmedge encode tool subcommand"sv));
+  PO::SubCommand ObjdumpSubCommand(
+      PO::Description("Wasmedge objdump tool subcommand"sv));
+  PO::SubCommand StripSubCommand(
+      PO::Description("Wasmedge strip tool subcommand"sv));
+  PO::SubCommand WastSubCommand(
+      PO::Description("Wasmedge wast tool subcommand"sv));
   PO::SubCommand InstantiateSubCommand(
       PO::Description("Wasmedge instantiate tool subcommand"sv));
   PO::SubCommand ValidateSubCommand(
@@ -35,49 +43,47 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   struct DriverToolOptions ToolOptions;
   struct DriverCompilerOptions CompilerOptions;
   struct DriverToolOptions ParseOptions;
+  struct DriverEncodeOptions EncodeOptions;
+  struct DriverObjdumpOptions ObjdumpOptions;
+  struct DriverStripOptions StripOptions;
+  struct DriverWastOptions WastOptions;
   struct DriverToolOptions InstantiateOptions;
   struct DriverToolOptions ValidateOptions;
 
-  auto AddOptions = [&](const ToolType Type) noexcept {
-    switch (Type) {
-    case ToolType::Tool:
-      ToolOptions.addOptions(Parser);
-      return true;
-    case ToolType::Compiler:
-      CompilerOptions.addOptions(Parser);
-      return true;
-    case ToolType::Parse:
-      ParseOptions.addParserOptions(Parser);
-      return true;
-    case ToolType::Instantiate:
-      InstantiateOptions.addLinkerOptions(Parser);
-      return true;
-    case ToolType::Validate:
-      ValidateOptions.addParserOptions(Parser);
-      return true;
-    default:
-      return false;
+  // Add the options of a tool: as its subcommand in the unified tool, which
+  // runs the runtime tool without a subcommand, or else as the only options.
+  const bool IsUnified = ToolSelect == ToolType::All;
+  auto AddTool = [&](const ToolType Type, PO::SubCommand &SubCommand,
+                     std::string_view Name, auto &&AddOptions) noexcept {
+    if (IsUnified) {
+      Parser.begin_subcommand(SubCommand, Name);
+      AddOptions();
+      Parser.end_subcommand();
+    } else if (ToolSelect == Type) {
+      AddOptions();
     }
   };
-  auto AddSubCommand = [&](PO::SubCommand &SubCommand, std::string_view Name,
-                           const ToolType Type) noexcept {
-    Parser.begin_subcommand(SubCommand, Name);
-    AddOptions(Type);
-    Parser.end_subcommand();
-  };
-
-  // Construct Parser Subcommands and Options
-  if (ToolSelect == ToolType::All) {
-    AddOptions(ToolType::Tool);
-    AddSubCommand(CompilerSubCommand, "compile"sv, ToolType::Compiler);
-    AddSubCommand(ToolSubCommand, "run"sv, ToolType::Tool);
-    AddSubCommand(ParseSubCommand, "parse"sv, ToolType::Parse);
-    AddSubCommand(InstantiateSubCommand, "instantiate"sv,
-                  ToolType::Instantiate);
-    AddSubCommand(ValidateSubCommand, "validate"sv, ToolType::Validate);
-  } else if (!AddOptions(ToolSelect)) {
-    return EXIT_FAILURE;
+  if (IsUnified) {
+    ToolOptions.addOptions(Parser);
   }
+  AddTool(ToolType::Compiler, CompilerSubCommand, "compile"sv,
+          [&]() { CompilerOptions.addOptions(Parser); });
+  AddTool(ToolType::Tool, ToolSubCommand, "run"sv,
+          [&]() { ToolOptions.addOptions(Parser); });
+  AddTool(ToolType::Parse, ParseSubCommand, "parse"sv,
+          [&]() { ParseOptions.addPrinterOptions(Parser); });
+  AddTool(ToolType::Encode, EncodeSubCommand, "encode"sv,
+          [&]() { EncodeOptions.addOptions(Parser); });
+  AddTool(ToolType::Objdump, ObjdumpSubCommand, "objdump"sv,
+          [&]() { ObjdumpOptions.addOptions(Parser); });
+  AddTool(ToolType::Strip, StripSubCommand, "strip"sv,
+          [&]() { StripOptions.addOptions(Parser); });
+  AddTool(ToolType::Wast, WastSubCommand, "wast"sv,
+          [&]() { WastOptions.addOptions(Parser); });
+  AddTool(ToolType::Instantiate, InstantiateSubCommand, "instantiate"sv,
+          [&]() { InstantiateOptions.addLinkerOptions(Parser); });
+  AddTool(ToolType::Validate, ValidateSubCommand, "validate"sv,
+          [&]() { ValidateOptions.addParserOptions(Parser); });
 
   // Parse
   if (!Parser.parse(stdout, Argc, Argv)) {
@@ -97,37 +103,44 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
     return EXIT_SUCCESS;
   }
 
-  // Forward Results
-  ToolType Selected = ToolSelect;
-  if (ToolSelect == ToolType::All) {
-    if (CompilerSubCommand.is_selected()) {
-      Selected = ToolType::Compiler;
-    } else if (ParseSubCommand.is_selected()) {
-      Selected = ToolType::Parse;
-    } else if (InstantiateSubCommand.is_selected()) {
-      Selected = ToolType::Instantiate;
-    } else if (ValidateSubCommand.is_selected()) {
-      Selected = ToolType::Validate;
-    } else {
-      Selected = ToolType::Tool;
-    }
-  }
-  switch (Selected) {
-  case ToolType::Compiler:
+  // Run the selected tool with the options given before its subcommand.
+  auto IsSelected = [&](const ToolType Type,
+                        const PO::SubCommand &SubCommand) noexcept {
+    return IsUnified ? SubCommand.is_selected() : ToolSelect == Type;
+  };
+  if (IsSelected(ToolType::Compiler, CompilerSubCommand)) {
     CompilerOptions.inheritLoggingOptions(ToolOptions);
     return Compiler(CompilerOptions);
-  case ToolType::Parse:
+  }
+  if (IsSelected(ToolType::Parse, ParseSubCommand)) {
     ParseOptions.inheritGlobalOptions(ToolOptions);
     return ParseTool(ParseOptions);
-  case ToolType::Instantiate:
+  }
+  if (IsSelected(ToolType::Encode, EncodeSubCommand)) {
+    EncodeOptions.inheritLoggingOptions(ToolOptions);
+    return EncodeTool(EncodeOptions);
+  }
+  if (IsSelected(ToolType::Objdump, ObjdumpSubCommand)) {
+    ObjdumpOptions.inheritLoggingOptions(ToolOptions);
+    return ObjdumpTool(ObjdumpOptions);
+  }
+  if (IsSelected(ToolType::Strip, StripSubCommand)) {
+    StripOptions.inheritLoggingOptions(ToolOptions);
+    return StripTool(StripOptions);
+  }
+  if (IsSelected(ToolType::Wast, WastSubCommand)) {
+    WastOptions.inheritGlobalOptions(ToolOptions);
+    return WastTool(WastOptions);
+  }
+  if (IsSelected(ToolType::Instantiate, InstantiateSubCommand)) {
     InstantiateOptions.inheritGlobalOptions(ToolOptions);
     return InstantiateTool(InstantiateOptions);
-  case ToolType::Validate:
+  }
+  if (IsSelected(ToolType::Validate, ValidateSubCommand)) {
     ValidateOptions.inheritGlobalOptions(ToolOptions);
     return ValidateTool(ValidateOptions);
-  default:
-    return Tool(ToolOptions);
   }
+  return Tool(ToolOptions);
 }
 
 } // namespace Driver

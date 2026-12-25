@@ -747,10 +747,14 @@ TEST(CoredumpTest, Modules) {
       ASSERT_TRUE(Trap);
       const auto *Section = findCustomSection(**Trap, "coremodules"sv);
       ASSERT_NE(Section, nullptr);
+      // A trap dumps the modules of the VM as a snapshot does.
       CoredumpReader TrapReader(Section->getContent());
-      EXPECT_EQ(TrapReader.readU32(), 1U);
-      EXPECT_EQ(TrapReader.readByte(), 0U);
-      EXPECT_EQ(TrapReader.readName(), Active->getModuleName());
+      EXPECT_EQ(TrapReader.readU32(), 3U);
+      for (const auto &Name :
+           {Active->getModuleName(), "B"sv, "wasi_snapshot_preview1"sv}) {
+        EXPECT_EQ(TrapReader.readByte(), 0U);
+        EXPECT_EQ(TrapReader.readName(), Name);
+      }
       EXPECT_FALSE(TrapReader.isFailed());
       EXPECT_TRUE(TrapReader.isEnd());
     }

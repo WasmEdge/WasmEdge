@@ -197,6 +197,14 @@ public:
   Expect<void> registerPostHostFunction(void *HostData,
                                         std::function<void(void *)> HostFunc);
 
+  /// Register a callback that lists the module instances to write into the
+  /// coredump of a trap, in order.
+  void registerCoredumpModulesCallback(
+      std::function<std::vector<const Runtime::Instance::ModuleInstance *>()>
+          Callback) noexcept {
+    CoredumpModulesHandler = std::move(Callback);
+  }
+
   /// Register a callback for lazy function compilation
   void registerLazyCompilationCallback(
       std::function<Expect<void>(const Runtime::Instance::FunctionInstance *)>
@@ -1187,6 +1195,10 @@ private:
   std::atomic<Runtime::Instance::MemoryInstance *> WaitingMemory = nullptr;
   /// Executor Host Function Handler
   HostFuncHandler HostFuncHelper = {};
+  /// Callback for the modules of a coredump
+  std::function<std::vector<const Runtime::Instance::ModuleInstance *>()>
+      CoredumpModulesHandler;
+
   /// Callback for lazy function compilation
   std::function<Expect<void>(const Runtime::Instance::FunctionInstance *)>
       LazyCompilationHandler;

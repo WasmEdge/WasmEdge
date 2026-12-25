@@ -418,6 +418,9 @@ void Executor::generateCoredump(
     return;
   }
   std::vector<const Runtime::Instance::ModuleInstance *> Modules;
+  if (CoredumpModulesHandler) {
+    Modules = CoredumpModulesHandler();
+  }
   for (const auto &Frame : StackMgr.getFramesSpan()) {
     Modules.push_back(Frame.Module);
   }

@@ -18,33 +18,21 @@
 
 #pragma once
 
-#include "ast/component/component.h"
-#include "ast/module.h"
-#include "common/component_valtype.h"
-#include "common/component_variant.h"
 #include "common/configure.h"
-#include "common/errcode.h"
-#include "common/filesystem.h"
-#include "common/span.h"
-#include "common/types.h"
-#include "wast.h"
+#include "wast/runner.h"
 
 #include <cstdint>
-#include <functional>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <utility>
-#include <variant>
 #include <vector>
 
 namespace WasmEdge {
 
-namespace Runtime::Instance {
-class ComponentFunctionInstance;
-} // namespace Runtime::Instance
-
-class SpecTest {
+// The script runner of the library runs the commands, and reports a failure
+// of a script as a failure of the test.
+class SpecTest : public WAST::Runner {
 public:
   enum class TestMode : uint8_t {
     Interpreter = 0x01U,
@@ -58,18 +46,10 @@ public:
 
   enum class ParserMode { Json, Wast };
 
-  using WasmUnit = std::variant<std::unique_ptr<AST::Component::Component>,
-                                std::unique_ptr<AST::Module>>;
-
-  // This is an opaque handle to an execution context, such as a VM or an
-  // Executor. Each test harness defines the type behind the pointer.
-  using ContextHandle = void *;
-
   // The parser mode selects the test files that enumerate() lists. A static
   // SpecTest enumerates at the static initialization, before any test body.
   explicit SpecTest(std::filesystem::path Root,
-                    ParserMode ParseMode = ParserMode::Json)
-      : Mode(ParseMode), TestsuiteRoot(std::move(Root)) {}
+                    ParserMode ParseMode = ParserMode::Json);
 
   std::vector<std::string> enumerate(const TestMode Modes,
                                      bool IncludeComponent = true) const;
@@ -81,103 +61,9 @@ public:
   void runFile(const std::filesystem::path &Path, const Configure &Conf,
                bool IsComp = false);
 
-  // The callbacks for the life of an execution context.
-
-  // Make an execution context. Parent is nullptr for the root context. Each
-  // pair is a module name in the parent store and its name in the new store.
-  using InitCallback = ContextHandle(
-      ContextHandle Parent,
-      const std::vector<std::pair<std::string, std::string>> &SharedModules);
-  std::function<InitCallback> onInit;
-
-  // Destroy an execution context and free its resources.
-  using FiniCallback = void(ContextHandle Ctx);
-  std::function<FiniCallback> onFini;
-
-  // The callbacks for the steps that a module and a component share.
-
-  // Parse the source into a WasmUnit. The source is WAT text, binary bytes, or
-  // a file path.
-  using ParseCallback = Expect<WasmUnit>(ContextHandle Ctx,
-                                         std::string_view Source,
-                                         Wast::ModuleType Type,
-                                         const Configure &Conf);
-  std::function<ParseCallback> onParse;
-
-  // Validate a WasmUnit that the parser made.
-  using ValidateCallback = Expect<void>(ContextHandle Ctx, WasmUnit &Unit);
-  std::function<ValidateCallback> onValidate;
-
-  // Instantiate a WasmUnit. The caller can also register it under ModName.
-  using InstantiateCallback = Expect<void>(ContextHandle Ctx,
-                                           const std::string &ModName,
-                                           WasmUnit &Unit);
-  std::function<InstantiateCallback> onInstantiate;
-
-  // The callbacks for the steps on a module instance.
-
-  // Give the module instance ModName one more name, Alias, for the imports
-  // that come later. The instance keeps its owner.
-  using RegisterCallback = Expect<void>(ContextHandle Ctx,
-                                        const std::string &ModName,
-                                        const std::string &Alias);
-  std::function<RegisterCallback> onRegister;
-
-  // Invoke a function. The empty module name is the active module.
-  using InvokeCallback = Expect<std::vector<std::pair<ValVariant, ValType>>>(
-      ContextHandle Ctx, const std::string &ModName, const std::string &Field,
-      const std::vector<ValVariant> &Params,
-      const std::vector<ValType> &ParamTypes);
-  std::function<InvokeCallback> onInvoke;
-
-  // Get the value of an exported global.
-  using GetCallback = Expect<std::pair<ValVariant, ValType>>(
-      ContextHandle Ctx, const std::string &ModName, const std::string &Field);
-  std::function<GetCallback> onGet;
-
-  // The callbacks for the steps on a component instance.
-
-  // Invoke a component function with component values. The parameter types
-  // come from the type of the function.
-  using CompInvokeCallback =
-      Expect<std::vector<std::pair<ComponentValVariant, ComponentValType>>>(
-          ContextHandle Ctx, const std::string &ModName,
-          const std::string &Field,
-          const std::vector<ComponentValVariant> &Params);
-  std::function<CompInvokeCallback> onCompInvoke;
-
-  // Find the component function that an action names, or null. Its type
-  // places the fields, the cases, and the flags that a script names.
-  using CompFunctionCallback =
-      const Runtime::Instance::ComponentFunctionInstance *(
-          ContextHandle Ctx, const std::string &ModName,
-          const std::string &Field);
-  std::function<CompFunctionCallback> onCompFunction;
-
-  // The comparison of the results and of the error messages.
-  bool compareResult(const Wast::Result &Expected,
-                     const std::pair<ValVariant, ValType> &Got) const;
-  bool
-  compareResults(const std::vector<Wast::ResultOrEither> &Expected,
-                 const std::vector<std::pair<ValVariant, ValType>> &Got) const;
-  bool compareResult(const ComponentValVariant &Expected,
-                     const ComponentValVariant &Got) const;
-  bool compareResults(const std::vector<ComponentValVariant> &Expected,
-                      const std::vector<ComponentValVariant> &Got) const;
-  bool compareResults(
-      const std::vector<ComponentValVariant> &Expected,
-      const std::vector<std::pair<ComponentValVariant, ComponentValType>> &Got)
-      const;
-  bool stringContains(std::string_view Expected, std::string_view Got) const;
-
   const ParserMode Mode;
 
 private:
-  // Run the WAST commands or JSON commands of the parser on a context.
-  void executeCommands(Span<const Wast::ScriptCommand> Commands,
-                       const Configure &Conf, bool IsComponent,
-                       ContextHandle RootCtx, std::string TestFile);
-
   std::filesystem::path TestsuiteRoot;
 };
 

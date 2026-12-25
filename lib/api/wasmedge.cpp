@@ -1071,6 +1071,246 @@ WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureHasHostRegistration(
 }
 
 WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureAddForbiddenPlugin(WasmEdge_ConfigureContext *Cxt,
+                                     const WasmEdge_String Name) noexcept {
+  if (Cxt) {
+    Cxt->Conf.addForbiddenPlugins(std::string(genStrView(Name)));
+  }
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureRemoveForbiddenPlugin(WasmEdge_ConfigureContext *Cxt,
+                                        const WasmEdge_String Name) noexcept {
+  if (Cxt) {
+    Cxt->Conf.removeForbiddenPlugins(std::string(genStrView(Name)));
+  }
+}
+
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_ConfigureHasForbiddenPlugin(const WasmEdge_ConfigureContext *Cxt,
+                                     const WasmEdge_String Name) noexcept {
+  if (Cxt) {
+    return Cxt->Conf.isForbiddenPlugins(std::string(genStrView(Name)));
+  }
+  return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetFlag(WasmEdge_ConfigureContext *Cxt,
+                          const enum WasmEdge_ConfigureFlag Flag,
+                          const bool IsEnable) noexcept {
+  if (Cxt) {
+    switch (Flag) {
+    case WasmEdge_ConfigureFlag_WAT:
+      Cxt->Conf.setEnableWAT(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_AllowAFUNIX:
+      Cxt->Conf.getRuntimeConfigure().setAllowAFUNIX(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_Coredump:
+      Cxt->Conf.getRuntimeConfigure().setEnableCoredump(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_CoredumpWasmgdb:
+      Cxt->Conf.getRuntimeConfigure().setCoredumpWasmgdb(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_DeterministicProfile:
+      Cxt->Conf.getRuntimeConfigure().setDeterministicProfile(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_CompilerDumpIR:
+      Cxt->Conf.getCompilerConfigure().setDumpIR(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_CompilerGenericBinary:
+      Cxt->Conf.getCompilerConfigure().setGenericBinary(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_CompilerInterruptible:
+      Cxt->Conf.getCompilerConfigure().setInterruptible(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_CompilerNativeLinker:
+      Cxt->Conf.getCompilerConfigure().setNativeLinker(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_StatisticsInstructionCounting:
+      Cxt->Conf.getStatisticsConfigure().setInstructionCounting(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_StatisticsCostMeasuring:
+      Cxt->Conf.getStatisticsConfigure().setCostMeasuring(IsEnable);
+      break;
+    case WasmEdge_ConfigureFlag_StatisticsTimeMeasuring:
+      Cxt->Conf.getStatisticsConfigure().setTimeMeasuring(IsEnable);
+      break;
+    }
+  }
+}
+
+WASMEDGE_CAPI_EXPORT bool
+WasmEdge_ConfigureGetFlag(const WasmEdge_ConfigureContext *Cxt,
+                          const enum WasmEdge_ConfigureFlag Flag) noexcept {
+  if (Cxt) {
+    switch (Flag) {
+    case WasmEdge_ConfigureFlag_WAT:
+      return Cxt->Conf.isEnableWAT();
+    case WasmEdge_ConfigureFlag_AllowAFUNIX:
+      return Cxt->Conf.getRuntimeConfigure().isAllowAFUNIX();
+    case WasmEdge_ConfigureFlag_Coredump:
+      return Cxt->Conf.getRuntimeConfigure().isEnableCoredump();
+    case WasmEdge_ConfigureFlag_CoredumpWasmgdb:
+      return Cxt->Conf.getRuntimeConfigure().isCoredumpWasmgdb();
+    case WasmEdge_ConfigureFlag_DeterministicProfile:
+      return Cxt->Conf.getRuntimeConfigure().isDeterministicProfile();
+    case WasmEdge_ConfigureFlag_CompilerDumpIR:
+      return Cxt->Conf.getCompilerConfigure().isDumpIR();
+    case WasmEdge_ConfigureFlag_CompilerGenericBinary:
+      return Cxt->Conf.getCompilerConfigure().isGenericBinary();
+    case WasmEdge_ConfigureFlag_CompilerInterruptible:
+      return Cxt->Conf.getCompilerConfigure().isInterruptible();
+    case WasmEdge_ConfigureFlag_CompilerNativeLinker:
+      return Cxt->Conf.getCompilerConfigure().isNativeLinker();
+    case WasmEdge_ConfigureFlag_StatisticsInstructionCounting:
+      return Cxt->Conf.getStatisticsConfigure().isInstructionCounting();
+    case WasmEdge_ConfigureFlag_StatisticsCostMeasuring:
+      return Cxt->Conf.getStatisticsConfigure().isCostMeasuring();
+    case WasmEdge_ConfigureFlag_StatisticsTimeMeasuring:
+      return Cxt->Conf.getStatisticsConfigure().isTimeMeasuring();
+    }
+  }
+  return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetLimit(WasmEdge_ConfigureContext *Cxt,
+                           const enum WasmEdge_ConfigureLimit Limit,
+                           const uint64_t Value) noexcept {
+  if (Cxt) {
+    switch (Limit) {
+    case WasmEdge_ConfigureLimit_ModuleSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxModuleSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TypeCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTypeCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ImportCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxImportCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TableCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTableCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_MemoryCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxMemoryCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_GlobalCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxGlobalCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TagCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxTagCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ExportCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxExportCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ElementSegmentCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxElementSegmentCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_DataSegmentCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxDataSegmentCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncParamCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncParamCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncReturnCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncReturnCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_StructFieldCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxStructFieldCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncLocalCount:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncLocalCount(Value);
+      break;
+    case WasmEdge_ConfigureLimit_FuncSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxFuncSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ElementSegmentLength:
+      Cxt->Conf.getRuntimeConfigure().setMaxElementSegmentLength(Value);
+      break;
+    case WasmEdge_ConfigureLimit_ArrayNewFixedLength:
+      Cxt->Conf.getRuntimeConfigure().setMaxArrayNewFixedLength(Value);
+      break;
+    case WasmEdge_ConfigureLimit_MemoryPage:
+      Cxt->Conf.getRuntimeConfigure().setMaxMemoryPage(Value);
+      break;
+    case WasmEdge_ConfigureLimit_TableSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxTableSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_StackSize:
+      Cxt->Conf.getRuntimeConfigure().setMaxStackSize(Value);
+      break;
+    case WasmEdge_ConfigureLimit_Cost:
+      Cxt->Conf.getStatisticsConfigure().setCostLimit(Value);
+      break;
+    case WasmEdge_ConfigureLimit_Time:
+      Cxt->Conf.getRuntimeConfigure().setTimeLimit(Value);
+      break;
+    }
+  }
+}
+
+WASMEDGE_CAPI_EXPORT uint64_t
+WasmEdge_ConfigureGetLimit(const WasmEdge_ConfigureContext *Cxt,
+                           const enum WasmEdge_ConfigureLimit Limit) noexcept {
+  if (Cxt) {
+    switch (Limit) {
+    case WasmEdge_ConfigureLimit_ModuleSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxModuleSize();
+    case WasmEdge_ConfigureLimit_TypeCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTypeCount();
+    case WasmEdge_ConfigureLimit_ImportCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxImportCount();
+    case WasmEdge_ConfigureLimit_FuncCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncCount();
+    case WasmEdge_ConfigureLimit_TableCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTableCount();
+    case WasmEdge_ConfigureLimit_MemoryCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxMemoryCount();
+    case WasmEdge_ConfigureLimit_GlobalCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxGlobalCount();
+    case WasmEdge_ConfigureLimit_TagCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTagCount();
+    case WasmEdge_ConfigureLimit_ExportCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxExportCount();
+    case WasmEdge_ConfigureLimit_ElementSegmentCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxElementSegmentCount();
+    case WasmEdge_ConfigureLimit_DataSegmentCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxDataSegmentCount();
+    case WasmEdge_ConfigureLimit_FuncParamCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncParamCount();
+    case WasmEdge_ConfigureLimit_FuncReturnCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncReturnCount();
+    case WasmEdge_ConfigureLimit_StructFieldCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxStructFieldCount();
+    case WasmEdge_ConfigureLimit_FuncLocalCount:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncLocalCount();
+    case WasmEdge_ConfigureLimit_FuncSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxFuncSize();
+    case WasmEdge_ConfigureLimit_ElementSegmentLength:
+      return Cxt->Conf.getRuntimeConfigure().getMaxElementSegmentLength();
+    case WasmEdge_ConfigureLimit_ArrayNewFixedLength:
+      return Cxt->Conf.getRuntimeConfigure().getMaxArrayNewFixedLength();
+    case WasmEdge_ConfigureLimit_MemoryPage:
+      return Cxt->Conf.getRuntimeConfigure().getMaxMemoryPage();
+    case WasmEdge_ConfigureLimit_TableSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxTableSize();
+    case WasmEdge_ConfigureLimit_StackSize:
+      return Cxt->Conf.getRuntimeConfigure().getMaxStackSize();
+    case WasmEdge_ConfigureLimit_Cost:
+      return Cxt->Conf.getStatisticsConfigure().getCostLimit();
+    case WasmEdge_ConfigureLimit_Time:
+      return Cxt->Conf.getRuntimeConfigure().getTimeLimit();
+    }
+  }
+  return 0;
+}
+
+WASMEDGE_CAPI_EXPORT void
 WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
                                const bool IsEnable) noexcept {
   if (Cxt) {
@@ -1179,6 +1419,28 @@ WasmEdge_ConfigureIsAllowAFUNIX(const WasmEdge_ConfigureContext *Cxt) noexcept {
     return Cxt->Conf.getRuntimeConfigure().isAllowAFUNIX();
   }
   return false;
+}
+
+WASMEDGE_CAPI_EXPORT void
+WasmEdge_ConfigureSetCoredumpPath(WasmEdge_ConfigureContext *Cxt,
+                                  const char *Path) noexcept {
+  if (Cxt) {
+    Cxt->Conf.getRuntimeConfigure().setCoredumpPath(Path ? Path : "");
+  }
+}
+
+WASMEDGE_CAPI_EXPORT uint32_t
+WasmEdge_ConfigureGetCoredumpPath(const WasmEdge_ConfigureContext *Cxt,
+                                  char *Buf, const uint32_t Len) noexcept {
+  if (Cxt) {
+    const std::string Path = Cxt->Conf.getRuntimeConfigure().getCoredumpPath();
+    if (Buf) {
+      std::memset(Buf, 0, Len);
+      std::copy_n(Path.data(), std::min<size_t>(Len, Path.size()), Buf);
+    }
+    return static_cast<uint32_t>(Path.size());
+  }
+  return 0;
 }
 
 WASMEDGE_CAPI_EXPORT bool WasmEdge_ConfigureIsForceInterpreter(

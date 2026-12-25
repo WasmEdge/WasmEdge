@@ -52,3 +52,11 @@ target_link_libraries(wasmedgeExecutor
   wasmedgeSystem
   wasmedgeLoader
 )
+
+# The interpreter must not fuse a multiplication and an addition.
+if(NOT MSVC)
+  target_compile_options(wasmedgeExecutor
+    PRIVATE
+    -ffp-contract=off
+  )
+endif()

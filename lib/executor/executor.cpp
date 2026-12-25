@@ -168,16 +168,19 @@ Executor::invoke(const Runtime::Instance::FunctionInstance *FuncInst,
 
   Runtime::StackManager StackMgr;
 
-  // Call runFunction.
-  EXPECTED_TRY(runFunction(StackMgr, *FuncInst, Params).map_error([](auto E) {
-    // An unwinding component thread is not a failure of the call.
-    if (E != ErrCode::Value::Terminated &&
-        E != ErrCode::Value::ComponentAsyncAborted) {
-      dumpStackTrace(
-          Span<const StackTraceEntry>{StackTrace}.first(StackTraceSize));
-    }
-    return E;
-  }));
+  // Call runFunction. The execution over the time limit is interrupted.
+  {
+    TimeLimiter Limiter(*this);
+    EXPECTED_TRY(runFunction(StackMgr, *FuncInst, Params).map_error([](auto E) {
+      // An unwinding component thread is not a failure of the call.
+      if (E != ErrCode::Value::Terminated &&
+          E != ErrCode::Value::ComponentAsyncAborted) {
+        dumpStackTrace(
+            Span<const StackTraceEntry>{StackTrace}.first(StackTraceSize));
+      }
+      return E;
+    }));
+  }
 
   // Get return values.
   std::vector<std::pair<ValVariant, ValType>> Returns(RTypes.size());

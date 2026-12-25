@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -186,19 +185,6 @@ bool checkArgCount(const std::string &FuncName, size_t Expected,
   return true;
 }
 
-// Helper to wait for the async execution until the timeout and get the result.
-template <typename AsyncT>
-auto getAsyncResult(
-    AsyncT &&AsyncResult,
-    const std::optional<std::chrono::system_clock::time_point> &Timeout) {
-  if (Timeout.has_value()) {
-    if (!AsyncResult.waitUntil(*Timeout)) {
-      AsyncResult.cancel();
-    }
-  }
-  return AsyncResult.get();
-}
-
 // Helper to get the exit code of a module execution that did not return.
 int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
   if (Err == ErrCode::Value::Terminated) {
@@ -213,11 +199,9 @@ int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
 }
 } // namespace
 
-static int
-ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
-             std::optional<std::chrono::system_clock::time_point> Timeout,
-             struct DriverToolOptions &Opt,
-             const AST::FunctionType &FuncType) noexcept {
+static int ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
+                        struct DriverToolOptions &Opt,
+                        const AST::FunctionType &FuncType) noexcept {
   std::vector<ValVariant> FuncArgs;
   std::vector<ValType> FuncArgTypes;
 
@@ -271,8 +255,7 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
     return EXIT_FAILURE;
   }
 
-  if (auto Result = getAsyncResult(
-          VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes), Timeout)) {
+  if (auto Result = VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes).get()) {
     // Print results.
     for (size_t I = 0; I < Result->size(); ++I) {
       switch ((*Result)[I].second.getCode()) {
@@ -321,11 +304,10 @@ ToolOnModule(WasmEdge::VM::VM &VM, const std::string &FuncName,
   }
 }
 
-static int
-ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
-                std::optional<std::chrono::system_clock::time_point> Timeout,
-                struct DriverToolOptions &Opt,
-                const AST::Component::FuncType &FuncType) noexcept {
+static int ToolOnComponent(WasmEdge::VM::ComponentVM &VM,
+                           const std::string &FuncName,
+                           struct DriverToolOptions &Opt,
+                           const AST::Component::FuncType &FuncType) noexcept {
   std::vector<ComponentValVariant> FuncArgs;
   std::vector<ComponentValType> FuncArgTypes;
 
@@ -401,8 +383,7 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
     }
   }
 
-  if (auto Result = getAsyncResult(
-          VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes), Timeout)) {
+  if (auto Result = VM.asyncExecute(FuncName, FuncArgs, FuncArgTypes).get()) {
     // Print results.
     for (auto &&Val : *Result) {
       switch (Val.second.getCode()) {
@@ -439,26 +420,50 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
   }
 }
 
+namespace {
+
+// The last step that a tool runs on its input.
+enum class ToolStep { Validate, Instantiate, Execute };
+
+// Register the modules of the --module option, then load, validate, and
+// instantiate the AST on the VM. Give the exit code if the tool ends here.
+template <typename VMType, typename ASTType>
+std::optional<int> prepareVM(VMType &VM, ASTType &&AST,
+                             const struct DriverToolOptions &Opt,
+                             const ToolStep LastStep) noexcept {
+  if (!registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.loadWasm(std::forward<ASTType>(AST)); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.validate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Validate) {
+    spdlog::info("Validation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  if (auto Result = VM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Instantiate) {
+    spdlog::info("Instantiation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 // Run a component on its own VM: the named exported function.
-static int runComponent(
-    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
-    struct DriverToolOptions &Opt,
-    std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
+static int runComponent(const Configure &Conf,
+                        std::unique_ptr<AST::Component::Component> CompAST,
+                        struct DriverToolOptions &Opt,
+                        const ToolStep LastStep) noexcept {
   VM::ComponentVM CompVM(Conf);
-
-  if (!registerLinkedModules(Opt, CompVM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the component.
-  if (auto Result = CompVM.loadWasm(std::move(CompAST)); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code = prepareVM(CompVM, std::move(CompAST), Opt, LastStep)) {
+    return *Code;
   }
 
   // reactor mode
@@ -480,31 +485,22 @@ static int runComponent(
                FuncName);
     return EXIT_FAILURE;
   }
-  return ToolOnComponent(CompVM, FuncName, Timeout, Opt, *FuncType);
+  return ToolOnComponent(CompVM, FuncName, Opt, *FuncType);
 }
 
-int Tool(struct DriverToolOptions &Opt) noexcept {
-  std::ios::sync_with_stdio(false);
-
+// The flow of the run, the instantiate, and the validate tools, which ends
+// after the step LastStep. An option that a tool does not add has no effect.
+static int runTool(struct DriverToolOptions &Opt,
+                   const ToolStep LastStep) noexcept {
   Configure Conf = createConfigure(Opt);
 
-  std::optional<std::chrono::system_clock::time_point> Timeout;
   if (Opt.TimeLim.value() > 0) {
-    // A limit beyond the range of the clock never expires.
-    const auto Now = std::chrono::system_clock::now();
-    const auto Remain = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::time_point::max() - Now);
-    if (Opt.TimeLim.value() < static_cast<uint64_t>(Remain.count())) {
-      Timeout = Now + std::chrono::milliseconds(Opt.TimeLim.value());
-    }
+    Conf.getRuntimeConfigure().setTimeLimit(Opt.TimeLim.value());
   }
   if (Opt.GasLim.value().size() > 0) {
     Conf.getStatisticsConfigure().setCostMeasuring(true);
     Conf.getStatisticsConfigure().setCostLimit(Opt.GasLim.value().back());
   }
-  setMemoryPageLimit(Opt, Conf);
-  setTableSizeLimit(Opt, Conf);
-  Conf.getRuntimeConfigure().setMaxStackSize(Opt.StackLim.value());
   setStatisticsConfigure(Opt, Conf);
   // Determine the effective run mode.
   // Precedence: --run-mode > deprecated --enable-jit / --force-interpreter.
@@ -548,10 +544,11 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     if (Opt.ConfCoredumpWasmgdb.value()) {
       Conf.getRuntimeConfigure().setCoredumpWasmgdb(true);
     }
+    Conf.getRuntimeConfigure().setCoredumpPath(Opt.ConfCoredumpPath.value());
   }
-  if (Opt.ConfAFUNIX.value()) {
-    Conf.getRuntimeConfigure().setAllowAFUNIX(true);
-  }
+  Conf.getRuntimeConfigure().setAllowAFUNIX(Opt.ConfAFUNIX.value());
+  Conf.getRuntimeConfigure().setDeterministicProfile(
+      Opt.ConfDeterministicProfile.value());
 
   Conf.addHostRegistration(HostRegistration::Wasi);
   const auto InputPath = getInputPath(Opt);
@@ -567,7 +564,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
-    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+    return runComponent(Conf, std::move(*CompAST), Opt, LastStep);
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 
@@ -575,19 +572,8 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
 
-  if (!registerLinkedModules(Opt, VM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the WASM module.
-  if (auto Result = VM.loadWasm(*ModAST); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code = prepareVM(VM, *ModAST, Opt, LastStep)) {
+    return *Code;
   }
 
   auto HasValidCommandModStartFunc = [&]() {
@@ -626,7 +612,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
 
   if (EnterCommandMode) {
     // command mode
-    if (auto Result = getAsyncResult(VM.asyncExecute("_start"sv), Timeout)) {
+    if (auto Result = VM.asyncExecute("_start"sv).get()) {
       return static_cast<int>(WasiMod->getExitCode());
     } else {
       return getFailedExitCode(VM, Result.error());
@@ -666,12 +652,23 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   // If the initialize function was found and is not being called
   // explicitly, invoke it first.
   if (HasInit && FuncName != InitFunc) {
-    if (auto Result = getAsyncResult(VM.asyncExecute(InitFunc), Timeout);
-        unlikely(!Result)) {
+    if (auto Result = VM.asyncExecute(InitFunc).get(); unlikely(!Result)) {
       return getFailedExitCode(VM, Result.error());
     }
   }
-  return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);
+  return ToolOnModule(VM, FuncName, Opt, *FuncType);
+}
+
+int Tool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Execute);
+}
+
+int InstantiateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Instantiate);
+}
+
+int ValidateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Validate);
 }
 
 } // namespace Driver

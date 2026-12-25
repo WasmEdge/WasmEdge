@@ -1804,6 +1804,8 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
   //   2.  Rounding, min, and max return an arithmetic NaN for a NaN operand, in
   //       the SIMD forms and, in JIT mode, the scalar forms.
   //   3.  The relaxed truncations round the lanes in range toward zero.
+  //   4.  The deterministic profile generates only the positive canonical NaN
+  //       and fixes the results of the relaxed instructions.
 
   // The wide arithmetic instructions take their i64 operand pairs from under
   // the rest of the stack and return the low and the high half of the result.
@@ -2211,6 +2213,182 @@ TEST(ExecutorRegressionTest, NumericInstruction) {
             v128Of<double>(
                 {UINT64_C(0x3FF8000000000000), UINT64_C(0x41EDCD6500100000)}),
             UINT64_C(0xEE6B280000000001), UINT64_C(0));
+    }
+  }
+
+  // The deterministic profile generates only the positive canonical NaN, and
+  // gives the relaxed instructions the results of the regular ones.
+  {
+    // (module
+    //   (func (export "f32.sqrt") (param i32) (result i32)
+    //     (i32.reinterpret_f32
+    //       (f32.sqrt (f32.reinterpret_i32 (local.get 0)))))
+    //   (func (export "f32.add") (param i32 i32) (result i32)
+    //     (i32.reinterpret_f32
+    //       (f32.add (f32.reinterpret_i32 (local.get 0))
+    //                (f32.reinterpret_i32 (local.get 1)))))
+    //   (func (export "f32.neg") (param i32) (result i32)
+    //     (i32.reinterpret_f32
+    //       (f32.neg (f32.reinterpret_i32 (local.get 0)))))
+    //   (func (export "f32.demote_f64") (param i64) (result i32)
+    //     (i32.reinterpret_f32
+    //       (f32.demote_f64 (f64.reinterpret_i64 (local.get 0)))))
+    //   (func (export "f64.div") (param i64 i64) (result i64)
+    //     (i64.reinterpret_f64
+    //       (f64.div (f64.reinterpret_i64 (local.get 0))
+    //                (f64.reinterpret_i64 (local.get 1)))))
+    //   (func (export "f64.promote_f32") (param i32) (result i64)
+    //     (i64.reinterpret_f64
+    //       (f64.promote_f32 (f32.reinterpret_i32 (local.get 0)))))
+    //   (func (export "f32x4.sub") (param v128 v128) (result v128)
+    //     (f32x4.sub (local.get 0) (local.get 1)))
+    //   (func (export "f64x2.sqrt") (param v128) (result v128)
+    //     (f64x2.sqrt (local.get 0)))
+    //   (func (export "f32x4.relaxed_madd") (param v128 v128 v128)
+    //     (result v128)
+    //     (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))
+    //   (func (export "i16x8.relaxed_dot_i8x16_i7x16_s") (param v128 v128)
+    //     (result v128)
+    //     (i16x8.relaxed_dot_i8x16_i7x16_s (local.get 0) (local.get 1))))
+    std::array<WasmEdge::Byte, 326> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x2e, 0x08, 0x60,
+        0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x01,
+        0x7e, 0x01, 0x7f, 0x60, 0x02, 0x7e, 0x7e, 0x01, 0x7e, 0x60, 0x01, 0x7f,
+        0x01, 0x7e, 0x60, 0x02, 0x7b, 0x7b, 0x01, 0x7b, 0x60, 0x01, 0x7b, 0x01,
+        0x7b, 0x60, 0x03, 0x7b, 0x7b, 0x7b, 0x01, 0x7b, 0x03, 0x0b, 0x0a, 0x00,
+        0x01, 0x00, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x05, 0x07, 0x9d, 0x01,
+        0x0a, 0x08, 0x66, 0x33, 0x32, 0x2e, 0x73, 0x71, 0x72, 0x74, 0x00, 0x00,
+        0x07, 0x66, 0x33, 0x32, 0x2e, 0x61, 0x64, 0x64, 0x00, 0x01, 0x07, 0x66,
+        0x33, 0x32, 0x2e, 0x6e, 0x65, 0x67, 0x00, 0x02, 0x0e, 0x66, 0x33, 0x32,
+        0x2e, 0x64, 0x65, 0x6d, 0x6f, 0x74, 0x65, 0x5f, 0x66, 0x36, 0x34, 0x00,
+        0x03, 0x07, 0x66, 0x36, 0x34, 0x2e, 0x64, 0x69, 0x76, 0x00, 0x04, 0x0f,
+        0x66, 0x36, 0x34, 0x2e, 0x70, 0x72, 0x6f, 0x6d, 0x6f, 0x74, 0x65, 0x5f,
+        0x66, 0x33, 0x32, 0x00, 0x05, 0x09, 0x66, 0x33, 0x32, 0x78, 0x34, 0x2e,
+        0x73, 0x75, 0x62, 0x00, 0x06, 0x0a, 0x66, 0x36, 0x34, 0x78, 0x32, 0x2e,
+        0x73, 0x71, 0x72, 0x74, 0x00, 0x07, 0x12, 0x66, 0x33, 0x32, 0x78, 0x34,
+        0x2e, 0x72, 0x65, 0x6c, 0x61, 0x78, 0x65, 0x64, 0x5f, 0x6d, 0x61, 0x64,
+        0x64, 0x00, 0x08, 0x1f, 0x69, 0x31, 0x36, 0x78, 0x38, 0x2e, 0x72, 0x65,
+        0x6c, 0x61, 0x78, 0x65, 0x64, 0x5f, 0x64, 0x6f, 0x74, 0x5f, 0x69, 0x38,
+        0x78, 0x31, 0x36, 0x5f, 0x69, 0x37, 0x78, 0x31, 0x36, 0x5f, 0x73, 0x00,
+        0x09, 0x0a, 0x5f, 0x0a, 0x07, 0x00, 0x20, 0x00, 0xbe, 0x91, 0xbc, 0x0b,
+        0x0a, 0x00, 0x20, 0x00, 0xbe, 0x20, 0x01, 0xbe, 0x92, 0xbc, 0x0b, 0x07,
+        0x00, 0x20, 0x00, 0xbe, 0x8c, 0xbc, 0x0b, 0x07, 0x00, 0x20, 0x00, 0xbf,
+        0xb6, 0xbc, 0x0b, 0x0a, 0x00, 0x20, 0x00, 0xbf, 0x20, 0x01, 0xbf, 0xa3,
+        0xbd, 0x0b, 0x07, 0x00, 0x20, 0x00, 0xbe, 0xbb, 0xbd, 0x0b, 0x09, 0x00,
+        0x20, 0x00, 0x20, 0x01, 0xfd, 0xe5, 0x01, 0x0b, 0x07, 0x00, 0x20, 0x00,
+        0xfd, 0xef, 0x01, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02,
+        0xfd, 0x85, 0x02, 0x0b, 0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0xfd, 0x92,
+        0x02, 0x0b};
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      Conf.getRuntimeConfigure().setDeterministicProfile(true);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+
+      // The scalar exports take and return the bit pattern of their float.
+      const auto Run32 = [&](std::string_view Name,
+                             std::vector<ValVariant> Args,
+                             TypeCode ArgType) -> uint32_t {
+        const std::vector<ValType> Types(Args.size(), ValType(ArgType));
+        auto Result = VM.execute(Name, Args, Types);
+        EXPECT_TRUE(Result) << Name;
+        return Result ? (*Result)[0].first.get<uint32_t>() : UINT32_C(0);
+      };
+      const auto Run64 = [&](std::string_view Name,
+                             std::vector<ValVariant> Args,
+                             TypeCode ArgType) -> uint64_t {
+        const std::vector<ValType> Types(Args.size(), ValType(ArgType));
+        auto Result = VM.execute(Name, Args, Types);
+        EXPECT_TRUE(Result) << Name;
+        return Result ? (*Result)[0].first.get<uint64_t>() : UINT64_C(0);
+      };
+      const auto RunV128 = [&](std::string_view Name,
+                               std::vector<ValVariant> Args) -> uint128_t {
+        const std::vector<ValType> Types(Args.size(), ValType(TypeCode::V128));
+        auto Result = VM.execute(Name, Args, Types);
+        EXPECT_TRUE(Result) << Name;
+        return Result ? (*Result)[0].first.get<uint128_t>() : uint128_t(0U);
+      };
+
+      constexpr uint32_t NaN32 = UINT32_C(0x7FC00000);
+      constexpr uint64_t NaN64 = UINT64_C(0x7FF8000000000000);
+      // The square roots of -1 and of a negative NaN with a payload, and the
+      // sum of that NaN and 1.
+      EXPECT_EQ(
+          Run32("f32.sqrt", {ValVariant(UINT32_C(0xBF800000))}, TypeCode::I32),
+          NaN32);
+      EXPECT_EQ(
+          Run32("f32.sqrt", {ValVariant(UINT32_C(0xFFA00001))}, TypeCode::I32),
+          NaN32);
+      EXPECT_EQ(Run32("f32.add",
+                      {ValVariant(UINT32_C(0xFFA00001)),
+                       ValVariant(UINT32_C(0x3F800000))},
+                      TypeCode::I32),
+                NaN32);
+      // The negation changes only the sign bit of a NaN.
+      EXPECT_EQ(
+          Run32("f32.neg", {ValVariant(UINT32_C(0x7FA00001))}, TypeCode::I32),
+          UINT32_C(0xFFA00001));
+      EXPECT_EQ(Run32("f32.demote_f64",
+                      {ValVariant(UINT64_C(0xFFF4000000000001))},
+                      TypeCode::I64),
+                NaN32);
+      // The quotient of two zeros.
+      EXPECT_EQ(Run64("f64.div",
+                      {ValVariant(UINT64_C(0)), ValVariant(UINT64_C(0))},
+                      TypeCode::I64),
+                NaN64);
+      EXPECT_EQ(Run64("f64.promote_f32", {ValVariant(UINT32_C(0xFFA00001))},
+                      TypeCode::I32),
+                NaN64);
+
+      // Lanes -sNaN, 3.0, inf, 1.0 minus 1.0, 1.0, inf, -sNaN.
+      EXPECT_EQ(
+          RunV128(
+              "f32x4.sub",
+              {v128Of<float>({UINT32_C(0xFFA00001), UINT32_C(0x40400000),
+                              UINT32_C(0x7F800000), UINT32_C(0x3F800000)}),
+               v128Of<float>({UINT32_C(0x3F800000), UINT32_C(0x3F800000),
+                              UINT32_C(0x7F800000), UINT32_C(0xFFA00001)})}),
+          v128Of<float>({NaN32, UINT32_C(0x40000000), NaN32, NaN32}));
+      // Lanes -1.0, 4.0, then -sNaN, 4.0.
+      EXPECT_EQ(RunV128("f64x2.sqrt",
+                        {v128Of<double>({UINT64_C(0xBFF0000000000000),
+                                         UINT64_C(0x4010000000000000)})}),
+                v128Of<double>({NaN64, UINT64_C(0x4000000000000000)}));
+      EXPECT_EQ(RunV128("f64x2.sqrt",
+                        {v128Of<double>({UINT64_C(0xFFF4000000000001),
+                                         UINT64_C(0x4010000000000000)})}),
+                v128Of<double>({NaN64, UINT64_C(0x4000000000000000)}));
+      // (1 + 2^-13) * (1 - 2^-13) - 1 is 0 when the product is rounded first,
+      // and -2^-26 when it is fused. The other lanes are 0 * inf + 1, and
+      // 2 * 3 + 4.
+      EXPECT_EQ(
+          RunV128("f32x4.relaxed_madd",
+                  {v128Of<float>({UINT32_C(0x3F800400), UINT32_C(0),
+                                  UINT32_C(0x40000000), UINT32_C(0)}),
+                   v128Of<float>({UINT32_C(0x3F7FF800), UINT32_C(0x7F800000),
+                                  UINT32_C(0x40400000), UINT32_C(0)}),
+                   v128Of<float>({UINT32_C(0xBF800000), UINT32_C(0x3F800000),
+                                  UINT32_C(0x40800000), UINT32_C(0)})}),
+          v128Of<float>(
+              {UINT32_C(0), NaN32, UINT32_C(0x41200000), UINT32_C(0)}));
+      // Each lane is 1 * -128 + 1 * -128: the second operand is signed.
+      EXPECT_EQ(RunV128("i16x8.relaxed_dot_i8x16_i7x16_s",
+                        {v128Of<double>({UINT64_C(0x0101010101010101),
+                                         UINT64_C(0x0101010101010101)}),
+                         v128Of<double>({UINT64_C(0x8080808080808080),
+                                         UINT64_C(0x8080808080808080)})}),
+                v128Of<double>({UINT64_C(0xFF00FF00FF00FF00),
+                                UINT64_C(0xFF00FF00FF00FF00)}));
     }
   }
 }

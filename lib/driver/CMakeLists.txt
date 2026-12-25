@@ -8,9 +8,11 @@ set(SOURCES
   fuzzPO.cpp
   fuzzWAT.cpp
   uniTool.cpp
-  validateTool.cpp
   parseTool.cpp
-  instantiateTool.cpp
+  encodeTool.cpp
+  objdumpTool.cpp
+  stripTool.cpp
+  wastTool.cpp
   toolConfig.cpp
 )
 
@@ -33,6 +35,13 @@ target_link_libraries(wasmedgeDriver
   PUBLIC
   wasmedgeVM
 )
+
+if(WASMEDGE_BUILD_WAT)
+  target_link_libraries(wasmedgeDriver
+    PRIVATE
+    wasmedgeWast
+  )
+endif()
 
 if(WASMEDGE_USE_LLVM)
   target_compile_definitions(wasmedgeDriver

@@ -26,6 +26,7 @@ namespace Driver {
 using namespace std::literals;
 
 struct DriverCompilerOptions : public DriverProposalOptions,
+                               public DriverLimitOptions,
                                public DriverStatisticsOptions,
                                public DriverLoggingOptions {
   DriverCompilerOptions()
@@ -36,6 +37,10 @@ struct DriverCompilerOptions : public DriverProposalOptions,
             "Dump LLVM IR to `wasm.ll` and `wasm-opt.ll`, and the unlinked "
             "object to `wasm.o`, in the current directory."sv)),
         ConfInterruptible(PO::Description("Generate a interruptible binary"sv)),
+        ConfDeterministicProfile(PO::Description(
+            "Generate a binary of the deterministic profile: the generated "
+            "NaNs are canonical and positive, and the relaxed SIMD "
+            "instructions have fixed results"sv)),
         PropOptimizationLevel(
             PO::Description("Optimization level, one of 0, 1, 2, 3, s, z."sv),
             PO::DefaultValue(std::string("2"))),
@@ -50,21 +55,24 @@ struct DriverCompilerOptions : public DriverProposalOptions,
                       "without lld always use the native linker."sv)};
   PO::Option<PO::Toggle> ConfDumpIR;
   PO::Option<PO::Toggle> ConfInterruptible;
+  PO::Option<PO::Toggle> ConfDeterministicProfile;
   PO::Option<std::string> PropOptimizationLevel;
   PO::Option<PO::Toggle> EnableWAT;
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLoggingOptions(Parser);
+    addProposalOptions(Parser);
+    addLimitOptions(Parser);
+    Parser.add_option("enable-wat"sv, EnableWAT);
+    addStatisticsOptions(Parser);
     Parser.add_option(WasmName)
         .add_option(SoName)
         .add_option("dump"sv, ConfDumpIR)
-        .add_option("interruptible"sv, ConfInterruptible);
-    addStatisticsOptions(Parser);
-    Parser.add_option("generic-binary"sv, ConfGenericBinary);
-    Parser.add_option("enable-native-linker"sv, ConfNativeLinker);
-    addProposalOptions(Parser);
-    Parser.add_option("optimize"sv, PropOptimizationLevel)
-        .add_option("enable-wat"sv, EnableWAT);
+        .add_option("interruptible"sv, ConfInterruptible)
+        .add_option("enable-deterministic-profile"sv, ConfDeterministicProfile)
+        .add_option("generic-binary"sv, ConfGenericBinary)
+        .add_option("enable-native-linker"sv, ConfNativeLinker)
+        .add_option("optimize"sv, PropOptimizationLevel);
   }
 };
 

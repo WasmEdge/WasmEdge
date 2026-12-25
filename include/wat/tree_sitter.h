@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+//===-- wasmedge/wat/tree_sitter.h - Parse tree of tree-sitter ------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// This file contains the declaration of the Tree, Node, and Cursor classes,
+/// which wrap the parse tree that the tree-sitter runtime makes with the WAT
+/// grammar. The WAT parser and the WAST parser walk this tree.
+///
+//===----------------------------------------------------------------------===//
 #pragma once
 
 #include <tree_sitter/api.h>
@@ -41,6 +53,7 @@ public:
   uint32_t startByte() const;
   uint32_t endByte() const;
   uint32_t startRow() const;
+  uint32_t startColumn() const;
 
   Node parent() const;
 
@@ -92,11 +105,13 @@ template <typename F> void Node::forEachLeaf(F &&Visit) const {
 
 class Tree {
 public:
+  /// Parse the text Source with the WAT grammar. The root node is null if the
+  /// runtime makes no tree.
+  explicit Tree(std::string_view Source);
+
   Node rootNode() const;
 
 private:
-  friend class Parser;
-  explicit Tree(TSTree *RawTree) noexcept : Raw(RawTree) {}
   struct Deleter {
     void operator()(TSTree *T) const noexcept;
   };
@@ -136,20 +151,6 @@ private:
   void skip();
   /// Take the state of Other, and leave Other empty and not valid.
   void steal(Cursor &Other) noexcept;
-};
-
-class Parser {
-public:
-  using LanguageFn = const TSLanguage *(*)();
-  explicit Parser(LanguageFn Lang);
-
-  Tree parse(std::string_view Source) const;
-
-private:
-  struct Deleter {
-    void operator()(TSParser *P) const noexcept;
-  };
-  std::unique_ptr<TSParser, Deleter> Raw;
 };
 
 /// The node types of the simplified grammar. The grammar gives only the

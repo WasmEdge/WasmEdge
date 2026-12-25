@@ -226,29 +226,35 @@ void ArgumentParser::SubCommandDescriptor::indent_output(
     std::FILE *Out, const std::string_view kIndent, std::size_t IndentCount,
     std::size_t ScreenWidth, std::string_view Desc) const noexcept {
   const std::size_t Width = ScreenWidth - kIndent.size() * IndentCount;
-  while (Desc.size() > Width) {
-    // Break at the last space within the width, or inside a longer word.
-    std::size_t LineEnd = Desc.find_last_of(' ', Width);
-    std::size_t NextLine = Width;
-    if (LineEnd == std::string_view::npos) {
-      LineEnd = Width;
+  while (!Desc.empty()) {
+    // Break at a line break of the description, or else at the last space
+    // within the width, or inside a longer word.
+    std::size_t LineEnd = Desc.find('\n');
+    std::size_t NextLine = Desc.size();
+    if (LineEnd <= Width) {
+      NextLine = LineEnd + 1;
+    } else if (Desc.size() <= Width) {
+      LineEnd = Desc.size();
     } else {
-      NextLine = Desc.find_first_not_of(' ', LineEnd);
-      if (NextLine == std::string_view::npos) {
-        NextLine = Desc.size();
+      LineEnd = Desc.find_last_of(' ', Width);
+      NextLine = Width;
+      if (LineEnd == std::string_view::npos) {
+        LineEnd = Width;
+      } else {
+        NextLine = Desc.find_first_not_of(' ', LineEnd);
+        if (NextLine == std::string_view::npos) {
+          NextLine = Desc.size();
+        }
       }
     }
     for (std::size_t I = 0; I < IndentCount; ++I) {
       fmt::print(Out, "{}"sv, kIndent);
     }
-    fmt::print(Out, "{}\n"sv, Desc.substr(0, LineEnd));
+    fmt::print(Out, "{}"sv, Desc.substr(0, LineEnd));
     Desc = Desc.substr(NextLine);
-  }
-  if (!Desc.empty()) {
-    for (std::size_t I = 0; I < IndentCount; ++I) {
-      fmt::print(Out, "{}"sv, kIndent);
+    if (!Desc.empty()) {
+      fmt::print(Out, "\n"sv);
     }
-    fmt::print(Out, "{}"sv, Desc);
   }
 }
 

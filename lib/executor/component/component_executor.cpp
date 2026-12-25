@@ -98,6 +98,8 @@ ComponentExecutor::invoke(
   std::vector<ComponentValVariant> Results;
   bool Cancelled = false;
   auto &Root = *Inst->getRoot();
+  // The execution over the time limit is interrupted.
+  Executor::TimeLimiter Limiter(Core);
   EXPECTED_TRY(runEntry(Root, /*IsInstantiate=*/false, [&]() -> Expect<void> {
     // A trapped instance tree rejects every further entry.
     if (Inst->getRoot()->isPoisoned()) {

@@ -18,6 +18,7 @@
 #include "common/types.h"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 namespace WasmEdge {
@@ -376,6 +377,136 @@ inline void closeBlock(InstrVec &Instrs, uint32_t BlockPos) noexcept {
       const uint32_t ElsePos = BlockPos + Block.getJumpElse();
       Instrs[ElsePos].setJumpEnd(EndPos - ElsePos);
     }
+  }
+}
+
+/// Give the natural alignment, as a power of two, of a memory instruction, or
+/// std::nullopt. The text format converter and the printer share this list.
+inline std::optional<uint32_t> memOpNaturalAlign(OpCode Code) noexcept {
+  switch (Code) {
+  case OpCode::I32__load8_s:
+  case OpCode::I32__load8_u:
+  case OpCode::I64__load8_s:
+  case OpCode::I64__load8_u:
+  case OpCode::I32__store8:
+  case OpCode::I64__store8:
+  case OpCode::I32__atomic__load8_u:
+  case OpCode::I64__atomic__load8_u:
+  case OpCode::I32__atomic__store8:
+  case OpCode::I64__atomic__store8:
+  case OpCode::I32__atomic__rmw8__add_u:
+  case OpCode::I64__atomic__rmw8__add_u:
+  case OpCode::I32__atomic__rmw8__sub_u:
+  case OpCode::I64__atomic__rmw8__sub_u:
+  case OpCode::I32__atomic__rmw8__and_u:
+  case OpCode::I64__atomic__rmw8__and_u:
+  case OpCode::I32__atomic__rmw8__or_u:
+  case OpCode::I64__atomic__rmw8__or_u:
+  case OpCode::I32__atomic__rmw8__xor_u:
+  case OpCode::I64__atomic__rmw8__xor_u:
+  case OpCode::I32__atomic__rmw8__xchg_u:
+  case OpCode::I64__atomic__rmw8__xchg_u:
+  case OpCode::I32__atomic__rmw8__cmpxchg_u:
+  case OpCode::I64__atomic__rmw8__cmpxchg_u:
+  case OpCode::V128__load8_splat:
+  case OpCode::V128__load8_lane:
+  case OpCode::V128__store8_lane:
+    return 0;
+
+  case OpCode::I32__load16_s:
+  case OpCode::I32__load16_u:
+  case OpCode::I64__load16_s:
+  case OpCode::I64__load16_u:
+  case OpCode::I32__store16:
+  case OpCode::I64__store16:
+  case OpCode::I32__atomic__load16_u:
+  case OpCode::I64__atomic__load16_u:
+  case OpCode::I32__atomic__store16:
+  case OpCode::I64__atomic__store16:
+  case OpCode::I32__atomic__rmw16__add_u:
+  case OpCode::I64__atomic__rmw16__add_u:
+  case OpCode::I32__atomic__rmw16__sub_u:
+  case OpCode::I64__atomic__rmw16__sub_u:
+  case OpCode::I32__atomic__rmw16__and_u:
+  case OpCode::I64__atomic__rmw16__and_u:
+  case OpCode::I32__atomic__rmw16__or_u:
+  case OpCode::I64__atomic__rmw16__or_u:
+  case OpCode::I32__atomic__rmw16__xor_u:
+  case OpCode::I64__atomic__rmw16__xor_u:
+  case OpCode::I32__atomic__rmw16__xchg_u:
+  case OpCode::I64__atomic__rmw16__xchg_u:
+  case OpCode::I32__atomic__rmw16__cmpxchg_u:
+  case OpCode::I64__atomic__rmw16__cmpxchg_u:
+  case OpCode::V128__load16_splat:
+  case OpCode::V128__load16_lane:
+  case OpCode::V128__store16_lane:
+    return 1;
+
+  case OpCode::I32__load:
+  case OpCode::I32__store:
+  case OpCode::F32__load:
+  case OpCode::F32__store:
+  case OpCode::I32__atomic__load:
+  case OpCode::I32__atomic__store:
+  case OpCode::I32__atomic__rmw__add:
+  case OpCode::I32__atomic__rmw__sub:
+  case OpCode::I32__atomic__rmw__and:
+  case OpCode::I32__atomic__rmw__or:
+  case OpCode::I32__atomic__rmw__xor:
+  case OpCode::I32__atomic__rmw__xchg:
+  case OpCode::I32__atomic__rmw__cmpxchg:
+  case OpCode::V128__load32_splat:
+  case OpCode::V128__load32_zero:
+  case OpCode::Memory__atomic__notify:
+  case OpCode::Memory__atomic__wait32:
+  case OpCode::I64__load32_s:
+  case OpCode::I64__load32_u:
+  case OpCode::I64__store32:
+  case OpCode::I64__atomic__load32_u:
+  case OpCode::I64__atomic__store32:
+  case OpCode::I64__atomic__rmw32__add_u:
+  case OpCode::I64__atomic__rmw32__sub_u:
+  case OpCode::I64__atomic__rmw32__and_u:
+  case OpCode::I64__atomic__rmw32__or_u:
+  case OpCode::I64__atomic__rmw32__xor_u:
+  case OpCode::I64__atomic__rmw32__xchg_u:
+  case OpCode::I64__atomic__rmw32__cmpxchg_u:
+  case OpCode::V128__load32_lane:
+  case OpCode::V128__store32_lane:
+    return 2;
+
+  case OpCode::I64__load:
+  case OpCode::I64__store:
+  case OpCode::F64__load:
+  case OpCode::F64__store:
+  case OpCode::I64__atomic__load:
+  case OpCode::I64__atomic__store:
+  case OpCode::I64__atomic__rmw__add:
+  case OpCode::I64__atomic__rmw__sub:
+  case OpCode::I64__atomic__rmw__and:
+  case OpCode::I64__atomic__rmw__or:
+  case OpCode::I64__atomic__rmw__xor:
+  case OpCode::I64__atomic__rmw__xchg:
+  case OpCode::I64__atomic__rmw__cmpxchg:
+  case OpCode::V128__load64_splat:
+  case OpCode::V128__load64_zero:
+  case OpCode::Memory__atomic__wait64:
+  case OpCode::V128__load8x8_s:
+  case OpCode::V128__load8x8_u:
+  case OpCode::V128__load16x4_s:
+  case OpCode::V128__load16x4_u:
+  case OpCode::V128__load32x2_s:
+  case OpCode::V128__load32x2_u:
+  case OpCode::V128__load64_lane:
+  case OpCode::V128__store64_lane:
+    return 3;
+
+  case OpCode::V128__load:
+  case OpCode::V128__store:
+    return 4;
+
+  default:
+    return std::nullopt;
   }
 }
 

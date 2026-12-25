@@ -29,6 +29,7 @@
 #include "system/stacktrace.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +39,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -226,6 +228,31 @@ public:
     atomicNotifyAll();
   }
 
+  /// Stops the execution when the time limit of the configuration passes. The
+  /// stop belongs to the executor, so concurrent executions need their own.
+  struct TimeLimiter {
+    explicit TimeLimiter(Executor &Ex);
+
+    TimeLimiter(const TimeLimiter &) = delete;
+    TimeLimiter(TimeLimiter &&) = delete;
+
+    ~TimeLimiter() noexcept;
+
+  private:
+    /// Value of the stop token for an expired limiter. A stop request is 1.
+    static constexpr uint32_t ExpiredToken = 2;
+
+    /// Interrupt the executor for the limiters that passed their limits.
+    void interrupt() noexcept;
+
+    Executor &Ex;
+    std::mutex Mutex;
+    std::condition_variable Cond;
+    bool IsDone = false;
+    bool IsFired = false;
+    std::thread Thread;
+  };
+
 private:
   /// Run Wasm bytecode expression for initialization.
   Expect<void> runExpression(Runtime::StackManager &StackMgr,
@@ -240,6 +267,11 @@ private:
   Expect<void> execute(Runtime::StackManager &StackMgr,
                        const AST::InstrView::iterator Start,
                        const AST::InstrView::iterator End);
+
+  /// Replace the NaNs in the result of an instruction that generates NaNs by
+  /// the positive canonical NaN.
+  void canonicalizeNaN(Runtime::StackManager &StackMgr,
+                       OpCode Code) const noexcept;
 
   /// \name Functions for instantiation.
   /// @{
@@ -1159,6 +1191,8 @@ private:
   Statistics::Statistics *Stat;
   /// Stop execution
   std::atomic_uint32_t StopToken = 0;
+  /// Number of the running executions that passed their time limits.
+  std::atomic_uint32_t ExpiredLimiters = 0;
   /// Memory instance this Executor is currently waiting on (for stop()).
   std::atomic<Runtime::Instance::MemoryInstance *> WaitingMemory = nullptr;
   /// Executor Host Function Handler

@@ -16,6 +16,12 @@
 
 #include "common/configure.h"
 #include "common/filesystem.h"
+#include "common/span.h"
+#include "loader/print.h"
+#include "loader/serialize.h"
+#include "wast/parser.h"
+#include "wat/lexical.h"
+#include "wat/parser.h"
 
 #include "spectest.h"
 #include "vmcontext.h"
@@ -23,6 +29,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -31,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -48,6 +56,49 @@ TEST_P(SpecWastTest, TestSuites) {
   const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
   setVMCallbacks(TWast, Config);
   TWast.run(Proposal, UnitName);
+}
+
+// Print the text modules of Commands in the plain form and in the folded form
+// with made identifiers. Each text must give the binary of its module.
+void printTextModules(const std::vector<WAST::ScriptCommand> &Commands,
+                      const Configure &Conf) {
+  const Loader::Serializer Ser;
+  for (const auto &Cmd : Commands) {
+    printTextModules(Cmd.SubCommands, Conf);
+    if (Cmd.ModType != WAST::ModuleType::Text || Cmd.ModuleSource.empty()) {
+      continue;
+    }
+    // A module of an assertion can be malformed, and then it has no AST.
+    const auto Mod = WAT::Parser(Conf).parseModule(Cmd.ModuleSource);
+    if (!Mod) {
+      continue;
+    }
+    // The identifier of a segment needs the proposals that give it one.
+    const bool HasSegmentIds =
+        Conf.hasProposal(Proposal::BulkMemoryOperations) ||
+        Conf.hasProposal(Proposal::ReferenceTypes);
+    for (const bool IsFolded : {false, true}) {
+      Loader::Printer Printer(Conf);
+      Printer.setFoldInstructions(IsFolded);
+      Printer.setNameUnnamed(IsFolded && HasSegmentIds);
+      const auto Text = Printer.printModule(*Mod);
+      ASSERT_TRUE(Text) << "line " << Cmd.Line;
+      const auto Printed = WAT::Parser(Conf).parseModule(*Text);
+      ASSERT_TRUE(Printed) << "line " << Cmd.Line << '\n' << *Text;
+      EXPECT_EQ(*Ser.serializeModule(*Printed), *Ser.serializeModule(*Mod))
+          << "line " << Cmd.Line << '\n'
+          << *Text;
+    }
+  }
+}
+
+TEST_P(SpecWastTest, PrintModules) {
+  const auto [Proposal, Config, UnitName] = TWast.resolve(GetParam());
+  const auto Script =
+      WAST::Parser().parseScript(u8path("testSuites"sv) / u8path(Proposal) /
+                                 u8path(UnitName) / u8path(UnitName + ".wast"));
+  ASSERT_TRUE(Script);
+  printTextModules(Script->Commands, Config);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -90,8 +141,11 @@ private:
 };
 
 // Run the WAST script Script through the WAST runner of the interpreter. The
-// script goes to the file Name.wast in a new scratch directory.
-void runWastScript(std::string_view Name, std::string_view Script) {
+// script goes to the file Name.wast in a new scratch directory. Places, if
+// given, gets the line and the column of the error of each text module.
+void runWastScript(
+    std::string_view Name, std::string_view Script,
+    std::vector<std::pair<uint32_t, uint32_t>> *Places = nullptr) {
   ScratchDir Dir("wasmedgeWast");
   ASSERT_FALSE(Dir.path().empty());
   const auto Path = Dir.path() / (std::string(Name) + ".wast");
@@ -103,6 +157,20 @@ void runWastScript(std::string_view Name, std::string_view Script) {
   WasmEdge::Configure Conf;
   Conf.setEnableWAT(true);
   setVMCallbacks(TWast, Conf);
+  if (Places != nullptr) {
+    TWast.OnParse = [Places, Parse = TWast.OnParse](
+                        WAST::Runner::ContextHandle Ctx,
+                        std::string_view Source, WAST::ModuleType Type,
+                        const Configure &ParseConf,
+                        Span<const WAT::TextPlace> TextPlaces) {
+      WAT::Parser Parser(ParseConf);
+      if (Type == WAST::ModuleType::Text && !Parser.parseModule(Source)) {
+        Places->push_back(
+            WAT::getLineColumn(Source, Parser.getLastOffset(), TextPlaces));
+      }
+      return Parse(Ctx, Source, Type, ParseConf, TextPlaces);
+    };
+  }
   TWast.runFile(Path, Conf);
 }
 
@@ -180,6 +248,7 @@ TEST(SpecWastTest, Module) {
   //   1.  A module id can be bound again.
   //   2.  A module is parsed in the format that the script declares.
   //   3.  The forms of a module instance.
+  //   4.  The place of a text module in the script.
 
   // A module with an id that is already bound binds the id again. A register
   // name stays on the instance that it named, also after its id binds again.
@@ -229,6 +298,39 @@ TEST(SpecWastTest, Module) {
 (module instance)
 (assert_return (invoke "f") (i32.const 3))
 )wast");
+
+  // A text module goes to the parser with its places in the script, so an
+  // error has the line and the column of the script, also in a quoted module.
+  {
+    using PlaceList = std::vector<std::pair<uint32_t, uint32_t>>;
+    PlaceList Places;
+    runWastScript("wasmedgeWastModulePlace",
+                  R"wast((assert_malformed
+  (module (func (result i32)
+    i32.cons))
+  "unknown operator")
+(assert_malformed (module definition $d (func i32.cons)) "unknown operator")
+(assert_malformed (module quote "(func i32.cons)") "unknown operator")
+(assert_malformed (module quote "(func" "\n\u{20}i32.cons)") "unknown operator")
+(assert_malformed
+  (module quote
+    "(func (export \"f\")"
+    "  i32.cons)")
+  "unknown operator")
+(assert_malformed (module quote "(func \01)") "illegal character")
+)wast",
+                  &Places);
+    EXPECT_EQ(
+        Places,
+        (PlaceList{{3, 5}, {5, 47}, {6, 40}, {7, 50}, {11, 8}, {13, 40}}));
+
+    // A script that is one module in the bare form starts at its first field.
+    Places.clear();
+    EXPECT_NONFATAL_FAILURE(runWastScript("wasmedgeWastBareModulePlace",
+                                          "\n  (func i32.cons)\n", &Places),
+                            "Module parse failed");
+    EXPECT_EQ(Places, (PlaceList{{2, 9}}));
+  }
 }
 
 TEST(SpecWastTest, Assertion) {
@@ -363,6 +465,7 @@ TEST(SpecWastTest, Result) {
   //   2.  A bare (ref) result.
   //   3.  The reference kind of a result.
   //   4.  ref.null operands and extra operands.
+  //   5.  A pattern of a result is no argument.
 
   // nan:canonical takes the canonical bits with either sign, and nan:arithmetic
   // any quiet NaN but no signaling one. Vector lanes follow the same rules.
@@ -403,7 +506,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 
@@ -429,7 +532,7 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result funcref) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(
       runWastScript("wasmedgeWastBareRefTypedFunc",
                     R"wast((module (type $t (func)) (func $f (type $t))
@@ -437,13 +540,13 @@ TEST(SpecWastTest, Result) {
   (func (export "f") (result (ref $t)) (ref.func $f)))
 (assert_return (invoke "f") (ref))
 )wast"),
-      "compareResults");
+      "assert_return mismatch");
   EXPECT_NONFATAL_FAILURE(runWastScript("wasmedgeWastBareRefExtern",
                                         R"wast((module
   (func (export "f") (param externref) (result externref) (local.get 0)))
 (assert_return (invoke "f" (ref.extern 1)) (ref))
 )wast"),
-                          "compareResults");
+                          "assert_return mismatch");
 
   // A reference result matches by the hierarchy and the runtime heap type of
   // the value, not by the declared type. A null matches its own hierarchy only.
@@ -498,7 +601,7 @@ TEST(SpecWastTest, Result) {
     };
     for (const auto &[Name, Command] : Bad) {
       EXPECT_NONFATAL_FAILURE(runWastScript(Name, Module + Command + "\n"),
-                              "compareResults");
+                              "assert_return mismatch");
     }
   }
 
@@ -532,6 +635,25 @@ TEST(SpecWastTest, Result) {
               Name, std::string("(module (func (export \"f\") (param funcref) "
                                 "(result funcref) (local.get 0)))\n") +
                         Command + "\n"),
+          "Failed to parse WAST");
+    }
+  }
+
+  // An argument is a value: a NaN pattern, a reference kind, and a host
+  // reference with no number are only expected results, and fail the script.
+  {
+    const std::pair<const char *, const char *> Bad[] = {
+        {"wasmedgeWastNaNArg", R"((invoke "f" (f32.const nan:canonical)))"},
+        {"wasmedgeWastNaNLaneArg",
+         R"((invoke "f" (v128.const f32x4 nan:arithmetic 0 0 0)))"},
+        {"wasmedgeWastRefArg", R"((invoke "f" (ref)))"},
+        {"wasmedgeWastRefStructArg", R"((invoke "f" (ref.struct)))"},
+        {"wasmedgeWastRefExternArg", R"((invoke "f" (ref.extern)))"},
+    };
+    for (const auto &[Name, Command] : Bad) {
+      EXPECT_NONFATAL_FAILURE(
+          runWastScript(Name, std::string("(module (func (export \"f\")))\n") +
+                                  Command + "\n"),
           "Failed to parse WAST");
     }
   }

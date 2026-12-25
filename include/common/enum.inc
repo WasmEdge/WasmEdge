@@ -843,6 +843,97 @@ R(LazyJIT)
 #undef R
 #endif // UseRunMode
 
+#ifdef UseConfigureFlag
+#define F Line
+// The loader accepts the WebAssembly text format. Experimental.
+F(WAT, 0x00)
+// AF_UNIX support in the WASI socket.
+F(AllowAFUNIX, 0x01)
+// Write a coredump file when a function fails in the interpreter.
+F(Coredump, 0x02)
+// Write the coredump in the layout of the wasmgdb debugger.
+F(CoredumpWasmgdb, 0x03)
+// Deterministic profile: NaN results are canonical and positive, and relaxed
+// SIMD instructions have fixed results. The AOT compiler takes it too.
+F(DeterministicProfile, 0x04)
+// AOT compiler: dump the LLVM IR.
+F(CompilerDumpIR, 0x20)
+// AOT compiler: generate the generic binary.
+F(CompilerGenericBinary, 0x21)
+// AOT compiler: generate the interruptible binary.
+F(CompilerInterruptible, 0x22)
+// AOT compiler: link with the native linker instead of lld. A build without
+// lld always uses the native linker.
+F(CompilerNativeLinker, 0x23)
+// Statistics: count the instructions.
+F(StatisticsInstructionCounting, 0x40)
+// Statistics: measure the cost.
+F(StatisticsCostMeasuring, 0x41)
+// Statistics: measure the time.
+F(StatisticsTimeMeasuring, 0x42)
+#undef F
+#endif // UseConfigureFlag
+
+#ifdef UseConfigureLimit
+#define L Line
+// Limits of a module, checked in the named phase. Functions, tables, memories,
+// globals, and tags count the imports.
+// Bytes of a module or a component (loading). Default: UINT64_MAX.
+L(ModuleSize, 0x00)
+// Types (validation). Default: 1000000.
+L(TypeCount, 0x01)
+// Imports (validation). Default: 1000000.
+L(ImportCount, 0x02)
+// Functions (validation). Default: 1000000.
+L(FuncCount, 0x03)
+// Tables (validation). Default: 100000.
+L(TableCount, 0x04)
+// Memories (validation). Default: 100.
+L(MemoryCount, 0x05)
+// Globals (validation). Default: 1000000.
+L(GlobalCount, 0x06)
+// Tags (validation). Default: 1000000.
+L(TagCount, 0x07)
+// Exports (validation). Default: 1000000.
+L(ExportCount, 0x08)
+// Element segments (validation). Default: 100000.
+L(ElementSegmentCount, 0x09)
+// Data segments (validation). Default: 100000.
+L(DataSegmentCount, 0x0A)
+// Parameters of a function type (loading). Default: 1000.
+L(FuncParamCount, 0x0B)
+// Results of a function type (loading). Default: 1000.
+L(FuncReturnCount, 0x0C)
+// Fields of a structure type (loading). Default: 10000.
+L(StructFieldCount, 0x0D)
+// Locals of a function, parameters included (validation). Default: 50000.
+L(FuncLocalCount, 0x0E)
+// Bytes of a function body in a binary module (validation). Default: 7654321.
+L(FuncSize, 0x0F)
+// Items of an element segment (validation). Default: 10000000.
+L(ElementSegmentLength, 0x10)
+// Operands of an array.new_fixed instruction (loading). Default: 10000.
+L(ArrayNewFixedLength, 0x11)
+
+// Limits of an instance
+// Pages (64KiB per page) of a memory instance. Default: 65536.
+L(MemoryPage, 0x40)
+// Elements of a table instance. Default: 10000000.
+L(TableSize, 0x41)
+
+// Limits of an execution
+// Stack bytes. 0 selects the default of the engine: 8 MiB for the interpreter
+// and 512 KiB for the compiled code. Default: 0.
+L(StackSize, 0x80)
+// Cost, with the cost measuring flag on. Default: UINT64_MAX.
+L(Cost, 0x81)
+// Milliseconds of a function invocation, or of the start functions of an
+// instantiation. Over it, the executor interrupts all of its executions.
+// Compiled code needs the interruptible flag. Default: UINT64_MAX.
+L(Time, 0x82)
+#undef L
+#endif // UseConfigureLimit
+
 // enum_errcode.h
 
 #ifdef UseErrCategory
@@ -981,6 +1072,18 @@ E(MalformedCastFlags, 0x011D, "malformed cast flags")
 // Others
 // Parsing error
 E(IllegalGrammar, 0x011E, "invalid wasm grammar")
+
+// Implementation limits
+// Module size > implementation limit
+E(ModuleTooLarge, 0x011F, "module too large")
+// #Parameters of a function type > implementation limit
+E(TooManyFuncParams, 0x0120, "too many parameters")
+// #Results of a function type > implementation limit
+E(TooManyFuncReturns, 0x0121, "too many results")
+// #Fields of a structure type > implementation limit
+E(TooManyStructFields, 0x0122, "too many fields")
+// Array length of array.new_fixed > implementation limit
+E(FixedArrayTooLong, 0x0123, "fixed array too long")
 // @}
 
 // The load phase of the text format
@@ -1194,6 +1297,30 @@ E(InvalidUnpackedArray, 0x022C, "array is unpacked")
 E(ArrayTypesMismatch, 0x022D, "array types do not match")
 // Should be a numeric type in the array type
 E(ArrayTypesNumtypeRequired, 0x022E, "array type is not numeric or vector")
+
+// Implementation limits
+// #Types > implementation limit
+E(TooManyTypes, 0x022F, "too many types")
+// #Imports > implementation limit
+E(TooManyImports, 0x0230, "too many imports")
+// #Functions > implementation limit
+E(TooManyFuncs, 0x0231, "too many functions")
+// #Globals > implementation limit
+E(TooManyGlobals, 0x0232, "too many globals")
+// #Tags > implementation limit
+E(TooManyTags, 0x0233, "too many tags")
+// #Exports > implementation limit
+E(TooManyExports, 0x0234, "too many exports")
+// #Element segments > implementation limit
+E(TooManyElemSegs, 0x0235, "too many element segments")
+// #Data segments > implementation limit
+E(TooManyDataSegs, 0x0236, "too many data segments")
+// Element segment length > implementation limit
+E(ElemSegTooLong, 0x0237, "element segment too long")
+// Function body size > implementation limit
+E(FuncTooLarge, 0x0238, "function body too large")
+// #Locals of a function > implementation limit
+E(TooManyFuncLocals, 0x0239, "too many locals")
 // @}
 
 // Component model validation phase

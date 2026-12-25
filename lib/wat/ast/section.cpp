@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/errcode.h"
-#include "converter.h"
-#include "wat/wat_util.h"
+#include "wat/lexical.h"
+#include "wat/literal.h"
+#include "wat/parser.h"
 
 #include <algorithm>
 #include <limits>
@@ -43,10 +44,13 @@ void makeZeroOffset(AST::Expression &Expr, bool Is64) {
 // most one (type ...), and it comes first. The (param ...) clauses come before
 // the (result ...) clauses, and ResultBeforeParamErr is the error code of a
 // (param ...) after a (result ...). Ids gives the rule for the parameter ids.
-Expect<Converter::TypeUseClauses>
-Converter::parseTypeUseClauses(Cursor &C, ParamIds Ids,
-                               ErrCode::Value ResultBeforeParamErr) {
+Expect<Parser::TypeUseClauses>
+Parser::parseTypeUseClauses(Cursor &C, ParamIds Ids,
+                            ErrCode::Value ResultBeforeParamErr) {
   TypeUseClauses Use;
+  if (C.valid()) {
+    Use.Offset = C.node().startByte();
+  }
   for (; peekType(C) == NodeType::Sexpr; C.next()) {
     Cursor FC(C.node());
     const auto Keyword = peekKeyword(FC);
@@ -89,32 +93,31 @@ Converter::parseTypeUseClauses(Cursor &C, ParamIds Ids,
 
 // Resolve an explicit (type $idx), or an inline list of parameters and
 // results, into a type index.
-Expect<uint32_t> Converter::resolveTypeUse(Cursor &C, AST::Module &Mod,
-                                           ParamIds Ids) {
+Expect<uint32_t> Parser::resolveTypeUse(Cursor &C, ParamIds Ids) {
   if (auto Idx = takeImplicitTypeUse(C)) {
     return *Idx;
   }
   EXPECTED_TRY(auto Use, parseTypeUseClauses(C, Ids));
-  return resolveTypeUse(Use, Mod);
+  return resolveTypeUse(Use);
 }
 
 // Resolve the clauses Use of a typeuse into a type index.
-Expect<uint32_t> Converter::resolveTypeUse(TypeUseClauses &Use,
-                                           AST::Module &Mod) {
+Expect<uint32_t> Parser::resolveTypeUse(TypeUseClauses &Use) {
   if (Use.TypeIdx) {
+    // An error of the type is at the typeuse, not at the token after it.
+    LastOffset = Use.Offset;
     EXPECTED_TRY(
-        checkTypeUseIdx(Mod, *Use.TypeIdx, Use.hasInlineTypes(), Use.Inline));
+        checkTypeUseIdx(*Use.TypeIdx, Use.hasInlineTypes(), Use.Inline));
     return *Use.TypeIdx;
   }
   // The field has only an inline type. Find the type, or make a new one.
-  return findOrCreateFuncType(std::move(Use.Inline), Mod);
+  return findOrCreateFuncType(std::move(Use.Inline));
 }
 
 // Examine the explicit type index TypeIdx of a typeuse or of a block type.
 // HasInline is true if an inline type Inline comes with it.
-Expect<void> Converter::checkTypeUseIdx(const AST::Module &Mod,
-                                        uint32_t TypeIdx, bool HasInline,
-                                        const AST::FunctionType &Inline) const {
+Expect<void> Parser::checkTypeUseIdx(uint32_t TypeIdx, bool HasInline,
+                                     const AST::FunctionType &Inline) const {
   const auto &Types = Mod.getTypeSection().getContent();
   if (TypeIdx < Types.size()) {
     // A typeuse that names a struct type or an array type is not valid. The
@@ -153,9 +156,9 @@ Expect<void> Converter::checkTypeUseIdx(const AST::Module &Mod,
 // run of valtypes. The two forms do not mix. If Names is not null, the function
 // appends the id of each entry, or an empty string. An id with no valtype is an
 // unexpected token, because the ")" comes where the valtype must be.
-Expect<void> Converter::parseParamList(Cursor &FC, std::vector<ValType> &Types,
-                                       bool AcceptParamId,
-                                       std::vector<std::string> *Names) {
+Expect<void> Parser::parseParamList(Cursor &FC, std::vector<ValType> &Types,
+                                    bool AcceptParamId,
+                                    std::vector<std::string> *Names) {
   if (peekType(FC) == NodeType::Id) {
     if (!AcceptParamId) {
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -188,8 +191,7 @@ Expect<void> Converter::parseParamList(Cursor &FC, std::vector<ValType> &Types,
 // result ::= ( result valtype* )
 // The cursor RC points after the "result" keyword. The function appends the
 // valtypes up to the end of RC to Types. A result has no id.
-Expect<void> Converter::parseResultList(Cursor &RC,
-                                        std::vector<ValType> &Types) {
+Expect<void> Parser::parseResultList(Cursor &RC, std::vector<ValType> &Types) {
   for (; RC.valid(); RC.next()) {
     EXPECTED_TRY(auto VT, convertValType(RC.node()));
     Types.push_back(VT);
@@ -200,7 +202,7 @@ Expect<void> Converter::parseResultList(Cursor &RC,
 // addrtype ::= i32 | i64
 // If C is at an address type, give true for i64 and false for i32. Otherwise,
 // give no value. C does not move.
-std::optional<bool> Converter::peekAddrType(const Cursor &C) const {
+std::optional<bool> Parser::peekAddrType(const Cursor &C) const {
   const auto KW = peekKeyword(C);
   if (KW == "i64"sv) {
     return true;
@@ -213,7 +215,7 @@ std::optional<bool> Converter::peekAddrType(const Cursor &C) const {
 
 // Return true if a number comes after the optional address type AddrType at C.
 // The field then holds limits and not an inline abbreviation.
-bool Converter::atLimits(const Cursor &C, std::optional<bool> AddrType) const {
+bool Parser::atLimits(const Cursor &C, std::optional<bool> AddrType) const {
   auto Ahead = C.copy();
   if (AddrType) {
     Ahead.next();
@@ -223,7 +225,7 @@ bool Converter::atLimits(const Cursor &C, std::optional<bool> AddrType) const {
 
 // Take the address type of an inline abbreviation at C. An abbreviation does
 // not call parseLimits, so the function applies the gate of parseLimits.
-Expect<void> Converter::takeAbbrevAddrType(Cursor &C, bool Is64) {
+Expect<void> Parser::takeAbbrevAddrType(Cursor &C, bool Is64) {
   if (Is64) {
     EXPECTED_TRY(
         needProposal(Proposal::Memory64, ErrCode::Value::IntegerTooLarge));
@@ -234,7 +236,7 @@ Expect<void> Converter::takeAbbrevAddrType(Cursor &C, bool Is64) {
 
 // limits ::= addrtype? u64 u64? shared?
 // addrtype ::= i32 | i64
-Expect<AST::Limit> Converter::parseLimits(Cursor &C, bool AllowShared) {
+Expect<AST::Limit> Parser::parseLimits(Cursor &C, bool AllowShared) {
   // The order is fixed. The address type comes first, then one number or two
   // numbers, then the optional shared keyword of a memory.
   bool Is64 = false;
@@ -290,7 +292,7 @@ Expect<AST::Limit> Converter::parseLimits(Cursor &C, bool AllowShared) {
 }
 
 // tabletype ::= limits reftype
-Expect<AST::TableType> Converter::parseTabletype(Cursor &C) {
+Expect<AST::TableType> Parser::parseTabletype(Cursor &C) {
   // addr_type? limits reftype. A table is never shared.
   EXPECTED_TRY(auto Lim, parseLimits(C, /*AllowShared=*/false));
   if (!C.valid()) {
@@ -302,7 +304,7 @@ Expect<AST::TableType> Converter::parseTabletype(Cursor &C) {
 }
 
 // globaltype ::= valtype | ( mut valtype )
-Expect<AST::GlobalType> Converter::parseGlobaltype(Cursor &C) {
+Expect<AST::GlobalType> Parser::parseGlobaltype(Cursor &C) {
   // This is a plain valtype keyword or a (mut valtype) sexpr.
   if (!C.valid()) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -310,8 +312,7 @@ Expect<AST::GlobalType> Converter::parseGlobaltype(Cursor &C) {
   auto GChild = C.node();
   C.next();
   if (sexprMatch(GChild, "mut"sv)) {
-    EXPECTED_TRY(auto VT,
-                 convertMutOperand(GChild, &Converter::convertValType));
+    EXPECTED_TRY(auto VT, convertMutOperand(GChild, &Parser::convertValType));
     return AST::GlobalType(VT, ValMut::Var);
   }
   EXPECTED_TRY(auto VT, convertValType(GChild));
@@ -319,7 +320,7 @@ Expect<AST::GlobalType> Converter::parseGlobaltype(Cursor &C) {
 }
 
 // Take the module name and the external name of an import at C into Desc.
-Expect<void> Converter::takeImportNames(Cursor &C, AST::ImportDesc &Desc) {
+Expect<void> Parser::takeImportNames(Cursor &C, AST::ImportDesc &Desc) {
   EXPECTED_TRY(auto ModName, takeName(C));
   Desc.setModuleName(ModName);
   EXPECTED_TRY(auto ExtName, takeName(C));
@@ -330,8 +331,8 @@ Expect<void> Converter::takeImportNames(Cursor &C, AST::ImportDesc &Desc) {
 // The descriptor sexpr of an import or an export at C, such as (func ...). The
 // descriptor is the last child of the field. The function gives the kind of
 // the descriptor and a cursor after its keyword.
-Expect<std::pair<Converter::ExternKind, Cursor>>
-Converter::takeExternDesc(Cursor &C) {
+Expect<std::pair<Parser::ExternKind, Cursor>>
+Parser::takeExternDesc(Cursor &C) {
   auto Child = C.node();
   if (nodeType(Child) != NodeType::Sexpr) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -349,7 +350,7 @@ Converter::takeExternDesc(Cursor &C) {
 }
 
 // inlineimport ::= ... ( import name name ) ...
-Expect<AST::ImportDesc> Converter::convertInlineImport(Cursor &FC) {
+Expect<AST::ImportDesc> Parser::convertInlineImport(Cursor &FC) {
   AST::ImportDesc Desc;
   EXPECTED_TRY(takeImportNames(FC, Desc));
   EXPECTED_TRY(expectEnd(FC));
@@ -357,17 +358,17 @@ Expect<AST::ImportDesc> Converter::convertInlineImport(Cursor &FC) {
 }
 
 // inlineexport ::= ... ( export name ) ...
-Expect<void> Converter::convertInlineExport(Cursor &FC, ExternalType ExtType,
-                                            uint32_t Idx, AST::Module &Mod) {
+Expect<void> Parser::convertInlineExport(Cursor &FC, ExternalType ExtType,
+                                         uint32_t Idx) {
   EXPECTED_TRY(auto Name, takeName(FC));
   EXPECTED_TRY(expectEnd(FC));
-  addExport(Name, ExtType, Idx, Mod);
+  addExport(Name, ExtType, Idx);
   return {};
 }
 
 // Append an export of the name Name for the index Idx of the kind ExtType.
-void Converter::addExport(std::string_view Name, ExternalType ExtType,
-                          uint32_t Idx, AST::Module &Mod) {
+void Parser::addExport(std::string_view Name, ExternalType ExtType,
+                       uint32_t Idx) {
   auto &Desc = Mod.getExportSection().getContent().emplace_back();
   Desc.setExternalName(Name);
   Desc.setExternalType(ExtType);
@@ -380,7 +381,7 @@ void Converter::addExport(std::string_view Name, ExternalType ExtType,
 //              | ( memory id? memtype )
 //              | ( global id? globaltype )
 //              | ( tag id? typeuse )
-Expect<void> Converter::convertImport(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertImport(Node N) {
   AST::ImportDesc Desc;
   Cursor C(N);
   C.next(); // Skip the "import" keyword.
@@ -389,13 +390,13 @@ Expect<void> Converter::convertImport(Node N, AST::Module &Mod) {
   EXPECTED_TRY(auto KindDesc, takeExternDesc(C));
   auto &[Kind, DC] = KindDesc;
   takeOptionalId(DC);
-  EXPECTED_TRY(convertImportDesc(Kind.Type, DC, Desc, Mod));
-  addImport(std::move(Desc), Mod);
+  EXPECTED_TRY(convertImportDesc(Kind.Type, DC, Desc));
+  addImport(std::move(Desc));
   return {};
 }
 
 // Append the import Desc to the module, and count it for its external type.
-void Converter::addImport(AST::ImportDesc Desc, AST::Module &Mod) {
+void Parser::addImport(AST::ImportDesc Desc) {
   ++ImportCounts[static_cast<size_t>(Desc.getExternalType())];
   Mod.getImportSection().getContent().push_back(std::move(Desc));
 }
@@ -403,13 +404,12 @@ void Converter::addImport(AST::ImportDesc Desc, AST::Module &Mod) {
 // The description of an import of the kind ExtType, after the optional id:
 // typeuse, tabletype, memtype, globaltype, or the typeuse of a tag. The
 // description is the rest of C.
-Expect<void> Converter::convertImportDesc(ExternalType ExtType, Cursor &C,
-                                          AST::ImportDesc &Desc,
-                                          AST::Module &Mod) {
+Expect<void> Parser::convertImportDesc(ExternalType ExtType, Cursor &C,
+                                       AST::ImportDesc &Desc) {
   Desc.setExternalType(ExtType);
   switch (ExtType) {
   case ExternalType::Function: {
-    EXPECTED_TRY(auto Idx, resolveTypeUse(C, Mod));
+    EXPECTED_TRY(auto Idx, resolveTypeUse(C));
     EXPECTED_TRY(expectEnd(C));
     Desc.setExternalFuncTypeIdx(Idx);
     return {};
@@ -436,7 +436,7 @@ Expect<void> Converter::convertImportDesc(ExternalType ExtType, Cursor &C,
   case ExternalType::Tag: {
     EXPECTED_TRY(needProposal(Proposal::ExceptionHandling,
                               ErrCode::Value::MalformedImportKind));
-    EXPECTED_TRY(auto Idx, resolveTypeUse(C, Mod));
+    EXPECTED_TRY(auto Idx, resolveTypeUse(C));
     EXPECTED_TRY(expectEnd(C));
     Desc.getExternalTagType().setTypeIdx(Idx);
     return {};
@@ -451,10 +451,8 @@ Expect<void> Converter::convertImportDesc(ExternalType ExtType, Cursor &C,
 // optional id, and Idx is the index of the field. If the field has an inline
 // import, the function converts the rest of the field as the import
 // description and returns true.
-Expect<bool> Converter::convertInlineImportExport(Cursor &C,
-                                                  ExternalType ExtType,
-                                                  uint32_t Idx,
-                                                  AST::Module &Mod) {
+Expect<bool> Parser::convertInlineImportExport(Cursor &C, ExternalType ExtType,
+                                               uint32_t Idx) {
   while (peekType(C) == NodeType::Sexpr) {
     Cursor FC(C.node());
     if (peekType(FC) != NodeType::Keyword) {
@@ -465,14 +463,14 @@ Expect<bool> Converter::convertInlineImportExport(Cursor &C,
     if (Keyword == "import"sv) {
       EXPECTED_TRY(auto Desc, convertInlineImport(FC));
       C.next();
-      EXPECTED_TRY(convertImportDesc(ExtType, C, Desc, Mod));
-      addImport(std::move(Desc), Mod);
+      EXPECTED_TRY(convertImportDesc(ExtType, C, Desc));
+      addImport(std::move(Desc));
       return true;
     }
     if (Keyword != "export"sv) {
       break;
     }
-    EXPECTED_TRY(convertInlineExport(FC, ExtType, Idx, Mod));
+    EXPECTED_TRY(convertInlineExport(FC, ExtType, Idx));
     C.next();
   }
   return false;
@@ -485,13 +483,12 @@ Expect<bool> Converter::convertInlineImportExport(Cursor &C,
 // an inline import, the function returns no index. Otherwise, it returns the
 // index of the field, and C points at the rest of the field.
 Expect<std::optional<uint32_t>>
-Converter::beginImportableField(Cursor &C, ExternalType ExtType,
-                                size_t DefCount, AST::Module &Mod) {
+Parser::beginImportableField(Cursor &C, ExternalType ExtType, size_t DefCount) {
   const uint32_t Idx = ImportCounts[static_cast<size_t>(ExtType)] +
                        static_cast<uint32_t>(DefCount);
   C.next(); // Skip the keyword.
   takeOptionalId(C);
-  EXPECTED_TRY(auto IsImport, convertInlineImportExport(C, ExtType, Idx, Mod));
+  EXPECTED_TRY(auto IsImport, convertInlineImportExport(C, ExtType, Idx));
   if (IsImport) {
     return std::nullopt;
   }
@@ -501,7 +498,7 @@ Converter::beginImportableField(Cursor &C, ExternalType ExtType,
 // export ::= ( export name exportdesc )
 // exportdesc ::= ( func funcidx ) | ( table tableidx )
 //              | ( memory memidx ) | ( global globalidx )
-Expect<void> Converter::convertExport(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertExport(Node N) {
   Cursor C(N);
   C.next(); // Skip the "export" keyword.
 
@@ -520,7 +517,7 @@ Expect<void> Converter::convertExport(Node N, AST::Module &Mod) {
   // (export "a" (func 0 1)).
   EXPECTED_TRY(expectEnd(DC));
 
-  addExport(Name, Kind.Type, Idx, Mod);
+  addExport(Name, Kind.Type, Idx);
   return {};
 }
 
@@ -528,19 +525,18 @@ Expect<void> Converter::convertExport(Node N, AST::Module &Mod) {
 //          typeuse local* expr )
 // local ::= ( local id? valtype )
 // expr  ::= instr*  (implicit end)
-Expect<void> Converter::convertFunc(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertFunc(Node N) {
   Cursor C(N);
-  EXPECTED_TRY(
-      auto FuncIdx,
-      beginImportableField(C, ExternalType::Function,
-                           Mod.getFunctionSection().getContent().size(), Mod));
+  EXPECTED_TRY(auto FuncIdx, beginImportableField(
+                                 C, ExternalType::Function,
+                                 Mod.getFunctionSection().getContent().size()));
   if (!FuncIdx) {
     return {};
   }
 
   // This is a regular function definition.
   EXPECTED_TRY(auto Use, parseTypeUseClauses(C, ParamIds::Distinct));
-  EXPECTED_TRY(auto TypeIdx, resolveTypeUse(Use, Mod));
+  EXPECTED_TRY(auto TypeIdx, resolveTypeUse(Use));
 
   // Register the parameter identifiers as locals.
   Syms.clearLocals();
@@ -606,12 +602,11 @@ Expect<void> Converter::convertFunc(Node N, AST::Module &Mod) {
 
 // table ::= ( table id? (( export name ))* (( import name name ))? tabletype )
 //        | ( table id? reftype ( elem ... ) )
-Expect<void> Converter::convertTable(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertTable(Node N) {
   Cursor C(N);
   EXPECTED_TRY(auto TableIdx,
                beginImportableField(C, ExternalType::Table,
-                                    Mod.getTableSection().getContent().size(),
-                                    Mod));
+                                    Mod.getTableSection().getContent().size()));
   if (!TableIdx) {
     return {};
   }
@@ -643,7 +638,7 @@ Expect<void> Converter::convertTable(Node N, AST::Module &Mod) {
     if (AddrType) {
       EXPECTED_TRY(takeAbbrevAddrType(C, Is64));
     }
-    EXPECTED_TRY(convertTableInlineElem(C, *TableIdx, Is64, Mod));
+    EXPECTED_TRY(convertTableInlineElem(C, *TableIdx, Is64));
   }
 
   EXPECTED_TRY(expectEnd(C));
@@ -654,8 +649,8 @@ Expect<void> Converter::convertTable(Node N, AST::Module &Mod) {
 // The inline elem abbreviation of a table: addr_type? reftype (elem
 // elem_item*). C points at the reftype, after the address type. The function
 // makes the table of the index TableIdx and its active element segment.
-Expect<void> Converter::convertTableInlineElem(Cursor &C, uint32_t TableIdx,
-                                               bool Is64, AST::Module &Mod) {
+Expect<void> Parser::convertTableInlineElem(Cursor &C, uint32_t TableIdx,
+                                            bool Is64) {
   if (!C.valid()) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
   }
@@ -700,12 +695,11 @@ Expect<void> Converter::convertTableInlineElem(Cursor &C, uint32_t TableIdx,
 
 // memory ::= ( memory id? (( export name ))* (( import name name ))? memtype )
 //         | ( memory id? ( data datastring ) )
-Expect<void> Converter::convertMemory(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertMemory(Node N) {
   Cursor C(N);
-  EXPECTED_TRY(auto MemIdx,
-               beginImportableField(C, ExternalType::Memory,
-                                    Mod.getMemorySection().getContent().size(),
-                                    Mod));
+  EXPECTED_TRY(auto MemIdx, beginImportableField(
+                                C, ExternalType::Memory,
+                                Mod.getMemorySection().getContent().size()));
   if (!MemIdx) {
     return {};
   }
@@ -758,12 +752,11 @@ Expect<void> Converter::convertMemory(Node N, AST::Module &Mod) {
 
 // global ::= ( global id? (( export name ))* (( import name name ))?
 //             globaltype expr )
-Expect<void> Converter::convertGlobal(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertGlobal(Node N) {
   Cursor C(N);
-  EXPECTED_TRY(auto GlobalIdx,
-               beginImportableField(C, ExternalType::Global,
-                                    Mod.getGlobalSection().getContent().size(),
-                                    Mod));
+  EXPECTED_TRY(auto GlobalIdx, beginImportableField(
+                                   C, ExternalType::Global,
+                                   Mod.getGlobalSection().getContent().size()));
   if (!GlobalIdx) {
     return {};
   }
@@ -777,7 +770,7 @@ Expect<void> Converter::convertGlobal(Node N, AST::Module &Mod) {
 }
 
 // start ::= ( start funcidx )
-Expect<void> Converter::convertStart(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertStart(Node N) {
   Cursor C(N);
   C.next(); // Skip the "start" keyword.
   EXPECTED_TRY(auto Idx, takeIdx(C, SymbolTable::IndexSpace::Func));
@@ -790,8 +783,8 @@ Expect<void> Converter::convertStart(Node N, AST::Module &Mod) {
 
 // Convert the sexpr N into Expr. The form of N is (KW expr) or one folded
 // instruction.
-Expect<void> Converter::convertWrappedExpr(Node N, std::string_view KW,
-                                           AST::Expression &Expr) {
+Expect<void> Parser::convertWrappedExpr(Node N, std::string_view KW,
+                                        AST::Expression &Expr) {
   if (sexprMatch(N, KW)) {
     Cursor EC(N);
     EC.next(); // Skip the keyword.
@@ -807,7 +800,7 @@ Expect<void> Converter::convertWrappedExpr(Node N, std::string_view KW,
 
 // The offset of an active segment. The form is (offset expr) or one folded
 // instruction. The cursor C points at the sexpr, and the function consumes it.
-Expect<void> Converter::convertOffset(Cursor &C, AST::Expression &Expr) {
+Expect<void> Parser::convertOffset(Cursor &C, AST::Expression &Expr) {
   if (peekType(C) != NodeType::Sexpr) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
   }
@@ -818,7 +811,7 @@ Expect<void> Converter::convertOffset(Cursor &C, AST::Expression &Expr) {
 
 // One item of an element list. N is a funcidx, an (item expr) sexpr, or one
 // folded instruction. The caller examines the kind of N.
-Expect<AST::Expression> Converter::convertElemItem(Node N) {
+Expect<AST::Expression> Parser::convertElemItem(Node N) {
   AST::Expression Expr;
   auto &Instrs = Expr.getInstrs();
   if (nodeType(N) == NodeType::Sexpr) {
@@ -838,8 +831,8 @@ Expect<AST::Expression> Converter::convertElemItem(Node N) {
 // comes. The func prefix gives the type (ref func) and funcidx items. A
 // reftype prefix gives that type and elemexpr items, and it needs the segment
 // ids of the binary format.
-Expect<std::optional<Converter::ElemListPrefix>>
-Converter::takeElemListPrefix(Cursor &C) {
+Expect<std::optional<Parser::ElemListPrefix>>
+Parser::takeElemListPrefix(Cursor &C) {
   if (peekKeyword(C) == "func"sv) {
     C.next();
     return ElemListPrefix{ValType(TypeCode::Ref, TypeCode::FuncRef), false};
@@ -856,8 +849,8 @@ Converter::takeElemListPrefix(Cursor &C) {
 // Append the element items at C to Out, up to the end of C. An item is a
 // funcidx or an elemexpr, and the two kinds do not mix. IsExpr gives the kind.
 // If IsExpr has no value, the first item gives the kind.
-Expect<void> Converter::appendElemItems(Cursor &C, std::optional<bool> IsExpr,
-                                        std::vector<AST::Expression> &Out) {
+Expect<void> Parser::appendElemItems(Cursor &C, std::optional<bool> IsExpr,
+                                     std::vector<AST::Expression> &Out) {
   for (; C.valid(); C.next()) {
     Node Child = C.node();
     bool ItemIsExpr = false;
@@ -880,14 +873,14 @@ Expect<void> Converter::appendElemItems(Cursor &C, std::optional<bool> IsExpr,
 // Return true if the segment ids exist. Before the Bulk Memory and Reference
 // Types proposals, a segment has no id. The id after elem or data is then the
 // table or the memory.
-bool Converter::hasSegmentIds() const {
+bool Parser::hasSegmentIds() const {
   return Conf.hasProposal(Proposal::BulkMemoryOperations) ||
          Conf.hasProposal(Proposal::ReferenceTypes);
 }
 
 // Make sure that the segment ids exist. A segment form that the legacy binary
 // encoding cannot hold needs the proposals.
-Expect<void> Converter::needSegmentIds() const {
+Expect<void> Parser::needSegmentIds() const {
   if (hasSegmentIds()) {
     return {};
   }
@@ -901,9 +894,9 @@ Expect<void> Converter::needSegmentIds() const {
 // proposals, the id is the id of the segment, and the target is only in a
 // (table ...) or a (memory ...) sexpr. The function returns true if it takes a
 // target into Idx.
-Expect<bool> Converter::takeLegacySegmentTarget(Cursor &C,
-                                                SymbolTable::IndexSpace Space,
-                                                uint32_t &Idx) {
+Expect<bool> Parser::takeLegacySegmentTarget(Cursor &C,
+                                             SymbolTable::IndexSpace Space,
+                                             uint32_t &Idx) {
   if (hasSegmentIds()) {
     if (peekType(C) == NodeType::Id) {
       // This is the id of the segment. Pass 1 registered it.
@@ -921,9 +914,9 @@ Expect<bool> Converter::takeLegacySegmentTarget(Cursor &C,
 // The (table tableidx) or (memory memidx) target of a segment. If C is at a
 // sexpr that starts with KW, the function takes its index into Idx, moves C
 // past it, and returns true.
-Expect<bool> Converter::takeSegmentUse(Cursor &C, std::string_view KW,
-                                       SymbolTable::IndexSpace Space,
-                                       uint32_t &Idx) {
+Expect<bool> Parser::takeSegmentUse(Cursor &C, std::string_view KW,
+                                    SymbolTable::IndexSpace Space,
+                                    uint32_t &Idx) {
   if (!sexprMatch(C, KW)) {
     return false;
   }
@@ -937,7 +930,7 @@ Expect<bool> Converter::takeSegmentUse(Cursor &C, std::string_view KW,
 
 // datastring ::= string*
 // Append the bytes of the strings at C to Out, up to the end of C.
-Expect<void> Converter::appendDataString(Cursor &C, std::vector<Byte> &Out) {
+Expect<void> Parser::appendDataString(Cursor &C, std::vector<Byte> &Out) {
   for (; C.valid(); C.next()) {
     if (peekType(C) != NodeType::String) {
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -959,7 +952,7 @@ Expect<void> Converter::appendDataString(Cursor &C, std::vector<Byte> &Out) {
 // - An active segment can hold bare funcidx* with no elemlist prefix.
 // Before the Bulk Memory and Reference Types proposals, the bare id or number
 // after elem is the table, because a segment has no id.
-Expect<void> Converter::convertElem(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertElem(Node N) {
   AST::ElementSegment Seg;
   Seg.setMode(AST::ElementSegment::ElemMode::Passive);
   Seg.setRefType(ValType(TypeCode::Ref, TypeCode::FuncRef));
@@ -1032,7 +1025,7 @@ Expect<void> Converter::convertElem(Node N, AST::Module &Mod) {
 // - One folded instruction can stand for the offset.
 // Before the Bulk Memory and Reference Types proposals, the bare id or
 // number after data is the memory, because a segment has no id.
-Expect<void> Converter::convertData(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertData(Node N) {
   AST::DataSegment Seg;
   Seg.setMode(AST::DataSegment::DataMode::Passive);
 
@@ -1067,7 +1060,7 @@ Expect<void> Converter::convertData(Node N, AST::Module &Mod) {
 }
 
 // tag ::= ( tag id? (( export name ))* (( import name name ))? typeuse )
-Expect<void> Converter::convertTag(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertTag(Node N) {
   // The binary loader rejects the tag section and a tag import before the
   // Exception Handling proposal. The inline import comes below, so the code
   // of the import is the code here too.
@@ -1076,9 +1069,9 @@ Expect<void> Converter::convertTag(Node N, AST::Module &Mod) {
                                 ? ErrCode::Value::MalformedImportKind
                                 : ErrCode::Value::MalformedSection));
   Cursor C(N);
-  EXPECTED_TRY(auto TagIdx, beginImportableField(
-                                C, ExternalType::Tag,
-                                Mod.getTagSection().getContent().size(), Mod));
+  EXPECTED_TRY(auto TagIdx,
+               beginImportableField(C, ExternalType::Tag,
+                                    Mod.getTagSection().getContent().size()));
   if (!TagIdx) {
     return {};
   }
@@ -1086,7 +1079,7 @@ Expect<void> Converter::convertTag(Node N, AST::Module &Mod) {
   // The validator rejects a tag type with a result, as it does for a binary
   // module.
   AST::TagType Tag;
-  EXPECTED_TRY(auto Idx, resolveTypeUse(C, Mod));
+  EXPECTED_TRY(auto Idx, resolveTypeUse(C));
   EXPECTED_TRY(expectEnd(C));
   Tag.setTypeIdx(Idx);
   Mod.getTagSection().getContent().push_back(std::move(Tag));

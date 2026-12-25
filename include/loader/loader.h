@@ -23,8 +23,10 @@
 #include "loader/filemgr.h"
 #include "loader/serialize.h"
 #include "loader/shared_library.h"
+#include "wat/lexical.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -256,6 +258,12 @@ public:
   Expect<std::unique_ptr<AST::Component::Component>>
   parseComponent(Span<const uint8_t> Code);
 
+  /// Parse module from WAT text, also without the EnableWAT flag. Places gives
+  /// the places of the text in the file that holds it, for the error position.
+  Expect<std::unique_ptr<AST::Module>>
+  parseWatModule(Span<const uint8_t> Code,
+                 Span<const WAT::TextPlace> Places = {});
+
   /// Serialize module into byte code.
   Expect<std::vector<Byte>> serializeModule(const AST::Module &Mod);
 
@@ -292,7 +300,9 @@ private:
   /// Find if Code is WAT text that this loader reads.
   bool isWatInput(Span<const uint8_t> Code) const;
   /// Convert WAT text into a module.
-  Expect<std::unique_ptr<AST::Module>> parseWatUnit(Span<const uint8_t> Code);
+  Expect<std::unique_ptr<AST::Module>>
+  parseWatUnit(Span<const uint8_t> Code,
+               Span<const WAT::TextPlace> Places = {});
   /// Parse a binary module or component from Code. The caller holds the lock
   /// of the loader.
   Expect<std::variant<std::unique_ptr<AST::Component::Component>,
@@ -344,21 +354,32 @@ private:
 
   /// \name Load AST section node helper functions
   /// @{
-  Expect<uint32_t> loadVecCnt() {
+  // A vector size above MaxCnt is the LimitCode error, before the allocation.
+  Expect<uint32_t>
+  loadVecCnt(uint64_t MaxCnt = std::numeric_limits<uint64_t>::max(),
+             ErrCode::Value LimitCode = ErrCode::Value::IntegerTooLong) {
     // Read the vector size.
     EXPECTED_TRY(auto Cnt, FMgr.readU32());
     if (Cnt / 2 > FMgr.getRemainSize()) {
       return Unexpect(ErrCode::Value::IntegerTooLong);
     }
+    if (Cnt > MaxCnt) {
+      return Unexpect(LimitCode);
+    }
     return Cnt;
   }
 
   template <typename ASTType, typename T, typename ElemLoader>
-  Expect<void> loadVec(std::vector<T> &Vec, ElemLoader &&Func) {
+  Expect<void>
+  loadVec(std::vector<T> &Vec, ElemLoader &&Func,
+          uint64_t MaxCnt = std::numeric_limits<uint64_t>::max(),
+          ErrCode::Value LimitCode = ErrCode::Value::IntegerTooLong) {
     // Read the vector size.
-    EXPECTED_TRY(uint32_t VecCnt, loadVecCnt().map_error([this](auto E) {
-      return logLoadError(E, FMgr.getLastOffset(), NodeAttrFromAST<ASTType>());
-    }));
+    EXPECTED_TRY(uint32_t VecCnt,
+                 loadVecCnt(MaxCnt, LimitCode).map_error([this](auto E) {
+                   return logLoadError(E, FMgr.getLastOffset(),
+                                       NodeAttrFromAST<ASTType>());
+                 }));
     Vec.resize(VecCnt);
 
     // Sequently create the AST node T and read data.

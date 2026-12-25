@@ -201,6 +201,374 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureSetForceInterpreter(
 WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsForceInterpreter(
     const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
+/// Set the experimental WebAssembly text format input flag.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt, WasmEdge_ConfigureFlag_WAT, IsEnable)`
+/// instead.
+///
+/// When the flag is on, the loader accepts WAT text input in addition to a
+/// binary module. This feature is experimental, and the default is off.
+///
+/// The loader finds the format from the first bytes. The input is text if it
+/// starts with '(' after whitespace and ';;' comments, or if it holds only
+/// whitespace and comments. Text with only whitespace and comments is an empty
+/// module. An empty input is a binary module, so an empty text module needs at
+/// least one whitespace character or one comment. A UTF-8 BOM before the text
+/// counts only for the detection: the text format has no BOM, so the parser
+/// rejects it. In a build without the WAT loader (`WASMEDGE_BUILD_WAT=OFF`),
+/// the loader reads only the binary format. The flag is still kept, and
+/// WasmEdge_ConfigureIsEnableWAT returns it.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set.
+/// \param IsEnable true to enable the text format input.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
+                               const bool IsEnable) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the experimental WebAssembly text format input flag.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt, WasmEdge_ConfigureFlag_WAT)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to check.
+///
+/// \returns true if the text format input is on, false if not.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsEnableWAT(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the page limit of memory instances.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureSetLimit(Cxt, WasmEdge_ConfigureLimit_MemoryPage, Page)`
+/// instead.
+///
+/// Limit the page count (64KiB per page) in memory instances.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the maximum page count.
+/// \param Page the maximum page count.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetMaxMemoryPage(WasmEdge_ConfigureContext *Cxt,
+                                   const uint64_t Page) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the setting of the page limit of memory instances.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureGetLimit(Cxt, WasmEdge_ConfigureLimit_MemoryPage)`
+/// instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the maximum page count
+/// setting.
+///
+/// \returns the page count limitation value.
+WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxMemoryPage(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the size limit of table instances.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureSetLimit(Cxt, WasmEdge_ConfigureLimit_TableSize, Size)`
+/// instead.
+///
+/// Limit the element count in table instances. The default limit is 10000000
+/// elements.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the maximum table size.
+/// \param Size the maximum table size.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetMaxTableSize(WasmEdge_ConfigureContext *Cxt,
+                                  const uint64_t Size) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the setting of the size limit of table instances.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureGetLimit(Cxt, WasmEdge_ConfigureLimit_TableSize)`
+/// instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the maximum table size
+/// setting.
+///
+/// \returns the table size limitation value.
+WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxTableSize(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the stack size limit of execution.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureSetLimit(Cxt, WasmEdge_ConfigureLimit_StackSize, Size)`
+/// instead.
+///
+/// Limit the stack bytes of one execution; exceeding it traps. 0 selects the
+/// default (8 MiB interpreter, 512 KiB compiled); UINT64_MAX removes it.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the maximum stack size.
+/// \param Size the maximum stack size in bytes (0 for the engine default).
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetMaxStackSize(WasmEdge_ConfigureContext *Cxt,
+                                  const uint64_t Size) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the setting of the stack size limit of execution.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetLimit()` API in the future. Use
+/// `WasmEdge_ConfigureGetLimit(Cxt, WasmEdge_ConfigureLimit_StackSize)`
+/// instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the maximum stack size
+/// setting.
+///
+/// \returns the stack size limit in bytes (0 for the engine default).
+WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxStackSize(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the option of enabling/disabling AF_UNIX support in the WASI socket.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt, WasmEdge_ConfigureFlag_AllowAFUNIX,
+/// EnableAFUNIX)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param EnableAFUNIX the boolean value to determine to enable
+/// the AF_UNIX support in the WASI socket or not.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureSetAllowAFUNIX(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool EnableAFUNIX) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the AllowAFUNIX option.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt, WasmEdge_ConfigureFlag_AllowAFUNIX)`
+/// instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to enable AF_UNIX support in the
+/// WASI socket or not.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsAllowAFUNIX(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the dump IR option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt, WasmEdge_ConfigureFlag_CompilerDumpIR,
+/// IsDump)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsDump the boolean value to determine to dump IR or not when
+/// compilation in AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureCompilerSetDumpIR(WasmEdge_ConfigureContext *Cxt,
+                                    const bool IsDump) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the dump IR option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt, WasmEdge_ConfigureFlag_CompilerDumpIR)`
+/// instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to dump IR or not when compilation
+/// in AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsDumpIR(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the generic binary option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_CompilerGenericBinary, IsGeneric)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsGeneric the boolean value to determine to generate the generic
+/// binary or not during compilation in the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetGenericBinary(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool IsGeneric) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the generic binary option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_CompilerGenericBinary)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to generate the generic binary or
+/// not during compilation in the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsGenericBinary(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the interruptible option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_CompilerInterruptible, IsInterruptible)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsInterruptible the boolean value to determine to generate
+/// interruptible binary or not during compilation in the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetInterruptible(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool IsInterruptible) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the interruptible option of the AOT compiler.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_CompilerInterruptible)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to generate interruptible binary or
+/// not during compilation in the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsInterruptible(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the instruction counting option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsInstructionCounting, IsCount)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsCount the boolean value to determine to support instruction
+/// counting during execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureStatisticsSetInstructionCounting(
+    WasmEdge_ConfigureContext *Cxt, const bool IsCount) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the instruction counting option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsInstructionCounting)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to support instruction counting when
+/// execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool
+WasmEdge_ConfigureStatisticsIsInstructionCounting(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the cost measuring option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsCostMeasuring, IsMeasure)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsMeasure the boolean value to determine to support cost measuring
+/// during execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureStatisticsSetCostMeasuring(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool IsMeasure) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the cost measuring option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsCostMeasuring)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to support cost measuring when
+/// execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureStatisticsIsCostMeasuring(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set the time measuring option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureSetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureSetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsTimeMeasuring, IsMeasure)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
+/// \param IsMeasure the boolean value to determine to support time measuring
+/// during execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureStatisticsSetTimeMeasuring(
+    WasmEdge_ConfigureContext *Cxt,
+    const bool IsMeasure) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Get the time measuring option for the statistics.
+///
+/// CAUTION: This function will be deprecated and replaced by
+/// `WasmEdge_ConfigureGetFlag()` API in the future. Use
+/// `WasmEdge_ConfigureGetFlag(Cxt,
+/// WasmEdge_ConfigureFlag_StatisticsTimeMeasuring)` instead.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+///
+/// \returns the boolean value to determine to support time measuring when
+/// execution or not after compilation by the AOT compiler.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureStatisticsIsTimeMeasuring(
+    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+
 // <<<<<<<< WasmEdge Configure functions <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 
 // >>>>>>>> WasmEdge module instance functions >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>

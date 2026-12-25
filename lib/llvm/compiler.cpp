@@ -706,13 +706,13 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                                             return false;
                                           }
                                         });
-  FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
-                      Conf.getCompilerConfigure().isInterruptible(),
-                      Conf.getStatisticsConfigure().isInstructionCounting(),
-                      Conf.getStatisticsConfigure().isCostMeasuring(),
-                      Conf.getRuntimeConfigure().getRunMode() ==
-                          RunMode::LazyJIT,
-                      !IsSmallLeaf);
+  FunctionCompiler FC(
+      *Context, F, Locals, Type.second.size(),
+      Conf.getCompilerConfigure().isInterruptible(),
+      Conf.getStatisticsConfigure().isInstructionCounting(),
+      Conf.getStatisticsConfigure().isCostMeasuring(),
+      Conf.getRuntimeConfigure().getRunMode() == RunMode::LazyJIT, !IsSmallLeaf,
+      Conf.getRuntimeConfigure().isDeterministicProfile());
   EXPECTED_TRY(FC.compile(*Code, std::move(Type)));
   F.Fn.eliminateUnreachableBlocks();
 

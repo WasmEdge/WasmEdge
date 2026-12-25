@@ -207,10 +207,13 @@ Expect<void> Loader::loadCompositeType(AST::CompositeType &CType) {
   case TypeCode::Struct: {
     std::vector<AST::FieldType> FList;
     EXPECTED_TRY(loadVec<AST::SubType>(
-        FList, [this](AST::FieldType &FType) -> Expect<void> {
+        FList,
+        [this](AST::FieldType &FType) -> Expect<void> {
           // The error code logging is handled.
           return loadFieldType(FType);
-        }));
+        },
+        Conf.getRuntimeConfigure().getMaxStructFieldCount(),
+        ErrCode::Value::TooManyStructFields));
     CType.setStructType(std::move(FList));
     return {};
   }
@@ -353,12 +356,16 @@ Expect<void> Loader::loadType(AST::FunctionType &FuncType) {
     return {};
   };
   // Read vector of parameter types.
-  EXPECTED_TRY(
-      loadVec<AST::FunctionType>(FuncType.getParamTypes(), LoadValType));
+  EXPECTED_TRY(loadVec<AST::FunctionType>(
+      FuncType.getParamTypes(), LoadValType,
+      Conf.getRuntimeConfigure().getMaxFuncParamCount(),
+      ErrCode::Value::TooManyFuncParams));
 
   // Read vector of result types.
-  EXPECTED_TRY(
-      loadVec<AST::FunctionType>(FuncType.getReturnTypes(), LoadValType));
+  EXPECTED_TRY(loadVec<AST::FunctionType>(
+      FuncType.getReturnTypes(), LoadValType,
+      Conf.getRuntimeConfigure().getMaxFuncReturnCount(),
+      ErrCode::Value::TooManyFuncReturns));
   return {};
 }
 

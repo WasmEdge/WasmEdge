@@ -88,11 +88,14 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept;
 /// \param ForWasmgdb generate a coredump consumable by the `wasmgdb` debugger.
 /// Its parser reads the size of the operand stack vector but not its content,
 /// therefore the operand stack is omitted in this mode.
+/// \param Path the output path. Empty selects coredump.<unix time> in the
+/// working directory.
 ///
 /// \returns the path of the generated coredump file, or an error code.
 Expect<std::filesystem::path>
 generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept;
+                 AST::InstrView::iterator PC, bool ForWasmgdb,
+                 const std::filesystem::path &Path = {}) noexcept;
 
 } // namespace Coredump
 } // namespace WasmEdge

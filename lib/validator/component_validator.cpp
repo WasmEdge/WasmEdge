@@ -127,6 +127,13 @@ Validator::validate(const AST::Component::CoreModuleSection &ModSec) noexcept {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_CoreMod));
     return Unexpect(ErrCode::Value::MultiTables);
   }
+  if (Checker.getTables().size() >
+      Conf.getRuntimeConfigure().getMaxTableCount()) {
+    spdlog::error(ErrCode::Value::TooManyTables);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_CoreMod));
+    return Unexpect(ErrCode::Value::TooManyTables);
+  }
   if (Checker.getMemories().size() > 1 &&
       !Conf.hasProposal(Proposal::MultiMemories)) {
     spdlog::error(ErrCode::Value::MultiMemories);
@@ -134,6 +141,13 @@ Validator::validate(const AST::Component::CoreModuleSection &ModSec) noexcept {
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_CoreMod));
     return Unexpect(ErrCode::Value::MultiMemories);
+  }
+  if (Checker.getMemories().size() >
+      Conf.getRuntimeConfigure().getMaxMemoryCount()) {
+    spdlog::error(ErrCode::Value::TooManyMemories);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Sec_CoreMod));
+    return Unexpect(ErrCode::Value::TooManyMemories);
   }
   DeferredModules.emplace_back(&Mod, Checker);
   auto *Shape = CompCtx.addCoreShape();

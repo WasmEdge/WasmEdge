@@ -8,8 +8,8 @@
 //===----------------------------------------------------------------------===//
 ///
 /// \file
-/// This file contains the shared proposal, statistics, and logging options
-/// base structs used by both the runtime tool and the compiler tool.
+/// This file contains the shared proposal, limit, statistics, and logging
+/// options base structs used by both the runtime tool and the compiler tool.
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace WasmEdge {
 namespace Driver {
@@ -111,6 +112,45 @@ struct DriverProposalOptions {
   }
 };
 
+/// A limit of the module limit option: the setter with the value to set.
+struct ModuleLimit {
+  void (RuntimeConfigure::*Set)(const uint64_t) noexcept;
+  uint64_t Value;
+};
+
+/// Parser of the `NAME=VALUE` items of one module limit argument.
+struct ModuleLimitParser {
+  static cxx20::expected<std::vector<ModuleLimit>, PO::Error>
+  parse(std::string Value) noexcept;
+};
+
+struct DriverLimitOptions {
+  DriverLimitOptions()
+      : ModuleLim(
+            PO::Description(
+                "Limitations of a module. Each limitation can be specified as "
+                "--module-limit `NAME=VALUE`, where `VALUE` is the upper bound "
+                "or -1 for no limitation, and several ones can be joined by "
+                "commas. The names with the default values are module-size "
+                "(in bytes, no limitation), type-count (1000000), import-count "
+                "(1000000), func-count (1000000), table-count (100000), "
+                "memory-count (100), global-count (1000000), tag-count "
+                "(1000000), export-count (1000000), element-segment-count "
+                "(100000), data-segment-count (100000), func-param-count "
+                "(1000), func-return-count (1000), struct-field-count (10000), "
+                "func-local-count (50000), func-size (in bytes, 7654321), "
+                "element-segment-length (10000000), and array-new-fixed-length "
+                "(10000). The functions, tables, memories, globals, and tags "
+                "count the imports, and the locals count the parameters."sv),
+            PO::MetaVar("LIMITS"sv)) {}
+
+  PO::List<std::vector<ModuleLimit>, ModuleLimitParser> ModuleLim;
+
+  void addLimitOptions(PO::ArgumentParser &Parser) noexcept {
+    Parser.add_option("module-limit"sv, ModuleLim);
+  }
+};
+
 struct DriverStatisticsOptions {
   DriverStatisticsOptions()
       : ConfEnableInstructionCounting(PO::Description(
@@ -164,6 +204,8 @@ createProposalConfigure(const struct DriverProposalOptions &Opt) noexcept;
 void setLoggingLevel(const struct DriverLoggingOptions &Opt) noexcept;
 std::optional<std::filesystem::path>
 getAbsolutePath(const std::string &Name, std::string_view Kind) noexcept;
+void setModuleLimits(const struct DriverLimitOptions &Opt,
+                     Configure &Conf) noexcept;
 void setStatisticsConfigure(const struct DriverStatisticsOptions &Opt,
                             Configure &Conf) noexcept;
 

@@ -152,109 +152,97 @@ WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureHasHostRegistration(
     const WasmEdge_ConfigureContext *Cxt,
     const enum WasmEdge_HostRegistration Host) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Set the experimental WebAssembly text format input flag.
+/// Add a forbidden plugin into the WasmEdge_ConfigureContext.
 ///
-/// When the flag is on, the loader accepts WAT text input in addition to a
-/// binary module. This feature is experimental, and the default is off.
-///
-/// The loader finds the format from the first bytes. The input is text if it
-/// starts with '(' after whitespace and ';;' comments, or if it holds only
-/// whitespace and comments. Text with only whitespace and comments is an empty
-/// module. An empty input is a binary module, so an empty text module needs at
-/// least one whitespace character or one comment. A UTF-8 BOM before the text
-/// counts only for the detection: the text format has no BOM, so the parser
-/// rejects it. In a build without the WAT loader (`WASMEDGE_BUILD_WAT=OFF`),
-/// the loader reads only the binary format. The flag is still kept, and
-/// WasmEdge_ConfigureIsEnableWAT returns it.
+/// A VM created with this configuration does not create the modules of the
+/// forbidden plugins.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to set.
-/// \param IsEnable true to enable the text format input.
+/// \param Cxt the WasmEdge_ConfigureContext to add the forbidden plugin.
+/// \param Name the plugin name WasmEdge_String.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureAddForbiddenPlugin(
+    WasmEdge_ConfigureContext *Cxt,
+    const WasmEdge_String Name) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Remove a forbidden plugin in the WasmEdge_ConfigureContext.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to remove the forbidden plugin.
+/// \param Name the plugin name WasmEdge_String.
+WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureRemoveForbiddenPlugin(
+    WasmEdge_ConfigureContext *Cxt,
+    const WasmEdge_String Name) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Check if a plugin is forbidden in the WasmEdge_ConfigureContext or not.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to check the forbidden plugin.
+/// \param Name the plugin name WasmEdge_String.
+///
+/// \returns true if the plugin is forbidden, false if not.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureHasForbiddenPlugin(
+    const WasmEdge_ConfigureContext *Cxt,
+    const WasmEdge_String Name) WASMEDGE_CAPI_NOEXCEPT;
+
+/// Set a flag in the WasmEdge_ConfigureContext.
+///
+/// The flags are the boolean settings in `enum WasmEdge_ConfigureFlag`, which
+/// are all off by default. A flag out of the enumeration is ignored.
+///
+/// This function is thread-safe.
+///
+/// \param Cxt the WasmEdge_ConfigureContext to set the flag.
+/// \param Flag the flag value.
+/// \param IsEnable the boolean value to turn the flag on or off.
 WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureSetEnableWAT(WasmEdge_ConfigureContext *Cxt,
-                               const bool IsEnable) WASMEDGE_CAPI_NOEXCEPT;
+WasmEdge_ConfigureSetFlag(WasmEdge_ConfigureContext *Cxt,
+                          const enum WasmEdge_ConfigureFlag Flag,
+                          const bool IsEnable) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Get the experimental WebAssembly text format input flag.
+/// Get a flag in the WasmEdge_ConfigureContext.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to check.
+/// \param Cxt the WasmEdge_ConfigureContext to get the flag.
+/// \param Flag the flag value.
 ///
-/// \returns true if the text format input is on, false if not.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsEnableWAT(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+/// \returns true if the flag is on, false if it is off or out of the
+/// enumeration.
+WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureGetFlag(
+    const WasmEdge_ConfigureContext *Cxt,
+    const enum WasmEdge_ConfigureFlag Flag) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Set the page limit of memory instances.
+/// Set a limit in the WasmEdge_ConfigureContext.
 ///
-/// Limit the page count (64KiB per page) in memory instances.
+/// The limits are the numeric settings in `enum WasmEdge_ConfigureLimit`: the
+/// limits of a module, of an instance, and of an execution. What goes over a
+/// limit fails, and UINT64_MAX is no limit. A limit out of the enumeration is
+/// ignored.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to set the maximum page count.
-/// \param Page the maximum page count.
+/// \param Cxt the WasmEdge_ConfigureContext to set the limit.
+/// \param Limit the limit to set.
+/// \param Value the value of the limit.
 WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureSetMaxMemoryPage(WasmEdge_ConfigureContext *Cxt,
-                                   const uint64_t Page) WASMEDGE_CAPI_NOEXCEPT;
+WasmEdge_ConfigureSetLimit(WasmEdge_ConfigureContext *Cxt,
+                           const enum WasmEdge_ConfigureLimit Limit,
+                           const uint64_t Value) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Get the setting of the page limit of memory instances.
+/// Get a limit in the WasmEdge_ConfigureContext.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to get the maximum page count
-/// setting.
+/// \param Cxt the WasmEdge_ConfigureContext to get the limit.
+/// \param Limit the limit to get.
 ///
-/// \returns the page count limitation value.
-WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxMemoryPage(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the size limit of table instances.
-///
-/// Limit the element count in table instances. The default limit is 10000000
-/// elements.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the maximum table size.
-/// \param Size the maximum table size.
-WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureSetMaxTableSize(WasmEdge_ConfigureContext *Cxt,
-                                  const uint64_t Size) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the setting of the size limit of table instances.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the maximum table size
-/// setting.
-///
-/// \returns the table size limitation value.
-WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxTableSize(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the stack size limit of execution.
-///
-/// Limit the stack bytes of one execution; exceeding it traps. 0 selects the
-/// default (8 MiB interpreter, 512 KiB compiled); UINT64_MAX removes it.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the maximum stack size.
-/// \param Size the maximum stack size in bytes (0 for the engine default).
-WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureSetMaxStackSize(WasmEdge_ConfigureContext *Cxt,
-                                  const uint64_t Size) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the setting of the stack size limit of execution.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the maximum stack size
-/// setting.
-///
-/// \returns the stack size limit in bytes (0 for the engine default).
-WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetMaxStackSize(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+/// \returns the value of the limit, 0 if the limit is out of the enumeration.
+WASMEDGE_CAPI_EXPORT extern uint64_t WasmEdge_ConfigureGetLimit(
+    const WasmEdge_ConfigureContext *Cxt,
+    const enum WasmEdge_ConfigureLimit Limit) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Set the run mode for module execution.
 ///
@@ -282,27 +270,36 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureSetRunMode(
 WASMEDGE_CAPI_EXPORT extern enum WasmEdge_RunMode WasmEdge_ConfigureGetRunMode(
     const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Set the option of enabling/disabling AF_UNIX support in the WASI socket.
+/// Set the path of the coredump file.
+///
+/// The default is an empty path, which writes `coredump.<time>` into the
+/// working directory.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param EnableAFUNIX the boolean value to determine to enable
-/// the AF_UNIX support in the WASI socket or not.
-WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureSetAllowAFUNIX(
-    WasmEdge_ConfigureContext *Cxt,
-    const bool EnableAFUNIX) WASMEDGE_CAPI_NOEXCEPT;
+/// \param Cxt the WasmEdge_ConfigureContext to set the coredump path.
+/// \param Path the NULL-terminated string of the coredump file path. NULL or
+/// an empty string selects the default.
+WASMEDGE_CAPI_EXPORT extern void
+WasmEdge_ConfigureSetCoredumpPath(WasmEdge_ConfigureContext *Cxt,
+                                  const char *Path) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Get the AllowAFUNIX option.
+/// Get the path of the coredump file.
+///
+/// The path is copied into the buffer without a terminating NULL character
+/// when it is as long as the buffer or longer.
 ///
 /// This function is thread-safe.
 ///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
+/// \param Cxt the WasmEdge_ConfigureContext to get the coredump path.
+/// \param [out] Buf the buffer to fill the path. It can be NULL.
+/// \param Len the buffer length.
 ///
-/// \returns the boolean value to determine to enable AF_UNIX support in the
-/// WASI socket or not.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureIsAllowAFUNIX(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
+/// \returns the length of the path.
+WASMEDGE_CAPI_EXPORT extern uint32_t
+WasmEdge_ConfigureGetCoredumpPath(const WasmEdge_ConfigureContext *Cxt,
+                                  char *Buf,
+                                  const uint32_t Len) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Set the optimization level of the AOT compiler.
 ///
@@ -345,139 +342,6 @@ WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetOutputFormat(
 WASMEDGE_CAPI_EXPORT extern enum WasmEdge_CompilerOutputFormat
 WasmEdge_ConfigureCompilerGetOutputFormat(const WasmEdge_ConfigureContext *Cxt)
     WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the dump IR option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsDump the boolean value to determine to dump IR or not when
-/// compilation in AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureCompilerSetDumpIR(WasmEdge_ConfigureContext *Cxt,
-                                    const bool IsDump) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the dump IR option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to dump IR or not when compilation
-/// in AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsDumpIR(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the generic binary option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsGeneric the boolean value to determine to generate the generic
-/// binary or not during compilation in the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetGenericBinary(
-    WasmEdge_ConfigureContext *Cxt,
-    const bool IsGeneric) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the generic binary option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to generate the generic binary or
-/// not during compilation in the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsGenericBinary(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the interruptible option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsInterruptible the boolean value to determine to generate
-/// interruptible binary or not during compilation in the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureCompilerSetInterruptible(
-    WasmEdge_ConfigureContext *Cxt,
-    const bool IsInterruptible) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the interruptible option of the AOT compiler.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to generate interruptible binary or
-/// not during compilation in the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureCompilerIsInterruptible(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the instruction counting option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsCount the boolean value to determine to support instruction
-/// counting during execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void
-WasmEdge_ConfigureStatisticsSetInstructionCounting(
-    WasmEdge_ConfigureContext *Cxt, const bool IsCount) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the instruction counting option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to support instruction counting when
-/// execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool
-WasmEdge_ConfigureStatisticsIsInstructionCounting(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the cost measuring option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsMeasure the boolean value to determine to support cost measuring
-/// during execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureStatisticsSetCostMeasuring(
-    WasmEdge_ConfigureContext *Cxt,
-    const bool IsMeasure) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the cost measuring option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to support cost measuring when
-/// execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureStatisticsIsCostMeasuring(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Set the time measuring option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to set the boolean value.
-/// \param IsMeasure the boolean value to determine to support time measuring
-/// during execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern void WasmEdge_ConfigureStatisticsSetTimeMeasuring(
-    WasmEdge_ConfigureContext *Cxt,
-    const bool IsMeasure) WASMEDGE_CAPI_NOEXCEPT;
-
-/// Get the time measuring option for the statistics.
-///
-/// This function is thread-safe.
-///
-/// \param Cxt the WasmEdge_ConfigureContext to get the boolean value.
-///
-/// \returns the boolean value to determine to support time measuring when
-/// execution or not after compilation by the AOT compiler.
-WASMEDGE_CAPI_EXPORT extern bool WasmEdge_ConfigureStatisticsIsTimeMeasuring(
-    const WasmEdge_ConfigureContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
 /// Deletion of the WasmEdge_ConfigureContext.
 ///

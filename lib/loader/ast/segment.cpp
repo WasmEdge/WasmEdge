@@ -252,8 +252,8 @@ Expect<void> Loader::loadSegment(AST::CodeSegment &CodeSeg) {
   uint32_t TotalLocalCnt = 0;
   for (uint32_t I = 0; I < VecCnt; ++I) {
     EXPECTED_TRY(uint32_t LocalCnt, FMgr.readU32().map_error(ReportError));
-    // Total local variables should not exceed 2^32. Capped at 2^26.
-    if (UINT32_C(67108864) - TotalLocalCnt < LocalCnt) {
+    // Total local variables should not exceed 2^32.
+    if (UINT32_MAX - TotalLocalCnt < LocalCnt) {
       return logLoadError(ErrCode::Value::TooManyLocals, FMgr.getLastOffset(),
                           ASTNodeAttr::Seg_Code);
     }

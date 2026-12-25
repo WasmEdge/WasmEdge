@@ -30,6 +30,7 @@ namespace Driver {
 using namespace std::literals;
 
 struct DriverToolOptions : public DriverProposalOptions,
+                           public DriverLimitOptions,
                            public DriverStatisticsOptions,
                            public DriverLoggingOptions {
   DriverToolOptions()
@@ -68,6 +69,10 @@ struct DriverToolOptions : public DriverProposalOptions,
             PO::Description("Enable coredump in the format expected by the "
                             "wasmgdb debugger, which differs from the one of "
                             "the WebAssembly tool conventions"sv)),
+        ConfCoredumpPath(
+            PO::Description("Path of the coredump file, default is "
+                            "`coredump.<time>` in the working directory"sv),
+            PO::MetaVar("PATH"sv), PO::DefaultValue(std::string())),
         ConfForceInterpreter(
             PO::Description("Forcibly run WASM in interpreter mode."sv)),
         ConfRunMode(PO::Description("Set execution mode. Valid values: "
@@ -75,6 +80,10 @@ struct DriverToolOptions : public DriverProposalOptions,
                                     "Default is interpreter."sv),
                     PO::MetaVar("MODE"sv), PO::DefaultValue(std::string())),
         ConfAFUNIX(PO::Description("Enable UNIX domain sockets"sv)),
+        ConfDeterministicProfile(PO::Description(
+            "Enable the deterministic profile: the generated NaNs are "
+            "canonical and positive, and the relaxed SIMD instructions have "
+            "fixed results. AOT compiled code takes it from the compiler"sv)),
         TimeLim(
             PO::Description(
                 "Limitation of maximum time(in milliseconds) for execution, "
@@ -120,9 +129,11 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<PO::Toggle> ConfEnableJIT;
   PO::Option<PO::Toggle> ConfEnableCoredump;
   PO::Option<PO::Toggle> ConfCoredumpWasmgdb;
+  PO::Option<std::string> ConfCoredumpPath;
   PO::Option<PO::Toggle> ConfForceInterpreter;
   PO::Option<std::string> ConfRunMode;
   PO::Option<PO::Toggle> ConfAFUNIX;
+  PO::Option<PO::Toggle> ConfDeterministicProfile;
   PO::Option<uint64_t> TimeLim;
   PO::List<uint64_t> GasLim;
   PO::List<uint64_t> MemLim;
@@ -149,6 +160,7 @@ public:
   void addParserOptions(PO::ArgumentParser &Parser) noexcept {
     addGlobalOptions(Parser);
     addProposalOptions(Parser);
+    addLimitOptions(Parser);
     Parser.add_option("enable-component"sv, PropComponent)
         .add_option("enable-wat"sv, EnableWAT)
         .add_option(SoName);
@@ -176,9 +188,11 @@ public:
     Parser.add_option("enable-jit"sv, ConfEnableJIT)
         .add_option("enable-coredump"sv, ConfEnableCoredump)
         .add_option("coredump-for-wasmgdb"sv, ConfCoredumpWasmgdb)
+        .add_option("coredump-path"sv, ConfCoredumpPath)
         .add_option("force-interpreter"sv, ConfForceInterpreter)
         .add_option("run-mode"sv, ConfRunMode)
         .add_option("allow-af-unix"sv, ConfAFUNIX)
+        .add_option("enable-deterministic-profile"sv, ConfDeterministicProfile)
         .add_option("time-limit"sv, TimeLim)
         .add_option("gas-limit"sv, GasLim)
         .add_option("stack-size-limit"sv, StackLim)

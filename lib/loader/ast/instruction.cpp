@@ -422,7 +422,6 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
   case OpCode::Struct__get_s:
   case OpCode::Struct__get_u:
   case OpCode::Struct__set:
-  case OpCode::Array__new_fixed:
   case OpCode::Array__new_data:
   case OpCode::Array__new_elem:
   case OpCode::Array__copy:
@@ -430,6 +429,16 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
   case OpCode::Array__init_elem:
     EXPECTED_TRY(readU32(Instr.getTargetIndex()));
     return readU32(Instr.getSourceIndex());
+  case OpCode::Array__new_fixed:
+    EXPECTED_TRY(readU32(Instr.getTargetIndex()));
+    EXPECTED_TRY(readU32(Instr.getSourceIndex()));
+    // The length of the array is limited.
+    if (Instr.getSourceIndex() >
+        Conf.getRuntimeConfigure().getMaxArrayNewFixedLength()) {
+      return logLoadError(ErrCode::Value::FixedArrayTooLong,
+                          FMgr.getLastOffset(), ASTNodeAttr::Instruction);
+    }
+    return {};
   case OpCode::Br_on_cast:
   case OpCode::Br_on_cast_fail: {
     // Read the flag.

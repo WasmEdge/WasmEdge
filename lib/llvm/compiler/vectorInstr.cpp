@@ -1410,7 +1410,8 @@ void FunctionCompiler::compileVectorRelaxedIntegerDotProduct() noexcept {
   auto RHS = Builder.createBitCast(stackPop(), OriTy);
   auto LHS = Builder.createBitCast(stackPop(), OriTy);
 #if defined(__x86_64__)
-  if (Context.SupportSSSE3) {
+  // The deterministic profile is signed(LHS) * signed(RHS).
+  if (Context.SupportSSSE3 && !DeterministicProfile) {
     assuming(LLVM::Core::X86SSSE3PMAddUbSw128 != LLVM::Core::NotIntrinsic);
     // WebAssembly Relaxed SIMD spec: signed(LHS) * unsigned/signed(RHS)
     // But PMAddUbSw128 is unsigned(LHS) * signed(RHS). Therefore swap both
@@ -1447,7 +1448,8 @@ void FunctionCompiler::compileVectorRelaxedIntegerDotProductAdd() noexcept {
   auto LHS = Builder.createBitCast(stackPop(), OriTy);
   LLVM::Value IM;
 #if defined(__x86_64__)
-  if (Context.SupportSSSE3) {
+  // The deterministic profile is signed(LHS) * signed(RHS).
+  if (Context.SupportSSSE3 && !DeterministicProfile) {
     assuming(LLVM::Core::X86SSSE3PMAddUbSw128 != LLVM::Core::NotIntrinsic);
     // WebAssembly Relaxed SIMD spec: signed(LHS) * unsigned/signed(RHS)
     // But PMAddUbSw128 is unsigned(LHS) * signed(RHS). Therefore swap both

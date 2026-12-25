@@ -92,6 +92,7 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
 #ifdef WASMEDGE_USE_LLVM
 
   Configure Conf = createProposalConfigure(Opt);
+  setModuleLimits(Opt, Conf);
   if (Opt.EnableWAT.value()) {
     Conf.setEnableWAT(true);
 #ifdef WASMEDGE_BUILD_WAT
@@ -146,6 +147,9 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
 
   if (Opt.ConfDumpIR.value()) {
     Conf.getCompilerConfigure().setDumpIR(true);
+  }
+  if (Opt.ConfDeterministicProfile.value()) {
+    Conf.getRuntimeConfigure().setDeterministicProfile(true);
   }
   if (Opt.ConfInterruptible.value()) {
     Conf.getCompilerConfigure().setInterruptible(true);

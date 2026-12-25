@@ -1188,6 +1188,10 @@ Expect<AST::Instruction> Converter::convertGCOp(Cursor &C, OpCode Code,
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
     EXPECTED_TRY(auto Count, parseUint32(nodeText(Imm1)));
+    // The length of the array is limited.
+    if (Count > Conf.getRuntimeConfigure().getMaxArrayNewFixedLength()) {
+      return Unexpect(ErrCode::Value::FixedArrayTooLong);
+    }
     return makeIndexed(Code, Offset, TypeIdx, Count);
   }
   // array.new_elem typeidx elemidx | array.init_elem typeidx elemidx

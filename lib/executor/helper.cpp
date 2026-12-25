@@ -407,6 +407,12 @@ void Executor::generateCoredump(
     return;
   }
   std::vector<const Runtime::Instance::ModuleInstance *> Modules;
+  // The wasmgdb layout does not restore, and wasmgdb reads the first memory
+  // only, so the modules of the execution come first there.
+  if (CoredumpModulesHandler &&
+      !Conf.getRuntimeConfigure().isCoredumpWasmgdb()) {
+    Modules = CoredumpModulesHandler();
+  }
   for (const auto &Frame : StackMgr.getFramesSpan()) {
     Modules.push_back(Frame.Module);
   }

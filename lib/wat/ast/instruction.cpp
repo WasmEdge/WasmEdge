@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/errcode.h"
-#include "converter.h"
-#include "wat/wat_util.h"
+#include "wat/lexical.h"
+#include "wat/literal.h"
+#include "wat/parser.h"
 
 #include <algorithm>
 #include <array>
@@ -134,8 +135,8 @@ Expect<void> appendExprEnd(AST::InstrBuf &Instrs, uint32_t Offset) {
 
 // expr ::= instr*
 // The function takes the cursor, and it appends the implicit end.
-Expect<void> Converter::convertExpression(Cursor C, AST::Expression &Expr,
-                                          uint32_t EndOffset) {
+Expect<void> Parser::convertExpression(Cursor C, AST::Expression &Expr,
+                                       uint32_t EndOffset) {
   auto &Instrs = Expr.getInstrs();
   EXPECTED_TRY(convertMixedInstrSeq(std::move(C), Instrs));
   return appendExprEnd(Instrs, EndOffset);
@@ -145,7 +146,7 @@ Expect<void> Converter::convertExpression(Cursor C, AST::Expression &Expr,
 // clause, and the function consumes the clauses. The clauses come before the
 // body and resolve their label targets in the outer scope. As a result, the
 // caller pushes the label of the block after this call.
-Expect<void> Converter::parseCatchClauses(
+Expect<void> Parser::parseCatchClauses(
     Cursor &C, std::vector<AST::Instruction::CatchDescriptor> &CatchList) {
   while (C.valid()) {
     Node CatchChild = C.node();
@@ -189,7 +190,7 @@ Expect<void> Converter::parseCatchClauses(
 // The frame of the explicit stack of the instruction converter. The stack
 // replaces the native recursion, so the depth of the folded instructions has
 // no bound, as in the binary loader.
-struct Converter::InstrFrame {
+struct Parser::InstrFrame {
   enum class Kind {
     // A flat instruction sequence. The folded instructions in it get a frame
     // of their own.
@@ -231,7 +232,7 @@ struct Converter::InstrFrame {
 // This function converts the two forms. The flat form is a keyword with
 // operand tokens. The folded form is a sexpr. The function takes the cursor
 // and consumes the whole sequence, so no token is left over.
-Expect<void> Converter::convertMixedInstrSeq(Cursor C, AST::InstrBuf &Instrs) {
+Expect<void> Parser::convertMixedInstrSeq(Cursor C, AST::InstrBuf &Instrs) {
   std::vector<InstrFrame> Stack;
   Stack.emplace_back(InstrFrame::Kind::Seq, std::move(C));
   return runInstrFrames(Stack, Instrs);
@@ -241,15 +242,15 @@ Expect<void> Converter::convertMixedInstrSeq(Cursor C, AST::InstrBuf &Instrs) {
 //               | ( blockinstr )
 // This function converts one folded instruction. The nested sub-instructions
 // come first. Then it writes this instruction.
-Expect<void> Converter::convertFoldedInstr(Node N, AST::InstrBuf &Instrs) {
+Expect<void> Parser::convertFoldedInstr(Node N, AST::InstrBuf &Instrs) {
   std::vector<InstrFrame> Stack;
   Stack.emplace_back(InstrFrame::Kind::Folded, N);
   return runInstrFrames(Stack, Instrs);
 }
 
 // Run the frames of the instruction converter until the stack is empty.
-Expect<void> Converter::runInstrFrames(std::vector<InstrFrame> &Stack,
-                                       AST::InstrBuf &Instrs) {
+Expect<void> Parser::runInstrFrames(std::vector<InstrFrame> &Stack,
+                                    AST::InstrBuf &Instrs) {
   using Kind = InstrFrame::Kind;
   using Stage = InstrFrame::Stage;
   // These structural keywords are at a position that needs an instruction.
@@ -350,8 +351,8 @@ Expect<void> Converter::runInstrFrames(std::vector<InstrFrame> &Stack,
 // Convert one flat instruction of the sequence frame F. The keyword is
 // Child, and F.C points after it. A block instruction opens a flat block,
 // and 'end' closes it.
-Expect<void> Converter::convertFlatInstr(InstrFrame &F, Node Child,
-                                         AST::InstrBuf &Instrs) {
+Expect<void> Parser::convertFlatInstr(InstrFrame &F, Node Child,
+                                      AST::InstrBuf &Instrs) {
   auto &C = F.C;
   auto &BlockStack = F.FlatBlocks;
   EXPECTED_TRY(const auto Code, keywordToOpCode(nodeText(Child)));
@@ -421,7 +422,7 @@ Expect<void> Converter::convertFlatInstr(InstrFrame &F, Node Child,
 
 // The optional label after else or end. The label must name the innermost
 // open block.
-Expect<void> Converter::checkClosingLabel(Cursor &C) {
+Expect<void> Parser::checkClosingLabel(Cursor &C) {
   if (peekType(C) == NodeType::Id) {
     if (auto Idx = Syms.resolveLabel(nodeText(C.node())); !Idx || *Idx != 0) {
       return Unexpect(ErrCode::Value::WatMismatchingLabel);
@@ -436,8 +437,8 @@ Expect<void> Converter::checkClosingLabel(Cursor &C) {
 // if, the folded condition comes first, then the (then ...) clause, then the
 // optional (else ...) clause. Nothing can come after the clauses. For the
 // other blocks, the body is the rest of the sexpr.
-Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
-                                           AST::InstrBuf &Instrs) {
+Expect<void> Parser::convertFoldedBlock(std::vector<InstrFrame> &Stack,
+                                        AST::InstrBuf &Instrs) {
   using Kind = InstrFrame::Kind;
   using Stage = InstrFrame::Stage;
   auto &F = Stack.back();
@@ -532,9 +533,8 @@ Expect<void> Converter::convertFoldedBlock(std::vector<InstrFrame> &Stack,
 // plaininstr ::= keyword immediate*
 // The flat path and the folded path both use this function. C points to the
 // first immediate.
-Expect<void> Converter::convertPlainInstr(Cursor &C, OpCode Code,
-                                          uint32_t Offset,
-                                          AST::InstrBuf &Instrs) {
+Expect<void> Parser::convertPlainInstr(Cursor &C, OpCode Code, uint32_t Offset,
+                                       AST::InstrBuf &Instrs) {
   // The binary loader tests the opcode before the immediates. Test the final
   // opcode again only if the immediates changed it, as select and ref.test
   // can.
@@ -550,9 +550,9 @@ Expect<void> Converter::convertPlainInstr(Cursor &C, OpCode Code,
 
 // Convert the immediates of the plain instruction Code with its category
 // function, and give the position of the record appended to Instrs.
-Expect<uint32_t> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
-                                               uint32_t Offset,
-                                               AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::dispatchPlainInstr(Cursor &C, OpCode Code,
+                                            uint32_t Offset,
+                                            AST::InstrBuf &Instrs) {
   // A load, a store, or an atomic memory instruction takes a memarg.
   if (const auto Align = AST::memOpNaturalAlign(Code)) {
     return convertMemLoadStoreOp(C, Code, *Align, Offset, Instrs);
@@ -681,8 +681,8 @@ Expect<uint32_t> Converter::dispatchPlainInstr(Cursor &C, OpCode Code,
 }
 
 // select | select (result valtype+)
-Expect<uint32_t> Converter::convertSelectOp(Cursor &C, uint32_t Offset,
-                                            AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertSelectOp(Cursor &C, uint32_t Offset,
+                                         AST::InstrBuf &Instrs) {
   std::vector<ValType> ResultTypes;
   // Consume consecutive (result ...) sexprs. A (result) with no type is
   // still a typed select. The validator then rejects the arity, as it does
@@ -706,9 +706,8 @@ Expect<uint32_t> Converter::convertSelectOp(Cursor &C, uint32_t Offset,
 }
 
 // i32.const i32 | i64.const i64 | f32.const f32 | f64.const f64
-Expect<uint32_t> Converter::convertConstOp(Cursor &C, OpCode Code,
-                                           uint32_t Offset,
-                                           AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertConstOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                        AST::InstrBuf &Instrs) {
   if (!C.valid()) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
   }
@@ -753,9 +752,8 @@ Expect<uint32_t> Converter::convertConstOp(Cursor &C, OpCode Code,
 
 // local.get localidx | local.set localidx | local.tee localidx
 // global.get globalidx | global.set globalidx
-Expect<uint32_t> Converter::convertVarOp(Cursor &C, OpCode Code,
-                                         uint32_t Offset,
-                                         AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertVarOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                      AST::InstrBuf &Instrs) {
   const auto Space =
       (Code == OpCode::Global__get || Code == OpCode::Global__set)
           ? SymbolTable::IndexSpace::Global
@@ -770,9 +768,9 @@ Expect<uint32_t> Converter::convertVarOp(Cursor &C, OpCode Code,
 
 // br labelidx | br_if labelidx | br_on_null labelidx | br_on_non_null labelidx
 // br_table labelidx+ labelidx
-Expect<uint32_t> Converter::convertBranchOp(Cursor &C, OpCode Code,
-                                            uint32_t Offset,
-                                            AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertBranchOp(Cursor &C, OpCode Code,
+                                         uint32_t Offset,
+                                         AST::InstrBuf &Instrs) {
   switch (Code) {
   // br labelidx | br_if labelidx | br_on_null labelidx
   case OpCode::Br:
@@ -804,9 +802,8 @@ Expect<uint32_t> Converter::convertBranchOp(Cursor &C, OpCode Code,
 // call funcidx | return_call funcidx
 // call_indirect tableidx? typeuse | return_call_indirect tableidx? typeuse
 // call_ref typeidx | return_call_ref typeidx
-Expect<uint32_t> Converter::convertCallOp(Cursor &C, OpCode Code,
-                                          uint32_t Offset,
-                                          AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertCallOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                       AST::InstrBuf &Instrs) {
   switch (Code) {
   case OpCode::Call:
   case OpCode::Return_call: {
@@ -824,7 +821,7 @@ Expect<uint32_t> Converter::convertCallOp(Cursor &C, OpCode Code,
                                 ErrCode::Value::ZeroByteExpected));
       EXPECTED_TRY(TableIdx, takeIdx(C, SymbolTable::IndexSpace::Table));
     }
-    EXPECTED_TRY(auto TypeIdx, resolveTypeUse(C, *CurMod, ParamIds::None));
+    EXPECTED_TRY(auto TypeIdx, resolveTypeUse(C, ParamIds::None));
     return Instrs.appendIndices(Code, TypeIdx, TableIdx, Offset);
   }
   case OpCode::Call_ref:
@@ -841,9 +838,8 @@ Expect<uint32_t> Converter::convertCallOp(Cursor &C, OpCode Code,
 // ref.null heaptype | ref.func funcidx | ref.i31
 // br_on_cast labelidx reftype reftype
 // br_on_cast_fail labelidx reftype reftype
-Expect<uint32_t> Converter::convertRefOp(Cursor &C, OpCode Code,
-                                         uint32_t Offset,
-                                         AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertRefOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                      AST::InstrBuf &Instrs) {
   switch (Code) {
   // ref.test reftype | ref.cast reftype
   case OpCode::Ref__test:
@@ -904,9 +900,8 @@ Expect<uint32_t> Converter::convertRefOp(Cursor &C, OpCode Code,
 // table.grow tableidx? | table.fill tableidx?
 // table.copy tableidx? tableidx? | table.init tableidx? elemidx
 // elem.drop elemidx
-Expect<uint32_t> Converter::convertTableOp(Cursor &C, OpCode Code,
-                                           uint32_t Offset,
-                                           AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertTableOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                        AST::InstrBuf &Instrs) {
   switch (Code) {
   // table.{get,set,size,grow,fill} tableidx?
   case OpCode::Table__get:
@@ -944,9 +939,9 @@ Expect<uint32_t> Converter::convertTableOp(Cursor &C, OpCode Code,
 // memory.size memidx? | memory.grow memidx? | memory.fill memidx?
 // memory.copy memidx? memidx? | memory.init memidx? dataidx
 // data.drop dataidx
-Expect<uint32_t> Converter::convertMemControlOp(Cursor &C, OpCode Code,
-                                                uint32_t Offset,
-                                                AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertMemControlOp(Cursor &C, OpCode Code,
+                                             uint32_t Offset,
+                                             AST::InstrBuf &Instrs) {
   switch (Code) {
   // memory.{size,grow,fill} memidx?
   case OpCode::Memory__size:
@@ -995,8 +990,8 @@ Expect<uint32_t> Converter::convertMemControlOp(Cursor &C, OpCode Code,
 // array.init_elem typeidx elemidx | array.init_data typeidx dataidx
 // array.get typeidx | array.set typeidx | array.fill typeidx
 // array.copy typeidx typeidx
-Expect<uint32_t> Converter::convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
-                                        AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
+                                     AST::InstrBuf &Instrs) {
   switch (Code) {
   // {struct,array}.{new,new_default,get,get_s,get_u,set,fill} typeidx
   case OpCode::Struct__new:
@@ -1060,9 +1055,9 @@ Expect<uint32_t> Converter::convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
 }
 
 // v128.const shape lane+ | i8x16.shuffle laneidx{16}
-Expect<uint32_t> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
-                                               uint32_t Offset,
-                                               AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertSimdConstOp(Cursor &C, OpCode Code,
+                                            uint32_t Offset,
+                                            AST::InstrBuf &Instrs) {
   switch (Code) {
   // v128.const shape lane+
   case OpCode::V128__const: {
@@ -1156,10 +1151,9 @@ Expect<uint32_t> Converter::convertSimdConstOp(Cursor &C, OpCode Code,
 // v128.{load,store}*_lane memidx? align=u? offset=u? laneidx
 // Align is the natural alignment of the instruction, which applies when the
 // text has no align=u.
-Expect<uint32_t> Converter::convertMemLoadStoreOp(Cursor &C, OpCode Code,
-                                                  uint32_t Align,
-                                                  uint32_t Offset,
-                                                  AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertMemLoadStoreOp(Cursor &C, OpCode Code,
+                                               uint32_t Align, uint32_t Offset,
+                                               AST::InstrBuf &Instrs) {
   uint32_t MemIdx = 0;
   uint64_t MemOffset = 0;
   uint8_t Lane = 0;
@@ -1247,9 +1241,9 @@ Expect<uint32_t> Converter::convertMemLoadStoreOp(Cursor &C, OpCode Code,
 }
 
 // {i8x16,i16x8,...}.{extract_lane,replace_lane} laneidx
-Expect<uint32_t> Converter::convertSimdLaneOp(Cursor &C, OpCode Code,
-                                              uint32_t Offset,
-                                              AST::InstrBuf &Instrs) {
+Expect<uint32_t> Parser::convertSimdLaneOp(Cursor &C, OpCode Code,
+                                           uint32_t Offset,
+                                           AST::InstrBuf &Instrs) {
   Node Imm = C.node();
   C.next();
   if (nodeType(Imm) != NodeType::U) {
@@ -1262,7 +1256,7 @@ Expect<uint32_t> Converter::convertSimdLaneOp(Cursor &C, OpCode Code,
 // blocktype ::= (type typeidx)? (param valtype*)* (result valtype*)*
 // For a flat instruction, this function consumes the type annotation sexprs
 // from the position of the cursor.
-Expect<BlockType> Converter::parseBlockType(Cursor &C) {
+Expect<BlockType> Parser::parseBlockType(Cursor &C) {
   BlockType BType;
   if (auto Idx = takeImplicitTypeUse(C)) {
     // collectImplicitTypes made the function type of the block type.
@@ -1278,8 +1272,7 @@ Expect<BlockType> Converter::parseBlockType(Cursor &C) {
   if (Use.TypeIdx) {
     // The type must be a function type, and an inline type must be equal to
     // it. A new type is never necessary here.
-    EXPECTED_TRY(
-        checkTypeUseIdx(*CurMod, *Use.TypeIdx, Use.hasInlineTypes(), BlockFT));
+    EXPECTED_TRY(checkTypeUseIdx(*Use.TypeIdx, Use.hasInlineTypes(), BlockFT));
     BType.setData(*Use.TypeIdx);
   } else if (BlockFT.getParamTypes().empty() &&
              BlockFT.getReturnTypes().size() <= 1) {
@@ -1292,7 +1285,7 @@ Expect<BlockType> Converter::parseBlockType(Cursor &C) {
   } else {
     // The block has parameters, or it has more than one result. Make a
     // function type.
-    BType.setData(findOrCreateFuncType(std::move(BlockFT), *CurMod));
+    BType.setData(findOrCreateFuncType(std::move(BlockFT)));
   }
   // The binary format holds a type index in a block type only with the
   // Multi-value proposal.

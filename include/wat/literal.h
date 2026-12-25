@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+//===-- wasmedge/wat/literal.h - WAT literal decoding ---------------------===//
+//
+// Part of the WasmEdge Project.
+//
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// The decoding of the literals of the WAT text format: the numbers, the
+/// strings, the identifiers, and the v128 lanes. The WAT parser and the WAST
+/// parser share it.
+///
+//===----------------------------------------------------------------------===//
 #pragma once
 
 #include "common/errcode.h"
 #include "common/types.h"
 #include "common/utf8.h"
+#include "wat/lexical.h"
 
 #include <algorithm>
 #include <cctype>
@@ -61,36 +74,18 @@ template <typename T> inline T strtoFloatC(const char *Ptr, char **End) {
   }
 }
 
-/// Find the value of the keyword Key in Table, a small table of keyword and
-/// value pairs. A table of this form needs no dynamic initialization, as a
-/// hash map does.
-template <typename T, size_t N>
-constexpr std::optional<T>
-lookupKeyword(const std::pair<std::string_view, T> (&Table)[N],
-              std::string_view Key) noexcept {
-  for (const auto &[Name, Value] : Table) {
-    if (Name == Key) {
-      return Value;
-    }
-  }
-  return std::nullopt;
-}
-
-/// Return true if Text starts with a UTF-8 byte order mark (BOM). A text file
-/// can start with one.
-inline bool hasUTF8BOM(std::string_view Text) noexcept {
-  return Text.substr(0, 3) == std::string_view("\xEF\xBB\xBF");
-}
-
 /// Parse a hex digit into its value (0-15). If the digit is not valid, the
 /// function returns -1.
 inline int hexDigit(char C) {
-  if (C >= '0' && C <= '9')
+  if (C >= '0' && C <= '9') {
     return C - '0';
-  if (C >= 'a' && C <= 'f')
+  }
+  if (C >= 'a' && C <= 'f') {
     return C - 'a' + 10;
-  if (C >= 'A' && C <= 'F')
+  }
+  if (C >= 'A' && C <= 'F') {
     return C - 'A' + 10;
+  }
   return -1;
 }
 
@@ -332,53 +327,6 @@ template <typename UT> inline Expect<UT> parseFloatBits(std::string_view Text) {
   return Bits;
 }
 
-/// Return true if C is a control character, U+00 to U+1F or U+7F.
-inline constexpr bool isControlChar(unsigned char C) noexcept {
-  return C < 0x20 || C == 0x7F;
-}
-
-/// Return true if C is a WAT whitespace character.
-inline constexpr bool isWatSpace(unsigned char C) noexcept {
-  return C == ' ' || C == '\t' || C == '\n' || C == '\r';
-}
-
-/// Give the end of the line comment that starts at Pos. The end is the
-/// position of the first newline character, U+0A or U+0D, or the size of Data
-/// if the comment ends the text.
-inline size_t lineCommentEnd(std::string_view Data, size_t Pos) noexcept {
-  auto End = Data.find_first_of("\n\r", Pos);
-  return End == std::string_view::npos ? Data.size() : End;
-}
-
-/// Give the position after the ";)" that closes the block comment whose "(;"
-/// ends at Pos. A block comment can nest. The result is the size of Data if
-/// the comment is not closed. If Closed is not null, the function sets it to
-/// true if the comment is closed. A comment that closes at the end of Data
-/// also gives the size of Data.
-inline size_t blockCommentEnd(std::string_view Data, size_t Pos,
-                              bool *Closed = nullptr) noexcept {
-  for (size_t Depth = 1; Pos + 1 < Data.size();) {
-    if (Data[Pos] == '(' && Data[Pos + 1] == ';') {
-      ++Depth;
-      Pos += 2;
-    } else if (Data[Pos] == ';' && Data[Pos + 1] == ')') {
-      Pos += 2;
-      if (--Depth == 0) {
-        if (Closed) {
-          *Closed = true;
-        }
-        return Pos;
-      }
-    } else {
-      ++Pos;
-    }
-  }
-  if (Closed) {
-    *Closed = false;
-  }
-  return Data.size();
-}
-
 /// Write the bits of lane I into V128. Lane 0 is the least significant lane,
 /// as in the binary format, so the value does not depend on the host byte
 /// order.
@@ -447,50 +395,6 @@ inline Expect<void> setSimdLane(uint128_t &V128, SimdShape Shape, size_t I,
   default:
     return Set(parseFloatBits<uint64_t>(Text));
   }
-}
-
-/// Return true if C is an idchar of the text format. An idchar is a printable
-/// ASCII character that is not a space, a quote, a comma, a semicolon, a
-/// parenthesis, a bracket, or a brace.
-inline constexpr bool isIdChar(unsigned char C) noexcept {
-  if ((C >= '0' && C <= '9') || (C >= 'A' && C <= 'Z') ||
-      (C >= 'a' && C <= 'z')) {
-    return true;
-  }
-  switch (C) {
-  case '!':
-  case '#':
-  case '$':
-  case '%':
-  case '&':
-  case '\'':
-  case '*':
-  case '+':
-  case '-':
-  case '.':
-  case '/':
-  case ':':
-  case '<':
-  case '=':
-  case '>':
-  case '?':
-  case '@':
-  case '\\':
-  case '^':
-  case '_':
-  case '`':
-  case '|':
-  case '~':
-    return true;
-  default:
-    return false;
-  }
-}
-
-/// Return true if C cannot be the first character of an annotation id. The
-/// character is a parenthesis or whitespace.
-inline constexpr bool isAnnotationIdEnd(unsigned char C) noexcept {
-  return C == '(' || C == ')' || isWatSpace(C);
 }
 
 /// Decode a WAT string literal, and append its bytes to Result. The function

@@ -3,7 +3,7 @@
 
 #include "wat/lexical.h"
 #include "common/utf8.h"
-#include "wat/wat_util.h"
+#include "wat/literal.h"
 
 #include <cctype>
 

@@ -50,6 +50,9 @@ struct StringView {
   operator WasmEdge_String() const { return Ffi; }
 };
 
+void deletePtr(WasmEdge_ConfigureContext *Ptr) {
+  WasmEdge_ConfigureDelete(Ptr);
+}
 void deletePtr(WasmEdge_LoaderContext *Ptr) { WasmEdge_LoaderDelete(Ptr); }
 void deletePtr(WasmEdge_ASTModuleContext *Ptr) {
   WasmEdge_ASTModuleDelete(Ptr);
@@ -91,8 +94,10 @@ void hostFnOverwrite();
 
 thread_local std::stack<WasmEdge_ExecutorContext *> ExecutorsStack;
 void callWasm(const char *FnName) {
+  auto Conf = Ptr{TRY(WasmEdge_ConfigureCreate)()};
+  WasmEdge_ConfigureSetRunMode(Conf, WasmEdge_RunMode_AOT);
   Ptr<WasmEdge_ASTModuleContext> Module;
-  TRY(WasmEdge_LoaderParseFromFile)(Ptr{TRY(WasmEdge_LoaderCreate)(nullptr)},
+  TRY(WasmEdge_LoaderParseFromFile)(Ptr{TRY(WasmEdge_LoaderCreate)(Conf)},
                                     Module, PathNestedWasmCompiled);
   TRY(WasmEdge_ValidatorValidate)(Ptr{TRY(WasmEdge_ValidatorCreate)(nullptr)},
                                   Module);

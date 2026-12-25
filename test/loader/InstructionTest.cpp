@@ -376,6 +376,7 @@ TEST(InstructionTest, LoadBrTableControlInstruction) {
   //   2.  Load instruction with empty label vector.
   //   3.  Load instruction with label vector.
   //   4.  Load instruction with wrong length of label vector.
+  //   5.  Load instruction with label vector over the instruction buffer limit.
 
   Vec = {
       0x0AU, // Code section
@@ -429,6 +430,22 @@ TEST(InstructionTest, LoadBrTableControlInstruction) {
              // Missing vec[2] and label index
   };
   EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x0AU,                      // Code section
+      0x8BU, 0x80U, 0x80U, 0x20U, // Content size = 67108875
+      0x01U,                      // Vector length = 1
+      0x86U, 0x80U, 0x80U, 0x20U, // Code segment size = 67108870
+      0x00U,                      // Local vec(0)
+      0x0EU,                      // OpCode Br_table.
+      0xFFU, 0xFFU, 0xFFU, 0x3FU  // Vector length = 134217727
+  };
+  // The loader takes a vector length only with half as many bytes after it.
+  auto Module = prefixedVec(Vec);
+  Module.resize(Module.size() + 67108864U);
+  auto Result = Ldr.parseModule(Module);
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::LengthOutOfBounds);
 }
 
 TEST(InstructionTest, LoadCallControlInstruction) {

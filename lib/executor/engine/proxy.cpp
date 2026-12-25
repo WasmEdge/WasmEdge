@@ -183,12 +183,11 @@ Executor::proxyCall(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  const auto &Instrs = FuncInst->getInstrs();
-  auto Res =
-      enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::Instruction StartIt) {
-            return execute(StackMgr, StartIt, Instrs.end());
-          });
+  auto Res = enterFunction(StackMgr, *FuncInst, AST::Instruction(), false, true,
+                           ModInst)
+                 .and_then([&](AST::Instruction StartIt) {
+                   return execute(StackMgr, StartIt, AST::Instruction());
+                 });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));
 }
 
@@ -232,12 +231,11 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  const auto &Instrs = FuncInst->getInstrs();
-  auto Res =
-      enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::Instruction StartIt) {
-            return execute(StackMgr, StartIt, Instrs.end());
-          });
+  auto Res = enterFunction(StackMgr, *FuncInst, AST::Instruction(), false, true,
+                           ModInst)
+                 .and_then([&](AST::Instruction StartIt) {
+                   return execute(StackMgr, StartIt, AST::Instruction());
+                 });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));
 }
 
@@ -265,12 +263,11 @@ Executor::proxyCallRef(Runtime::StackManager &StackMgr,
     StackMgr.push(Args[I]);
   }
 
-  const auto &Instrs = FuncInst->getInstrs();
-  auto Res =
-      enterFunction(StackMgr, *FuncInst, Instrs.end(), false, true, ModInst)
-          .and_then([&](AST::Instruction StartIt) {
-            return execute(StackMgr, StartIt, Instrs.end());
-          });
+  auto Res = enterFunction(StackMgr, *FuncInst, AST::Instruction(), false, true,
+                           ModInst)
+                 .and_then([&](AST::Instruction StartIt) {
+                   return execute(StackMgr, StartIt, AST::Instruction());
+                 });
   return callFromCompiled(StackMgr, *FuncInst, Rets, std::move(Res));
 }
 

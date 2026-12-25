@@ -43,13 +43,12 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
 
   // Enter and execute function.
   Expect<void> Res =
-      enterFunction(StackMgr, Func, Func.getInstrs().end(), false, true)
+      enterFunction(StackMgr, Func, AST::Instruction(), false, true)
           .and_then([&](AST::Instruction StartIt) {
             // If not terminated, execute the instructions in interpreter mode.
-            // For the entered AOT or host functions, `StartIt` is equal to
-            // the end of instruction list, therefore the execution will return
-            // immediately.
-            return execute(StackMgr, StartIt, Func.getInstrs().end());
+            // The entered frame returns to the null position, which ends the
+            // execution. The entered AOT or host functions return it at once.
+            return execute(StackMgr, StartIt, AST::Instruction());
           });
 
   if (unlikely(!Res && Res.error() == ErrCode::Value::PendingException)) {

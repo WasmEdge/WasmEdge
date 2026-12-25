@@ -293,7 +293,8 @@ public:
       if (Instrs.begin() == Instrs.end()) {
         continue;
       }
-      Map.emplace(Instrs.begin(), std::make_pair(I, Func));
+      // A function begin wins over the end mark of the function it abuts.
+      Map.insert_or_assign(Instrs.begin(), std::make_pair(I, Func));
       Map.emplace(Instrs.end(), std::make_pair(UINT32_MAX, nullptr));
     }
   }

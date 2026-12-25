@@ -587,6 +587,9 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.instantiate(); !Result) {
+    if (Result.error() == ErrCode::Value::Terminated) {
+      return getFailedExitCode(VM, Result.error());
+    }
     return EXIT_FAILURE;
   }
 

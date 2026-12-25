@@ -22,7 +22,9 @@
 #include "common/types.h"
 #include "host/filesystem.h"
 #include "host/wasi/wasimodule.h"
+#include "loader/loader.h"
 #include "runtime/callingframe.h"
+#include "validator/validator.h"
 #ifdef WASMEDGE_USE_LLVM
 #include "llvm/codegen.h"
 #include "llvm/compiler.h"
@@ -30,10 +32,16 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <random>
+#include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -635,6 +643,951 @@ TEST(VMTest, SnapshotRoundTrip) {
       ASSERT_TRUE(Restored);
       EXPECT_EQ(*Saved, *Restored);
     }
+  }
+}
+
+TEST(VMTest, TrapCoredump) {
+  // Test the coredump of a trap.
+  //
+  //   1.  Trap in every run mode.
+  //   2.  Trap in a compiled function called by the interpreter.
+  //   3.  Trap in the interpreter called by a compiled function.
+  //   4.  Trap in a compiled function called by a compiled function.
+  //   5.  Trap in a compiled function called through a table.
+  //   6.  Trap in a start function.
+  //   7.  Trap after a failure that a host callback ignored.
+  //   8.  Trap two compiled modules below, called through a table.
+  //   9.  Uncaught exception thrown in another module.
+  //   10. Failure of a host function.
+  //   11. Frame taking the place of a returned host function.
+  //   12. Tail call of a host function.
+  //   13. Trap in an instantiation inside a host function.
+  //   14. Trap after an exception left a compiled function.
+  //   15. Trap behind a table that is the only import.
+  //   16. Uncaught exception after a caught one.
+
+  // (module
+  //   (type (;0;) (func (result i32)))
+  //   (type (;1;) (func))
+  //   (type (;2;) (func (param i32) (result i32)))
+  //   (table (;0;) 1 4 funcref)
+  //   (memory (;0;) 1 3)
+  //   (global (;0;) (mut i32) i32.const 7)
+  //   (export "memory" (memory 0))
+  //   (export "get" (func 0))
+  //   (export "set" (func 1))
+  //   (export "div" (func 3))
+  //   (export "oob" (func 4))
+  //   (func (;0;) (type 0) (result i32)
+  //     global.get 0
+  //     i32.const 0
+  //     i32.load
+  //     i32.add
+  //   )
+  //   (func (;1;) (type 1)
+  //     i32.const 1
+  //     global.set 0
+  //     i32.const 0
+  //     i32.const 1
+  //     i32.store
+  //   )
+  //   (func (;2;) (type 2) (param i32) (result i32)
+  //     i32.const 11
+  //     global.set 0
+  //     i32.const 0
+  //     i32.const 23
+  //     i32.store
+  //     i32.const 1
+  //     memory.grow
+  //     drop
+  //     ref.null func
+  //     i32.const 2
+  //     table.grow 0
+  //     drop
+  //     i32.const 1
+  //     local.get 0
+  //     i32.div_u
+  //   )
+  //   (func (;3;) (type 0) (result i32)
+  //     i32.const 0
+  //     call 2
+  //   )
+  //   (func (;4;) (type 0) (result i32)
+  //     i32.const 5
+  //     global.set 0
+  //     i32.const 2147483392
+  //     i32.load
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 171> StateWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03,
+      0x06, 0x05, 0x00, 0x01, 0x02, 0x00, 0x00, 0x04, 0x05, 0x01, 0x70, 0x01,
+      0x01, 0x04, 0x05, 0x04, 0x01, 0x01, 0x01, 0x03, 0x06, 0x06, 0x01, 0x7f,
+      0x01, 0x41, 0x07, 0x0b, 0x07, 0x22, 0x05, 0x06, 0x6d, 0x65, 0x6d, 0x6f,
+      0x72, 0x79, 0x02, 0x00, 0x03, 0x67, 0x65, 0x74, 0x00, 0x00, 0x03, 0x73,
+      0x65, 0x74, 0x00, 0x01, 0x03, 0x64, 0x69, 0x76, 0x00, 0x03, 0x03, 0x6f,
+      0x6f, 0x62, 0x00, 0x04, 0x0a, 0x51, 0x05, 0x0a, 0x00, 0x23, 0x00, 0x41,
+      0x00, 0x28, 0x02, 0x00, 0x6a, 0x0b, 0x0d, 0x00, 0x41, 0x01, 0x24, 0x00,
+      0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00, 0x0b, 0x1f, 0x00, 0x41, 0x0b,
+      0x24, 0x00, 0x41, 0x00, 0x41, 0x17, 0x36, 0x02, 0x00, 0x41, 0x01, 0x40,
+      0x00, 0x1a, 0xd0, 0x70, 0x41, 0x02, 0xfc, 0x0f, 0x00, 0x1a, 0x41, 0x01,
+      0x20, 0x00, 0x6e, 0x0b, 0x06, 0x00, 0x41, 0x00, 0x10, 0x02, 0x0b, 0x0f,
+      0x00, 0x41, 0x05, 0x24, 0x00, 0x41, 0x80, 0xfe, 0xff, 0xff, 0x07, 0x28,
+      0x02, 0x00, 0x0b};
+#ifdef WASMEDGE_USE_LLVM
+  // (module
+  //   (type (;0;) (func))
+  //   (table (;0;) 1 funcref)
+  //   (memory (;0;) 1)
+  //   (export "table" (table 0))
+  //   (export "trap" (func 1))
+  //   (elem (;0;) (i32.const 0) func 1)
+  //   (func (;0;) (type 0))
+  //   (func (;1;) (type 0)
+  //     i32.const 0
+  //     i32.const 9
+  //     i32.store
+  //     unreachable
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 74> LibWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01,
+      0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x10, 0x02,
+      0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x00, 0x04, 0x74, 0x72,
+      0x61, 0x70, 0x00, 0x01, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b,
+      0x01, 0x01, 0x0a, 0x0f, 0x02, 0x02, 0x00, 0x0b, 0x0a, 0x00, 0x41,
+      0x00, 0x41, 0x09, 0x36, 0x02, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (type (;1;) (func (result i32)))
+  //   (import "lib" "trap" (func (;0;) (type 0)))
+  //   (import "lib" "table" (table (;0;) 1 funcref))
+  //   (memory (;0;) 1)
+  //   (export "direct" (func 1))
+  //   (export "indirect" (func 2))
+  //   (func (;1;) (type 1) (result i32)
+  //     i32.const 0
+  //     i32.const 3
+  //     i32.store
+  //     call 0
+  //     i32.const 1
+  //   )
+  //   (func (;2;) (type 1) (result i32)
+  //     i32.const 0
+  //     call_indirect (type 0)
+  //     i32.const 1
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 106> CallerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+      0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x1a, 0x02, 0x03, 0x6c, 0x69,
+      0x62, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00, 0x03, 0x6c, 0x69, 0x62,
+      0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x70, 0x00, 0x01, 0x03, 0x03,
+      0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x15, 0x02, 0x06,
+      0x64, 0x69, 0x72, 0x65, 0x63, 0x74, 0x00, 0x01, 0x08, 0x69, 0x6e, 0x64,
+      0x69, 0x72, 0x65, 0x63, 0x74, 0x00, 0x02, 0x0a, 0x19, 0x02, 0x0d, 0x00,
+      0x41, 0x00, 0x41, 0x03, 0x36, 0x02, 0x00, 0x10, 0x00, 0x41, 0x01, 0x0b,
+      0x09, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x41, 0x01, 0x0b};
+#endif
+  // (module
+  //   (type (;0;) (func))
+  //   (memory (;0;) 1)
+  //   (start 1)
+  //   (func (;0;) (type 0))
+  //   (func (;1;) (type 0)
+  //     unreachable
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 37> StartWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+      0x01, 0x60, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x05,
+      0x03, 0x01, 0x00, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x08, 0x02,
+      0x02, 0x00, 0x0b, 0x03, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func (result i32)))
+  //   (type (;1;) (func))
+  //   (import "wasi_snapshot_preview1" "sched_yield" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "run" (func 1))
+  //   (func (;1;) (type 1)
+  //     call 0
+  //     drop
+  //     unreachable
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 86> YieldWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x26, 0x01, 0x16,
+      0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+      0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+      0x0b, 0x73, 0x63, 0x68, 0x65, 0x64, 0x5f, 0x79, 0x69, 0x65, 0x6c,
+      0x64, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00,
+      0x01, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+      0x08, 0x01, 0x06, 0x00, 0x10, 0x00, 0x1a, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func (param i32)))
+  //   (type (;1;) (func))
+  //   (import "wasi_snapshot_preview1" "proc_exit" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "exit" (func 1))
+  //   (func (;1;) (type 1)
+  //     i32.const 0
+  //     call 0
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 85> ExitWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x02, 0x24, 0x01, 0x16,
+      0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+      0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+      0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00,
+      0x00, 0x03, 0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07,
+      0x08, 0x01, 0x04, 0x65, 0x78, 0x69, 0x74, 0x00, 0x01, 0x0a, 0x08,
+      0x01, 0x06, 0x00, 0x41, 0x00, 0x10, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (type (;1;) (func (result i32)))
+  //   (import "lib" "table" (table (;0;) 1 funcref))
+  //   (memory (;0;) 1)
+  //   (export "call" (func 0))
+  //   (func (;0;) (type 1) (result i32)
+  //     i32.const 0
+  //     call_indirect (type 0)
+  //     i32.const 1
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 67> MidWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+      0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x0f, 0x01, 0x03, 0x6c, 0x69,
+      0x62, 0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x01, 0x70, 0x00, 0x01, 0x03,
+      0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x08, 0x01, 0x04,
+      0x63, 0x61, 0x6c, 0x6c, 0x00, 0x00, 0x0a, 0x0b, 0x01, 0x09, 0x00, 0x41,
+      0x00, 0x11, 0x00, 0x00, 0x41, 0x01, 0x0b};
+  // (module
+  //   (type (;0;) (func (result i32)))
+  //   (import "mid" "call" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "run" (func 1))
+  //   (func (;1;) (type 0) (result i32)
+  //     call 0
+  //     i32.const 1
+  //     i32.add
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 58> TopWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60,
+      0x00, 0x01, 0x7f, 0x02, 0x0c, 0x01, 0x03, 0x6d, 0x69, 0x64, 0x04, 0x63,
+      0x61, 0x6c, 0x6c, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01,
+      0x00, 0x01, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+      0x09, 0x01, 0x07, 0x00, 0x10, 0x00, 0x41, 0x01, 0x6a, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (type (;1;) (func (result i32)))
+  //   (import "lib" "throw" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "run" (func 1))
+  //   (func (;1;) (type 1) (result i32)
+  //     call 0
+  //     i32.const 1
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 61> CatcherWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x0d, 0x01, 0x03,
+      0x6c, 0x69, 0x62, 0x05, 0x74, 0x68, 0x72, 0x6f, 0x77, 0x00, 0x00,
+      0x03, 0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x07,
+      0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a, 0x08, 0x01, 0x06,
+      0x00, 0x10, 0x00, 0x41, 0x01, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (memory (;0;) 1)
+  //   (tag (;0;) (type 0))
+  //   (export "throw" (func 0))
+  //   (func (;0;) (type 0)
+  //     throw 0
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 47> ThrowerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d,
+      0x03, 0x01, 0x00, 0x00, 0x07, 0x09, 0x01, 0x05, 0x74, 0x68, 0x72, 0x6f,
+      0x77, 0x00, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x08, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (import "host" "fail" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "run" (func 1))
+  //   (func (;1;) (type 0)
+  //     call 0
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 55> HostWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x02, 0x0d, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x04, 0x66, 0x61, 0x69, 0x6c, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00,
+      0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75,
+      0x6e, 0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (import "host" "fail" (func (;0;) (type 0)))
+  //   (import "host" "pass" (func (;1;) (type 0)))
+  //   (import "host" "spawn" (func (;2;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "tail" (func 5))
+  //   (export "reuse" (func 6))
+  //   (export "nest" (func 7))
+  //   (func (;3;) (type 0)
+  //     unreachable
+  //   )
+  //   (func (;4;) (type 0)
+  //     return_call 0
+  //   )
+  //   (func (;5;) (type 0)
+  //     call 4
+  //   )
+  //   (func (;6;) (type 0)
+  //     call 1
+  //     call 3
+  //   )
+  //   (func (;7;) (type 0)
+  //     call 2
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 121> FramesWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+      0x60, 0x00, 0x00, 0x02, 0x26, 0x03, 0x04, 0x68, 0x6f, 0x73, 0x74,
+      0x04, 0x66, 0x61, 0x69, 0x6c, 0x00, 0x00, 0x04, 0x68, 0x6f, 0x73,
+      0x74, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x00, 0x04, 0x68, 0x6f,
+      0x73, 0x74, 0x05, 0x73, 0x70, 0x61, 0x77, 0x6e, 0x00, 0x00, 0x03,
+      0x06, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x03, 0x01, 0x00,
+      0x01, 0x07, 0x17, 0x03, 0x04, 0x74, 0x61, 0x69, 0x6c, 0x00, 0x05,
+      0x05, 0x72, 0x65, 0x75, 0x73, 0x65, 0x00, 0x06, 0x04, 0x6e, 0x65,
+      0x73, 0x74, 0x00, 0x07, 0x0a, 0x1b, 0x05, 0x03, 0x00, 0x00, 0x0b,
+      0x04, 0x00, 0x12, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x04, 0x0b, 0x06,
+      0x00, 0x10, 0x01, 0x10, 0x03, 0x0b, 0x04, 0x00, 0x10, 0x02, 0x0b};
+  // (module
+  //   (type (;0;) (func (result i32)))
+  //   (type (;1;) (func))
+  //   (import "mid" "run" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (export "run" (func 2))
+  //   (func (;1;) (type 1)
+  //     unreachable
+  //   )
+  //   (func (;2;) (type 1)
+  //     block ;; label = @1
+  //       try_table (catch_all 0 (;@1;)) ;; label = @2
+  //         call 0
+  //         drop
+  //       end
+  //     end
+  //     call 1
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 74> UnwindWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x0b, 0x01, 0x03,
+      0x6d, 0x69, 0x64, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, 0x03, 0x03,
+      0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x07, 0x01,
+      0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a, 0x16, 0x02, 0x03, 0x00,
+      0x00, 0x0b, 0x10, 0x00, 0x02, 0x40, 0x1f, 0x40, 0x01, 0x02, 0x00,
+      0x10, 0x00, 0x1a, 0x0b, 0x0b, 0x10, 0x01, 0x0b};
+  // (module
+  //   (type (;0;) (func))
+  //   (import "lib" "throw" (func (;0;) (type 0)))
+  //   (memory (;0;) 1)
+  //   (tag (;0;) (type 0))
+  //   (export "run" (func 1))
+  //   (func (;1;) (type 0)
+  //     block ;; label = @1
+  //       try_table (catch_all 0 (;@1;)) ;; label = @2
+  //         call 0
+  //       end
+  //     end
+  //     throw 0
+  //   )
+  // )
+  std::array<WasmEdge::Byte, 71> RethrowWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x02, 0x0d, 0x01, 0x03, 0x6c, 0x69, 0x62, 0x05, 0x74, 0x68,
+      0x72, 0x6f, 0x77, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01,
+      0x00, 0x01, 0x0d, 0x03, 0x01, 0x00, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72,
+      0x75, 0x6e, 0x00, 0x01, 0x0a, 0x11, 0x01, 0x0f, 0x00, 0x02, 0x40, 0x1f,
+      0x40, 0x01, 0x02, 0x00, 0x10, 0x00, 0x0b, 0x0b, 0x08, 0x00, 0x0b};
+  class Pass : public Runtime::HostFunction<Pass> {
+  public:
+    Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+  };
+  class Spawn : public Runtime::HostFunction<Spawn> {
+  public:
+    Spawn(VM::VM *&V, const AST::Module *&M) : TestVM(V), Mod(M) {}
+    Expect<void> body(const Runtime::CallingFrame &) {
+      EXPECTED_TRY(TestVM->getExecutor().registerModule(
+          TestVM->getStoreManager(), *Mod, "spawned"));
+      return {};
+    }
+
+  private:
+    VM::VM *&TestVM;
+    const AST::Module *&Mod;
+  };
+  class Fail : public Runtime::HostFunction<Fail> {
+  public:
+    Expect<void> body(const Runtime::CallingFrame &) {
+      return Unexpect(ErrCode::Value::HostFuncError);
+    }
+  };
+  // The directory is of this run only, for the runs at the same time.
+  const auto Dir =
+      std::filesystem::temp_directory_path() /
+      ("wasmedge-vm-trap-coredump-" + std::to_string(std::random_device()()));
+  std::error_code Error;
+  std::filesystem::remove_all(Dir, Error);
+  std::filesystem::create_directories(Dir);
+  struct Cleanup {
+    std::filesystem::path Path;
+    ~Cleanup() {
+      std::error_code EC;
+      std::filesystem::remove_all(Path, EC);
+    }
+  } Guard{Dir};
+
+  // Runs a trapping action in a directory of its own, where the coredump is
+  // written, and returns the path of the only coredump.
+  auto Trap = [&Dir](auto &&Action, const std::string &Name,
+                     std::filesystem::path &Dump) {
+    const auto WorkDir = Dir / Name;
+    ASSERT_TRUE(std::filesystem::create_directories(WorkDir));
+    const auto Origin = std::filesystem::current_path();
+    std::filesystem::current_path(WorkDir);
+    const bool IsFailed = !Action();
+    std::filesystem::current_path(Origin);
+    ASSERT_TRUE(IsFailed);
+    std::vector<std::filesystem::path> Dumps;
+    for (const auto &Entry : std::filesystem::directory_iterator(WorkDir)) {
+      Dumps.push_back(Entry.path());
+    }
+    ASSERT_EQ(Dumps.size(), 1U);
+    Dump = Dumps[0];
+  };
+
+  // Expects the number of the memories and the frames of a coredump, each
+  // frame as the instance index and the function index.
+  using Frames = std::vector<std::pair<uint32_t, uint32_t>>;
+  auto Expect = [](VM::VM &TestVM, const std::filesystem::path &Dump,
+                   size_t Memories, const Frames &Expected) {
+    auto Module = TestVM.getLoader().parseModule(Dump);
+    ASSERT_TRUE(Module);
+    EXPECT_EQ((*Module)->getMemorySection().getContent().size(), Memories);
+
+    Span<const Byte> Content;
+    for (const auto &Section : (*Module)->getCustomSections()) {
+      if (Section.getName() == "corestack") {
+        Content = Section.getContent();
+      }
+    }
+    size_t Pos = 0;
+    bool IsTruncated = false;
+    auto Read = [&Content, &Pos, &IsTruncated]() {
+      uint32_t Value = 0;
+      for (uint32_t Shift = 0; Pos < Content.size(); Shift += 7) {
+        const Byte B = Content[Pos++];
+        Value |= static_cast<uint32_t>(B & 0x7FU) << Shift;
+        if ((B & 0x80U) == 0) {
+          return Value;
+        }
+      }
+      IsTruncated = true;
+      return Value;
+    };
+    // The thread is named "main".
+    ASSERT_GE(Content.size(), 6U);
+    Pos = 6;
+    Frames Found;
+    for (uint32_t Count = Read(); Count > 0; --Count) {
+      EXPECT_EQ(Read(), 0U);
+      const auto Instance = Read();
+      Found.emplace_back(Instance, Read());
+      // The code offset is not compared. The functions have no local, and
+      // their operand stacks are empty at the trap.
+      Read();
+      EXPECT_EQ(Read(), 0U);
+      EXPECT_EQ(Read(), 0U);
+    }
+    EXPECT_FALSE(IsTruncated);
+    EXPECT_EQ(Pos, Content.size());
+    EXPECT_EQ(Found, Expected);
+  };
+
+#ifdef WASMEDGE_USE_LLVM
+  auto Compile = [&Dir](Span<const Byte> Wasm, const std::string &Name,
+                        std::vector<Byte> &Code) {
+    Configure Conf;
+    Loader::Loader Loader(Conf);
+    Validator::Validator Validator(Conf);
+    auto Module = Loader.parseModule(Wasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(Validator.validate(**Module));
+    LLVM::Compiler Compiler(Conf);
+    auto CompiledData =
+        Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
+    ASSERT_TRUE(CompiledData);
+    LLVM::CodeGen CodeGen(Conf);
+    ASSERT_TRUE(CodeGen.codegen(Wasm, std::move(*CompiledData), Dir / Name));
+    const auto Compiled = Loader::Loader::loadFile(Dir / Name);
+    ASSERT_TRUE(Compiled);
+    Code = *Compiled;
+  };
+#endif
+
+  // Trap in every run mode.
+  {
+    std::array<std::vector<Byte>, 2> Reference;
+    for (unsigned Mode = 0; Mode <
+#ifdef WASMEDGE_USE_LLVM
+                            4
+#else
+                            1
+#endif
+         ;
+         ++Mode) {
+      SCOPED_TRACE(Mode);
+      Configure Conf;
+      Conf.addHostRegistration(HostRegistration::Wasi);
+      Conf.getRuntimeConfigure().setEnableCoredump(true);
+      std::vector<Byte> Code(StateWasm.begin(), StateWasm.end());
+#ifdef WASMEDGE_USE_LLVM
+      if (Mode == 1) {
+        Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+        ASSERT_NO_FATAL_FAILURE(Compile(StateWasm, "state.wasm", Code));
+      }
+      if (Mode == 2) {
+        Conf.getRuntimeConfigure().setRunMode(RunMode::JIT);
+      }
+      if (Mode == 3) {
+        Conf.getRuntimeConfigure().setRunMode(RunMode::LazyJIT);
+      }
+#endif
+      for (unsigned Case = 0; Case < 2; ++Case) {
+        SCOPED_TRACE(Case);
+        const std::string_view Func = Case == 0 ? "div" : "oob";
+        VM::VM TestVM(Conf);
+        // The modules off the stack of the trap are dumped as well.
+        ASSERT_TRUE(TestVM.registerModule("spare", Code));
+        ASSERT_TRUE(TestVM.loadWasm(Code));
+        ASSERT_TRUE(TestVM.validate());
+        ASSERT_TRUE(TestVM.instantiate());
+        const auto Name = std::to_string(Mode) + "-" + std::to_string(Case);
+        std::filesystem::path Dump;
+        ASSERT_NO_FATAL_FAILURE(Trap(
+            [&]() { return TestVM.execute(Func).has_value(); }, Name, Dump));
+        // The lazy JIT compiles the function when it is executed.
+        const bool IsCompiled = TestVM.getActiveModule()
+                                    ->findFuncExports(Func)
+                                    ->isCompiledFunction();
+        EXPECT_EQ(IsCompiled, Mode != 0);
+        const auto Dumped = Loader::Loader::loadFile(Dump);
+        ASSERT_TRUE(Dumped);
+
+        // The state is the one of every other run mode.
+        const auto Path = Dir / (Name + ".core");
+        ASSERT_TRUE(TestVM.snapshot(Path));
+        const auto Snapshot = Loader::Loader::loadFile(Path);
+        ASSERT_TRUE(Snapshot);
+        if (Mode == 0) {
+          Reference[Case] = *Snapshot;
+        }
+        EXPECT_EQ(*Snapshot, Reference[Case]);
+
+        // The coredump restores the state of the trap.
+        ASSERT_TRUE(TestVM.execute("set"));
+        auto Result = TestVM.execute("get");
+        ASSERT_TRUE(Result);
+        EXPECT_EQ((*Result)[0].first.get<uint32_t>(), 2U);
+        ASSERT_TRUE(TestVM.restore(Dump));
+        Result = TestVM.execute("get");
+        ASSERT_TRUE(Result);
+        EXPECT_EQ((*Result)[0].first.get<uint32_t>(), Case == 0 ? 34U : 5U);
+      }
+    }
+  }
+
+#ifdef WASMEDGE_USE_LLVM
+  std::vector<Byte> CompiledLib;
+  std::vector<Byte> CompiledCaller;
+  ASSERT_NO_FATAL_FAILURE(Compile(LibWasm, "lib.wasm", CompiledLib));
+  ASSERT_NO_FATAL_FAILURE(Compile(CallerWasm, "caller.wasm", CompiledCaller));
+
+  // A module that is reached without a frame is known from the native stack
+  // only, and not every platform can walk the frames of the compiled code.
+  bool IsWalkable = false;
+  {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(CompiledLib));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    ASSERT_FALSE(TestVM.execute("trap"));
+    IsWalkable = !Executor::Executor::getRecordedStackTrace().empty();
+#if WASMEDGE_OS_LINUX && !defined(__ARM_EABI__)
+    EXPECT_TRUE(IsWalkable);
+#endif
+  }
+
+  // Traps in the library, and expects the given memories and frames.
+  auto Run = [&](bool IsLibCompiled, bool IsCallerCompiled,
+                 std::string_view Func, const std::string &Name,
+                 size_t Memories, const Frames &Expected) {
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("lib", IsLibCompiled
+                                                 ? Span<const Byte>(CompiledLib)
+                                                 : Span<const Byte>(LibWasm)));
+    ASSERT_TRUE(TestVM.loadWasm(IsCallerCompiled
+                                    ? Span<const Byte>(CompiledCaller)
+                                    : Span<const Byte>(CallerWasm)));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    EXPECT_EQ(TestVM.getStoreManager()
+                  .findModule("lib")
+                  ->findFuncExports("trap")
+                  ->isCompiledFunction(),
+              IsLibCompiled);
+    EXPECT_EQ(
+        TestVM.getActiveModule()->findFuncExports(Func)->isCompiledFunction(),
+        IsCallerCompiled);
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(
+        Trap([&]() { return TestVM.execute(Func).has_value(); }, Name, Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, Memories, Expected));
+  };
+
+  // Trap in a compiled function called by the interpreter.
+  ASSERT_NO_FATAL_FAILURE(
+      Run(true, false, "direct", "mixed-2", 2U, {{1, 1}, {0, 1}}));
+
+  // Trap in the interpreter called by a compiled function.
+  ASSERT_NO_FATAL_FAILURE(
+      Run(false, true, "direct", "mixed-3", 2U, {{1, 1}, {0, 1}}));
+
+  // Trap in a compiled function called by a compiled function.
+  ASSERT_NO_FATAL_FAILURE(
+      Run(true, true, "direct", "mixed-4", 2U, {{1, 1}, {0, 1}}));
+
+  // Trap in a compiled function called through a table. A compiled function
+  // calls through it without a frame, so only the caller is reported.
+  ASSERT_NO_FATAL_FAILURE(
+      Run(true, true, "indirect", "mixed-5", IsWalkable ? 2U : 1U, {{0, 2}}));
+#endif
+
+  // Trap in a start function.
+  for (unsigned Mode = 0; Mode <
+#ifdef WASMEDGE_USE_LLVM
+                          2
+#else
+                          1
+#endif
+       ;
+       ++Mode) {
+    SCOPED_TRACE(Mode);
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    std::vector<Byte> Code(StartWasm.begin(), StartWasm.end());
+#ifdef WASMEDGE_USE_LLVM
+    if (Mode == 1) {
+      Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+      ASSERT_NO_FATAL_FAILURE(Compile(StartWasm, "start.wasm", Code));
+    }
+#endif
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(Code));
+    ASSERT_TRUE(TestVM.validate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(
+        Trap([&]() { return TestVM.instantiate().has_value(); },
+             "start-" + std::to_string(Mode), Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {{0, 1}}));
+  }
+
+  // Trap after a failure that a host callback ignored. The module of that
+  // failure is not on the stack of the trap.
+  {
+    Configure Conf;
+    Conf.addHostRegistration(HostRegistration::Wasi);
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("other", ExitWasm));
+    ASSERT_TRUE(TestVM.loadWasm(YieldWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    const auto *Exit =
+        TestVM.getStoreManager().findModule("other")->findFuncExports("exit");
+    ASSERT_NE(Exit, nullptr);
+    bool IsExited = false;
+    ASSERT_TRUE(
+        TestVM.getExecutor().registerPostHostFunction(nullptr, [&](void *) {
+          if (!IsExited) {
+            IsExited = true;
+            EXPECT_FALSE(TestVM.getExecutor().invoke(Exit, {}, {}));
+          }
+        }));
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("run").has_value(); }, "callback", Dump));
+    EXPECT_TRUE(IsExited);
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {{0, 1}}));
+  }
+
+#ifdef WASMEDGE_USE_LLVM
+  // Trap two compiled modules below, called through a table.
+  {
+    std::vector<Byte> CompiledMid;
+    std::vector<Byte> CompiledTop;
+    ASSERT_NO_FATAL_FAILURE(Compile(MidWasm, "mid.wasm", CompiledMid));
+    ASSERT_NO_FATAL_FAILURE(Compile(TopWasm, "top.wasm", CompiledTop));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("lib", CompiledLib));
+    ASSERT_TRUE(TestVM.registerModule("mid", CompiledMid));
+    ASSERT_TRUE(TestVM.loadWasm(CompiledTop));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("run").has_value(); }, "nested", Dump));
+    ASSERT_NO_FATAL_FAILURE(
+        Expect(TestVM, Dump, IsWalkable ? 3U : 2U, {{1, 0}, {0, 1}}));
+  }
+#endif
+
+  // Uncaught exception thrown in another module. The frames are unwound
+  // before the exception is known to be uncaught, so none is reported.
+  for (unsigned Mode = 0; Mode <
+#ifdef WASMEDGE_USE_LLVM
+                          2
+#else
+                          1
+#endif
+       ;
+       ++Mode) {
+    SCOPED_TRACE(Mode);
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    std::vector<Byte> Thrower(ThrowerWasm.begin(), ThrowerWasm.end());
+    std::vector<Byte> Catcher(CatcherWasm.begin(), CatcherWasm.end());
+#ifdef WASMEDGE_USE_LLVM
+    if (Mode == 1) {
+      Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+      ASSERT_NO_FATAL_FAILURE(Compile(ThrowerWasm, "thrower.wasm", Thrower));
+      ASSERT_NO_FATAL_FAILURE(Compile(CatcherWasm, "catcher.wasm", Catcher));
+    }
+#endif
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("lib", Thrower));
+    ASSERT_TRUE(TestVM.loadWasm(Catcher));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(
+        Trap([&]() { return TestVM.execute("run").has_value(); },
+             "exception-" + std::to_string(Mode), Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 2U, {}));
+  }
+
+  // Failure of a host function.
+  for (unsigned Mode = 0; Mode <
+#ifdef WASMEDGE_USE_LLVM
+                          2
+#else
+                          1
+#endif
+       ;
+       ++Mode) {
+    SCOPED_TRACE(Mode);
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    std::vector<Byte> Code(HostWasm.begin(), HostWasm.end());
+#ifdef WASMEDGE_USE_LLVM
+    if (Mode == 1) {
+      Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+      ASSERT_NO_FATAL_FAILURE(Compile(HostWasm, "host.wasm", Code));
+    }
+#endif
+    Runtime::Instance::ModuleInstance HostMod("host");
+    HostMod.addHostFunc("fail", std::make_unique<Fail>());
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule(HostMod));
+    ASSERT_TRUE(TestVM.loadWasm(Code));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() {
+          const auto Res = TestVM.execute("run");
+          EXPECT_FALSE(Res);
+          if (!Res) {
+            EXPECT_EQ(Res.error(), ErrCode::Value::HostFuncError);
+          }
+          return Res.has_value();
+        },
+        "host-" + std::to_string(Mode), Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {{1, 0}, {0, 1}}));
+  }
+
+  {
+    VM::VM *Spawner = nullptr;
+    const AST::Module *Spawned = nullptr;
+    Runtime::Instance::ModuleInstance HostMod("host");
+    HostMod.addHostFunc("fail", std::make_unique<Fail>());
+    HostMod.addHostFunc("pass", std::make_unique<Pass>());
+    HostMod.addHostFunc("spawn", std::make_unique<Spawn>(Spawner, Spawned));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule(HostMod));
+    ASSERT_TRUE(TestVM.loadWasm(FramesWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    auto StartMod = TestVM.getLoader().parseModule(StartWasm);
+    ASSERT_TRUE(StartMod);
+    ASSERT_TRUE(TestVM.getValidator().validate(**StartMod));
+    Spawner = &TestVM;
+    Spawned = StartMod->get();
+    std::filesystem::path Dump;
+
+    // Frame taking the place of a returned host function.
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("reuse").has_value(); }, "reuse", Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {{0, 3}, {0, 6}}));
+
+    // Tail call of a host function. It takes the frame of its caller.
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("tail").has_value(); }, "tail", Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {{1, 0}, {0, 5}}));
+
+    // Trap in an instantiation inside a host function. The instantiation and
+    // the invocation that it fails are two executions with a coredump each.
+    {
+      const auto WorkDir = Dir / "nest";
+      ASSERT_TRUE(std::filesystem::create_directories(WorkDir));
+      const auto Origin = std::filesystem::current_path();
+      std::filesystem::current_path(WorkDir);
+      const bool IsFailed = !TestVM.execute("nest").has_value();
+      std::filesystem::current_path(Origin);
+      ASSERT_TRUE(IsFailed);
+      std::vector<std::filesystem::path> Dumps;
+      for (const auto &Entry : std::filesystem::directory_iterator(WorkDir)) {
+        Dumps.push_back(Entry.path());
+      }
+      ASSERT_EQ(Dumps.size(), 2U);
+      // The second one has an index when both are written in one second.
+      auto Order = [](const std::filesystem::path &Path) {
+        const auto Name = Path.filename().string();
+        return std::make_pair(std::count(Name.begin(), Name.end(), '.'), Name);
+      };
+      if (Order(Dumps[1]) < Order(Dumps[0])) {
+        std::swap(Dumps[0], Dumps[1]);
+      }
+      ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dumps[0], 2U, {{1, 1}}));
+      ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dumps[1], 1U, {{1, 2}, {0, 7}}));
+    }
+  }
+
+#ifdef WASMEDGE_USE_LLVM
+  // Trap after an exception left a compiled function. The interpreted
+  // function takes the place of its frame.
+  {
+    std::vector<Byte> CompiledMid;
+    ASSERT_NO_FATAL_FAILURE(Compile(CatcherWasm, "unwind.wasm", CompiledMid));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.registerModule("lib", ThrowerWasm));
+    ASSERT_TRUE(TestVM.registerModule("mid", CompiledMid));
+    ASSERT_TRUE(TestVM.loadWasm(UnwindWasm));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    EXPECT_TRUE(TestVM.getStoreManager()
+                    .findModule("mid")
+                    ->findFuncExports("run")
+                    ->isCompiledFunction());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("run").has_value(); }, "unwind", Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 3U, {{0, 1}, {0, 2}}));
+  }
+
+  // Trap behind a table that is the only import. No store and no function
+  // leads from the active module to the library.
+  {
+    std::vector<Byte> CompiledMid;
+    ASSERT_NO_FATAL_FAILURE(Compile(MidWasm, "table.wasm", CompiledMid));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("lib", CompiledLib));
+    ASSERT_TRUE(TestVM.loadWasm(CompiledMid));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(Trap(
+        [&]() { return TestVM.execute("call").has_value(); }, "table", Dump));
+    ASSERT_NO_FATAL_FAILURE(
+        Expect(TestVM, Dump, IsWalkable ? 2U : 1U, {{0, 0}}));
+  }
+#endif
+
+  // Uncaught exception after a caught one. The module that threw the caught
+  // one is not dumped.
+  for (unsigned Mode = 0; Mode <
+#ifdef WASMEDGE_USE_LLVM
+                          2
+#else
+                          1
+#endif
+       ;
+       ++Mode) {
+    SCOPED_TRACE(Mode);
+    Configure Conf;
+    Conf.getRuntimeConfigure().setEnableCoredump(true);
+    std::vector<Byte> Code(RethrowWasm.begin(), RethrowWasm.end());
+#ifdef WASMEDGE_USE_LLVM
+    if (Mode == 1) {
+      Conf.getRuntimeConfigure().setRunMode(RunMode::AOT);
+      ASSERT_NO_FATAL_FAILURE(Compile(RethrowWasm, "rethrow.wasm", Code));
+    }
+#endif
+    VM::VM TestVM(Conf);
+    // Without the list of the VM, the modules come from the stack.
+    TestVM.getExecutor().registerCoredumpModulesCallback(nullptr);
+    ASSERT_TRUE(TestVM.registerModule("lib", ThrowerWasm));
+    ASSERT_TRUE(TestVM.loadWasm(Code));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    std::filesystem::path Dump;
+    ASSERT_NO_FATAL_FAILURE(
+        Trap([&]() { return TestVM.execute("run").has_value(); },
+             "rethrow-" + std::to_string(Mode), Dump));
+    ASSERT_NO_FATAL_FAILURE(Expect(TestVM, Dump, 1U, {}));
   }
 }
 

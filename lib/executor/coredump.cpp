@@ -350,14 +350,38 @@ collectFrames(const StackManager &StackMgr, AST::InstrView::iterator PC,
   Result.reserve(FrameNum);
   for (size_t Idx = FrameNum; Idx > 0; Idx--) {
     const auto &Frame = Frames[Idx - 1];
-    // The bottom frame is a dummy frame pushed before entering a function.
-    if (Frame.Module == nullptr) {
+    const auto *const Native =
+        StackMgr.getNativeFrame(static_cast<uint32_t>(Idx - 1));
+    // The bottom frame is a dummy frame pushed before entering a function, and
+    // the scope of an instantiation is no call of a function.
+    if (Frame.Module == nullptr || (Native && !Native->Func)) {
       continue;
     }
     FrameInfo Info;
     Info.InstanceIdx = Spaces.getModuleIdx(Frame.Module);
+    if (Native) {
+      // A host or a compiled function keeps no state in this stack but its
+      // arguments. Its code offset is unknown and written as 0, and its
+      // operand stack is left empty. TODO: A compiled function that another
+      // one calls directly has no frame and is not reported.
+      const auto Funcs = Frame.Module->getFunctionInstances();
+      const auto FuncIter = std::find(Funcs.begin(), Funcs.end(), Native->Func);
+      if (FuncIter == Funcs.end()) {
+        continue;
+      }
+      Info.FuncIdx = static_cast<uint32_t>(FuncIter - Funcs.begin());
+      Info.Func = Native->Func;
+      if (Frame.Locals <= Frame.VPos && Frame.VPos <= ValueStack.size()) {
+        Info.Locals =
+            ValueStack.subspan(Frame.VPos - Frame.Locals, Frame.Locals);
+      }
+      Result.push_back(Info);
+      continue;
+    }
     // The `From` of the callee frame points to the call instruction in this
     // frame, and the innermost frame is executing the trapping instruction.
+    // TODO: The `From` of a host or a compiled callee points to the instruction
+    // after the call. Correct it before a restore resumes from the frames.
     const auto *const It = (Idx < FrameNum) ? Frames[Idx].From : PC;
     std::tie(Info.FuncIdx, Info.Func) = Resolver.resolve(Frame.Module, It);
     if (Info.Func != nullptr) {
@@ -394,8 +418,10 @@ std::vector<ValType> collectLocalTypes(const FunctionInstance *Func) noexcept {
   }
   const auto &Params = Func->getFuncType().getParamTypes();
   Types.insert(Types.end(), Params.begin(), Params.end());
-  for (const auto &[Count, Type] : Func->getLocals()) {
-    Types.insert(Types.end(), Count, Type);
+  if (Func->isWasmFunction()) {
+    for (const auto &[Count, Type] : Func->getLocals()) {
+      Types.insert(Types.end(), Count, Type);
+    }
   }
   return Types;
 }
@@ -698,22 +724,6 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
 
 } // namespace
 
-Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept {
-  std::vector<const ModuleInstance *> Modules;
-  for (const auto &Frame : StackMgr.getFramesSpan()) {
-    Modules.push_back(Frame.Module);
-  }
-  Modules.push_back(StackMgr.getModule());
-  Request Req;
-  Req.Modules = Modules;
-  Req.Stack = &StackMgr;
-  Req.PC = PC;
-  Req.ForWasmgdb = ForWasmgdb;
-  return generate(Req);
-}
-
 Expect<std::filesystem::path> generate(const Request &Req) noexcept {
   spdlog::info("Generating coredump..."sv);
 
@@ -792,11 +802,15 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept {
     return Unexpect(Res);
   }
 
-  const std::filesystem::path Path =
-      Req.Path.empty()
-          ? u8path("coredump." +
-                   std::to_string(static_cast<uint64_t>(std::time(nullptr))))
-          : Req.Path;
+  std::filesystem::path Path = Req.Path;
+  if (Path.empty()) {
+    const auto Time = std::to_string(static_cast<uint64_t>(std::time(nullptr)));
+    Path = u8path("coredump." + Time);
+    std::error_code Error;
+    for (uint32_t Index = 1; std::filesystem::exists(Path, Error); ++Index) {
+      Path = u8path("coredump." + std::to_string(Index) + "." + Time);
+    }
+  }
   const auto Name = u8string(Path);
   std::ofstream File(Path, std::ios::out | std::ios::binary);
   if (!File.is_open()) {

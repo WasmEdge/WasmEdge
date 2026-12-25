@@ -16,6 +16,7 @@
 #include "ast/instruction.h"
 #include "runtime/instance/module.h"
 
+#include <algorithm>
 #include <optional>
 #include <vector>
 
@@ -50,10 +51,23 @@ public:
     std::vector<Handler> HandlerStack;
   };
 
+  /// The record of a frame that is no call of an interpreted function, kept
+  /// apart from the frames and only while the recording is enabled.
+  struct NativeFrame {
+    /// Index of the frame in the frame stack.
+    uint32_t FrameIdx;
+    /// The host or the compiled function of the frame, or nullptr for the
+    /// scope of an instantiation.
+    const Instance::FunctionInstance *Func;
+  };
+
   /// Stack manager provides the stack control for Wasm execution with VALIDATED
   /// modules. All operations of instructions passed validation, therefore no
   /// unexpect operations will occur.
-  StackManager() noexcept {
+  /// Set `IsRecorded` to record the frames that are no call of an interpreted
+  /// function. The coredump needs them to tell the frames apart.
+  explicit StackManager(bool IsRecorded = false) noexcept
+      : IsNativeFrameRecorded(IsRecorded) {
     ValueStack.reserve(2048U);
     FrameStack.reserve(16U);
   }
@@ -104,11 +118,16 @@ public:
 
   /// Push a new frame entry to the stack. Set `IsNativeEntry` for the frames
   /// entered from the native code, which the exception handler walk never
-  /// crosses; tail calls inherit the flag from the replaced frame.
-  void pushFrame(const Instance::ModuleInstance *Module,
-                 AST::InstrView::iterator From, uint32_t LocalNum = 0,
-                 uint32_t Arity = 0, bool IsTailCall = false,
-                 bool IsNativeEntry = false) noexcept {
+  /// crosses; tail calls inherit the flag from the replaced frame. Set
+  /// `IsNative` for the frames that are no call of an interpreted function:
+  /// the ones of the host and the compiled functions, which pass the function
+  /// as `NativeFunc`, and the scope of an instantiation.
+  void
+  pushFrame(const Instance::ModuleInstance *Module,
+            AST::InstrView::iterator From, uint32_t LocalNum = 0,
+            uint32_t Arity = 0, bool IsTailCall = false,
+            bool IsNativeEntry = false, bool IsNative = false,
+            const Instance::FunctionInstance *NativeFunc = nullptr) noexcept {
     if (!IsTailCall) {
       FrameStack.emplace_back(Module, From, LocalNum, Arity,
                               static_cast<uint32_t>(ValueStack.size()),
@@ -127,6 +146,30 @@ public:
       FrameStack.back().VPos = static_cast<uint32_t>(ValueStack.size());
       FrameStack.back().HandlerStack.clear();
     }
+
+    const auto FrameIdx = static_cast<uint32_t>(FrameStack.size() - 1);
+    while (!NativeFrames.empty() && NativeFrames.back().FrameIdx >= FrameIdx) {
+      NativeFrames.pop_back();
+    }
+    if (IsNative && IsNativeFrameRecorded) {
+      NativeFrames.push_back({FrameIdx, NativeFunc});
+    }
+  }
+
+  /// Get the record of the frame at `FrameIdx`, or nullptr when it is a call
+  /// of an interpreted function or was pushed without the recording.
+  const NativeFrame *getNativeFrame(uint32_t FrameIdx) const noexcept {
+    // The records are in the order of the frames.
+    const auto Iter =
+        std::lower_bound(NativeFrames.begin(), NativeFrames.end(), FrameIdx,
+                         [](const NativeFrame &Native, uint32_t Idx) {
+                           return Native.FrameIdx < Idx;
+                         });
+    if (Iter == NativeFrames.end() || Iter->FrameIdx != FrameIdx ||
+        FrameIdx >= FrameStack.size()) {
+      return nullptr;
+    }
+    return &*Iter;
   }
 
   /// Unsafe pop top frame.
@@ -235,6 +278,7 @@ public:
   void reset() noexcept {
     ValueStack.clear();
     FrameStack.clear();
+    NativeFrames.clear();
   }
 
 private:
@@ -242,6 +286,8 @@ private:
   /// @{
   std::vector<Value> ValueStack;
   std::vector<Frame> FrameStack;
+  std::vector<NativeFrame> NativeFrames;
+  const bool IsNativeFrameRecorded;
   /// @}
 };
 

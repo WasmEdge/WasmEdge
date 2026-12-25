@@ -4,6 +4,7 @@
 #include "executor/executor.h"
 
 #include "common/spdlog.h"
+#include "executor/coredump.h"
 #include "runtime/storemgr.h"
 #include "system/fault.h"
 #include "system/stacktrace.h"
@@ -200,7 +201,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        ArgsN,            // Only args, no locals in stack
                        RetsN,            // Returns num
                        IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+                       IsNativeEntry,    // For native entry
+                       true,             // Host or compiled function
+                       &Func             // Function of the frame
     );
 
     // Do the statistics if the statistics turned on.
@@ -228,12 +231,12 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     std::vector<ValVariant> Rets(RetsN);
     auto Ret = HostFunc.run(CallFrame, std::move(Args), Rets);
 
-    // A trace that an invocation inside the host function recorded ends with
-    // it: the modules of its entries may be gone.
-    StackTraceSize = 0;
-
     // Call post-host-function
     HostFuncHelper.invokePostHostFunc();
+
+    // A trace that an invocation inside the host function or its callbacks
+    // recorded ends with them: the modules of its entries may be gone.
+    StackTraceSize = 0;
 
     // Do the statistics if the statistics turned on.
     if (Stat) {
@@ -270,7 +273,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
                        ArgsN,            // Only args, no locals in stack
                        RetsN,            // Returns num
                        IsTailCall,       // For tail-call
-                       IsNativeEntry     // For native entry
+                       IsNativeEntry,    // For native entry
+                       true,             // Host or compiled function
+                       &Func             // Function of the frame
     );
 
     // Prepare arguments.
@@ -319,6 +324,9 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
               StackMgr,
               Span<StackTraceEntry>{StackTrace}.subspan(StackTraceSize))
               .size();
+      // The trace still names the functions that this one called without a
+      // frame; a compiled caller replaces it with its own.
+      generateCoredump(StackMgr, nullptr, Err);
       return Unexpect(Err);
     }
 
@@ -326,6 +334,7 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       // The exception escapes this frame: discard it, then hand off to the
       // native caller or continue the handler walk in the interpreter caller.
       const bool FromNative = StackMgr.isTopFrameNativeEntry();
+      recordExceptionModule(Func.getModule());
       // Push the dummy results for popping the frame, then drop them because
       // the escaping exception produces no results.
       for (uint32_t I = 0; I < RetsN; ++I) {
@@ -390,9 +399,65 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
   }
 }
 
+void Executor::recordExceptionModule(
+    const Runtime::Instance::ModuleInstance *Module) const noexcept {
+  if (Conf.getRuntimeConfigure().isEnableCoredump() && Module != nullptr &&
+      std::find(ExceptionModules.begin(), ExceptionModules.end(), Module) ==
+          ExceptionModules.end()) {
+    ExceptionModules.push_back(Module);
+  }
+}
+
+void Executor::generateCoredump(
+    const Runtime::StackManager &StackMgr, AST::InstrView::iterator PC,
+    ErrCode Code, const Runtime::Instance::ModuleInstance *Entry) noexcept {
+  // An exception may still be caught; it is dumped once it is uncaught.
+  if (CoredumpGenerated || !Conf.getRuntimeConfigure().isEnableCoredump() ||
+      Code.getErrCodePhase() != WasmPhase::Execution ||
+      Code == ErrCode::Value::PendingException) {
+    return;
+  }
+  std::vector<const Runtime::Instance::ModuleInstance *> Modules;
+  if (CoredumpModulesHandler) {
+    Modules = CoredumpModulesHandler();
+  }
+  for (const auto &Frame : StackMgr.getFramesSpan()) {
+    Modules.push_back(Frame.Module);
+  }
+  Modules.push_back(Entry);
+  // A compiled function calls through a table without a frame, so its module
+  // is known from the stack trace only. A trace left by another invocation
+  // may name modules that are gone, so only the live ones are taken.
+  const auto Live = collectLiveModules(StackMgr, Entry);
+  for (const auto &Trace : getRecordedStackTrace()) {
+    if (std::find(Live.begin(), Live.end(), Trace.Module) != Live.end()) {
+      Modules.push_back(Trace.Module);
+    }
+  }
+  // An exception is known to be uncaught after its unwinding has popped the
+  // frames. Their modules are dumped; the frames themselves are not kept yet,
+  // so the corestack section of an uncaught exception lists none.
+  if (Code == ErrCode::Value::UncaughtException) {
+    for (const auto *Mod : ExceptionModules) {
+      if (std::find(Live.begin(), Live.end(), Mod) != Live.end()) {
+        Modules.push_back(Mod);
+      }
+    }
+  }
+  Coredump::Request Req;
+  Req.Modules = Modules;
+  Req.Stack = &StackMgr;
+  Req.PC = PC;
+  Req.ForWasmgdb = Conf.getRuntimeConfigure().isCoredumpWasmgdb();
+  // A failure is not retried by the callers that the error passes.
+  CoredumpGenerated = true;
+  static_cast<void>(Coredump::generate(Req));
+}
+
 std::vector<const Runtime::Instance::ModuleInstance *>
 Executor::collectLiveModules(
-    const Runtime::StackManager &StackMgr) const noexcept {
+    const Runtime::StackManager &StackMgr,
+    const Runtime::Instance::ModuleInstance *Seed) const noexcept {
   std::vector<const Runtime::Instance::ModuleInstance *> Modules;
   std::unordered_set<const Runtime::Instance::ModuleInstance *> Seen;
   auto AddModule = [&](const Runtime::Instance::ModuleInstance *M) {
@@ -404,6 +469,7 @@ Executor::collectLiveModules(
   for (const auto &Frame : StackMgr.getFramesSpan()) {
     AddModule(Frame.Module);
   }
+  AddModule(Seed);
 
   std::unordered_set<Runtime::StoreManager *> Stores;
   auto GatherStores = [&](const Runtime::Instance::ModuleInstance *M) {
@@ -422,6 +488,14 @@ Executor::collectLiveModules(
     for (const auto *Func : Modules[I]->getFunctionInstances()) {
       if (Func != nullptr) {
         GatherStores(Func->getModule());
+      }
+    }
+    // A call through an imported table reaches a module that exports no
+    // function to this one.
+    for (const auto *Table : Modules[I]->getTableInstances()) {
+      if (Table != nullptr) {
+        GatherStores(Table->getModule());
+        AddModule(Table->getModule());
       }
     }
   }
@@ -465,6 +539,16 @@ Expect<void> Executor::throwException(
   StackMgr.removeInactiveHandler(PC);
   auto AssocValSize = TagInst.getTagType().getAssocValSize();
   while (true) {
+    if (Conf.getRuntimeConfigure().isEnableCoredump()) {
+      // Remember the modules of the frames that the walk below pops.
+      const auto Frames = StackMgr.getFramesSpan();
+      for (auto It = Frames.rbegin(); It != Frames.rend(); ++It) {
+        recordExceptionModule(It->Module);
+        if (!It->HandlerStack.empty() || It->NativeEntry) {
+          break;
+        }
+      }
+    }
     // Pop the top handler.
     auto Handler = StackMgr.popTopHandler(AssocValSize);
     if (!Handler.has_value()) {
@@ -500,6 +584,7 @@ Expect<void> Executor::throwException(
       // When an exception is caught, move the PC to the try block and branch to
       // the label.
 
+      ExceptionModules.clear();
       PC = Handler->Try;
       return branchToLabel(StackMgr, C.Jump, PC);
     }

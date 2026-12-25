@@ -747,10 +747,14 @@ TEST(CoredumpTest, Modules) {
       ASSERT_TRUE(Trap);
       const auto *Section = findCustomSection(**Trap, "coremodules"sv);
       ASSERT_NE(Section, nullptr);
+      // A trap dumps the modules of the VM as a snapshot does.
       CoredumpReader TrapReader(Section->getContent());
-      EXPECT_EQ(TrapReader.readU32(), 1U);
-      EXPECT_EQ(TrapReader.readByte(), 0U);
-      EXPECT_EQ(TrapReader.readName(), Active->getModuleName());
+      EXPECT_EQ(TrapReader.readU32(), 3U);
+      for (const auto &Name :
+           {Active->getModuleName(), "B"sv, "wasi_snapshot_preview1"sv}) {
+        EXPECT_EQ(TrapReader.readByte(), 0U);
+        EXPECT_EQ(TrapReader.readName(), Name);
+      }
       EXPECT_FALSE(TrapReader.isFailed());
       EXPECT_TRUE(TrapReader.isEnd());
     }
@@ -897,6 +901,45 @@ TEST(CoredumpTest, InvalidPath) {
   ASSERT_FALSE(Result);
   EXPECT_EQ(Result.error(), ErrCode::Value::IllegalPath);
   EXPECT_TRUE(std::filesystem::is_empty(State.Dir));
+}
+
+TEST(CoredumpTest, DefaultPath) {
+  // Test the default path of a coredump.
+  //
+  //   1.  Name in the working directory.
+  //   2.  Taken names are kept.
+  CoredumpState State;
+  ASSERT_TRUE(State.VM->loadWasm(CoredumpModuleB));
+  ASSERT_TRUE(State.VM->validate());
+  ASSERT_TRUE(State.VM->instantiate());
+  const std::array Modules{State.VM->getActiveModule()};
+  Coredump::Request Req;
+  Req.Modules = Modules;
+  ScopedWorkingDirectory Guard(State.Dir);
+
+  // Name in the working directory.
+  const auto First = Coredump::generate(Req);
+  ASSERT_TRUE(First);
+  EXPECT_EQ(First->filename().string().rfind("coredump."s, 0), 0U);
+  EXPECT_TRUE(std::filesystem::exists(State.Dir / *First));
+
+  // Taken names are kept.
+  {
+    std::vector<std::filesystem::path> Paths{*First};
+    for (uint32_t I = 0; I < 3; ++I) {
+      const auto Next = Coredump::generate(Req);
+      ASSERT_TRUE(Next);
+      EXPECT_EQ(Next->filename().string().rfind("coredump."s, 0), 0U);
+      EXPECT_EQ(std::find(Paths.begin(), Paths.end(), *Next), Paths.end());
+      Paths.push_back(*Next);
+    }
+    size_t Files = 0;
+    for (const auto &Entry : std::filesystem::directory_iterator(State.Dir)) {
+      static_cast<void>(Entry);
+      ++Files;
+    }
+    EXPECT_EQ(Files, Paths.size());
+  }
 }
 
 TEST(CoredumpTest, Tables) {

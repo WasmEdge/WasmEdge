@@ -62,8 +62,7 @@ struct DriverToolOptions : public DriverProposalOptions,
         ConfEnableJIT(
             PO::Description("Enable Just-In-Time compiler for running WASM"sv)),
         ConfEnableCoredump(PO::Description(
-            "Enable coredump when WebAssembly enters a trap. Requires the "
-            "interpreter run mode, otherwise it is disabled"sv)),
+            "Enable coredump when WebAssembly enters a trap."sv)),
         ConfCoredumpWasmgdb(
             PO::Description("Enable coredump in the format expected by the "
                             "wasmgdb debugger, which differs from the one of "

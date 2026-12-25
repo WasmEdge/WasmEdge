@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/endian.h"
-#include "executor/coredump.h"
 #include "executor/executor.h"
 #include "system/stacktrace.h"
 
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 using namespace std::literals;
 
@@ -17,7 +17,11 @@ namespace Executor {
 
 Expect<void> Executor::runExpression(Runtime::StackManager &StackMgr,
                                      AST::InstrView Instrs) {
-  return execute(StackMgr, Instrs.begin(), Instrs.end());
+  const bool OuterCoredumpGenerated = std::exchange(CoredumpGenerated, false);
+  StackTraceSize = 0;
+  auto Res = execute(StackMgr, Instrs.begin(), Instrs.end());
+  CoredumpGenerated = OuterCoredumpGenerated;
+  return Res;
 }
 
 Expect<void>
@@ -32,6 +36,8 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
   // Clear any trace from a previous execution; its entries may reference
   // modules that have since been freed.
   StackTraceSize = 0;
+  const bool OuterCoredumpGenerated = std::exchange(CoredumpGenerated, false);
+  ExceptionModules.clear();
 
   // Reset and push a dummy frame into stack.
   StackMgr.pushFrame(nullptr, AST::InstrView::iterator(), 0, 0);
@@ -60,6 +66,12 @@ Executor::runFunction(Runtime::StackManager &StackMgr,
     PendingExn = {};
     Res = Unexpect(ErrCode::Value::UncaughtException);
   }
+
+  // A compiled function fails without passing the interpreter loop.
+  if (unlikely(!Res)) {
+    generateCoredump(StackMgr, nullptr, Res.error(), Func.getModule());
+  }
+  CoredumpGenerated = OuterCoredumpGenerated;
 
   if (Res) {
     spdlog::debug(" Execution succeeded."sv);
@@ -2262,12 +2274,9 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
     [[msvc::forceinline_calls]]
 #endif
     if (auto Res = Dispatch(); unlikely(!Res)) {
+      // The trace of a failed compiled callee names the modules to dump.
+      generateCoredump(StackMgr, PC, Res.error());
       StackTraceSize = interpreterStackTrace(StackMgr, StackTrace).size();
-      if (Conf.getRuntimeConfigure().isEnableCoredump() &&
-          Res.error().getErrCodePhase() == WasmPhase::Execution) {
-        Coredump::generateCoredump(
-            StackMgr, PC, Conf.getRuntimeConfigure().isCoredumpWasmgdb());
-      }
       return Unexpect(Res.error());
     }
     PC++;

@@ -83,6 +83,14 @@ void VM::unsafeInitVM() {
   unsafeLoadBuiltInHosts();
   unsafeLoadPlugInHosts();
 
+  // The coredump of a trap lists the modules as a snapshot does, so that it
+  // restores the same way.
+  ExecutorEngine.registerCoredumpModulesCallback([this]() {
+    const auto Modules = collectModuleInstances();
+    return std::vector<const Runtime::Instance::ModuleInstance *>(
+        Modules.begin(), Modules.end());
+  });
+
   // Set up the lazy JIT engine if lazy JIT mode is enabled.
 #ifdef WASMEDGE_USE_LLVM
   if (Conf.getRuntimeConfigure().getRunMode() == RunMode::LazyJIT) {

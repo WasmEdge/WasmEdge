@@ -70,7 +70,8 @@ struct Request {
   AST::InstrView::iterator PC = nullptr;
   /// Emit the layout readable by wasmgdb.
   bool ForWasmgdb = false;
-  /// Output path. Empty selects coredump.<unix time> in the working directory.
+  /// Output path. Empty selects coredump.<unix time> in the working directory,
+  /// or coredump.<index>.<unix time> when the names before it are taken.
   std::filesystem::path Path;
 };
 
@@ -79,20 +80,6 @@ struct Request {
 /// A null Stack emits a main thread with zero frames.
 /// \returns the path of the written file, or an error code.
 Expect<std::filesystem::path> generate(const Request &Req) noexcept;
-
-/// Collect the trapping execution's modules and forward to generate.
-///
-/// \param StackMgr the stack manager of the trapping execution.
-/// \param PC the instruction which caused the trap. May be an empty iterator
-/// when the trapping instruction is unknown.
-/// \param ForWasmgdb generate a coredump consumable by the `wasmgdb` debugger.
-/// Its parser reads the size of the operand stack vector but not its content,
-/// therefore the operand stack is omitted in this mode.
-///
-/// \returns the path of the generated coredump file, or an error code.
-Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept;
 
 } // namespace Coredump
 } // namespace WasmEdge

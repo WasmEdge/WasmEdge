@@ -15,6 +15,9 @@ thread_local Executor::ExecutorContext Executor::ExecutionContext;
 thread_local Executor::PendingExnStruct Executor::PendingExn;
 thread_local std::array<StackTraceEntry, 256> Executor::StackTrace;
 thread_local size_t Executor::StackTraceSize = 0;
+thread_local bool Executor::CoredumpGenerated = false;
+thread_local std::vector<const Runtime::Instance::ModuleInstance *>
+    Executor::ExceptionModules;
 
 namespace {
 
@@ -638,6 +641,7 @@ Executor::proxyThrow(Runtime::StackManager &,
                      const Runtime::Instance::ModuleInstance *ModInst,
                      const uint32_t TagIdx, const ValVariant *Vals,
                      const uint32_t Num) noexcept {
+  recordExceptionModule(ModInst);
   auto *TagInst = getTagInstByIdx(ModInst, TagIdx);
   assuming(TagInst);
   assuming(TagInst->getTagType().getAssocValSize() == Num);
@@ -682,6 +686,7 @@ Executor::proxyCatchPop(Runtime::StackManager &,
     Out[Idx] = RefVariant(ValType(TypeCode::Ref, TypeCode::ExnRef), Inst);
   }
   PendingExn = {};
+  ExceptionModules.clear();
   return {};
 }
 

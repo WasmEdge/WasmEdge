@@ -179,7 +179,7 @@ set_source_files_properties(literal.cpp
 # directly, and it does not link them as a separate object library. The archive
 # is then complete on its own. Every consumer gets the runtime without a
 # dependency on wasmedgeWatTreeSitter by hand. The consumers are the C API
-# libraries and the spec tests.
+# libraries, the WAST script parser, and the spec tests.
 wasmedge_add_library(wasmedgeWat
   ast/module.cpp
   ast/type.cpp

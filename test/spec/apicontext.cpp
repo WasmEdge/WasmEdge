@@ -147,7 +147,7 @@ std::vector<WasmEdge_Value> convFromValVec(const std::vector<ValVariant> &Vals,
 // with the configuration Conf, and to run the steps on them.
 template <typename ContextT>
 void setCallbacks(SpecTest &S, const Configure &Conf) {
-  S.onInit = [Conf](SpecTest::ContextHandle Parent,
+  S.OnInit = [Conf](SpecTest::ContextHandle Parent,
                     const std::vector<std::pair<std::string, std::string>>
                         &SharedModules) -> SpecTest::ContextHandle {
     auto *Ctx = new ContextT(Conf);
@@ -156,32 +156,34 @@ void setCallbacks(SpecTest &S, const Configure &Conf) {
     }
     return Ctx;
   };
-  S.onFini = [](SpecTest::ContextHandle Ctx) {
+  S.OnFini = [](SpecTest::ContextHandle Ctx) {
     delete static_cast<ContextT *>(Ctx);
   };
-  S.onParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
-                 Wast::ModuleType Type, const Configure &ParseConf) {
+  // The C API has no entry for the places of a text, so they are not used.
+  S.OnParse = [](SpecTest::ContextHandle Ctx, std::string_view Source,
+                 WAST::ModuleType Type, const Configure &ParseConf,
+                 Span<const WAT::TextPlace>) {
     return static_cast<ContextT *>(Ctx)->parse(Source, Type, ParseConf);
   };
-  S.onValidate = [](SpecTest::ContextHandle Ctx, SpecTest::WasmUnit &Unit) {
+  S.OnValidate = [](SpecTest::ContextHandle Ctx, SpecTest::WasmUnit &Unit) {
     return static_cast<ContextT *>(Ctx)->validate(Unit);
   };
-  S.onInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+  S.OnInstantiate = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                        SpecTest::WasmUnit &Unit) {
     return static_cast<ContextT *>(Ctx)->instantiate(ModName, Unit);
   };
-  S.onRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+  S.OnRegister = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                     const std::string &Alias) {
     return static_cast<ContextT *>(Ctx)->registerAlias(ModName, Alias);
   };
-  S.onInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+  S.OnInvoke = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                   const std::string &Field,
                   const std::vector<ValVariant> &Params,
                   const std::vector<ValType> &ParamTypes) {
     return static_cast<ContextT *>(Ctx)->invoke(ModName, Field, Params,
                                                 ParamTypes);
   };
-  S.onGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
+  S.OnGet = [](SpecTest::ContextHandle Ctx, const std::string &ModName,
                const std::string &Field) {
     return static_cast<ContextT *>(Ctx)->get(ModName, Field);
   };
@@ -200,13 +202,15 @@ void SpecTestAPIContext::shareModules(
   }
 }
 
+// The C API has no entry for a format, so its loader finds a text from the
+// bytes of the source, whatever the type of the script is.
 Expect<SpecTest::WasmUnit> SpecTestAPIContext::parse(std::string_view Source,
-                                                     Wast::ModuleType Type,
+                                                     WAST::ModuleType Type,
                                                      const Configure &) {
   WasmEdge_ASTModuleContext *ASTMod = nullptr;
   WasmEdge_Result Res;
-  if (Type == Wast::ModuleType::BinaryFile ||
-      Type == Wast::ModuleType::TextFile) {
+  if (Type == WAST::ModuleType::BinaryFile ||
+      Type == WAST::ModuleType::TextFile) {
     Res = WasmEdge_LoaderParseFromFile(LoadCxt, &ASTMod,
                                        std::string(Source).c_str());
   } else {
@@ -346,11 +350,11 @@ SpecTestAPIAOTContext::~SpecTestAPIAOTContext() {
 }
 
 Expect<SpecTest::WasmUnit> SpecTestAPIAOTContext::parse(std::string_view Source,
-                                                        Wast::ModuleType Type,
+                                                        WAST::ModuleType Type,
                                                         const Configure &Conf) {
   // A buffer or an inline text has no compilation step.
-  if (Type != Wast::ModuleType::BinaryFile &&
-      Type != Wast::ModuleType::TextFile) {
+  if (Type != WAST::ModuleType::BinaryFile &&
+      Type != WAST::ModuleType::TextFile) {
     return SpecTestAPIVMContext::parse(Source, Type, Conf);
   }
   // Parse and validate the file first, so that those errors come in their

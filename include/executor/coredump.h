@@ -70,7 +70,8 @@ struct Request {
   AST::InstrView::iterator PC = nullptr;
   /// Emit the layout readable by wasmgdb.
   bool ForWasmgdb = false;
-  /// Output path. Empty selects coredump.<unix time> in the working directory.
+  /// Output path. Empty selects coredump.<unix time> in the working directory,
+  /// or coredump.<index>.<unix time> when the names before it are taken.
   std::filesystem::path Path;
 };
 

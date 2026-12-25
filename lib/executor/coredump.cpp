@@ -802,11 +802,15 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept {
     return Unexpect(Res);
   }
 
-  const std::filesystem::path Path =
-      Req.Path.empty()
-          ? u8path("coredump." +
-                   std::to_string(static_cast<uint64_t>(std::time(nullptr))))
-          : Req.Path;
+  std::filesystem::path Path = Req.Path;
+  if (Path.empty()) {
+    const auto Time = std::to_string(static_cast<uint64_t>(std::time(nullptr)));
+    Path = u8path("coredump." + Time);
+    std::error_code Error;
+    for (uint32_t Index = 1; std::filesystem::exists(Path, Error); ++Index) {
+      Path = u8path("coredump." + std::to_string(Index) + "." + Time);
+    }
+  }
   const auto Name = u8string(Path);
   std::ofstream File(Path, std::ios::out | std::ios::binary);
   if (!File.is_open()) {

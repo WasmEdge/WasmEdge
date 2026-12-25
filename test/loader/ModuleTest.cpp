@@ -415,6 +415,7 @@ TEST(ModuleTest, LoadTextFormat) {
   //   3.  A WAT parse leaves no state behind in the loader.
   //   4.  Text larger than the module size limit is rejected.
   //   5.  The limits of the types and of array.new_fixed apply to the text.
+  //   6.  The loader parses a text on request, also without the flag.
 
   // The text format input is experimental. The loader reads WAT text from a
   // buffer and from a file only with the EnableWAT flag. Without it, the text
@@ -602,6 +603,36 @@ TEST(ModuleTest, LoadTextFormat) {
     Res = Load(TextConf);
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::FixedArrayTooLong);
+  }
+
+  // A caller that knows the format asks for the text format. The loader then
+  // does not find the format from the bytes, so every input is text.
+  {
+    const std::string_view Text = "(module (func (export \"f\")))"sv;
+    auto Res = Ldr.parseWatModule(WasmEdge::Span<const uint8_t>(
+        reinterpret_cast<const uint8_t *>(Text.data()), Text.size()));
+    EXPECT_TRUE(Res);
+    if (Res) {
+      EXPECT_EQ((*Res)->getExportSection().getContent().size(), 1U);
+    }
+    // A text that does not start as a module is malformed text.
+    const std::string_view Token = "module"sv;
+    Res = Ldr.parseWatModule(WasmEdge::Span<const uint8_t>(
+        reinterpret_cast<const uint8_t *>(Token.data()), Token.size()));
+    EXPECT_FALSE(Res);
+    if (!Res) {
+      EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::WatUnexpectedToken);
+    }
+    // A binary module is malformed text too.
+    const std::vector<uint8_t> Binary = {0x00U, 0x61U, 0x73U, 0x6DU,
+                                         0x01U, 0x00U, 0x00U, 0x00U};
+    Res = Ldr.parseWatModule(WasmEdge::Span<const uint8_t>(Binary));
+    EXPECT_FALSE(Res);
+    if (!Res) {
+      EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::WatIllegalCharacter);
+    }
+    // The loader still reads a binary module after the text.
+    EXPECT_TRUE(Ldr.parseModule(WasmEdge::Span<const uint8_t>(Binary)));
   }
 }
 

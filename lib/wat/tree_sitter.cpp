@@ -43,6 +43,9 @@ uint32_t Node::endByte() const { return isNull() ? 0 : ts_node_end_byte(Raw); }
 uint32_t Node::startRow() const {
   return isNull() ? 0 : ts_node_start_point(Raw).row;
 }
+uint32_t Node::startColumn() const {
+  return isNull() ? 0 : ts_node_start_point(Raw).column;
+}
 
 Node Node::parent() const {
   Node Result;

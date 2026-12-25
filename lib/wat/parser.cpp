@@ -69,6 +69,7 @@ bool Parser::maybeWAT(Span<const uint8_t> Input) noexcept {
 Expect<AST::Module> Parser::parseModule(std::string_view Src) {
   const Tree ParseTree(Src);
   Source = Src;
+  LastOffset = 0;
   Mod = AST::Module();
   Syms.clear();
   Order = {};
@@ -78,7 +79,7 @@ Expect<AST::Module> Parser::parseModule(std::string_view Src) {
   ImplicitTypeUses.clear();
 
   std::vector<size_t> AnnotationStarts;
-  EXPECTED_TRY(scanSourceCharacters(Source, &AnnotationStarts));
+  EXPECTED_TRY(scanSourceCharacters(Source, &AnnotationStarts, &LastOffset));
 
   Node Root = ParseTree.rootNode();
   if (Root.isNull()) {
@@ -87,32 +88,39 @@ Expect<AST::Module> Parser::parseModule(std::string_view Src) {
 
   const bool HasError = Root.hasError();
   {
-    // Walk the leaves once. Keep the first error of each check, and report
-    // them in the order of the checks.
+    // Walk the leaves once. Keep the first error of each check with the
+    // offset of its leaf, and report them in the order of the checks.
     Expect<void> ReservedRes, AnnotationRes, AdjacentRes;
+    size_t ReservedPos = 0, AnnotationPos = 0, AdjacentPos = 0;
     std::vector<std::pair<size_t, size_t>> AnnotationRanges;
     Node Prev;
     Root.forEachLeaf([&](Node Leaf, bool IsAnnotation) {
       if (IsAnnotation) {
         AnnotationRanges.emplace_back(Leaf.startByte(), Leaf.endByte());
         if (AnnotationRes) {
+          AnnotationPos = Leaf.startByte();
           AnnotationRes = checkAnnotation(Leaf.text(Source));
         }
         return;
       }
       if (ReservedRes) {
+        ReservedPos = Leaf.startByte();
         ReservedRes = checkReservedLeaf(HasError, Leaf, AnnotationStarts);
       }
       if (AdjacentRes && !HasError && !Prev.isNull() &&
           Prev.endByte() == Leaf.startByte()) {
+        AdjacentPos = Leaf.startByte();
         AdjacentRes = checkAdjacentTokens(Prev.text(Source), Leaf.text(Source));
       }
       Prev = Leaf;
     });
+    LastOffset = ReservedPos;
     EXPECTED_TRY(ReservedRes);
+    LastOffset = AnnotationPos;
     EXPECTED_TRY(AnnotationRes);
     EXPECTED_TRY(
         checkBareAnnotations(Root, AnnotationStarts, AnnotationRanges));
+    LastOffset = AdjacentPos;
     EXPECTED_TRY(AdjacentRes);
   }
 
@@ -201,9 +209,12 @@ bool Parser::isIndexOrId(Node N) {
   return Type == NodeType::U || Type == NodeType::Id;
 }
 
-Expect<void> Parser::expectIndexOrId(Node N) {
+Expect<void> Parser::expectIndexOrId(Node N) const {
   if (likely(isIndexOrId(N))) {
     return {};
+  }
+  if (!N.isNull()) {
+    LastOffset = N.startByte();
   }
   return Unexpect(ErrCode::Value::WatUnexpectedToken);
 }
@@ -271,13 +282,18 @@ std::optional<Parser::ExternKind> Parser::externKind(std::string_view KW) {
   return lookupKeyword(Kinds, KW);
 }
 
-std::string_view Parser::nodeText(Node N) const { return N.text(Source); }
+std::string_view Parser::nodeText(Node N) const {
+  LastOffset = N.startByte();
+  return N.text(Source);
+}
 
 NodeType Parser::peekType(const Cursor &C) const {
   if (!C.valid()) {
     return NodeType::Unknown;
   }
-  return nodeType(C.node());
+  const Node N = C.node();
+  LastOffset = N.startByte();
+  return nodeType(N);
 }
 
 std::string_view Parser::peekKeyword(const Cursor &C) const {

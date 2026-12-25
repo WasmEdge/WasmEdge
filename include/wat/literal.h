@@ -25,6 +25,7 @@
 #include <cerrno>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -32,6 +33,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace WasmEdge {
 namespace WAT {
@@ -400,10 +402,14 @@ inline Expect<void> setSimdLane(uint128_t &V128, SimdShape Shape, size_t I,
 /// Decode a WAT string literal, and append its bytes to Result. The function
 /// removes the quotes and processes the escapes (\t, \n, \r, \\, \", \', \xx,
 /// \u{xxxx}). Container holds bytes, for example std::string or
-/// std::vector<Byte>.
+/// std::vector<Byte>. Escapes, if not null, gets for each escape the offsets
+/// in Text and in Result of the byte after it.
 template <typename Container>
-inline Expect<void> appendString(std::string_view Text, Container &Result) {
+inline Expect<void>
+appendString(std::string_view Text, Container &Result,
+             std::vector<std::pair<size_t, size_t>> *Escapes = nullptr) {
   using V = typename Container::value_type;
+  const char *const Begin = Text.data();
   Text = stripQuotes(Text);
 
   while (!Text.empty()) {
@@ -495,6 +501,10 @@ inline Expect<void> appendString(std::string_view Text, Container &Result) {
       }
       return Unexpect(ErrCode::Value::WatIllegalEscape);
     }
+    }
+    if (Escapes != nullptr) {
+      Escapes->emplace_back(static_cast<size_t>(Text.data() - Begin),
+                            Result.size());
     }
   }
 

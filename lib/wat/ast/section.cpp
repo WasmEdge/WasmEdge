@@ -48,6 +48,9 @@ Expect<Parser::TypeUseClauses>
 Parser::parseTypeUseClauses(Cursor &C, ParamIds Ids,
                             ErrCode::Value ResultBeforeParamErr) {
   TypeUseClauses Use;
+  if (C.valid()) {
+    Use.Offset = C.node().startByte();
+  }
   for (; peekType(C) == NodeType::Sexpr; C.next()) {
     Cursor FC(C.node());
     const auto Keyword = peekKeyword(FC);
@@ -101,6 +104,8 @@ Expect<uint32_t> Parser::resolveTypeUse(Cursor &C, ParamIds Ids) {
 // Resolve the clauses Use of a typeuse into a type index.
 Expect<uint32_t> Parser::resolveTypeUse(TypeUseClauses &Use) {
   if (Use.TypeIdx) {
+    // An error of the type is at the typeuse, not at the token after it.
+    LastOffset = Use.Offset;
     EXPECTED_TRY(
         checkTypeUseIdx(*Use.TypeIdx, Use.hasInlineTypes(), Use.Inline));
     return *Use.TypeIdx;

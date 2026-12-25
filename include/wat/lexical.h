@@ -18,8 +18,10 @@
 #pragma once
 
 #include "common/errcode.h"
+#include "common/span.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -145,9 +147,26 @@ inline constexpr bool isAnnotationIdEnd(unsigned char C) noexcept {
 /// character, a non-ASCII character, or a control character other than
 /// whitespace. A string and a comment can hold any character, but they must be
 /// valid UTF-8. If AnnotationStarts is not null, the function appends to it the
-/// position of each "(@" outside a string and a comment.
+/// position of each "(@" outside a string and a comment. If ErrOffset is not
+/// null, a failed scan gives it the position of the error.
 Expect<void> scanSourceCharacters(std::string_view Source,
-                                  std::vector<size_t> *AnnotationStarts);
+                                  std::vector<size_t> *AnnotationStarts,
+                                  size_t *ErrOffset = nullptr);
+
+/// The place of a part of a text in the file that holds it: the bytes from
+/// Offset on are at the line Line and the column Column of the file, from 1.
+struct TextPlace {
+  size_t Offset;
+  uint32_t Line;
+  uint32_t Column;
+};
+
+/// Give the line and the column, both from 1, of the byte offset Offset of
+/// the text Source. A column counts bytes. Places, in the order of the
+/// offsets, makes it the position in the file that holds the parts of Source.
+std::pair<uint32_t, uint32_t>
+getLineColumn(std::string_view Source, size_t Offset,
+              Span<const TextPlace> Places = {}) noexcept;
 
 /// Examine the annotation Text, which starts with "(@" and is the text of an
 /// annotation node of the parse tree. The id must not be empty, and a quoted id

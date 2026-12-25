@@ -23,6 +23,7 @@
 #include "loader/filemgr.h"
 #include "loader/serialize.h"
 #include "loader/shared_library.h"
+#include "wat/lexical.h"
 
 #include <cstdint>
 #include <limits>
@@ -257,6 +258,12 @@ public:
   Expect<std::unique_ptr<AST::Component::Component>>
   parseComponent(Span<const uint8_t> Code);
 
+  /// Parse module from WAT text, also without the EnableWAT flag. Places gives
+  /// the places of the text in the file that holds it, for the error position.
+  Expect<std::unique_ptr<AST::Module>>
+  parseWatModule(Span<const uint8_t> Code,
+                 Span<const WAT::TextPlace> Places = {});
+
   /// Serialize module into byte code.
   Expect<std::vector<Byte>> serializeModule(const AST::Module &Mod);
 
@@ -293,7 +300,9 @@ private:
   /// Find if Code is WAT text that this loader reads.
   bool isWatInput(Span<const uint8_t> Code) const;
   /// Convert WAT text into a module.
-  Expect<std::unique_ptr<AST::Module>> parseWatUnit(Span<const uint8_t> Code);
+  Expect<std::unique_ptr<AST::Module>>
+  parseWatUnit(Span<const uint8_t> Code,
+               Span<const WAT::TextPlace> Places = {});
   /// Parse a binary module or component from Code. The caller holds the lock
   /// of the loader.
   Expect<std::variant<std::unique_ptr<AST::Component::Component>,

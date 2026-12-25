@@ -66,6 +66,10 @@ public:
   /// Parse module from the bytes of WAT source text.
   Expect<AST::Module> parseModule(Span<const uint8_t> Code);
 
+  /// Give the byte offset of the token that the last parse read last. A
+  /// failed parse stopped at this token, or directly after it.
+  size_t getLastOffset() const noexcept { return LastOffset; }
+
 private:
   /// \name Check functions of the source before the conversion
   /// @{
@@ -295,7 +299,7 @@ private:
   /// Return true if N is an Id or a U token.
   static bool isIndexOrId(Node N);
   /// Make sure that N is an Id or a U token.
-  static Expect<void> expectIndexOrId(Node N);
+  Expect<void> expectIndexOrId(Node N) const;
 
   /// Give the node type at the current position of the cursor C.
   NodeType peekType(const Cursor &C) const;
@@ -304,8 +308,9 @@ private:
   std::string_view peekKeyword(const Cursor &C) const;
 
   /// Make sure that C is at the end of its sexpr.
-  static Expect<void> expectEnd(const Cursor &C) {
+  Expect<void> expectEnd(const Cursor &C) const {
     if (unlikely(C.valid())) {
+      LastOffset = C.node().startByte();
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
     return {};
@@ -347,6 +352,8 @@ private:
 
   /// The clauses of a typeuse or of a block type.
   struct TypeUseClauses {
+    /// The byte offset of the first clause.
+    size_t Offset = 0;
     std::optional<uint32_t> TypeIdx;
     AST::FunctionType Inline;
     /// The id of each inline parameter, or an empty string.
@@ -419,6 +426,9 @@ private:
   /// @{
   SymbolTable Syms;
   std::string_view Source;
+  // The byte offset of the token that the parser read last. The read
+  // functions are const, and they also set it.
+  mutable size_t LastOffset = 0;
   // The module in conversion. parseModule() resets it for each module.
   AST::Module Mod;
   const Configure Conf;

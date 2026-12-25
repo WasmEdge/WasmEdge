@@ -1311,6 +1311,7 @@ Expect<BlockType> Parser::parseBlockType(Cursor &C) {
   if (Use.TypeIdx) {
     // The type must be a function type, and an inline type must be equal to
     // it. A new type is never necessary here.
+    LastOffset = Use.Offset;
     EXPECTED_TRY(checkTypeUseIdx(*Use.TypeIdx, Use.hasInlineTypes(), BlockFT));
     BType.setData(*Use.TypeIdx);
   } else if (BlockFT.getParamTypes().empty() &&

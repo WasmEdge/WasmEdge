@@ -5,6 +5,7 @@
 #include "common/utf8.h"
 #include "wat/literal.h"
 
+#include <algorithm>
 #include <cctype>
 
 using namespace std::string_view_literals;
@@ -121,19 +122,28 @@ Expect<void> checkAnnotationPayload(std::string_view Text) {
 // is never data of a string or a comment. A raw search of the source also
 // finds those.
 Expect<void> scanSourceCharacters(std::string_view Source,
-                                  std::vector<size_t> *AnnotationStarts) {
+                                  std::vector<size_t> *AnnotationStarts,
+                                  size_t *ErrOffset) {
   auto *Data = reinterpret_cast<const unsigned char *>(Source.data());
   size_t Size = Source.size();
   bool InString = false;
+  // Give the error Code of the character at the position Pos.
+  auto Fail = [ErrOffset](ErrCode::Value Code, size_t Pos) {
+    if (ErrOffset) {
+      *ErrOffset = Pos;
+    }
+    return Unexpect(Code);
+  };
   for (size_t I = 0; I < Size; ++I) {
     auto C = Data[I];
     if (InString) {
       if (C >= 0x80) {
         // In a string, valid non-ASCII UTF-8 is permitted, but malformed
         // UTF-8 is not permitted.
+        const size_t Start = I;
         auto Err = classifyNonASCII(Source, I);
         if (Err == ErrCode::Value::MalformedUTF8) {
-          return Unexpect(Err);
+          return Fail(Err, Start);
         }
         // classifyNonASCII moved I past the sequence. Adjust I for the ++I of
         // the loop.
@@ -161,7 +171,7 @@ Expect<void> scanSourceCharacters(std::string_view Source,
       const size_t End = LineComment ? lineCommentEnd(Source, I + 2)
                                      : blockCommentEnd(Source, I + 2);
       if (!isValidUTF8(Source.substr(I + 2, End - I - 2))) {
-        return Unexpect(ErrCode::Value::MalformedUTF8);
+        return Fail(ErrCode::Value::MalformedUTF8, I);
       }
       // Adjust I for the ++I of the outer loop. The loop then also skips the
       // newline at the end of a line comment, which is whitespace.
@@ -176,13 +186,38 @@ Expect<void> scanSourceCharacters(std::string_view Source,
       AnnotationStarts->push_back(I);
     }
     if (C >= 0x80) {
-      return Unexpect(classifyNonASCII(Source, I));
+      const size_t Start = I;
+      return Fail(classifyNonASCII(Source, I), Start);
     }
     if (isControlChar(C) && !isWatSpace(C)) {
-      return Unexpect(ErrCode::Value::WatIllegalCharacter);
+      return Fail(ErrCode::Value::WatIllegalCharacter, I);
     }
   }
   return {};
+}
+
+// A line ends at each U+0A, as in the positions that an editor shows. The
+// count starts at the last place at or before the offset.
+std::pair<uint32_t, uint32_t>
+getLineColumn(std::string_view Source, size_t Offset,
+              Span<const TextPlace> Places) noexcept {
+  Offset = std::min(Offset, Source.size());
+  TextPlace Start = {0, 1, 1};
+  for (const auto &Place : Places) {
+    if (Place.Offset > Offset) {
+      break;
+    }
+    Start = Place;
+  }
+  for (size_t I = Start.Offset; I < Offset; ++I) {
+    if (Source[I] == '\n') {
+      ++Start.Line;
+      Start.Column = 1;
+    } else {
+      ++Start.Column;
+    }
+  }
+  return {Start.Line, Start.Column};
 }
 
 // Examine the annotation Text: its id, then its payload with the nested

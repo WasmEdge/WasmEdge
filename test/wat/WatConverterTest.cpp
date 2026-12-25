@@ -18,6 +18,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "wat/lexical.h"
 #include "wat/literal.h"
 #include "wat/parser.h"
 
@@ -31,6 +32,8 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -73,6 +76,14 @@ ErrCode::Value errConf(const WasmEdge::Configure &Conf, std::string_view S) {
 // Give the error code of a conversion with the default Configure. If the
 // conversion is successful, the result is Success.
 ErrCode::Value err(std::string_view S) { return errConf({}, S); }
+// Give the offset of the token that a failed conversion with the default
+// Configure read last. The test fails if the conversion is successful.
+size_t lastOffset(std::string_view S) {
+  WasmEdge::Configure Conf;
+  WasmEdge::WAT::Parser Parser(Conf);
+  EXPECT_FALSE(Parser.parseModule(S).has_value()) << S;
+  return Parser.getLastOffset();
+}
 // Make a Configure without the given proposals. The removal follows the order
 // of the list, because a proposal can depend on another proposal.
 WasmEdge::Configure
@@ -313,6 +324,15 @@ TEST(WatConverterTest, StringLiterals) {
             ErrCode::Value::MalformedUTF8);
   EXPECT_EQ(err("(module (func (export \"\xC0\")))"),
             ErrCode::Value::MalformedUTF8);
+  // The decoder gives the offsets in the literal and in the bytes of the byte
+  // after each escape. The bytes come after the ones that the result holds.
+  std::string Bytes = "ab";
+  std::vector<std::pair<size_t, size_t>> Escapes;
+  ASSERT_TRUE(WasmEdge::WAT::appendString("\"c\\n\\41d\\u{e9}\\\\\""sv, Bytes,
+                                          &Escapes));
+  EXPECT_EQ(Bytes, "abc\nAd\xC3\xA9\\");
+  EXPECT_EQ(Escapes, (std::vector<std::pair<size_t, size_t>>{
+                         {4, 4}, {7, 5}, {14, 8}, {16, 9}}));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1958,6 +1978,81 @@ TEST(WatConverterTest, TypeFieldGrammar) {
   EXPECT_EQ(err("(module (type (array)))"), ErrCode::Value::WatUnexpectedToken);
   EXPECT_EQ(err("(module (type (struct (field (mut)))))"),
             ErrCode::Value::WatUnexpectedToken);
+}
+
+//===----------------------------------------------------------------------===//
+// The position of an error.
+//===----------------------------------------------------------------------===//
+
+TEST(WatConverterTest, ErrorPosition) {
+  // Test the offset of the token that a failed conversion read last.
+  //
+  //   1.  An instruction that the converter does not know.
+  //   2.  An identifier with no definition.
+  //   3.  A token after the content of a field.
+  //   4.  A string with an escape that is not valid.
+  //   5.  A character that the text format does not permit.
+  //   6.  A block comment and a form with no end.
+  //   7.  An inline type that differs from the type of a typeuse.
+  //   8.  The line and the column of an offset.
+  //   9.  The line and the column of an offset of a text with places.
+
+  // The instruction is on the fourth line.
+  std::string_view Text =
+      "(module\n  (func\n    i32.const 1\n    i32.bogus))"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find("i32.bogus"sv));
+
+  // The identifier is the operand of the call.
+  Text = "(module (func\n  call $missing))"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find("$missing"sv));
+
+  // A start field holds one function index.
+  Text = "(module (func)\n  (start 0 extra))"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find("extra"sv));
+
+  // The lexical checks give the offset of the token before the conversion.
+  Text = "(module\n  (data \"\\q\"))"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find('"'));
+
+  // The scan of the source gives the offset of the character.
+  Text = "(module\n  (func) \x01)"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find('\x01'));
+
+  // A syntax error of the parse tree gives the offset of its first token. A
+  // form with no closing parenthesis gives the end of its last token.
+  Text = "(module)\n(; open"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find("(;"sv));
+  Text = "(module\n  (func)\n"sv;
+  EXPECT_EQ(lastOffset(Text), Text.rfind(')') + 1);
+
+  // The offset is the one of the typeuse, and not of the token after it.
+  Text = "(module (type $t (func (param i32)))\n"
+         "  (func (type $t) (param i64)\n    nop))"sv;
+  EXPECT_EQ(lastOffset(Text), Text.find("(type $t) (param"sv));
+
+  // A line and a column count from 1, and an offset after the text is its end.
+  Text = "(module\n  (func\n    i32.const 1\n    i32.bogus))"sv;
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 0), std::make_pair(1U, 1U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, Text.find("i32.bogus"sv)),
+            std::make_pair(4U, 5U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn("a\nbc"sv, 99),
+            std::make_pair(2U, 3U));
+
+  // The count starts at the last place at or before the offset, so the
+  // position is the one of the file that holds the parts of the text.
+  const std::vector<WasmEdge::WAT::TextPlace> Places = {
+      {0, 7, 5}, {5, 7, 14}, {5, 9, 3}};
+  Text = "ab\ncdefg"sv;
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 0, Places),
+            std::make_pair(7U, 5U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 2, Places),
+            std::make_pair(7U, 7U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 4, Places),
+            std::make_pair(8U, 2U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 5, Places),
+            std::make_pair(9U, 3U));
+  EXPECT_EQ(WasmEdge::WAT::getLineColumn(Text, 99, Places),
+            std::make_pair(9U, 6U));
 }
 
 } // namespace

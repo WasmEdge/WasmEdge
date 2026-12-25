@@ -77,6 +77,7 @@ Parser::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
       return ErrCode::Value::WatUnexpectedToken;
     }
   }
+  LastOffset = Err.startByte();
 
   // The scanner gives one unclosed token for a block comment or an
   // annotation that runs to the end of the input.
@@ -87,6 +88,7 @@ Parser::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
     }
   });
   if (!Unclosed.isNull()) {
+    LastOffset = Unclosed.startByte();
     return classifyUnclosed(Unclosed.text(Source));
   }
 
@@ -105,14 +107,20 @@ Parser::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
     }
     if (AtPos + 1 >= End ||
         isAnnotationIdEnd(static_cast<unsigned char>(Source[AtPos + 1]))) {
+      LastOffset = Pos;
       return ErrCode::Value::WatEmptyAnnotationId;
     }
     if (Pos >= Begin) {
+      LastOffset = Pos;
       return ErrCode::Value::WatUnclosedAnnotation;
     }
     break;
   }
 
+  // A form with no closing parenthesis ends where the error node ends.
+  if (Begin < End && Source[Begin] == '(') {
+    LastOffset = End;
+  }
   return ErrCode::Value::WatUnexpectedToken;
 }
 
@@ -190,6 +198,7 @@ Expect<void> Parser::checkBareAnnotations(
       continue;
     }
     size_t J = Pos + 2; // This position comes after the (@ prefix.
+    LastOffset = Pos;
     if (J >= Source.size()) {
       // The source ends directly after the (@ prefix.
       return Unexpect(ErrCode::Value::WatEmptyAnnotationId);
@@ -239,7 +248,7 @@ Expect<std::vector<Node>> Parser::moduleFields(Node Root) const {
   const auto CollectFields = [&](Cursor &FC,
                                  bool RejectModule) -> Expect<void> {
     for (; FC.valid(); FC.next()) {
-      auto Type = nodeType(FC.node());
+      const auto Type = peekType(FC);
       if (Type == NodeType::Sexpr) {
         if (RejectModule && sexprMatch(FC, "module"sv)) {
           return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -254,7 +263,7 @@ Expect<std::vector<Node>> Parser::moduleFields(Node Root) const {
   if (sexprMatch(C, "module"sv)) {
     Node Module = C.node();
     for (C.next(); C.valid(); C.next()) {
-      if (nodeType(C.node()) != NodeType::Error) {
+      if (peekType(C) != NodeType::Error) {
         return Unexpect(ErrCode::Value::WatUnexpectedToken);
       }
     }

@@ -28,7 +28,7 @@ int FuzzWAT(const uint8_t *Data, size_t Size) noexcept {
 
   std::string_view Source(reinterpret_cast<const char *>(Data), Size);
 
-  auto ParseRes = WAT::parseWat(Source, Conf);
+  auto ParseRes = WAT::Parser(Conf).parseModule(Source);
   if (!ParseRes) {
     return 0;
   }

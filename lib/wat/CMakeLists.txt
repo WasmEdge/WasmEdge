@@ -103,7 +103,7 @@ endif()
 # the text format must not depend on the LC_NUMERIC locale of the embedder.
 # POSIX systems have strtof_l and strtod_l, and Windows has _strtof_l and
 # _strtod_l. Some C libraries declare the POSIX functions only with a feature
-# macro, so the test tries again with _GNU_SOURCE. float_parse.cpp gets the
+# macro, so the test tries again with _GNU_SOURCE. literal.cpp gets the
 # result, and the feature macro does not affect the other files.
 include(CheckCXXSourceCompiles)
 include(CheckIncludeFileCXX)
@@ -171,7 +171,7 @@ else()
   message(STATUS "WAT float parser: no locale-aware strtod, "
     "the parser writes the decimal point of LC_NUMERIC into the literals")
 endif()
-set_source_files_properties(float_parse.cpp
+set_source_files_properties(literal.cpp
   PROPERTIES COMPILE_DEFINITIONS "${WASMEDGE_WAT_FLOAT_DEFINITIONS}"
 )
 
@@ -181,15 +181,14 @@ set_source_files_properties(float_parse.cpp
 # dependency on wasmedgeWatTreeSitter by hand. The consumers are the C API
 # libraries and the spec tests.
 wasmedge_add_library(wasmedgeWat
+  ast/module.cpp
+  ast/type.cpp
+  ast/section.cpp
+  ast/instruction.cpp
   tree_sitter.cpp
-  parser.cpp
-  converter.cpp
-  convert_types.cpp
-  convert_instrs.cpp
-  convert_sections.cpp
-  maybe_wat.cpp
-  float_parse.cpp
   lexical.cpp
+  literal.cpp
+  parser.cpp
   $<TARGET_OBJECTS:wasmedgeWatTreeSitter>
 )
 
@@ -207,11 +206,7 @@ target_compile_definitions(wasmedgeWat
 )
 
 # The public header wat/tree_sitter.h includes the api.h header of the
-# runtime. The WAST script parser of the spec tests uses that header.
-target_include_directories(wasmedgeWat
-  PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}
-)
+# runtime. The WAT parser header and the WAST script parser use that header.
 if(WASMEDGE_WAT_SYSTEM_TREESITTER)
   target_link_libraries(wasmedgeWat
     PUBLIC

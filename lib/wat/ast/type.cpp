@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/errcode.h"
-#include "converter.h"
-#include "wat/wat_util.h"
+#include "wat/lexical.h"
+#include "wat/literal.h"
+#include "wat/parser.h"
 
 #include <optional>
 #include <utility>
@@ -18,7 +19,7 @@ namespace WAT {
 //            | comptype   (abbreviation for final subtype)
 // comptype ::= ( func functype ) | ( struct structtype )
 //            | ( array arraytype )
-Expect<void> Converter::convertTypedef(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertTypedef(Node N) {
   Cursor C(N);
   // Skip the keyword "type" and the optional id.
   if (peekType(C) == NodeType::Keyword) {
@@ -64,9 +65,9 @@ Expect<void> Converter::convertTypedef(Node N, AST::Module &Mod) {
 
 // comptype ::= ( func functype ) | ( struct structtype ) | ( array arraytype )
 // N is the comptype sexpr, and KW is its first keyword.
-Expect<void> Converter::convertCompType(Node N, std::string_view KW,
-                                        uint32_t TypeIdx,
-                                        AST::CompositeType &CompType) {
+Expect<void> Parser::convertCompType(Node N, std::string_view KW,
+                                     uint32_t TypeIdx,
+                                     AST::CompositeType &CompType) {
   if (KW == "func"sv) {
     EXPECTED_TRY(auto FuncTy, convertFuncType(N));
     CompType.setFunctionType(std::move(FuncTy));
@@ -83,7 +84,7 @@ Expect<void> Converter::convertCompType(Node N, std::string_view KW,
 }
 
 // rectype ::= ( rec typedef+ )
-Expect<void> Converter::convertRecType(Node N, AST::Module &Mod) {
+Expect<void> Parser::convertRecType(Node N) {
   EXPECTED_TRY(needProposal(Proposal::GC, ErrCode::Value::IntegerTooLong));
   uint32_t StartIdx =
       static_cast<uint32_t>(Mod.getTypeSection().getContent().size());
@@ -96,7 +97,7 @@ Expect<void> Converter::convertRecType(Node N, AST::Module &Mod) {
     if (!sexprMatch(C, "type"sv)) {
       return Unexpect(ErrCode::Value::WatUnexpectedToken);
     }
-    EXPECTED_TRY(convertTypedef(C.node(), Mod));
+    EXPECTED_TRY(convertTypedef(C.node()));
     ++RecSize;
     C.next();
   }
@@ -114,8 +115,8 @@ Expect<void> Converter::convertRecType(Node N, AST::Module &Mod) {
 // Convert the operand of a (mut X) sexpr with Convert. The sexpr must have
 // exactly one operand.
 Expect<ValType>
-Converter::convertMutOperand(Node MutNode,
-                             Expect<ValType> (Converter::*Convert)(Node)) {
+Parser::convertMutOperand(Node MutNode,
+                          Expect<ValType> (Parser::*Convert)(Node)) {
   Cursor MC(MutNode);
   MC.next(); // Skip the "mut" keyword.
   if (!MC.valid()) {
@@ -128,9 +129,9 @@ Converter::convertMutOperand(Node MutNode,
 }
 
 // Parse a (mut storagetype) sexpr into a mutable field type.
-Expect<AST::FieldType> Converter::parseMutField(Node MutNode) {
+Expect<AST::FieldType> Parser::parseMutField(Node MutNode) {
   EXPECTED_TRY(auto VT,
-               convertMutOperand(MutNode, &Converter::convertStorageType));
+               convertMutOperand(MutNode, &Parser::convertStorageType));
   return AST::FieldType(VT, ValMut::Var);
 }
 
@@ -139,7 +140,7 @@ Expect<AST::FieldType> Converter::parseMutField(Node MutNode) {
 // storagetype ::= valtype | packtype
 // packtype    ::= i8 | i16
 Expect<std::vector<AST::FieldType>>
-Converter::convertStructFields(Node N, uint32_t TypeIdx) {
+Parser::convertStructFields(Node N, uint32_t TypeIdx) {
   std::vector<AST::FieldType> Fields;
 
   Cursor SC(N);
@@ -183,7 +184,7 @@ Converter::convertStructFields(Node N, uint32_t TypeIdx) {
 }
 
 // fieldtype ::= storagetype | ( mut storagetype )
-Expect<AST::FieldType> Converter::convertFieldType(Node N) {
+Expect<AST::FieldType> Parser::convertFieldType(Node N) {
   if (sexprMatch(N, "mut"sv)) {
     return parseMutField(N);
   }
@@ -193,7 +194,7 @@ Expect<AST::FieldType> Converter::convertFieldType(Node N) {
 
 // arraytype ::= fieldtype
 // An arraytype holds exactly one fieldtype.
-Expect<AST::FieldType> Converter::convertArrayField(Node N) {
+Expect<AST::FieldType> Parser::convertArrayField(Node N) {
   Cursor AC(N);
   AC.next(); // Skip the "array" keyword.
   if (!AC.valid()) {
@@ -206,7 +207,7 @@ Expect<AST::FieldType> Converter::convertArrayField(Node N) {
 }
 
 // storagetype ::= valtype | i8 | i16
-Expect<ValType> Converter::convertStorageType(Node N) {
+Expect<ValType> Parser::convertStorageType(Node N) {
   auto Type = nodeType(N);
   if (Type == NodeType::Keyword) {
     auto Text = nodeText(N);
@@ -221,7 +222,7 @@ Expect<ValType> Converter::convertStorageType(Node N) {
 }
 
 // subtype ::= ( sub final? typeidx* comptype )
-Expect<AST::SubType> Converter::convertSubType(Node N, uint32_t TypeIdx) {
+Expect<AST::SubType> Parser::convertSubType(Node N, uint32_t TypeIdx) {
   AST::SubType SubTy;
   Cursor C(N);
 
@@ -263,7 +264,7 @@ Expect<AST::SubType> Converter::convertSubType(Node N, uint32_t TypeIdx) {
 // functype ::= (param id? valtype*)* (result valtype*)*
 // A functype holds the inline clauses of a typeuse, and no (type ...) clause.
 // Any other child is malformed. A silent drop corrupts the signature.
-Expect<AST::FunctionType> Converter::convertFuncType(Node N) {
+Expect<AST::FunctionType> Parser::convertFuncType(Node N) {
   Cursor FC(N);
   FC.next(); // Skip the first "func" keyword.
   // Without the MultiValue proposal, wasm-1.0 reports a result before a
@@ -283,7 +284,7 @@ Expect<AST::FunctionType> Converter::convertFuncType(Node N) {
 // numtype  ::= i32 | i64 | f32 | f64
 // vectype  ::= v128
 // reftype  ::= funcref | externref | ... | ( ref null? heaptype )
-Expect<ValType> Converter::convertValType(Node N) {
+Expect<ValType> Parser::convertValType(Node N) {
   auto Type = nodeType(N);
   auto Text = nodeText(N);
 
@@ -333,7 +334,7 @@ Expect<ValType> Converter::convertValType(Node N) {
 //           | nullref | exnref | nullexnref
 //           | ( ref null? heaptype )
 //           | typeidx
-Expect<ValType> Converter::convertRefType(Node N, bool AsValType) {
+Expect<ValType> Parser::convertRefType(Node N, bool AsValType) {
   auto Type = nodeType(N);
   auto Text = nodeText(N);
   if (Type == NodeType::Keyword) {
@@ -381,7 +382,7 @@ Expect<ValType> Converter::convertRefType(Node N, bool AsValType) {
 }
 
 // reftype_sexpr ::= ( ref null? heaptype )
-Expect<ValType> Converter::convertRefTypeSexpr(Node N, bool AsValType) {
+Expect<ValType> Parser::convertRefTypeSexpr(Node N, bool AsValType) {
   Cursor C(N);
   if (peekType(C) != NodeType::Keyword) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -422,21 +423,10 @@ Expect<ValType> Converter::convertRefTypeSexpr(Node N, bool AsValType) {
   return ValType(RefCode, HT.getHeapTypeCode());
 }
 
-// heaptype ::= func | extern | any | eq | i31 | struct
-//            | array | none | noextern | nofunc | exn | noexn
-//            | typeidx
-Expect<ValType> Converter::convertHeapType(Node N) {
-  auto Text = nodeText(N);
-
-  // This is the type index, which is an identifier or a number.
-  if (isIndexOrId(N)) {
-    EXPECTED_TRY(needProposal(Proposal::FunctionReferences, refTypeFailCode()));
-    EXPECTED_TRY(auto Idx, Syms.resolve(SymbolTable::IndexSpace::Type, Text));
-    return ValType(TypeCode::RefNull, Idx);
-  }
-
-  // These are the abstract heap type keywords, with the proposal that each
-  // keyword needs. The gates are the gates of the binary loader.
+// The abstract heap type keywords, with the proposal that each keyword needs.
+// The gates are the gates of the binary loader.
+std::optional<std::pair<TypeCode, Proposal>>
+Parser::absHeapType(std::string_view KW) noexcept {
   static constexpr std::pair<std::string_view, std::pair<TypeCode, Proposal>>
       HeapTypes[] = {
           {"func"sv, {TypeCode::FuncRef, Proposal::ReferenceTypes}},
@@ -452,7 +442,23 @@ Expect<ValType> Converter::convertHeapType(Node N) {
           {"exn"sv, {TypeCode::ExnRef, Proposal::ExceptionHandling}},
           {"noexn"sv, {TypeCode::NullExnRef, Proposal::ExceptionHandling}},
       };
-  if (const auto Found = lookupKeyword(HeapTypes, Text)) {
+  return lookupKeyword(HeapTypes, KW);
+}
+
+// heaptype ::= func | extern | any | eq | i31 | struct
+//            | array | none | noextern | nofunc | exn | noexn
+//            | typeidx
+Expect<ValType> Parser::convertHeapType(Node N) {
+  auto Text = nodeText(N);
+
+  // This is the type index, which is an identifier or a number.
+  if (isIndexOrId(N)) {
+    EXPECTED_TRY(needProposal(Proposal::FunctionReferences, refTypeFailCode()));
+    EXPECTED_TRY(auto Idx, Syms.resolve(SymbolTable::IndexSpace::Type, Text));
+    return ValType(TypeCode::RefNull, Idx);
+  }
+
+  if (const auto Found = absHeapType(Text)) {
     const auto [Code, Prop] = *Found;
     if (Prop == Proposal::ExceptionHandling) {
       EXPECTED_TRY(needProposal(Prop, ErrCode::Value::MalformedValType));

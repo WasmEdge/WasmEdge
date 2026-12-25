@@ -157,7 +157,7 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
 // EnableWAT flag.
 bool Loader::isWatInput([[maybe_unused]] Span<const uint8_t> Code) const {
 #ifdef WASMEDGE_BUILD_WAT
-  return EnableWAT && WAT::maybeWAT(Code);
+  return EnableWAT && WAT::Parser::maybeWAT(Code);
 #else
   return false;
 #endif
@@ -174,10 +174,11 @@ Loader::parseWatUnit([[maybe_unused]] Span<const uint8_t> Code) {
     spdlog::error(ErrCode::Value::ModuleTooLarge);
     return Unexpect(ErrCode::Value::ModuleTooLarge);
   }
-  EXPECTED_TRY(auto Mod, WAT::parseWat(Code, Conf).map_error([](auto E) {
-    spdlog::error(E);
-    return E;
-  }));
+  EXPECTED_TRY(auto Mod,
+               WAT::Parser(Conf).parseModule(Code).map_error([](auto E) {
+                 spdlog::error(E);
+                 return E;
+               }));
   // The limits of the types apply to the text format as well.
   const auto &RuntimeConf = Conf.getRuntimeConfigure();
   auto ReportError = [](ErrCode::Value E, ASTNodeAttr Node) {

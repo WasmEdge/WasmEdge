@@ -4,7 +4,7 @@
 #include "wat/tree_sitter.h"
 
 #include "common/spdlog.h"
-#include "wat/wat_util.h"
+#include "wat/lexical.h"
 
 #include <tree_sitter/api.h>
 
@@ -154,6 +154,27 @@ bool Cursor::next() {
 // --- Tree ---
 void Tree::Deleter::operator()(TSTree *T) const noexcept { ts_tree_delete(T); }
 
+Tree::Tree(std::string_view Source) {
+  // Refuse input that is too large. The length parameter of
+  // ts_parser_parse_string is a uint32_t, and it truncates such input to a
+  // shorter prefix.
+  if (Source.size() > std::numeric_limits<uint32_t>::max()) {
+    return;
+  }
+  TSParser *RawParser = ts_parser_new();
+  // The runtime rejects a grammar from a tree-sitter CLI with an ABI that it
+  // does not support. The parse then fails, so report the cause here.
+  if (!ts_parser_set_language(RawParser, tree_sitter_wat())) {
+    spdlog::error(
+        "WAT parser: the tree-sitter runtime does not support ABI version {} "
+        "of the WAT grammar."sv,
+        ts_language_abi_version(tree_sitter_wat()));
+  }
+  Raw.reset(ts_parser_parse_string(RawParser, nullptr, Source.data(),
+                                   static_cast<uint32_t>(Source.size())));
+  ts_parser_delete(RawParser);
+}
+
 Node Tree::rootNode() const {
   // A call to ts_tree_root_node(nullptr) is undefined behavior. For a null
   // tree, this function returns a null Node.
@@ -163,34 +184,6 @@ Node Tree::rootNode() const {
   Node Result;
   Result.Raw = ts_tree_root_node(Raw.get());
   return Result;
-}
-
-// --- Parser ---
-void Parser::Deleter::operator()(TSParser *P) const noexcept {
-  ts_parser_delete(P);
-}
-
-Parser::Parser(LanguageFn Lang) : Raw(ts_parser_new()) {
-  // The runtime rejects a grammar from a tree-sitter CLI with an ABI that it
-  // does not support. Each parse then fails, so report the cause here.
-  if (!ts_parser_set_language(Raw.get(), Lang())) {
-    spdlog::error(
-        "WAT parser: the tree-sitter runtime does not support ABI version {} "
-        "of the WAT grammar."sv,
-        ts_language_abi_version(Lang()));
-  }
-}
-
-Tree Parser::parse(std::string_view Source) const {
-  // Refuse input that is too large. The length parameter of
-  // ts_parser_parse_string is a uint32_t, and it truncates such input to a
-  // shorter prefix.
-  if (Source.size() > std::numeric_limits<uint32_t>::max()) {
-    return Tree(nullptr);
-  }
-  TSTree *RawTree = ts_parser_parse_string(
-      Raw.get(), nullptr, Source.data(), static_cast<uint32_t>(Source.size()));
-  return Tree(RawTree);
 }
 
 namespace {

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-#include "converter.h"
 #include "common/errcode.h"
-#include "common/errinfo.h"
-#include "common/spdlog.h"
 #include "wat/lexical.h"
-#include "wat/wat_util.h"
+#include "wat/literal.h"
+#include "wat/parser.h"
 
-#include <cctype>
+#include <cstddef>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,251 +16,6 @@ using namespace std::string_view_literals;
 
 namespace WasmEdge {
 namespace WAT {
-
-namespace {
-
-// Decode the id Ref, and find it in Map. A malformed id and a missing id both
-// give the error code Err.
-template <typename MapT>
-Expect<const typename MapT::mapped_type *>
-lookupId(const MapT &Map, std::string_view Ref, ErrCode::Value Err) {
-  EXPECTED_TRY(auto Decoded,
-               decodeIdentifier(Ref).map_error([Err](auto) { return Err; }));
-  auto It = Map.find(Decoded);
-  if (It == Map.end()) {
-    return Unexpect(Err);
-  }
-  return &It->second;
-}
-
-} // anonymous namespace
-
-void Converter::SymbolTable::clear() {
-  for (auto &Map : Names) {
-    Map.clear();
-  }
-  Next.fill(0);
-  Labels.clear();
-  LabelStack.clear();
-  FieldNames.clear();
-}
-
-void Converter::SymbolTable::clearLocals() {
-  Names[static_cast<size_t>(IndexSpace::Local)].clear();
-  next(IndexSpace::Local) = 0;
-  Labels.clear();
-  LabelStack.clear();
-}
-
-Expect<void> Converter::SymbolTable::define(IndexSpace Space, std::string Name,
-                                            ErrCode::Value DupErr) {
-  uint32_t &Idx = next(Space);
-  if (!Name.empty() &&
-      !Names[static_cast<size_t>(Space)].emplace(std::move(Name), Idx).second) {
-    return Unexpect(DupErr);
-  }
-  ++Idx;
-  return {};
-}
-
-Expect<void> Converter::SymbolTable::pushLabel(std::string_view Label) {
-  std::string Name;
-  if (!Label.empty()) {
-    // An empty id, such as $ or $"", is an error, and not a block with no
-    // label.
-    EXPECTED_TRY(Name, decodeIdentifier(Label));
-  }
-  if (!Name.empty()) {
-    Labels[Name].push_back(static_cast<uint32_t>(LabelStack.size()));
-  }
-  LabelStack.push_back(std::move(Name));
-  return {};
-}
-
-void Converter::SymbolTable::popLabel() {
-  auto L = std::move(LabelStack.back());
-  LabelStack.pop_back();
-  if (!L.empty()) {
-    auto It = Labels.find(L);
-    It->second.pop_back();
-    if (It->second.empty()) {
-      Labels.erase(It);
-    }
-  }
-}
-
-bool Converter::isIndexOrId(Node N) {
-  const auto Type = nodeType(N);
-  return Type == NodeType::U || Type == NodeType::Id;
-}
-
-Expect<void> Converter::expectIndexOrId(Node N) {
-  if (likely(isIndexOrId(N))) {
-    return {};
-  }
-  return Unexpect(ErrCode::Value::WatUnexpectedToken);
-}
-
-Expect<uint32_t>
-Converter::SymbolTable::resolveIdx(const NameMap &Map,
-                                   std::string_view Ref) const {
-  if (!Ref.empty() && Ref[0] == '$') {
-    EXPECTED_TRY(auto Idx, lookupId(Map, Ref, ErrCode::Value::WatUnknownId));
-    return *Idx;
-  }
-  // This is a numeric index in decimal or in 0x hex. An index that does not
-  // fit in a u32 is malformed. An index that is out of range of its space is
-  // not a syntax error. The validator reports it, as it does for a binary
-  // module.
-  return parseUint32(Ref);
-}
-
-Expect<uint32_t> Converter::SymbolTable::resolve(IndexSpace Space,
-                                                 std::string_view Ref) const {
-  return resolveIdx(Names[static_cast<size_t>(Space)], Ref);
-}
-
-Expect<uint32_t>
-Converter::SymbolTable::resolveLabel(std::string_view Ref) const {
-  if (!Ref.empty() && Ref[0] == '$') {
-    EXPECTED_TRY(auto Depths,
-                 lookupId(Labels, Ref, ErrCode::Value::WatUnknownLabel));
-    return static_cast<uint32_t>(LabelStack.size() - 1 - Depths->back());
-  }
-  // This is a numeric label. A label index that does not fit in 32 bits is
-  // out of range, as for every other index.
-  return parseUint32(Ref).map_error([](auto E) {
-    return E == ErrCode::Value::WatI32ConstOutOfRange
-               ? E
-               : ErrCode::Value::WatUnknownLabel;
-  });
-}
-
-Expect<uint32_t>
-Converter::SymbolTable::resolveField(uint32_t TypeIdx,
-                                     std::string_view Ref) const {
-  // A numeric field index that is out of range is an error, and it does not
-  // wrap. A type without field names gives an empty map.
-  static const NameMap NoNames;
-  auto It = FieldNames.find(TypeIdx);
-  return resolveIdx(It == FieldNames.end() ? NoNames : It->second, Ref);
-}
-
-std::optional<Converter::ExternKind>
-Converter::externKind(std::string_view KW) {
-  using IndexSpace = SymbolTable::IndexSpace;
-  static constexpr std::pair<std::string_view, ExternKind> Kinds[] = {
-      {"func"sv,
-       {ExternalType::Function, IndexSpace::Func,
-        ErrCode::Value::WatDuplicateFunc}},
-      {"table"sv,
-       {ExternalType::Table, IndexSpace::Table,
-        ErrCode::Value::WatDuplicateTable}},
-      {"memory"sv,
-       {ExternalType::Memory, IndexSpace::Memory,
-        ErrCode::Value::WatDuplicateMemory}},
-      {"global"sv,
-       {ExternalType::Global, IndexSpace::Global,
-        ErrCode::Value::WatDuplicateGlobal}},
-      {"tag"sv,
-       {ExternalType::Tag, IndexSpace::Tag, ErrCode::Value::WatDuplicateId}},
-  };
-  return lookupKeyword(Kinds, KW);
-}
-
-std::string_view Converter::nodeText(Node N) const { return N.text(Source); }
-
-NodeType Converter::peekType(const Cursor &C) const {
-  if (!C.valid()) {
-    return NodeType::Unknown;
-  }
-  return nodeType(C.node());
-}
-
-std::string_view Converter::peekKeyword(const Cursor &C) const {
-  return peekType(C) == NodeType::Keyword ? nodeText(C.node()) : ""sv;
-}
-
-bool Converter::sexprMatch(const Cursor &C, std::string_view KW) const {
-  return C.valid() && sexprMatch(C.node(), KW);
-}
-
-bool Converter::sexprMatch(Node N, std::string_view KW) const {
-  if (nodeType(N) != NodeType::Sexpr) {
-    return false;
-  }
-  Cursor FC(N);
-  return peekKeyword(FC) == KW;
-}
-
-Expect<uint32_t> Converter::takeIdx(Cursor &C, SymbolTable::IndexSpace Space) {
-  Node Imm = C.node();
-  EXPECTED_TRY(expectIndexOrId(Imm));
-  EXPECTED_TRY(auto Idx, Syms.resolve(Space, nodeText(Imm)));
-  C.next();
-  return Idx;
-}
-
-Expect<uint32_t> Converter::takeLabelIdx(Cursor &C) {
-  Node Imm = C.node();
-  EXPECTED_TRY(expectIndexOrId(Imm));
-  EXPECTED_TRY(auto Idx, Syms.resolveLabel(nodeText(Imm)));
-  C.next();
-  return Idx;
-}
-
-Expect<void> Converter::takeOptIdx(Cursor &C, SymbolTable::IndexSpace Space,
-                                   uint32_t &Idx) {
-  if (isIndexOrId(C.node())) {
-    EXPECTED_TRY(Idx, takeIdx(C, Space));
-  }
-  return {};
-}
-
-Expect<std::pair<uint32_t, uint32_t>>
-Converter::takeOptIdxPair(Cursor &C, SymbolTable::IndexSpace Space) {
-  if (!isIndexOrId(C.node())) {
-    return std::pair<uint32_t, uint32_t>{0, 0};
-  }
-  EXPECTED_TRY(auto First, takeIdx(C, Space));
-  EXPECTED_TRY(auto Second, takeIdx(C, Space));
-  return std::pair{First, Second};
-}
-
-Expect<std::pair<std::optional<uint32_t>, uint32_t>>
-Converter::takeOptIdxThenIdx(Cursor &C, SymbolTable::IndexSpace First,
-                             SymbolTable::IndexSpace Second) {
-  Node Imm = C.node();
-  EXPECTED_TRY(expectIndexOrId(Imm));
-  C.next();
-  if (!isIndexOrId(C.node())) {
-    // The only index is the second one.
-    EXPECTED_TRY(auto SecondIdx, Syms.resolve(Second, nodeText(Imm)));
-    return std::pair<std::optional<uint32_t>, uint32_t>{std::nullopt,
-                                                        SecondIdx};
-  }
-  EXPECTED_TRY(auto FirstIdx, Syms.resolve(First, nodeText(Imm)));
-  EXPECTED_TRY(auto SecondIdx, takeIdx(C, Second));
-  return std::pair<std::optional<uint32_t>, uint32_t>{FirstIdx, SecondIdx};
-}
-
-std::string_view Converter::takeOptionalId(Cursor &C) const {
-  if (peekType(C) != NodeType::Id) {
-    return {};
-  }
-  auto Text = nodeText(C.node());
-  C.next();
-  return Text;
-}
-
-Expect<std::string> Converter::takeName(Cursor &C) {
-  if (peekType(C) != NodeType::String) {
-    return Unexpect(ErrCode::Value::WatUnexpectedToken);
-  }
-  EXPECTED_TRY(auto Name, parseString(nodeText(C.node())));
-  C.next();
-  return Name;
-}
 
 namespace {
 // Give the error code for the unclosed token Text. The token starts with "(;"
@@ -314,7 +68,7 @@ ErrCode::Value classifyUnclosed(std::string_view Text) noexcept {
 } // namespace
 
 ErrCode::Value
-Converter::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
+Parser::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
   // Descend to the first ERROR node.
   Node Err = Root;
   while (nodeType(Err) != NodeType::Error) {
@@ -362,128 +116,13 @@ Converter::classifyError(Node Root, Span<const size_t> AnnotationStarts) const {
   return ErrCode::Value::WatUnexpectedToken;
 }
 
-namespace {
-// Give a key for the function type FT. Two function types have the same key
-// if and only if they are equal.
-std::string funcTypeKey(const AST::FunctionType &FT) {
-  std::string Key;
-  const auto Append = [&Key](const std::vector<ValType> &Types) {
-    const auto Count = static_cast<uint32_t>(Types.size());
-    Key.append(reinterpret_cast<const char *>(&Count), sizeof(Count));
-    for (const auto &Type : Types) {
-      Key.push_back(static_cast<char>(Type.getCode()));
-      Key.push_back(static_cast<char>(Type.getHeapTypeCode()));
-      const uint32_t Idx = Type.getTypeIndex();
-      Key.append(reinterpret_cast<const char *>(&Idx), sizeof(Idx));
-    }
-  };
-  Append(FT.getParamTypes());
-  Append(FT.getReturnTypes());
-  return Key;
-}
-} // namespace
-
-uint32_t Converter::findOrCreateFuncType(AST::FunctionType FuncTy,
-                                         AST::Module &Mod) {
-  auto &Types = Mod.getTypeSection().getContent();
-  // Add the types that came after the last call to the map. A type in a rec
-  // group of two types or more has a distinct identity, even if the structure
-  // is equal, so only a standalone type or a rec group of one type can be
-  // used again. An inline function-type abbreviation also gives a final type
-  // with no supertype. A definition that is not final, or that has a
-  // supertype, has a different identity.
-  for (; FuncTypesSeen < Types.size(); ++FuncTypesSeen) {
-    const auto &Type = Types[FuncTypesSeen];
-    if (Type.getRecursiveInfo().RecTypeSize > 1) {
-      continue;
-    }
-    if (Type.isFinal() && Type.getSuperTypeIndices().empty() &&
-        Type.getCompositeType().isFunc()) {
-      FuncTypeIndices.emplace(
-          funcTypeKey(Type.getCompositeType().getFuncType()),
-          static_cast<uint32_t>(FuncTypesSeen));
-    }
-  }
-  const auto NewIdx = static_cast<uint32_t>(Types.size());
-  const auto [It, Inserted] =
-      FuncTypeIndices.emplace(funcTypeKey(FuncTy), NewIdx);
-  if (!Inserted) {
-    return It->second;
-  }
-  Types.emplace_back(std::move(FuncTy));
-  Types.back().setTypeIndex(NewIdx);
-  FuncTypesSeen = Types.size();
-  return NewIdx;
-}
-
-bool Converter::hasInlineSexpr(Node N, std::string_view KW) const {
-  for (Cursor HC(N); HC.valid(); HC.next()) {
-    if (sexprMatch(HC, KW)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// A func, table, memory, global, or tag with an inline import is an import,
-// not a definition. An example is (func (import "m" "f") ...). The import
-// comes after the optional id and the inline exports, as in
-// convertInlineImportExport, so the test does not read the rest of the field.
-bool Converter::hasInlineImport(Node N) const {
-  Cursor C(N);
-  C.next(); // Skip the keyword.
-  takeOptionalId(C);
-  while (sexprMatch(C, "export"sv)) {
-    C.next();
-  }
-  return sexprMatch(C, "import"sv);
-}
-
-Expect<void> Converter::checkMutGlobalImport(const AST::GlobalType &GT) const {
-  if (GT.getValMut() == ValMut::Var) {
-    return needProposal(Proposal::ImportExportMutGlobals,
-                        ErrCode::Value::MalformedMutability);
-  }
-  return {};
-}
-
-Expect<void> Converter::needProposal(Proposal P, ErrCode::Value Code) const {
-  if (likely(Conf.hasProposal(P))) {
-    return {};
-  }
-  if (!QuietProposal) {
-    spdlog::error(ErrInfo::InfoProposal(P));
-  }
-  return Unexpect(Code);
-}
-
-Expect<void> Converter::checkInstrProposal(OpCode Code) const {
-  if (auto Res = Conf.isInstrNeedProposal(Code); unlikely(!!Res)) {
-    return needProposal(*Res, ErrCode::Value::IllegalOpCode);
-  }
-  return {};
-}
-
-Expect<void> Converter::checkMemIdxProposal() const {
-  // The binary format holds a zero byte for the memory before the Multiple
-  // Memories proposal.
-  return needProposal(Proposal::MultiMemories,
-                      ErrCode::Value::ZeroByteExpected);
-}
-
-ErrCode::Value Converter::refTypeFailCode() const {
-  return Conf.hasProposal(Proposal::ReferenceTypes)
-             ? ErrCode::Value::MalformedRefType
-             : ErrCode::Value::MalformedElemType;
-}
-
 // A reserved leaf token shows two adjacent tokens with no whitespace, or a
 // malformed numeric literal. HasError tells if the tree has errors. If it has,
 // skip a reserved token that starts with '@'. Such a token comes from an
 // annotation that did not parse, and classifyError reports it.
 Expect<void>
-Converter::checkReservedLeaf(bool HasError, Node Leaf,
-                             Span<const size_t> AnnotationStarts) const {
+Parser::checkReservedLeaf(bool HasError, Node Leaf,
+                          Span<const size_t> AnnotationStarts) const {
   if (nodeType(Leaf) != NodeType::Reserved) {
     return {};
   }
@@ -534,7 +173,7 @@ Converter::checkReservedLeaf(bool HasError, Node Leaf,
 // module content. Inside an annotation these patterns are data, not syntax,
 // so a (@ in one of the AnnotationRanges does not count. Both lists are in
 // source order.
-Expect<void> Converter::checkBareAnnotations(
+Expect<void> Parser::checkBareAnnotations(
     Node Root, Span<const size_t> AnnotationStarts,
     Span<const std::pair<size_t, size_t>> AnnotationRanges) const {
   for (Cursor RC(Root); RC.valid(); RC.next()) {
@@ -564,7 +203,7 @@ Expect<void> Converter::checkBareAnnotations(
 
 // Complete the module after pass 2. The binary loader also sets the type
 // indices and the tag types when it loads a module.
-void Converter::finalizeModule(AST::Module &Mod) {
+void Parser::finalizeModule() {
   // Set TypeIndex on each type.
   auto &TypeVec = Mod.getTypeSection().getContent();
   for (uint32_t I = 0; I < TypeVec.size(); ++I) {
@@ -582,91 +221,13 @@ void Converter::finalizeModule(AST::Module &Mod) {
   }
 }
 
-// module ::= ( module id? modulefield* )
-// This is the main entry. It converts the parse tree into an AST::Module with
-// two passes: the first pass collects the indices, and the second pass builds
-// the module.
-Expect<AST::Module> Converter::convert(const Tree &ParseTree,
-                                       std::string_view Src) {
-  Source = Src;
-  Syms.clear();
-  Order = {};
-  ImportCounts = {};
-  FuncTypeIndices.clear();
-  FuncTypesSeen = 0;
-  ImplicitTypeUses.clear();
-
-  std::vector<size_t> AnnotationStarts;
-  EXPECTED_TRY(scanSourceCharacters(Source, &AnnotationStarts));
-
-  Node Root = ParseTree.rootNode();
-  if (Root.isNull()) {
-    return Unexpect(ErrCode::Value::WatUnexpectedEnd);
-  }
-
-  const bool HasError = Root.hasError();
-  {
-    // Walk the leaves once. Keep the first error of each check, and report
-    // them in the order of the checks.
-    Expect<void> ReservedRes, AnnotationRes, AdjacentRes;
-    std::vector<std::pair<size_t, size_t>> AnnotationRanges;
-    Node Prev;
-    Root.forEachLeaf([&](Node Leaf, bool IsAnnotation) {
-      if (IsAnnotation) {
-        AnnotationRanges.emplace_back(Leaf.startByte(), Leaf.endByte());
-        if (AnnotationRes) {
-          AnnotationRes = checkAnnotation(Leaf.text(Source));
-        }
-        return;
-      }
-      if (ReservedRes) {
-        ReservedRes = checkReservedLeaf(HasError, Leaf, AnnotationStarts);
-      }
-      if (AdjacentRes && !HasError && !Prev.isNull() &&
-          Prev.endByte() == Leaf.startByte()) {
-        AdjacentRes = checkAdjacentTokens(Prev.text(Source), Leaf.text(Source));
-      }
-      Prev = Leaf;
-    });
-    EXPECTED_TRY(ReservedRes);
-    EXPECTED_TRY(AnnotationRes);
-    EXPECTED_TRY(
-        checkBareAnnotations(Root, AnnotationStarts, AnnotationRanges));
-    EXPECTED_TRY(AdjacentRes);
-  }
-
-  // The root holds one module or a bare sequence of module fields.
-  EXPECTED_TRY(auto Fields, moduleFields(Root));
-
-  // Pass 1: collect identifiers and assign indices.
-  EXPECTED_TRY(collectIndices(Fields));
-
-  // Pass 2: build AST::Module.
-  AST::Module Mod;
-  Mod.getMagic() = {0x00, 0x61, 0x73, 0x6D};
-  Mod.getVersion() = {0x01, 0x00, 0x00, 0x00};
-  CurMod = &Mod;
-  auto Built = buildModule(Root, Fields, Mod);
-  CurMod = nullptr;
-  EXPECTED_TRY(Built);
-  finalizeModule(Mod);
-
-  // If the conversion is successful but a parse error occurred, return the
-  // parse error.
-  if (HasError) {
-    return Unexpect(classifyError(Root, AnnotationStarts));
-  }
-
-  return Mod;
-}
-
 // module ::= ( module id? modulefield* ) | modulefield*
 // The root holds exactly one (module ...) sexpr, or a bare sequence of
 // module fields. A second module, a (module binary ...) or (module quote ...)
 // form, and a stray token are malformed. Those forms belong to the WAST
 // script, not to the module parser. An ERROR node stays for classifyError,
 // which reports it with the specific code at the end.
-Expect<std::vector<Node>> Converter::moduleFields(Node Root) const {
+Expect<std::vector<Node>> Parser::moduleFields(Node Root) const {
   std::vector<Node> Fields;
   Cursor C(Root);
   while (C.valid() && nodeType(C.node()) == NodeType::Error) {
@@ -712,7 +273,7 @@ Expect<std::vector<Node>> Converter::moduleFields(Node Root) const {
 
 // Pass 1 walks the module fields and assigns an index to each named
 // definition.
-Expect<void> Converter::collectIndices(Span<const Node> Fields) {
+Expect<void> Parser::collectIndices(Span<const Node> Fields) {
   for (const auto &Field : Fields) {
     EXPECTED_TRY(collectModuleField(Field));
   }
@@ -722,7 +283,7 @@ Expect<void> Converter::collectIndices(Span<const Node> Fields) {
 // modulefield ::= type | import | func | table | memory | global | export
 //               | start | elem | data | tag
 // Register the identifiers of one field and assign its index-space positions.
-Expect<void> Converter::collectModuleField(Node Field) {
+Expect<void> Parser::collectModuleField(Node Field) {
   // Field must be a sexpr, and a keyword must come first.
   Cursor FC(Field);
   auto KWNode = FC.node();
@@ -825,15 +386,14 @@ Expect<void> Converter::collectModuleField(Node Field) {
 
 // Pass 2 converts each module field into AST sections. It converts the types
 // first. Then it converts all the other fields in the order of the source.
-Expect<void> Converter::buildModule(Node Root, Span<const Node> Fields,
-                                    AST::Module &Mod) {
+Expect<void> Parser::buildModule(Node Root, Span<const Node> Fields) {
   // Convert the type definitions first. An explicit type must get its correct
   // index before the converter makes the implicit function types.
   for (const auto &Field : Fields) {
     Cursor FC(Field);
     auto KW = peekKeyword(FC);
     if (KW == "type"sv || KW == "rec"sv) {
-      EXPECTED_TRY(buildModuleField(Field, Mod));
+      EXPECTED_TRY(buildModuleField(Field));
     }
   }
 
@@ -841,7 +401,7 @@ Expect<void> Converter::buildModule(Node Root, Span<const Node> Fields,
   // order of the source. A numeric type index can point forward to such a
   // type, so the types must exist before the fields resolve them.
   QuietProposal = true;
-  collectImplicitTypes(Root, Mod);
+  collectImplicitTypes(Root);
   QuietProposal = false;
 
   // Then convert all the other fields in the order of the source. The types
@@ -852,7 +412,7 @@ Expect<void> Converter::buildModule(Node Root, Span<const Node> Fields,
     if (KW == "type"sv || KW == "rec"sv) {
       continue;
     }
-    EXPECTED_TRY(buildModuleField(Field, Mod));
+    EXPECTED_TRY(buildModuleField(Field));
   }
 
   return {};
@@ -880,7 +440,7 @@ Expect<void> Converter::buildModule(Node Root, Span<const Node> Fields,
 // The walk uses an explicit stack, so the depth of the tree does not bound
 // it. An error in a typeuse is not an error here. Pass 2 reports it with the
 // correct code.
-void Converter::collectImplicitTypes(Node Root, AST::Module &Mod) {
+void Parser::collectImplicitTypes(Node Root) {
   struct Frame {
     Cursor C;
     std::string_view Own;    // The first keyword of this sexpr.
@@ -928,13 +488,13 @@ void Converter::collectImplicitTypes(Node Root, AST::Module &Mod) {
       while (sexprMatch(TC, "export"sv) || sexprMatch(TC, "import"sv)) {
         TC.next();
       }
-      collectTypeUse(TC, Mod, ParamIds::Distinct);
+      collectTypeUse(TC, ParamIds::Distinct);
     } else if (KW == "call_indirect"sv || KW == "return_call_indirect"sv) {
       auto TC = Top.C.copy();
       if (isIndexOrId(TC.node())) {
         TC.next();
       }
-      collectTypeUse(TC, Mod, ParamIds::None);
+      collectTypeUse(TC, ParamIds::None);
     } else if (KW == "block"sv || KW == "loop"sv || KW == "if"sv ||
                KW == "try_table"sv) {
       auto TC = Top.C.copy();
@@ -956,25 +516,25 @@ void Converter::collectImplicitTypes(Node Root, AST::Module &Mod) {
 // Resolve the typeuse at C for collectImplicitTypes. A typeuse with no
 // clause makes the type [] -> [], and pass 2 resolves it again at little
 // cost. Keep the type index of an inline typeuse.
-void Converter::collectTypeUse(Cursor &C, AST::Module &Mod, ParamIds Ids) {
+void Parser::collectTypeUse(Cursor &C, ParamIds Ids) {
   if (sexprMatch(C, "type"sv)) {
     return;
   }
   if (!atInlineClause(C)) {
-    static_cast<void>(resolveTypeUse(C, Mod, Ids));
+    static_cast<void>(resolveTypeUse(C, Ids));
     return;
   }
   const auto Key = C.node().startByte();
-  if (auto Idx = resolveTypeUse(C, Mod, Ids)) {
+  if (auto Idx = resolveTypeUse(C, Ids)) {
     ImplicitTypeUses.emplace(Key, *Idx);
   }
 }
 
-bool Converter::atInlineClause(const Cursor &C) const {
+bool Parser::atInlineClause(const Cursor &C) const {
   return sexprMatch(C, "param"sv) || sexprMatch(C, "result"sv);
 }
 
-std::optional<uint32_t> Converter::takeImplicitTypeUse(Cursor &C) {
+std::optional<uint32_t> Parser::takeImplicitTypeUse(Cursor &C) {
   if (!atInlineClause(C)) {
     return std::nullopt;
   }
@@ -992,7 +552,7 @@ std::optional<uint32_t> Converter::takeImplicitTypeUse(Cursor &C) {
 
 // Send one module field to the correct converter. The keyword selects the
 // converter.
-Expect<void> Converter::buildModuleField(Node Field, AST::Module &Mod) {
+Expect<void> Parser::buildModuleField(Node Field) {
   Cursor FC(Field);
   if (peekType(FC) != NodeType::Keyword) {
     return Unexpect(ErrCode::Value::WatUnexpectedToken);
@@ -1031,50 +591,50 @@ Expect<void> Converter::buildModuleField(Node Field, AST::Module &Mod) {
   };
 
   if (KW == "type"sv) {
-    return convertTypedef(Field, Mod);
+    return convertTypedef(Field);
   }
   if (KW == "rec"sv) {
-    return convertRecType(Field, Mod);
+    return convertRecType(Field);
   }
   if (KW == "import"sv) {
     EXPECTED_TRY(CheckImportOrder());
-    return convertImport(Field, Mod);
+    return convertImport(Field);
   }
   if (KW == "export"sv) {
-    return convertExport(Field, Mod);
+    return convertExport(Field);
   }
   if (KW == "func"sv) {
     EXPECTED_TRY(CheckImportOrDef(Order.HasFuncDef));
-    return convertFunc(Field, Mod);
+    return convertFunc(Field);
   }
   if (KW == "table"sv) {
     EXPECTED_TRY(CheckImportOrDef(Order.HasTableDef));
-    return convertTable(Field, Mod);
+    return convertTable(Field);
   }
   if (KW == "memory"sv) {
     EXPECTED_TRY(CheckImportOrDef(Order.HasMemoryDef));
-    return convertMemory(Field, Mod);
+    return convertMemory(Field);
   }
   if (KW == "global"sv) {
     EXPECTED_TRY(CheckImportOrDef(Order.HasGlobalDef));
-    return convertGlobal(Field, Mod);
+    return convertGlobal(Field);
   }
   if (KW == "start"sv) {
     if (Order.HasStart) {
       return Unexpect(ErrCode::Value::WatMultipleStart);
     }
     Order.HasStart = true;
-    return convertStart(Field, Mod);
+    return convertStart(Field);
   }
   if (KW == "elem"sv) {
-    return convertElem(Field, Mod);
+    return convertElem(Field);
   }
   if (KW == "data"sv) {
-    return convertData(Field, Mod);
+    return convertData(Field);
   }
   if (KW == "tag"sv) {
     EXPECTED_TRY(CheckImportOrDef(Order.HasTagDef));
-    return convertTag(Field, Mod);
+    return convertTag(Field);
   }
   // Any other keyword is a module field that the converter does not know.
   // Reject it, and do not drop it without a message. For example,

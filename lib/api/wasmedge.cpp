@@ -556,6 +556,12 @@ WasmEdge::Expect<void> compileBytes(WasmEdge_CompilerContext &Cxt,
                                     Span<const WasmEdge::Byte> Data,
                                     const std::filesystem::path &OutputPath) {
   EXPECTED_TRY(auto Input, Cxt.Load.parseCompileInput(Data));
+  if (Input.Component) {
+    EXPECTED_TRY(Cxt.Valid.validate(*Input.Component));
+    EXPECTED_TRY(auto Compiled, Cxt.Compiler.compile(*Input.Component));
+    return Cxt.CodeGen.codegen(Data, *Input.Component, std::move(Compiled),
+                               OutputPath);
+  }
   EXPECTED_TRY(Cxt.Valid.validate(*Input.Module));
   EXPECTED_TRY(auto Binary, Cxt.Load.compileBinary(Input));
   EXPECTED_TRY(auto Compiled,

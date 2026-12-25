@@ -6,13 +6,23 @@
 #include "common/defines.h"
 #include "data.h"
 #include "linker/native_linker.h"
+#include "linker/output_file.h"
+#include "linker/writer.h"
 #include "llvm.h"
 #include "runtime_libcalls.h"
 #ifdef WASMEDGE_USE_LLD
 #include "lld.h"
 #endif
 
+#include <llvm/Support/Process.h>
+
+#include <cstdint>
 #include <fstream>
+#include <iterator>
+#include <limits>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace LLVM = WasmEdge::LLVM;
 using namespace std::literals;
@@ -29,6 +39,84 @@ std::pair<uint32_t, uint32_t> getSDKVersionPair() noexcept {
 }
 #endif
 
+// Write the component at [Begin, End) of WasmData. A core module gets its AOT
+// section, and the sizes of the sections around it follow.
+Expect<void> outputComponent(LLVM::CodeGen &CodeGen, Span<const Byte> WasmData,
+                             const AST::Component::Component &Comp,
+                             uint64_t Begin, uint64_t End,
+                             std::vector<LLVM::Data> &D, size_t &Next,
+                             const std::filesystem::path &OutputPath,
+                             LLVM::Linker::Writer &Output) noexcept {
+  auto ReportMismatch = []() {
+    spdlog::error(ErrCode::Value::SectionSizeMismatch);
+    spdlog::error("    the component does not match its binary"sv);
+    return Unexpect(ErrCode::Value::SectionSizeMismatch);
+  };
+
+  uint64_t Pos = Begin;
+  for (const auto &Sec : Comp.getSections()) {
+    // The loader keeps the offset of the size of a section, and the size.
+    const auto [SizeOffset, ContentSize] = std::visit(
+        [](const auto &S) {
+          return std::make_pair(S.getStartOffset(), S.getContentSize());
+        },
+        Sec);
+    uint64_t ContentBegin = SizeOffset;
+    while (ContentBegin < End && (WasmData[ContentBegin] & 0x80U) != 0) {
+      ++ContentBegin;
+    }
+    ++ContentBegin;
+    if (SizeOffset <= Pos || ContentBegin > End ||
+        ContentSize > End - ContentBegin) {
+      return ReportMismatch();
+    }
+    const uint64_t ContentEnd = ContentBegin + ContentSize;
+    EXPECTED_TRY(Output.write(WasmData.subspan(Pos, SizeOffset - 1 - Pos)));
+    Pos = ContentEnd;
+
+    std::vector<Byte> Content;
+    if (std::holds_alternative<AST::Component::CoreModuleSection>(Sec)) {
+      if (Next >= D.size()) {
+        return ReportMismatch();
+      }
+      // The code generator writes the module with its AOT section.
+      EXPECTED_TRY(auto Temp,
+                   LLVM::Linker::createUniqueSibling(OutputPath, ".wasm"sv));
+      LLVM::Linker::TempGuard Guard(std::move(Temp.Path), Temp.File);
+      if (llvm::sys::Process::SafelyCloseFileDescriptor(Guard.release())) {
+        spdlog::error("output failed."sv);
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+      EXPECTED_TRY(CodeGen.codegen(WasmData.subspan(ContentBegin, ContentSize),
+                                   std::move(D[Next++]), Guard.getPath()));
+      std::ifstream IS(Guard.getPath(), std::ios_base::binary);
+      if (!IS) {
+        spdlog::error("output failed."sv);
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+      Content.assign(std::istreambuf_iterator<char>(IS),
+                     std::istreambuf_iterator<char>());
+    } else if (const auto *CompSec =
+                   std::get_if<AST::Component::ComponentSection>(&Sec)) {
+      LLVM::Linker::Writer Nested(Content);
+      EXPECTED_TRY(outputComponent(CodeGen, WasmData, CompSec->getContent(),
+                                   ContentBegin, ContentEnd, D, Next,
+                                   OutputPath, Nested));
+    } else {
+      EXPECTED_TRY(Output.write(
+          WasmData.subspan(SizeOffset - 1, ContentEnd - SizeOffset + 1)));
+      continue;
+    }
+    if (Content.size() > std::numeric_limits<uint32_t>::max()) {
+      spdlog::error(ErrCode::Value::LengthOutOfBounds);
+      return Unexpect(ErrCode::Value::LengthOutOfBounds);
+    }
+    EXPECTED_TRY(Output.writeByte(WasmData[SizeOffset - 1]));
+    EXPECTED_TRY(Output.writeLengthPrefixed(Content));
+  }
+  return Output.write(WasmData.subspan(Pos, End - Pos));
+}
+
 } // namespace
 
 namespace WasmEdge::LLVM {
@@ -40,6 +128,39 @@ bool CodeGen::usesNativeLinker(
 #else
   return true;
 #endif
+}
+
+Expect<void> CodeGen::codegen(Span<const Byte> WasmData,
+                              const AST::Component::Component &Comp,
+                              std::vector<Data> D,
+                              std::filesystem::path OutputPath) noexcept {
+  if (OutputPath.empty()) {
+    spdlog::error("output failed: empty output path"sv);
+    return Unexpect(ErrCode::Value::IllegalPath);
+  }
+  // The symbols of the core modules have the same names, so a component
+  // takes the universal WASM format only.
+  if (Conf.getCompilerConfigure().getOutputFormat() !=
+      CompilerConfigure::OutputFormat::Wasm) {
+    spdlog::error(ErrCode::Value::InvalidAOTConfigure);
+    spdlog::error(
+        "    A component cannot be compiled into a shared library."sv);
+    return Unexpect(ErrCode::Value::InvalidAOTConfigure);
+  }
+
+  size_t Next = 0;
+  return Linker::writeOutputFile(
+      OutputPath, Linker::OutputKind::UniversalWasm,
+      [&](Linker::Writer &Output) -> Expect<void> {
+        EXPECTED_TRY(outputComponent(*this, WasmData, Comp, 0, WasmData.size(),
+                                     D, Next, OutputPath, Output));
+        if (Next != D.size()) {
+          spdlog::error(ErrCode::Value::SectionSizeMismatch);
+          spdlog::error("    the component does not match its binary"sv);
+          return Unexpect(ErrCode::Value::SectionSizeMismatch);
+        }
+        return {};
+      });
 }
 
 Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,

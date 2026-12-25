@@ -311,7 +311,8 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
       Err = E;
     }
     if (unlikely(Err)) {
-      if (Err != ErrCode::Value::Terminated) {
+      if (Err != ErrCode::Value::Terminated &&
+          Err != ErrCode::Value::ComponentAsyncAborted) {
         spdlog::error(Err);
       }
       StackTraceSize +=

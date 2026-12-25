@@ -15,6 +15,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace LLVM = WasmEdge::LLVM;
 using namespace std::literals;
@@ -310,6 +313,35 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
   // Set initializer for constant value
   Context->finalizeIntrinsicsTable();
   return Expect<Data>{std::move(D)};
+}
+
+Expect<std::vector<Data>>
+Compiler::compile(const AST::Component::Component &Comp) noexcept {
+  // Check that the component is validated. The validator marks only the root
+  // component and the core modules, so the nested ones are not checked.
+  if (unlikely(!Comp.getIsValidated())) {
+    spdlog::error(ErrCode::Value::NotValidated);
+    return Unexpect(ErrCode::Value::NotValidated);
+  }
+
+  std::vector<Data> Result;
+  EXPECTED_TRY(compile(Comp, Result));
+  return Expect<std::vector<Data>>{std::move(Result)};
+}
+
+Expect<void> Compiler::compile(const AST::Component::Component &Comp,
+                               std::vector<Data> &Result) noexcept {
+  for (const auto &Sec : Comp.getSections()) {
+    if (const auto *ModSec =
+            std::get_if<AST::Component::CoreModuleSection>(&Sec)) {
+      EXPECTED_TRY(auto D, compile(ModSec->getContent(), Consumer::CodeGen));
+      Result.push_back(std::move(D));
+    } else if (const auto *CompSec =
+                   std::get_if<AST::Component::ComponentSection>(&Sec)) {
+      EXPECTED_TRY(compile(CompSec->getContent(), Result));
+    }
+  }
+  return {};
 }
 
 void Compiler::compile(const AST::TypeSection &TypeSec,

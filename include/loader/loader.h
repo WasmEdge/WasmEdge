@@ -259,10 +259,12 @@ public:
   /// Serialize module into byte code.
   Expect<std::vector<Byte>> serializeModule(const AST::Module &Mod);
 
-  /// A module for the AOT compiler. The compiled output embeds the WASM binary
-  /// of the module, and the binary then loads with the same configuration.
+  /// A module or a component for the AOT compiler. The compiled output embeds
+  /// its WASM binary, and the binary then loads with the same configuration.
   struct CompileInput {
     std::unique_ptr<AST::Module> Module;
+    /// The component of a component input, for which Module is null.
+    std::unique_ptr<AST::Component::Component> Component;
     /// The input bytes. The caller keeps them alive.
     Span<const Byte> Code;
     /// True if the input is WAT text.
@@ -335,7 +337,8 @@ private:
 
   // Load WASM for AOT.
   Expect<void> loadUniversalWASM(AST::Module &Mod);
-  Expect<void> loadModuleAOT(AST::AOTSection &AOTSection);
+  Expect<void> loadModuleAOT(AST::AOTSection &AOTSection,
+                             std::optional<uint64_t> Bound = std::nullopt);
 
   // Load component.
   Expect<void> loadComponent(AST::Component::Component &Comp,
@@ -564,6 +567,9 @@ private:
   const Executable::IntrinsicsTable *IntrinsicsTable;
   std::recursive_mutex Mutex;
   bool HasDataSection;
+  /// Whether a core module of the loading component has no AOT section in
+  /// the AOT run mode.
+  bool HasCoreModuleWithoutAOT = false;
 
   /// Maximum component model loader recursion depth; deeper input is rejected
   /// to avoid native stack overflow.

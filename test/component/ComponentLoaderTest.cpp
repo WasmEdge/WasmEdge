@@ -4,6 +4,7 @@
 #include "validator/component_context.h"
 #include "validator/component_name.h"
 
+#include "aot/version.h"
 #include "ast/component/component.h"
 #include "ast/component/section.h"
 #include "ast/component/type.h"
@@ -667,6 +668,121 @@ TEST(ComponentLoaderTest, CoreModuleTypeDeclaresRecType) {
     auto Res = Loader.parseWasmUnit(makeTypeSection(0x03, Body));
     ASSERT_FALSE(Res);
     EXPECT_EQ(Res.error().getEnum(), WasmEdge::ErrCode::Value::IntegerTooLong);
+  }
+}
+
+TEST(ComponentLoaderTest, CoreModuleAOTSection) {
+  // Test the AOT section of a core module in the AOT mode.
+  //
+  //   1.  Section that cannot be loaded.
+  //   2.  Core module that ends past its section.
+  //   3.  Custom section of the component.
+
+  WasmEdge::Configure Conf;
+  Conf.addProposal(WasmEdge::Proposal::Component);
+  Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+  WasmEdge::Loader::Loader Loader(Conf);
+  const auto Ver = static_cast<uint8_t>(WasmEdge::AOT::kBinaryVersion);
+
+  // The host matches at most one pair of OS and architecture codes.
+  for (uint8_t OS = 1; OS <= 3; OS++) {
+    for (uint8_t Arch = 1; Arch <= 5; Arch++) {
+      // Section that cannot be loaded.
+      {
+        // Two core modules (module (func)), each with a custom section
+        // "wasmedge" of the codes `Ver`, `OS`, `Arch`, no symbol, and no code.
+        std::array<WasmEdge::Byte, 98> Wasm{
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2b, 0x00,
+            0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+            0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00,
+            0x0b, 0x00, 0x11, 0x08, 0x77, 0x61, 0x73, 0x6d, 0x65, 0x64, 0x67,
+            0x65, Ver,  OS,   Arch, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x2b,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01,
+            0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02,
+            0x00, 0x0b, 0x00, 0x11, 0x08, 0x77, 0x61, 0x73, 0x6d, 0x65, 0x64,
+            0x67, 0x65, Ver,  OS,   Arch, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+        auto Res = Loader.parseWasmUnit(Wasm);
+        ASSERT_TRUE(Res);
+        auto *Comp =
+            std::get_if<std::unique_ptr<WasmEdge::AST::Component::Component>>(
+                &*Res);
+        ASSERT_NE(Comp, nullptr);
+        ASSERT_EQ((*Comp)->getSections().size(), 2U);
+        for (const auto &Sec : (*Comp)->getSections()) {
+          const auto &Codes =
+              std::get<WasmEdge::AST::Component::CoreModuleSection>(Sec)
+                  .getContent()
+                  .getCodeSection()
+                  .getContent();
+          ASSERT_EQ(Codes.size(), 1U);
+          EXPECT_EQ(Codes[0].getExpr().getInstrs().size(), 1U);
+        }
+
+        // One core module (module) with the same custom section, and without
+        // a code section.
+        std::array<WasmEdge::Byte, 37> NoCode{
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x1b,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x11,
+            0x08, 0x77, 0x61, 0x73, 0x6d, 0x65, 0x64, 0x67, 0x65, Ver,
+            OS,   Arch, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+        Res = Loader.parseWasmUnit(NoCode);
+        ASSERT_TRUE(Res);
+        Comp =
+            std::get_if<std::unique_ptr<WasmEdge::AST::Component::Component>>(
+                &*Res);
+        ASSERT_NE(Comp, nullptr);
+        ASSERT_EQ((*Comp)->getSections().size(), 1U);
+        EXPECT_TRUE(std::get<WasmEdge::AST::Component::CoreModuleSection>(
+                        (*Comp)->getSections()[0])
+                        .getContent()
+                        .getCodeSection()
+                        .getContent()
+                        .empty());
+      }
+
+      // Core module that ends past its section.
+      {
+        // The same core module with a second custom section "a", whose content
+        // lies after the end of the core module section.
+        std::array<WasmEdge::Byte, 57> Wasm{
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x2d,
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+            0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04,
+            0x01, 0x02, 0x00, 0x0b, 0x00, 0x11, 0x08, 0x77, 0x61, 0x73,
+            0x6d, 0x65, 0x64, 0x67, 0x65, Ver,  OS,   Arch, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x02, 0x01, 0x61};
+
+        auto Res = Loader.parseWasmUnit(Wasm);
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error().getEnum(),
+                  WasmEdge::ErrCode::Value::SectionSizeMismatch);
+      }
+
+      // Custom section of the component.
+      {
+        // One core module (module (func)), followed by a custom section
+        // "wasmedge" of the component with the same content.
+        std::array<WasmEdge::Byte, 53> Wasm{
+            0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x18, 0x00,
+            0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+            0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00,
+            0x0b, 0x00, 0x11, 0x08, 0x77, 0x61, 0x73, 0x6d, 0x65, 0x64, 0x67,
+            0x65, Ver,  OS,   Arch, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+        auto Res = Loader.parseWasmUnit(Wasm);
+        ASSERT_TRUE(Res);
+        auto *Comp =
+            std::get_if<std::unique_ptr<WasmEdge::AST::Component::Component>>(
+                &*Res);
+        ASSERT_NE(Comp, nullptr);
+        ASSERT_EQ((*Comp)->getSections().size(), 2U);
+        const auto &Sec = std::get<WasmEdge::AST::Component::CoreModuleSection>(
+            (*Comp)->getSections()[0]);
+        EXPECT_EQ(Sec.getContent().getAOTSection().getVersion(), 0U);
+      }
+    }
   }
 }
 

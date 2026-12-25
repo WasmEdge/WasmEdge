@@ -27,8 +27,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace WasmEdge {
 
@@ -155,10 +158,13 @@ Expect<void> SpecTestVMContext::instantiate(const std::string &ModName,
   const auto &Comp =
       *std::get<std::unique_ptr<AST::Component::Component>>(Unit);
   if (!ModName.empty()) {
-    return CompVM.registerComponent(ModName, Comp);
+    EXPECTED_TRY(CompVM.registerComponent(ModName, Comp));
+    checkComponentCompiled(ModName);
+    return {};
   }
   std::string CompName = "\xFF*"s + std::to_string(ActiveCompCount++);
   EXPECTED_TRY(CompVM.registerComponent(CompName, Comp));
+  checkComponentCompiled(CompName);
   if (!ActiveCompName.empty()) {
     EXPECTED_TRY(CompVM.unregisterComponent(ActiveCompName));
   }
@@ -233,6 +239,34 @@ SpecTestVMContext::getCompName(const std::string &ModName) const {
   return ModName.empty() ? ActiveCompName : ModName;
 }
 
+void SpecTestVMContext::checkComponentCompiled(const std::string &CompName) {
+  const auto Mode =
+      VM.getExecutor().getConfigure().getRuntimeConfigure().getRunMode();
+  if (Mode != RunMode::JIT && Mode != RunMode::AOT) {
+    return;
+  }
+  // A fallback to the interpreter gives the same results, so only the
+  // compiled code on the core modules tells the two apart.
+  std::vector<const Runtime::Instance::ComponentInstance *> Insts = {
+      CompVM.getStoreManager().findInstance(CompName)};
+  while (!Insts.empty()) {
+    const auto *Inst = Insts.back();
+    Insts.pop_back();
+    if (Inst == nullptr) {
+      continue;
+    }
+    for (uint32_t I = 0; auto Mod = Inst->getModule(I); ++I) {
+      const auto CodeSegs = (*Mod)->getCodeSection().getContent();
+      if (!CodeSegs.empty() && !CodeSegs[0].getSymbol()) {
+        ADD_FAILURE() << "a core module of the component is not compiled";
+      }
+    }
+    for (uint32_t I = 0; auto Nested = Inst->getComponentInstance(I); ++I) {
+      Insts.push_back(*Nested);
+    }
+  }
+}
+
 #ifdef WASMEDGE_USE_LLVM
 SpecTestAOTContext::SpecTestAOTContext(const Configure &Conf)
     : SpecTestVMContext(Conf), CompileConf(Conf) {}
@@ -267,12 +301,6 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   if (!Input) {
     return std::nullopt;
   }
-  auto &Module = Input->Module;
-  if (!ValidatorEngine.validate(*Module)) {
-    return std::nullopt;
-  }
-  // The code generator embeds the binary format of the module.
-  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
   WasmEdge::LLVM::Compiler Compiler(CompileConf);
   WasmEdge::LLVM::CodeGen CodeGen(CompileConf);
   const bool IsNative = CompileConf.getCompilerConfigure().getOutputFormat() ==
@@ -280,12 +308,29 @@ SpecTestAOTContext::compile(const std::string &FileName) {
   auto Path = u8path(FileName);
   Path.replace_extension(u8path(
       IsNative ? std::string_view(WASMEDGE_LIB_EXTENSION) : ".aot.wasm"sv));
+  WasmEdge::Loader::Loader Ld(CompileConf,
+                              &WasmEdge::Executor::Executor::Intrinsics);
+  if (Input->Component) {
+    // The core modules of the component are compiled.
+    if (!ValidatorEngine.validate(*Input->Component)) {
+      return std::nullopt;
+    }
+    EXPECTED_TRY(auto Compiled, Compiler.compile(*Input->Component));
+    EXPECTED_TRY(
+        CodeGen.codegen(*Data, *Input->Component, std::move(Compiled), Path));
+    EXPECTED_TRY(auto ASTComp, Ld.parseComponent(Path));
+    return SpecTest::WasmUnit(std::move(ASTComp));
+  }
+  auto &Module = Input->Module;
+  if (!ValidatorEngine.validate(*Module)) {
+    return std::nullopt;
+  }
+  // The code generator embeds the binary format of the module.
+  EXPECTED_TRY(auto Code, Loader.compileBinary(*Input));
   EXPECTED_TRY(
       auto Compiled,
       Compiler.compile(*Module, WasmEdge::LLVM::Compiler::Consumer::CodeGen));
   EXPECTED_TRY(CodeGen.codegen(Code, std::move(Compiled), Path));
-  WasmEdge::Loader::Loader Ld(CompileConf,
-                              &WasmEdge::Executor::Executor::Intrinsics);
   EXPECTED_TRY(auto ASTMod, Ld.parseModule(Path));
   const auto &Codes = ASTMod->getCodeSection().getContent();
   EXPECT_TRUE(Codes.empty() || Codes.front().getSymbol() != false)

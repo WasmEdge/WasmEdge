@@ -370,6 +370,11 @@ Expect<uint32_t> Loader::loadInstruction(OpCode Op, uint32_t Offset,
   case OpCode::Br_table: {
     // Read the vector of labels and the default label.
     EXPECTED_TRY(uint32_t VecCnt, loadVecCnt().map_error(ReportError));
+    if (unlikely(VecCnt >= AST::InstrBuf::MaxSize /
+                               sizeof(AST::Instruction::JumpDescriptor))) {
+      // The labels cannot fit in the instruction buffer.
+      return AST::InstrBuf::InvalidPos;
+    }
     std::vector<uint32_t> Labels(VecCnt + 1);
     for (uint32_t I = 0; I <= VecCnt; ++I) {
       EXPECTED_TRY(readU32(Labels[I]));

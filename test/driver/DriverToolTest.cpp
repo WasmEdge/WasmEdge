@@ -1242,6 +1242,19 @@ TEST(DriverToolTest, Compile) {
     EXPECT_EQ(callCompile({"--dump", Path, Output.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(Output.c_str());
 
+    // The dump files do not replace the input or the output.
+    for (const char *Dump : {"wasm.ll", "wasm-opt.ll", "wasm.o"}) {
+      std::filesystem::copy_file(
+          Path, Dump, std::filesystem::copy_options::overwrite_existing);
+      EXPECT_EQ(callCompile({"--dump", Dump, Output.c_str()}), EXIT_FAILURE);
+      EXPECT_EQ(std::filesystem::file_size(Dump),
+                std::filesystem::file_size(Path));
+      EXPECT_FALSE(std::filesystem::exists(Output));
+      std::filesystem::remove(Dump);
+      EXPECT_EQ(callCompile({"--dump", Path, Dump}), EXIT_FAILURE);
+      EXPECT_FALSE(std::filesystem::exists(Dump));
+    }
+
     EXPECT_EQ(callCompile({"--enable-instruction-count", Path, Output.c_str()}),
               EXIT_SUCCESS);
     std::filesystem::remove(Output.c_str());

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fmt/format.h>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -1878,6 +1879,21 @@ TEST(APIUnitTest, Compiler) {
                                AnnotCompiler, nullptr, 0, "empty_aot.wasm")));
     WasmEdge_CompilerDelete(AnnotCompiler);
     WasmEdge_ConfigureDelete(AnnotConf);
+  }
+  // The dump option does not write over the input file.
+  {
+    hexToFile(TestWasm, "wasm.o");
+    WasmEdge_ConfigureContext *DumpConf = WasmEdge_ConfigureCreate();
+    WasmEdge_ConfigureCompilerSetDumpIR(DumpConf, true);
+    WasmEdge_CompilerContext *DumpCompiler = WasmEdge_CompilerCreate(DumpConf);
+    EXPECT_TRUE(isErrMatch(
+        WasmEdge_ErrCode_IllegalPath,
+        WasmEdge_CompilerCompile(DumpCompiler, "wasm.o", "dump_aot.wasm")));
+    EXPECT_EQ(std::filesystem::file_size("wasm.o"),
+              std::filesystem::file_size(TPath));
+    WasmEdge_CompilerDelete(DumpCompiler);
+    WasmEdge_ConfigureDelete(DumpConf);
+    std::filesystem::remove("wasm.o");
   }
   // Check the header of the output files.
   OutFile.open("test_aot.wasm", std::ios::binary);

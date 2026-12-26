@@ -146,6 +146,9 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
 
   if (Opt.ConfDumpIR.value()) {
     Conf.getCompilerConfigure().setDumpIR(true);
+    if (!LLVM::CodeGen(Conf).checkDumpPaths(*InputPath, *OutputPath)) {
+      return EXIT_FAILURE;
+    }
   }
   if (Opt.ConfInterruptible.value()) {
     Conf.getCompilerConfigure().setInterruptible(true);

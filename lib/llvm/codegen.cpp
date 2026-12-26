@@ -12,7 +12,9 @@
 #include "lld.h"
 #endif
 
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 
 namespace LLVM = WasmEdge::LLVM;
 using namespace std::literals;
@@ -29,9 +31,48 @@ std::pair<uint32_t, uint32_t> getSDKVersionPair() noexcept {
 }
 #endif
 
+// Files that the dump option writes in the current directory.
+constexpr const char *DumpIRName = "wasm.ll";
+constexpr const char *DumpOptIRName = "wasm-opt.ll";
+constexpr const char *DumpObjectName = "wasm.o";
+
+// Whether both paths name one file, which may not exist yet.
+bool isSameFile(const std::filesystem::path &L,
+                const std::filesystem::path &R) noexcept {
+  std::error_code Error;
+  if (std::filesystem::equivalent(L, R, Error)) {
+    return true;
+  }
+  const auto Left = std::filesystem::absolute(L, Error);
+  if (Error) {
+    return false;
+  }
+  const auto Right = std::filesystem::absolute(R, Error);
+  return !Error && Left.lexically_normal() == Right.lexically_normal();
+}
+
 } // namespace
 
 namespace WasmEdge::LLVM {
+
+Expect<void> CodeGen::checkDumpPaths(
+    const std::filesystem::path &InputPath,
+    const std::filesystem::path &OutputPath) const noexcept {
+  if (!Conf.getCompilerConfigure().isDumpIR()) {
+    return {};
+  }
+  for (const auto *Name : {DumpIRName, DumpOptIRName, DumpObjectName}) {
+    for (const auto *Path : {&InputPath, &OutputPath}) {
+      if (!Path->empty() && isSameFile(*Path, Name)) {
+        spdlog::error("The dump option writes {} in the current directory, "
+                      "which is also the {} file."sv,
+                      Name, Path == &InputPath ? "input"sv : "output"sv);
+        return Unexpect(ErrCode::Value::IllegalPath);
+      }
+    }
+  }
+  return {};
+}
 
 bool CodeGen::usesNativeLinker(
     [[maybe_unused]] const Configure &Conf) noexcept {
@@ -118,16 +159,17 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
   }
 
   if (Conf.getCompilerConfigure().isDumpIR()) {
-    if (auto ErrorMessage = LLModule.printModuleToFile("wasm.ll");
+    if (auto ErrorMessage = LLModule.printModuleToFile(DumpIRName);
         unlikely(ErrorMessage)) {
-      spdlog::error("wasm.ll open error:{}"sv, ErrorMessage.string_view());
+      spdlog::error("{} open error:{}"sv, DumpIRName,
+                    ErrorMessage.string_view());
       return WasmEdge::Unexpect(WasmEdge::ErrCode::Value::IllegalPath);
     }
   }
 
   spdlog::info("codegen start"sv);
   if (Conf.getCompilerConfigure().isDumpIR()) {
-    if (auto ErrorMessage = LLModule.printModuleToFile("wasm-opt.ll")) {
+    if (auto ErrorMessage = LLModule.printModuleToFile(DumpOptIRName)) {
       // TODO:return error
       spdlog::error("printModuleToFile failed"sv);
       return Unexpect(ErrCode::Value::IllegalPath);
@@ -153,15 +195,15 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
   }
 
   if (Conf.getCompilerConfigure().isDumpIR()) {
-    std::ofstream OS("wasm.o", std::ios_base::binary);
+    std::ofstream OS(DumpObjectName, std::ios_base::binary);
     if (!OS) {
-      spdlog::error("wasm.o open error"sv);
+      spdlog::error("{} open error"sv, DumpObjectName);
       return Unexpect(ErrCode::Value::IllegalPath);
     }
     OS.write(OSVec.data(), static_cast<std::streamsize>(OSVec.size()));
     OS.close();
     if (!OS) {
-      spdlog::error("wasm.o write error"sv);
+      spdlog::error("{} write error"sv, DumpObjectName);
       return Unexpect(ErrCode::Value::IllegalPath);
     }
   }

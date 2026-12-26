@@ -331,7 +331,7 @@ Expect<void> outputNativeLibrary(const std::filesystem::path &OutputPath,
 
 Expect<void> outputWasmLibrary(Context LLContext,
                                const std::filesystem::path &OutputPath,
-                               Span<const Byte> Data,
+                               Span<const Byte> Data, uint32_t Version,
                                const MemoryBuffer &OSVec) noexcept {
   std::optional<Linker::TempGuard> SharedObject;
   EXPECTED_TRY(auto SharedObjectName,
@@ -421,6 +421,7 @@ Expect<void> outputWasmLibrary(Context LLContext,
     spdlog::error("{}"sv, Tables.error().Message);
     return Unexpect(ErrCode::Value::IllegalPath);
   }
+  Tables->BinaryVersion = Version;
 
   std::vector<Linker::UniversalWasmSection> Sections;
   for (auto Section = ObjFile.sections(); !ObjFile.isSectionEnd(Section);

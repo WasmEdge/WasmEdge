@@ -37,6 +37,9 @@ public:
     // When destroying this store manager, unlink all the registered module
     // instances.
     reset();
+    if (FailedMod) {
+      FailedMod.release()->terminate();
+    }
   }
 
   /// Get the length of the list of registered modules.
@@ -95,7 +98,9 @@ public:
     if (unlikely(Iter != NamedMod.cend())) {
       return Unexpect(ErrCode::Value::ModuleNameConflict);
     }
-    NamedMod.emplace(std::string(Name), ModInst);
+    // Make the entry first, so that a failed allocation registers nothing.
+    decltype(NamedMod) Entry;
+    Entry.emplace(std::string(Name), ModInst);
     // Link the module instance to this store manager.
     (const_cast<Instance::ModuleInstance *>(ModInst))
         ->linkStore(this, Name,
@@ -106,6 +111,7 @@ public:
                       std::unique_lock CallbackLock(Key.first->Mutex);
                       (Key.first->NamedMod).erase(Key.second);
                     });
+    NamedMod.merge(Entry);
     return {};
   }
 
@@ -130,13 +136,11 @@ private:
 
   /// Collect the instantiation failed module.
   void recycleModule(std::unique_ptr<Instance::ModuleInstance> &&Mod) {
-    if (FailedMod) {
-      auto *OldMod = FailedMod.release();
-      if (OldMod) {
-        OldMod->terminate();
-      }
-    }
+    auto *OldMod = FailedMod.release();
     FailedMod = std::move(Mod);
+    if (OldMod) {
+      OldMod->terminate();
+    }
   }
 
   /// \name Module name mapping.

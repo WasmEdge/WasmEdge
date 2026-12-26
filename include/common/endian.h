@@ -49,8 +49,14 @@ enum class Endian {
   native = WASMEDGE_ENDIAN_LITTLE_BYTE,
 };
 
+template <typename T> struct IsByteswapInteger : std::is_integral<T> {};
+#if defined(__SIZEOF_INT128__)
+template <> struct IsByteswapInteger<__int128> : std::true_type {};
+template <> struct IsByteswapInteger<unsigned __int128> : std::true_type {};
+#endif
+
 template <typename T> T byteswap(T V) {
-  static_assert(std::is_integral_v<T>);
+  static_assert(IsByteswapInteger<T>::value);
 #if defined(__GNUC__) || defined(__INTEL_COMPILER) || defined(__clang__)
   if constexpr (sizeof(T) == 2) {
     return static_cast<T>(__builtin_bswap16(static_cast<uint16_t>(V)));
@@ -58,15 +64,10 @@ template <typename T> T byteswap(T V) {
     return static_cast<T>(__builtin_bswap32(static_cast<uint32_t>(V)));
   } else if constexpr (sizeof(T) == 8) {
     return static_cast<T>(__builtin_bswap64(static_cast<uint64_t>(V)));
+  } else if constexpr (sizeof(T) == 16) {
+    return (static_cast<T>(__builtin_bswap64(static_cast<uint64_t>(V))) << 64) |
+           static_cast<T>(__builtin_bswap64(static_cast<uint64_t>(V >> 64)));
   }
-#if defined(__SIZEOF_INT128__)
-  else if constexpr (sizeof(T) == 16) {
-    return (static_cast<__int128_t>(__builtin_bswap64(static_cast<uint64_t>(V)))
-            << 64) |
-           static_cast<__int128_t>(
-               __builtin_bswap64(static_cast<uint64_t>(V >> 64)));
-  }
-#endif
 #elif defined(_MSC_VER)
   if constexpr (sizeof(T) == 2) {
     return static_cast<T>(_byteswap_ushort(static_cast<uint16_t>(V)));

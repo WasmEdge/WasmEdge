@@ -51,14 +51,14 @@ itself requires. A build for RV64GC, the baseline of the common Linux
 distributions, gives AOT code with the M, A, F, D, and C extensions.
 
 On s390x, AOT code for a generic binary uses the vector facility if the
-WasmEdge build itself uses it, because the runtime then passes references in
-vector registers.
+WasmEdge build itself uses it, because compiled modules call each other
+directly and then pass v128 values in vector registers.
 
 On ARMv7, AOT code for a generic binary uses the ARMv7-A instructions. The
 float ABI of the WasmEdge build sets the other extensions:
 
 - With the hard-float ABI, the code also uses NEON and needs a CPU that has
-  it, because the runtime passes references in NEON registers.
+  it, because compiled modules pass v128 values in NEON registers.
 - With the softfp ABI, the code also uses VFPv3 with 16 registers.
 - Without VFP, the code uses no floating-point registers.
 

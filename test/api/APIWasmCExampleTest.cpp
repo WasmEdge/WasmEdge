@@ -2483,6 +2483,34 @@ TEST(APIWasmCExampleTest, HostFuncChecksResultsCpp) {
   EXPECT_NE(nullptr, func->call(args, results));
 }
 
+TEST(APIWasmCExampleTest, ReleasedFuncLeavesViewCpp) {
+  auto engine = wasm::Engine::make();
+  auto store = wasm::Store::make(engine.get());
+  auto type = wasm::FuncType::make();
+  auto callback = [](const wasm::vec<wasm::Val> &,
+                     wasm::vec<wasm::Val> &) -> wasm::own<wasm::Trap> {
+    return nullptr;
+  };
+  auto first = wasm::Func::make(store.get(), type.get(), callback);
+  ASSERT_NE(nullptr, first);
+  auto table_type = wasm::TableType::make(
+      wasm::ValType::make(wasm::ValKind::FUNCREF), wasm::Limits(1));
+  auto table = wasm::Table::make(store.get(), table_type.get(), first.get());
+  ASSERT_NE(nullptr, table);
+  auto view = table->get(0);
+  ASSERT_NE(nullptr, view);
+  auto *func = static_cast<wasm::Func *>(view.get());
+  auto args = wasm::vec<wasm::Val>::make();
+  auto results = wasm::vec<wasm::Val>::make();
+  EXPECT_EQ(nullptr, func->call(args, results));
+
+  first.reset();
+  EXPECT_NE(nullptr, func->call(args, results));
+  auto second = wasm::Func::make(store.get(), type.get(), callback);
+  ASSERT_NE(nullptr, second);
+  EXPECT_NE(nullptr, func->call(args, results));
+}
+
 TEST(APIWasmCExampleTest, RefTypeTakesExternRefKindCpp) {
   auto engine = wasm::Engine::make();
   auto store = wasm::Store::make(engine.get());

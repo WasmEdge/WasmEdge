@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+#include "runtime/refheap.h"
 #include "wasm.h"
 
 #include "gtest/gtest.h"
@@ -1473,6 +1474,32 @@ TEST(APIWasmCUnitTest, Table) {
   EXPECT_EQ(1U, wasm_table_size(table_nomax));
   wasm_table_delete(table_nomax);
   wasm_tabletype_delete(ttype_nomax);
+
+  // A rejected set or grow does not box its reference. A box would take the
+  // slot that was released last.
+  {
+    auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
+    ASSERT_NE(nullptr, Heap);
+    int Before = 0;
+    int After = 0;
+    auto BoxBefore = Heap->boxExtern(&Before);
+    ASSERT_TRUE(BoxBefore);
+    Heap->unboxExtern(&Before);
+    wasm_foreign_t *unboxed = wasm_foreign_new(store);
+    ASSERT_NE(nullptr, unboxed);
+    wasm_ref_t *unboxed_ref = wasm_foreign_as_ref(unboxed);
+    EXPECT_FALSE(wasm_table_set(table, 100, unboxed_ref));
+    EXPECT_TRUE(wasm_table_grow(table, 0, unboxed_ref));
+    EXPECT_FALSE(wasm_table_grow(table, 10, unboxed_ref));
+    EXPECT_EQ(2U, wasm_table_size(table));
+    auto BoxAfter = Heap->boxExtern(&After);
+    ASSERT_TRUE(BoxAfter);
+    EXPECT_EQ(static_cast<uint32_t>(*BoxAfter),
+              static_cast<uint32_t>(*BoxBefore));
+    EXPECT_NE(*BoxAfter, *BoxBefore);
+    Heap->unboxExtern(&After);
+    wasm_foreign_delete(unboxed);
+  }
 
   // as_extern.
   wasm_extern_t *as_ext = wasm_table_as_extern(table);

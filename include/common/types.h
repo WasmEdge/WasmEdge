@@ -26,6 +26,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 #if !defined(__GNUC__) && !defined(__clang__) && defined(_M_X64)
@@ -389,73 +390,110 @@ private:
 
 /// FuncRef definition.
 namespace Runtime::Instance {
+class CompositeBase;
 class FunctionInstance;
-class StructInstance;
-class ArrayInstance;
+class ExceptionInstance;
 } // namespace Runtime::Instance
 
-/// RefType variant definition.
+/// RefType variant definition. A reference is one 64-bit word: a heap offset
+/// with the generation of its object in the high half, or a tagged i31 value.
+/// The type of a non-null reference comes from what the offset points to, and
+/// the type of a null reference comes from where it is used.
 struct RefVariant {
   // Constructors.
-  RefVariant() noexcept { setData<void>(TypeCode::ExternRef); }
-  RefVariant(const ValType &VT) noexcept { setData<void>(VT); }
-  RefVariant(const ValType &VT, const RefVariant &Val) noexcept {
-    setData(VT, Val.getPtr<void>());
-  }
-
-  template <typename T> RefVariant(const T *P) noexcept {
-    setData(TypeCode::ExternRef, reinterpret_cast<const void *>(P));
-  }
-  template <typename T> RefVariant(const ValType &VT, const T *P) noexcept {
-    setData(VT, reinterpret_cast<const void *>(P));
-  }
-  RefVariant(const Runtime::Instance::FunctionInstance *P) noexcept {
-    setData(TypeCode::FuncRef, reinterpret_cast<const void *>(P));
-  }
-  RefVariant(const Runtime::Instance::StructInstance *P) noexcept {
-    setData(TypeCode::StructRef, reinterpret_cast<const void *>(P));
-  }
-  RefVariant(const Runtime::Instance::ArrayInstance *P) noexcept {
-    setData(TypeCode::ArrayRef, reinterpret_cast<const void *>(P));
-  }
-
-  // Getter and setter for type.
-  const ValType getType() const noexcept {
-    return cxx20::bit_cast<ValType>(toArray()[0]);
-  }
-  void setType(const ValType &VT) noexcept {
-    std::memcpy(&Data, static_cast<const void *>(&VT), sizeof(VT));
-  }
-
-  // Getter for pointer.
-  template <typename T> T *getPtr() const noexcept {
-    return reinterpret_cast<T *>(static_cast<uintptr_t>(toArray()[1]));
-  }
+  RefVariant() noexcept = default;
 
   // Check whether it is null.
-  bool isNull() const { return getPtr<void>() == nullptr; }
+  bool isNull() const { return getOffset() == 0; }
 
-  // Getter for the raw data.
-  RawV128 getRawData() const noexcept { return Data; }
-
-private:
-  // Helper function for converting data to array.
-  std::array<uint64_t, 2> toArray() const noexcept {
-    return cxx20::bit_cast<std::array<uint64_t, 2>>(Data);
+  // Check whether both refer to the same instance or the same i31 value.
+  bool isSameRef(const RefVariant &Other) const noexcept {
+    return getOffset() == Other.getOffset();
   }
 
-  // Helper function to set the content.
-  template <typename T>
-  void setData(const ValType &VT, const T *Ptr = nullptr) noexcept {
-    setType(VT);
-    const uint64_t P = reinterpret_cast<uintptr_t>(Ptr);
-    std::memcpy(reinterpret_cast<unsigned char *>(&Data) + sizeof(uint64_t), &P,
-                sizeof(P));
+  // Make a function reference. The heap checks that `P` is a live function,
+  // so a pointer that the API gives gives a null reference if it is not one.
+  static RefVariant
+  makeFunc(const Runtime::Instance::FunctionInstance *P) noexcept {
+    return make(P);
+  }
+  // Make a function reference to the function slot at the heap offset `Off`.
+  static RefVariant makeFunc(uint64_t Off) noexcept { return make(Off); }
+  // Make a struct reference to the data slot at the heap offset `Off`.
+  static RefVariant makeStruct(uint64_t Off) noexcept { return make(Off); }
+  // Make an array reference to the data slot at the heap offset `Off`.
+  static RefVariant makeArray(uint64_t Off) noexcept { return make(Off); }
+  // Make an exception reference.
+  static RefVariant
+  makeException(const Runtime::Instance::ExceptionInstance *P) noexcept {
+    return make(P);
+  }
+  // Make an external reference to a host object. The host pointer goes into
+  // a box in the reference heap. A null pointer gives a null reference, and
+  // RefHeapFull means that the heap cannot box a non-null pointer.
+  WASMEDGE_EXPORT static Expect<RefVariant>
+  tryMakeExtern(const void *P) noexcept;
+  // Same as tryMakeExtern, but a full heap gives a null reference.
+  WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
+  // Release the box of the host pointer. Every external reference to it then
+  // decodes to null.
+  WASMEDGE_EXPORT static void releaseExtern(const void *P) noexcept;
+
+  // Getter for the heap offset with its generation, or the tagged i31 value.
+  uint64_t getOffset() const noexcept { return Word; }
+
+  // Getters for the referenced instance of each kind. A reference that does
+  // not hold a live instance of the kind gives null.
+  WASMEDGE_EXPORT const Runtime::Instance::FunctionInstance *
+  getFuncInst() const noexcept;
+  WASMEDGE_EXPORT const Runtime::Instance::ExceptionInstance *
+  getExceptionInst() const noexcept;
+  // Getter for the host object of an external reference, or null if the
+  // reference does not hold a box.
+  WASMEDGE_EXPORT const void *getExternHost() const noexcept;
+  template <typename T> T *getExternPtr() const noexcept {
+    return static_cast<T *>(const_cast<void *>(getExternHost()));
+  }
+
+  // Tag bit of an i31 value in the pointer word.
+  static constexpr uint32_t kI31Tag = 1U;
+
+  // Make an i31 reference from the low 31 bits of the value.
+  static RefVariant makeI31(uint32_t Value) noexcept {
+    return make(static_cast<uint64_t>((Value << 1) | kI31Tag));
+  }
+
+  // Get the 31-bit payload of an i31 reference, or nothing for any other
+  // reference.
+  std::optional<uint32_t> getI31() const noexcept {
+    const auto Off = getOffset();
+    if ((Off & kI31Tag) == 0U) {
+      return std::nullopt;
+    }
+    return static_cast<uint32_t>(Off) >> 1;
+  }
+
+private:
+  // Heap offset of the object at `P`, or 0 if `P` is not a live heap object.
+  WASMEDGE_EXPORT static uint64_t encode(const void *P) noexcept;
+
+  // Helper function to make a reference to the object at `P`.
+  template <typename T> static RefVariant make(const T *P) noexcept {
+    return make(P != nullptr ? encode(P) : UINT64_C(0));
+  }
+  // Helper function to make a reference to the heap offset or tagged i31
+  // value `Off`.
+  static RefVariant make(uint64_t Off) noexcept {
+    RefVariant Ref;
+    Ref.Word = Off;
+    return Ref;
   }
 
   // Member data.
-  RawV128 Data;
+  uint64_t Word = 0;
 };
+static_assert(sizeof(RefVariant) == sizeof(uint64_t));
+static_assert(std::is_trivially_copyable_v<RefVariant>);
 
 /// ValVariant for all value types.
 using ValVariant =
@@ -616,7 +654,7 @@ inline ValVariant ValueFromType(ValType Type) noexcept {
     return uint128_t(0U);
   case TypeCode::Ref:
   case TypeCode::RefNull:
-    return RefVariant(Type);
+    return RefVariant();
   default:
     assumingUnreachable();
   }
@@ -628,17 +666,11 @@ inline ValVariant ValueFromType(ValType Type) noexcept {
 
 inline const Runtime::Instance::FunctionInstance *
 retrieveFuncRef(const RefVariant &Val) {
-  if (Val.getType().getHeapTypeCode() != TypeCode::FuncRef) {
-    return nullptr;
-  }
-  return Val.getPtr<Runtime::Instance::FunctionInstance>();
+  return Val.getFuncInst();
 }
 
 template <typename T> inline T *retrieveExternRef(const RefVariant &Val) {
-  if (!Val.getType().isExternRefType()) {
-    return nullptr;
-  }
-  return Val.getPtr<T>();
+  return Val.getExternPtr<T>();
 }
 
 // <<<<<<<< Functions to retrieve reference inners <<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -723,7 +755,14 @@ private:
       return Value;
     } else if constexpr (sizeof(T) == 1) {
       return Value;
-    } else if constexpr (std::is_integral_v<T>) {
+    } else if constexpr (std::is_same_v<T, uint128>) {
+      return uint128(WasmEdge::byteswap(Value.high()),
+                     WasmEdge::byteswap(Value.low()));
+    } else if constexpr (std::is_same_v<T, int128>) {
+      return int128(static_cast<int64_t>(WasmEdge::byteswap(
+                        static_cast<uint64_t>(Value.high()))),
+                    WasmEdge::byteswap(Value.low()));
+    } else if constexpr (IsByteswapInteger<T>::value) {
       return WasmEdge::byteswap(Value);
     } else if constexpr (std::is_floating_point_v<T>) {
       uint64_t Tmp = 0U;

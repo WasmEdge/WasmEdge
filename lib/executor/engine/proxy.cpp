@@ -5,6 +5,8 @@
 #include "system/fault.h"
 
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace WasmEdge {
 namespace Executor {
@@ -37,6 +39,30 @@ Expect<void> callFromCompiled(Runtime::StackManager &StackMgr,
   return {};
 }
 
+template <typename T> struct ProxyWire {
+  using type = T;
+  static T decode(T Value) noexcept { return Value; }
+};
+
+template <typename T, typename WireT> struct ProxyWordWire {
+  static_assert(sizeof(T) == sizeof(WireT));
+  static_assert(std::is_trivially_copyable_v<T>);
+  using type = WireT;
+  static T decode(WireT Value) noexcept {
+    T Result;
+    std::memcpy(static_cast<void *>(&Result), &Value, sizeof(Result));
+    return Result;
+  }
+};
+
+template <>
+struct ProxyWire<RefVariant> : ProxyWordWire<RefVariant, uint64_t> {};
+template <> struct ProxyWire<ValType> : ProxyWordWire<ValType, uint64_t> {};
+template <> struct ProxyWire<bool> {
+  using type = uint32_t;
+  static bool decode(uint32_t Value) noexcept { return Value != 0; }
+};
+
 } // namespace
 
 template <typename RetT, typename... ArgsT>
@@ -44,7 +70,7 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
                                                         ArgsT...) noexcept> {
   template <Expect<RetT> (Executor::*Func)(Runtime::StackManager &,
                                            ArgsT...) noexcept>
-  static auto proxy(ArgsT... Args) {
+  static auto proxy(typename ProxyWire<ArgsT>::type... Args) {
 #if defined(__s390x__)
     // Required on s390x: materializing args prevents runtime failures in
     // release builds.
@@ -57,15 +83,17 @@ struct Executor::ProxyHelper<Expect<RetT> (Executor::*)(Runtime::StackManager &,
         return std::forward<decltype(A)>(A);
       }
     };
-    Expect<RetT> Res = (This->*Func)(*CurrentStack, Materialize(Args)...);
+    Expect<RetT> Res = (This->*Func)(
+        *CurrentStack, ProxyWire<ArgsT>::decode(Materialize(Args))...);
 #else
-    Expect<RetT> Res = (This->*Func)(*CurrentStack, Args...);
+    Expect<RetT> Res =
+        (This->*Func)(*CurrentStack, ProxyWire<ArgsT>::decode(Args)...);
 #endif
     if (unlikely(!Res)) {
       Fault::emitFault(Res.error());
     }
     if constexpr (std::is_same_v<RetT, RefVariant>) {
-      return (*Res).getRawData();
+      return (*Res).getOffset();
     } else if constexpr (!std::is_void_v<RetT>) {
       return *Res;
     }
@@ -185,14 +213,16 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
 
   assuming(ModInst);
   const auto *FuncInst = retrieveFuncRef(*Ref);
-  assuming(FuncInst);
+  if (unlikely(FuncInst == nullptr)) {
+    return Unexpect(ErrCode::Value::UninitializedElement);
+  }
 
-  EXPECTED_TRY(checkLazyCompilation(FuncInst));
-
-  if (!Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
-                                  *Ref)) {
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
+
+  EXPECTED_TRY(checkLazyCompilation(FuncInst));
 
   const auto &FuncType = FuncInst->getFuncType();
   const uint32_t ParamsSize =
@@ -214,11 +244,15 @@ Executor::proxyCallIndirect(Runtime::StackManager &StackMgr,
 Expect<void>
 Executor::proxyCallRef(Runtime::StackManager &StackMgr,
                        const Runtime::Instance::ModuleInstance *ModInst,
-                       const RefVariant Ref, const ValVariant *Args,
-                       ValVariant *Rets) noexcept {
+                       const uint32_t TypeIdx, const RefVariant Ref,
+                       const ValVariant *Args, ValVariant *Rets) noexcept {
   const auto *FuncInst = retrieveFuncRef(Ref);
   if (unlikely(!FuncInst)) {
     return Unexpect(ErrCode::Value::AccessNullFunc);
+  }
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
+    return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
   EXPECTED_TRY(checkLazyCompilation(FuncInst));
@@ -246,7 +280,7 @@ Executor::proxyRefFunc(Runtime::StackManager &,
                        const uint32_t FuncIdx) noexcept {
   auto *FuncInst = getFuncInstByIdx(ModInst, FuncIdx);
   assuming(FuncInst);
-  return RefVariant(ValType(TypeCode::Ref, TypeCode::FuncRef), FuncInst);
+  return RefVariant::makeFunc(FuncInst->getHeapOffset());
 }
 
 Expect<RefVariant>
@@ -283,14 +317,11 @@ Expect<RefVariant> Executor::proxyArrayNew(
     const uint32_t TypeIdx, const uint32_t Length, const ValVariant *Args,
     const uint32_t ArgSize) noexcept {
   assuming(ArgSize == 0 || ArgSize == 1 || ArgSize == Length);
-  if (ArgSize == 0) {
-    return arrayNew(ModInst, TypeIdx, Length);
-  } else if (ArgSize == 1) {
-    return arrayNew(ModInst, TypeIdx, Length, {Args[0]});
-  } else {
-    return arrayNew(ModInst, TypeIdx, Length,
-                    Span<const ValVariant>(Args, ArgSize));
-  }
+  const ArrayInit Init = ArgSize == 0        ? ArrayInit::Default
+                         : ArgSize == Length ? ArrayInit::Fixed
+                                             : ArrayInit::Repeat;
+  return arrayNew(ModInst, TypeIdx, Length, Init,
+                  Span<const ValVariant>(Args, ArgSize));
 }
 
 Expect<RefVariant> Executor::proxyArrayNewData(
@@ -326,11 +357,7 @@ Executor::proxyArraySet(Runtime::StackManager &,
 
 Expect<uint32_t> Executor::proxyArrayLen(Runtime::StackManager &,
                                          const RefVariant Ref) noexcept {
-  auto *Inst = Ref.getPtr<Runtime::Instance::ArrayInstance>();
-  if (Inst == nullptr) {
-    return Unexpect(ErrCode::Value::AccessNullArray);
-  }
-  return Inst->getLength();
+  return arrayLen(Ref);
 }
 
 Expect<void> Executor::proxyArrayFill(
@@ -567,12 +594,11 @@ Expect<void *> Executor::proxyTableGetFuncSymbol(
   }
 
   const auto *FuncInst = retrieveFuncRef(*Ref);
-  assuming(FuncInst);
-  // Check the function type; the same module and type index need no matching.
-  if ((FuncInst->getModule() != ModInst ||
-       FuncInst->getTypeIndex() != FuncTypeIdx) &&
-      !Runtime::Matcher::matchRef(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
-                                  *Ref)) {
+  if (unlikely(FuncInst == nullptr)) {
+    return Unexpect(ErrCode::Value::UninitializedElement);
+  }
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, FuncTypeIdx),
+                                   *FuncInst)) {
     return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
   }
 
@@ -591,11 +617,17 @@ Expect<void *> Executor::proxyTableGetFuncSymbol(
 
 Expect<void *> Executor::proxyRefGetFuncSymbol(
     Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
-    const RefVariant Ref,
+    const uint32_t TypeIdx, const RefVariant Ref,
     Runtime::Instance::ModuleInstance::ModuleContext **CalleeCtxOut) noexcept {
   *CalleeCtxOut = nullptr;
   const auto *FuncInst = retrieveFuncRef(Ref);
-  assuming(FuncInst);
+  if (unlikely(FuncInst == nullptr)) {
+    return Unexpect(ErrCode::Value::AccessNullFunc);
+  }
+  if (!Runtime::Matcher::matchFunc(ModInst, ValType(TypeCode::Ref, TypeIdx),
+                                   *FuncInst)) {
+    return Unexpect(ErrCode::Value::IndirectCallTypeMismatch);
+  }
   if (likely(FuncInst->isCompiledFunction())) {
     if (FuncInst->getModule() != ModInst) {
       *CalleeCtxOut = &const_cast<Runtime::Instance::ModuleInstance *>(
@@ -649,7 +681,7 @@ Executor::proxyThrow(Runtime::StackManager &,
 
 Expect<void> Executor::proxyThrowRef(Runtime::StackManager &,
                                      const RefVariant Ref) noexcept {
-  const auto *ExnInst = Ref.getPtr<Runtime::Instance::ExceptionInstance>();
+  const auto *ExnInst = Ref.getExceptionInst();
   if (unlikely(ExnInst == nullptr)) {
     return Unexpect(ErrCode::Value::AccessNullException);
   }
@@ -675,11 +707,15 @@ Executor::proxyCatchPop(Runtime::StackManager &,
     const auto *Inst = PendingExn.Inst;
     if (Inst == nullptr) {
       assuming(ModInst);
-      Inst = const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
-                 ->newException(
-                     TagInst, std::vector<ValVariant>(PendingExn.getPayload()));
+      auto Res = const_cast<Runtime::Instance::ModuleInstance *>(ModInst)
+                     ->newException(TagInst, PendingExn.getPayload());
+      if (unlikely(!Res)) {
+        PendingExn = {};
+        return Unexpect(Res);
+      }
+      Inst = *Res;
     }
-    Out[Idx] = RefVariant(ValType(TypeCode::Ref, TypeCode::ExnRef), Inst);
+    Out[Idx] = RefVariant::makeException(Inst);
   }
   PendingExn = {};
   return {};

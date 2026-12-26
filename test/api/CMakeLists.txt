@@ -48,6 +48,8 @@ add_test(wasmedgeAPIWasmCTests wasmedgeAPIWasmCTests)
 target_include_directories(wasmedgeAPIWasmCTests
   PUBLIC
   ${PROJECT_SOURCE_DIR}/thirdparty/wasm
+  PRIVATE
+  ${PROJECT_SOURCE_DIR}/include
 )
 
 target_link_libraries(wasmedgeAPIWasmCTests

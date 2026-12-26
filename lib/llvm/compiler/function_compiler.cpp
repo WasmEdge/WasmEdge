@@ -4,9 +4,11 @@
 #include "compiler/function_compiler.h"
 
 #include "runtime/instance/function.h"
+#include "runtime/refheap.h"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <limits>
 
 using namespace std::literals;
@@ -74,9 +76,8 @@ FunctionCompiler::FunctionCompiler(LLVM::Compiler::CompileContext &Context,
       Builder.createStore(Arg, (LocalIt++)->second);
     }
     for (const auto &Type : Locals) {
-      Builder.createStore(
-          toLLVMConstantZero(LLContext, Type, Context.CompositeTypes),
-          (LocalIt++)->second);
+      Builder.createStore(toLLVMConstantZero(LLContext, Type),
+                          (LocalIt++)->second);
     }
   }
 }
@@ -88,6 +89,35 @@ LLVM::BasicBlock FunctionCompiler::getTrapBB(ErrCode::Value Error) noexcept {
   auto BB = LLVM::BasicBlock::create(LLContext, F.Fn, "trap");
   TrapBB.emplace(Error, BB);
   return BB;
+}
+
+LLVM::Value FunctionCompiler::createRefGetFuncSymbol(LLVM::Type FTy,
+                                                     uint32_t TypeIndex,
+                                                     LLVM::Value Ref) noexcept {
+  return Builder.createCall(
+      Context.getIntrinsic(
+          Builder, Executable::Intrinsics::kRefGetFuncSymbol,
+          LLVM::Type::getFunctionType(FTy.getPointerTo(),
+                                      {Context.Int8PtrTy, Context.Int32Ty,
+                                       Context.RefTy,
+                                       Context.ModCtxPtrTy.getPointerTo()},
+                                      false)),
+      {Context.getModuleInst(Builder, ModCtx), LLContext.getInt32(TypeIndex),
+       Ref, CalleeCtxSlot});
+}
+
+void FunctionCompiler::createCallRef(uint32_t TypeIndex, LLVM::Value Ref,
+                                     LLVM::Value Args,
+                                     LLVM::Value Rets) noexcept {
+  Builder.createCall(Context.getIntrinsic(
+                         Builder, Executable::Intrinsics::kCallRef,
+                         LLVM::Type::getFunctionType(
+                             Context.VoidTy,
+                             {Context.Int8PtrTy, Context.Int32Ty, Context.RefTy,
+                              Context.Int8PtrTy, Context.Int8PtrTy},
+                             false)),
+                     {Context.getModuleInst(Builder, ModCtx),
+                      LLContext.getInt32(TypeIndex), Ref, Args, Rets});
 }
 
 LLVM::Value FunctionCompiler::getTmpValues(size_t Num) noexcept {
@@ -325,10 +355,8 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_null: {
       const auto Label = Instr.getJump().TargetIndex;
-      auto Value = Builder.createBitCast(stackPop(), Context.Int64x2Ty);
-      auto Cond = Builder.createICmpEQ(
-          Builder.createExtractElement(Value, LLContext.getInt64(1)),
-          LLContext.getInt64(0));
+      auto Value = stackPop();
+      auto Cond = Builder.createICmpEQ(Value, LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_null.end");
       Builder.createCondBr(Cond, getLabel(Label), Next);
@@ -338,11 +366,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_non_null: {
       const auto Label = Instr.getJump().TargetIndex;
-      auto Cond = Builder.createICmpNE(
-          Builder.createExtractElement(
-              Builder.createBitCast(Stack.back(), Context.Int64x2Ty),
-              LLContext.getInt64(1)),
-          LLContext.getInt64(0));
+      auto Cond = Builder.createICmpNE(Stack.back(), LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next =
           LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_non_null.end");
@@ -353,7 +377,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_cast:
     case OpCode::Br_on_cast_fail: {
-      auto Ref = Builder.createBitCast(Stack.back(), Context.Int64x2Ty);
+      auto Ref = Stack.back();
       const auto Label = Instr.getBrCast().Jump.TargetIndex;
       std::array<uint8_t, 16> Buf = {0};
       std::copy_n(Instr.getBrCast().RType2.getRawData().cbegin(), 8,
@@ -367,8 +391,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
               Builder, Executable::Intrinsics::kRefTest,
               LLVM::Type::getFunctionType(
                   Context.Int32Ty,
-                  {Context.Int8PtrTy, Context.Int64x2Ty, Context.Int64Ty},
-                  false)),
+                  {Context.Int8PtrTy, Context.RefTy, Context.Int64Ty}, false)),
           {Context.getModuleInst(Builder, ModCtx), Ref, VType});
       auto Cond = (Instr.getOpCode() == OpCode::Br_on_cast)
                       ? Builder.createICmpNE(IsRefTest, LLContext.getInt32(0))
@@ -498,15 +521,15 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
           OkBB, getTrapBB(ErrCode::Value::TableOutOfBounds));
       Builder.positionAtEnd(OkBB);
       stackPush(Builder.createLoad(
-          Context.Int64x2Ty,
+          Context.RefTy,
           Builder.createInBoundsGEP1(
-              Context.Int64x2Ty, Context.getTable(Builder, ModCtx, TableIndex),
+              Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
               Off)));
       break;
     }
     case OpCode::Table__set: {
       const auto TableIndex = Instr.getTargetIndex();
-      auto Ref = Builder.createBitCast(stackPop(), Context.Int64x2Ty);
+      auto Ref = stackPop();
       auto Off = Builder.createZExt(stackPop(), Context.Int64Ty);
       auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "t_set.ok");
       Builder.createCondBr(
@@ -516,8 +539,8 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
       Builder.positionAtEnd(OkBB);
       Builder.createStore(
           Ref, Builder.createInBoundsGEP1(
-                   Context.Int64x2Ty,
-                   Context.getTable(Builder, ModCtx, TableIndex), Off));
+                   Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
+                   Off));
       break;
     }
     case OpCode::Table__init: {
@@ -573,7 +596,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
                                    LLVM::Type::getFunctionType(
                                        Context.Int64Ty,
                                        {Context.Int8PtrTy, Context.Int32Ty,
-                                        Context.Int64x2Ty, Context.Int64Ty},
+                                        Context.RefTy, Context.Int64Ty},
                                        false)),
               {Context.getModuleInst(Builder, ModCtx),
                LLContext.getInt32(Instr.getTargetIndex()), Val, NewSize}),
@@ -593,9 +616,9 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
       Builder.createCall(
           Context.getIntrinsic(
               Builder, Executable::Intrinsics::kTableFill,
-              LLVM::Type::getFunctionType(Context.Int32Ty,
+              LLVM::Type::getFunctionType(Context.VoidTy,
                                           {Context.Int8PtrTy, Context.Int32Ty,
-                                           Context.Int64Ty, Context.Int64x2Ty,
+                                           Context.Int64Ty, Context.RefTy,
                                            Context.Int64Ty},
                                           false)),
           {Context.getModuleInst(Builder, ModCtx),
@@ -1347,9 +1370,9 @@ void FunctionCompiler::compileTryTableOp(
         }
       }
       if (C->IsRef) {
-        stackPush(Builder.createValuePtrLoad(
-            Context.Int64x2Ty, Out, Context.Int8Ty,
-            static_cast<uint64_t>(OutIdx) * LLVM::kValSize));
+        stackPush(Builder.createValuePtrLoad(Context.RefTy, Out, Context.Int8Ty,
+                                             static_cast<uint64_t>(OutIdx) *
+                                                 LLVM::kValSize));
       }
       endTmpValues();
       setLableJumpPHI(C->LabelIndex);
@@ -1396,19 +1419,18 @@ void FunctionCompiler::compileThrowOp(const uint32_t TagIndex) noexcept {
 }
 
 void FunctionCompiler::compileThrowRefOp() noexcept {
-  auto Ref = Builder.createBitCast(stackPop(), Context.Int64x2Ty);
+  auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "throw_ref.ok");
-  auto IsRefNotNull = Builder.createLikely(Builder.createICmpNE(
-      Builder.createExtractElement(Ref, LLContext.getInt64(1)),
-      LLContext.getInt64(0)));
+  auto IsRefNotNull =
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullException));
   Builder.positionAtEnd(OkBB);
 
   Builder.createCall(
-      Context.getIntrinsic(Builder, Executable::Intrinsics::kThrowRef,
-                           LLVM::Type::getFunctionType(
-                               Context.VoidTy, {Context.Int64x2Ty}, false)),
+      Context.getIntrinsic(
+          Builder, Executable::Intrinsics::kThrowRef,
+          LLVM::Type::getFunctionType(Context.VoidTy, {Context.RefTy}, false)),
       {Ref});
 
   Builder.createBr(getEHDispatchTarget());
@@ -1518,10 +1540,92 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
   }
 }
 
+LLVM::Value
+FunctionCompiler::compileFuncSlotDecode(LLVM::Value Ref,
+                                        LLVM::BasicBlock SlowBB) noexcept {
+  using Runtime::HeapKind;
+  using Runtime::RefHeap;
+  using Runtime::RefHeapDescriptor;
+  auto Desc = Context.getRefHeap(Builder, ExecCtx);
+  auto LoadDesc = [&](uint64_t Field, LLVM::Type Ty) {
+    return Builder.createLoad(
+        Ty, Builder.createBitCast(
+                Builder.createInBoundsGEP1(Context.Int8Ty, Desc,
+                                           LLContext.getInt64(Field)),
+                Ty.getPointerTo()));
+  };
+  auto Off = Builder.createTrunc(Ref, Context.Int32Ty);
+  auto Generation = Builder.createTrunc(
+      Builder.createLShr(Ref, LLContext.getInt64(32)), Context.Int32Ty);
+  auto Rel = Builder.createSub(
+      Off, LLContext.getInt32(RefHeap::getPartBase(HeapKind::Function)));
+  auto Top = Builder.createLoad(
+      Context.Int32Ty,
+      LoadDesc(offsetof(RefHeapDescriptor, FuncTop), Context.Int32PtrTy));
+  Top.setOrdering(LLVMAtomicOrderingAcquire);
+  Top.setAlignment(4);
+  auto InPart = Builder.createAnd(
+      Builder.createICmpULT(Rel, Top),
+      Builder.createICmpEQ(
+          Builder.createAnd(
+              Rel, LLContext.getInt32(
+                       RefHeap::getSlotStride(HeapKind::Function) - 1)),
+          LLContext.getInt32(0)));
+  auto InPartBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.in_part");
+  Builder.createCondBr(Builder.createLikely(InPart), InPartBB, SlowBB);
+  Builder.positionAtEnd(InPartBB);
+
+  auto Pos = Builder.createShl(
+      Builder.createZExt(
+          Builder.createAnd(Off, LLContext.getInt32(~RefHeap::kTagObject)),
+          Context.Int64Ty),
+      LLContext.getInt64(RefHeap::kObjectShift));
+  assuming(Context.HeapMode);
+  Context.DecodesHeapOffsets = true;
+  LLVM::Value SlotPtr;
+  if (*Context.HeapMode == Runtime::HeapMode::Flat) {
+    SlotPtr = Builder.createInBoundsGEP1(
+        Context.Int8Ty,
+        LoadDesc(offsetof(RefHeapDescriptor, ObjectBase), Context.Int8PtrTy),
+        Pos);
+  } else {
+    auto Table =
+        LoadDesc(offsetof(RefHeapDescriptor, ObjectTable), Context.Int8PtrTy);
+    auto Entry = Builder.createLoad(
+        Context.Int8PtrTy,
+        Builder.createInBoundsGEP1(
+            Context.Int8PtrTy,
+            Builder.createBitCast(Table, Context.Int8PtrPtrTy),
+            Builder.createLShr(Pos, LLContext.getInt64(RefHeap::kChunkShift))));
+    Entry.setOrdering(LLVMAtomicOrderingMonotonic);
+    Entry.setAlignment(alignof(void *));
+    SlotPtr = Builder.createInBoundsGEP1(
+        Context.Int8Ty, Entry,
+        Builder.createAnd(Pos, LLContext.getInt64(RefHeap::kChunkSize - 1)));
+  }
+  auto Live = Builder.createLoad(
+      Context.Int32Ty,
+      Builder.createBitCast(
+          Builder.createInBoundsGEP1(
+              Context.Int8Ty, SlotPtr,
+              LLContext.getInt64(offsetof(Runtime::HeapHeader, Generation))),
+          Context.Int32PtrTy));
+  Live.setOrdering(LLVMAtomicOrderingAcquire);
+  Live.setAlignment(4);
+  auto LiveBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.live");
+  Builder.createCondBr(
+      Builder.createLikely(Builder.createAnd(
+          Builder.createICmpEQ(Live, Generation),
+          Builder.createICmpNE(Generation, LLContext.getInt32(0)))),
+      LiveBB, SlowBB);
+  Builder.positionAtEnd(LiveBB);
+  return Builder.createInBoundsGEP1(
+      Context.Int8Ty, SlotPtr, LLContext.getInt64(sizeof(Runtime::HeapHeader)));
+}
+
 void FunctionCompiler::compileIndirectCallOp(
     const uint32_t TableIndex, const uint32_t FuncTypeIndex) noexcept {
   auto TryFastBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.tryfast");
-  auto NonNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.nonnull");
   auto FastBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.fast");
   auto SlowBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.slow");
   auto NotNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.not_null");
@@ -1578,19 +1682,13 @@ void FunctionCompiler::compileIndirectCallOp(
         TryFastBB, SlowBB);
     Builder.positionAtEnd(TryFastBB);
 
-    auto FuncRef = Builder.createLoad(
-        Context.Int64x2Ty,
+    auto FuncInstInt = Builder.createLoad(
+        Context.RefTy,
         Builder.createInBoundsGEP1(
-            Context.Int64x2Ty, Context.getTable(Builder, ModCtx, TableIndex),
+            Context.RefTy, Context.getTable(Builder, ModCtx, TableIndex),
             Idx64));
-    auto FuncInstInt =
-        Builder.createExtractElement(FuncRef, LLContext.getInt64(1));
-    Builder.createCondBr(Builder.createLikely(Builder.createICmpNE(
-                             FuncInstInt, LLContext.getInt64(0))),
-                         NonNullBB, SlowBB);
-    Builder.positionAtEnd(NonNullBB);
 
-    auto FuncInstPtr = Builder.createIntToPtr(FuncInstInt, Context.Int8PtrTy);
+    auto FuncInstPtr = compileFuncSlotDecode(FuncInstInt, SlowBB);
     auto LoadField = [&](uint64_t Off, LLVM::Type Ty) {
       return Builder.createLoad(
           Ty, Builder.createBitCast(
@@ -1748,20 +1846,14 @@ void FunctionCompiler::compileReturnCallOp(
     auto NotNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "rc.not_null");
     auto IsNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "rc.is_null");
     auto Ref = Builder.createCall(
-        Context.getIntrinsic(Builder, Executable::Intrinsics::kRefFunc,
-                             LLVM::Type::getFunctionType(
-                                 Context.Int64x2Ty,
-                                 {Context.Int8PtrTy, Context.Int32Ty}, false)),
+        Context.getIntrinsic(
+            Builder, Executable::Intrinsics::kRefFunc,
+            LLVM::Type::getFunctionType(
+                Context.RefTy, {Context.Int8PtrTy, Context.Int32Ty}, false)),
         {Context.getModuleInst(Builder, ModCtx),
          LLContext.getInt32(FuncIndex)});
-    auto FPtr = Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kRefGetFuncSymbol,
-            LLVM::Type::getFunctionType(FTy.getPointerTo(),
-                                        {Context.Int8PtrTy, Context.Int64x2Ty,
-                                         Context.ModCtxPtrTy.getPointerTo()},
-                                        false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, CalleeCtxSlot});
+    auto FPtr = createRefGetFuncSymbol(
+        FTy, std::get<0>(Context.Functions[FuncIndex]), Ref);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -1935,11 +2027,10 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   auto IsNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.is_null");
   auto EndBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.end");
 
-  auto Ref = Builder.createBitCast(stackPop(), Context.Int64x2Ty);
+  auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.ref_not_null");
-  auto IsRefNotNull = Builder.createLikely(Builder.createICmpNE(
-      Builder.createExtractElement(Ref, LLContext.getInt64(1)),
-      LLContext.getInt64(0)));
+  auto IsRefNotNull =
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullFunc));
   Builder.positionAtEnd(OkBB);
@@ -1970,14 +2061,7 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   std::vector<LLVM::Value> FPtrRetsVec;
   FPtrRetsVec.reserve(RetSize);
   {
-    auto FPtr = Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kRefGetFuncSymbol,
-            LLVM::Type::getFunctionType(FTy.getPointerTo(),
-                                        {Context.Int8PtrTy, Context.Int64x2Ty,
-                                         Context.ModCtxPtrTy.getPointerTo()},
-                                        false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, CalleeCtxSlot});
+    auto FPtr = createRefGetFuncSymbol(FTy, TypeIndex, Ref);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -2017,14 +2101,7 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
-    Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kCallRef,
-            LLVM::Type::getFunctionType(Context.VoidTy,
-                                        {Context.Int8PtrTy, Context.Int64x2Ty,
-                                         Context.Int8PtrTy, Context.Int8PtrTy},
-                                        false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, Args, Rets});
+    createCallRef(TypeIndex, Ref, Args, Rets);
 
     if (RetSize == 0) {
       // nothing to do
@@ -2055,11 +2132,10 @@ void FunctionCompiler::compileReturnCallRefOp(
   auto NotNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.not_null");
   auto IsNullBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.is_null");
 
-  auto Ref = Builder.createBitCast(stackPop(), Context.Int64x2Ty);
+  auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.ref_not_null");
-  auto IsRefNotNull = Builder.createLikely(Builder.createICmpNE(
-      Builder.createExtractElement(Ref, LLContext.getInt64(1)),
-      LLContext.getInt64(0)));
+  auto IsRefNotNull =
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullFunc));
   Builder.positionAtEnd(OkBB);
@@ -2084,14 +2160,7 @@ void FunctionCompiler::compileReturnCallRefOp(
   }
 
   {
-    auto FPtr = Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kRefGetFuncSymbol,
-            LLVM::Type::getFunctionType(FTy.getPointerTo(),
-                                        {Context.Int8PtrTy, Context.Int64x2Ty,
-                                         Context.ModCtxPtrTy.getPointerTo()},
-                                        false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, CalleeCtxSlot});
+    auto FPtr = createRefGetFuncSymbol(FTy, TypeIndex, Ref);
     Builder.createCondBr(
         Builder.createLikely(Builder.createNot(Builder.createIsNull(FPtr))),
         NotNullBB, IsNullBB);
@@ -2129,14 +2198,7 @@ void FunctionCompiler::compileReturnCallRefOp(
     Builder.createArrayPtrStore(Span<LLVM::Value>(ArgsVec.begin() + 2, ArgSize),
                                 Args, Context.Int8Ty, LLVM::kValSize);
 
-    Builder.createCall(
-        Context.getIntrinsic(
-            Builder, Executable::Intrinsics::kCallRef,
-            LLVM::Type::getFunctionType(Context.VoidTy,
-                                        {Context.Int8PtrTy, Context.Int64x2Ty,
-                                         Context.Int8PtrTy, Context.Int8PtrTy},
-                                        false)),
-        {Context.getModuleInst(Builder, ModCtx), Ref, Args, Rets});
+    createCallRef(TypeIndex, Ref, Args, Rets);
 
     if (RetSize == 1) {
       auto Ret = Builder.createValuePtrLoad(RTy, Rets, Context.Int8Ty);

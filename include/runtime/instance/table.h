@@ -40,13 +40,9 @@ public:
   TableInstance() = delete;
   TableInstance(const AST::TableType &TType,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
-      : TableInstance(TType, RefVariant(TType.getRefType()), SizeLim) {
+      : TableInstance(TType, RefVariant(), SizeLim) {
     // The reference type should be nullable because there is no initial ref.
-    // This constructor only handles abstract heap types correctly for null
-    // refs. For concrete type indices, the caller should use the two-arg
-    // constructor with a properly initialized RefVariant.
     assuming(TType.getRefType().isNullableRefType());
-    assuming(TType.getRefType().isAbsHeapType());
   }
   /// The table size stays 0 if the allocation of the initial size failed.
   TableInstance(const AST::TableType &TType, const RefVariant &InitVal,
@@ -108,12 +104,9 @@ public:
            Offset + Length <= Limit;
   }
 
-  /// Grow table with initialization value.
-  bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
-    using namespace std::literals;
-    if (Count == 0) {
-      return true;
-    }
+  /// Whether the limits of the table and the configured size limit allow it to
+  /// grow by `Count` elements.
+  bool canGrow(const uint64_t Count) const noexcept {
     uint64_t MaxSizeCaped = getMaxAddress(TabType.getLimit().getAddrType());
     const uint64_t Min = TabType.getLimit().getMin();
     assuming(MaxSizeCaped >= Min);
@@ -121,14 +114,22 @@ public:
       const uint64_t Max = TabType.getLimit().getMax();
       MaxSizeCaped = std::min(Max, MaxSizeCaped);
     }
-    if (Count > MaxSizeCaped - Min) {
-      return false;
-    }
     assuming(SizeLimit >= Min);
-    if (Count > SizeLimit - Min) {
-      spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
-                    "size in configuration."sv,
-                    SizeLimit);
+    return Count <= MaxSizeCaped - Min && Count <= SizeLimit - Min;
+  }
+
+  /// Grow table with initialization value.
+  bool growTable(const uint64_t Count, const RefVariant &Val) noexcept {
+    using namespace std::literals;
+    if (Count == 0) {
+      return true;
+    }
+    if (!canGrow(Count)) {
+      if (Count > SizeLimit - TabType.getLimit().getMin()) {
+        spdlog::error("Table Instance: Table grow failed, exceeded limited {} "
+                      "size in configuration."sv,
+                      SizeLimit);
+      }
       return false;
     }
     return growRefs(Count, Val);

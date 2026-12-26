@@ -240,8 +240,8 @@ call" test of S1 §13.
   because the generation of the box ended. The pointer in a box is read under the
   mutex of the boxes, so a read never races the release.
 - The finalizer of a host object runs when the last handle is deleted, as at
-  `e4284a28a`. S2 keeps this time: an extern record holds only a weak share of
-  the host info (decided 2026-12-26, S2 §11).
+  `e4284a28a`. S2 keeps this rule and counts the handles of all stores (decided
+  2026-12-26, S2 §11).
 - A coredump finds a function by the whole word. A stale word gives the
   "missing" entry, never a wrong function.
 - The layout digest covers the new fields of `HeapHeader`, `Block`, and `Part`,

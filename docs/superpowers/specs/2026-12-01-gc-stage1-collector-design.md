@@ -3170,7 +3170,7 @@ nothing roots for the caller (§3).
   caller holds an authority for its module.
 - `WasmEdge_ValueGetExternRef` (`lib/api/wasmedge.cpp`) and every other
   raw-pointer accessor return null for a box with the Wasm C API tag
-  (S2 §11), also after the source store cleared the record. A Wasm C API
+  (S2 §11), also after the last handle of the host object is gone. A Wasm C API
   conversion of a default-tag box gives null, as before.
 - `TableInstance::getRefs` (`include/runtime/instance/table.h`) returns a
   span over the table buffer. It is valid only in the running state
@@ -3781,7 +3781,7 @@ offsets of:
 
 In S2 the shared state block also has a Wasm C API layout digest, because
 handles cross attached copies (S2 §11). It covers the admission record, the
-backing block, the manager entry, the extern record, and every wrapper class.
+backing block, the manager entry, the foreign object, and every wrapper class.
 Today these types are private to `lib/api/wasm_c.cpp`. S2 moves them to a
 private header in `lib/api/`. The code that creates or attaches the shared state
 includes it and computes the digest at compile time, so a plugin does not see
@@ -4389,14 +4389,15 @@ Leaf locks, under which a thread takes no other lock:
 - The finalization queue mutex (S2 §6).
 - The progress mutex (S2 §7).
 - The controller mutator registry mutex and its condition variable.
-- The record mutex and the block mutex of the Wasm C API (S2 §11). The block
-  mutex guards only the wrapper list, the record map, and the admission state.
-  The retained roots of a store
-  use a shared root registry (level 6) with its own mutex. A section under the
-  block mutex touches at most the result count of the signature in caller
-  storage. The clear of C++ results also runs under the block mutex, in a
-  release section or in the admission section that refuses the call. It reads
-  one immutable field of at most that many wrappers.
+- The mutex of a foreign object and the block mutex of the Wasm C API (S2 §11).
+  The first guards only the host info of that object. The block mutex guards
+  only the wrapper list, the set of returned objects, the kept objects of global
+  wrappers, and the admission state. The retained roots of a store use a shared
+  root registry (level 6) with its own mutex. A section under the block mutex
+  touches at most the result count of the signature in caller storage. The clear
+  of C++ results also runs under the block mutex, in a release section or in the
+  admission section that refuses the call. It reads one immutable field of at
+  most that many wrappers.
 - The init mutex of a runtime copy, taken after the platform loader lock and
   never before it (S1 §10).
 - The plugin registry mutex (S1 §10).
@@ -5387,7 +5388,7 @@ Handles and results:
 - (S2) A `*Retained` getter of a table slot that holds a tombstone returns
   the reference with its type.
 - `WasmEdge_ValueGetExternRef` of a Wasm C API box returns null, also
-  after the source store cleared the record. A Wasm C API conversion of a
+  after the last handle of the host object is gone. A Wasm C API conversion of a
   default-tag box gives null.
 
 ### §9 Snapshot, restore, and automatic dumps

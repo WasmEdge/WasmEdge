@@ -5551,6 +5551,40 @@ TEST(WasiTest, PathOpenTruncate) {
   Env.fini();
 }
 
+TEST(WasiTest, PathFilestatSetTimesOmit) {
+  // Test path_filestat_set_times when both timestamps are omitted.
+  //
+  //   1.  An existing file succeeds.
+  //   2.  A missing file fails with ENOENT when following symlinks.
+  //   3.  A missing file fails with ENOENT when not following symlinks.
+  SymlinkTestRoot Root("wasmedge-wasi-set-times-omit");
+  writeFile(Root.Path / "data.txt", "hello");
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  const auto SetTimes = [&](std::string_view Name,
+                            __wasi_lookupflags_t Flags) -> __wasi_errno_t {
+    auto Res = Env.pathFilestatSetTimes(RootFd, Name, Flags, 0, 0,
+                                        static_cast<__wasi_fstflags_t>(0));
+    return Res ? __WASI_ERRNO_SUCCESS : Res.error();
+  };
+
+  // An existing file succeeds.
+  EXPECT_EQ(SetTimes("data.txt"sv, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW),
+            __WASI_ERRNO_SUCCESS);
+
+  // A missing file fails with ENOENT when following symlinks.
+  EXPECT_EQ(SetTimes("none.txt"sv, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW),
+            __WASI_ERRNO_NOENT);
+
+  // A missing file fails with ENOENT when not following symlinks.
+  EXPECT_EQ(SetTimes("none.txt"sv, static_cast<__wasi_lookupflags_t>(0)),
+            __WASI_ERRNO_NOENT);
+
+  Env.fini();
+}
+
 TEST(WasiTest, PathNoFollowSymlink) {
   // Test the path functions that must not follow symlinks.
   //

@@ -22,6 +22,9 @@ file(COPY
 
 wasmedge_add_executable(wasmedgeLLVMTests
   CodeGenTest.cpp
+  DebugInfoReaderTest.cpp
+  DebugInfoRunTest.cpp
+  DebugInfoTypesTest.cpp
   LazyJITTest.cpp
   LinkerGraphTest.cpp
   LinkerObjectReaderTest.cpp
@@ -38,6 +41,11 @@ wasmedge_add_executable(wasmedgeLLVMTests
   NativeWriterUniversalWasmTest.cpp
   RuntimeLibcallsTest.cpp
 )
+
+if(WASMEDGE_USE_LLD)
+  # The native linker does not write debug info.
+  target_sources(wasmedgeLLVMTests PRIVATE DebugInfoAOTTest.cpp)
+endif()
 
 add_test(wasmedgeLLVMTests wasmedgeLLVMTests)
 
@@ -116,4 +124,63 @@ target_include_directories(wasmedgeLLVMTests
 
 if(MSVC)
   target_compile_options(wasmedgeLLVMTests PRIVATE /wd4244 /wd4267)
+endif()
+
+target_compile_definitions(wasmedgeLLVMTests
+  PRIVATE
+  WASMEDGE_DEBUGINFO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/debuginfo"
+)
+
+find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
+if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
+  set_source_files_properties(
+    DebugInfoReaderTest.cpp
+    DebugInfoTypesTest.cpp
+    DebugInfoAOTTest.cpp
+    DebugInfoRunTest.cpp
+    PROPERTIES COMPILE_OPTIONS -fno-rtti)
+endif()
+
+find_package(Python3 3.7 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME wasmedgeDebugInfoProbeTests
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo/probe_test.py)
+endif()
+if(Python3_FOUND AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$"
+   AND TARGET wasmedge AND TARGET wasmedgec)
+  set(WASMEDGE_DEBUGGERS lldb)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(PREPEND WASMEDGE_DEBUGGERS gdb)
+  endif()
+  function(wasmedge_add_debugger_test DEBUGGER MODE OPT)
+    string(TOUPPER "${DEBUGGER}_${MODE}" SUFFIX)
+    if(NOT OPT STREQUAL "default")
+      string(TOUPPER "${SUFFIX}_O${OPT}" SUFFIX)
+    endif()
+    set(TEST_NAME wasmedgeDebugInfo${SUFFIX})
+    add_test(NAME ${TEST_NAME}
+      COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo/run_debugger_test.py
+        --debugger ${DEBUGGER} --mode ${MODE} --opt ${OPT}
+        --wasmedge $<TARGET_FILE:wasmedge>
+        --wasmedgec $<TARGET_FILE:wasmedgec>
+        --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/debuginfo
+        --helpers ${PROJECT_SOURCE_DIR}/utils/debug
+    )
+    set_tests_properties(${TEST_NAME} PROPERTIES SKIP_RETURN_CODE 77
+      TIMEOUT 1800)
+  endfunction()
+  foreach(DEBUGGER ${WASMEDGE_DEBUGGERS})
+    if(WASMEDGE_USE_LLD)
+      wasmedge_add_debugger_test(${DEBUGGER} aot default)
+      wasmedge_add_debugger_test(${DEBUGGER} aot g)
+    endif()
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
+       NOT (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND LLVM_VERSION_MAJOR LESS 15))
+      wasmedge_add_debugger_test(${DEBUGGER} jit default)
+      wasmedge_add_debugger_test(${DEBUGGER} lazyjit default)
+      wasmedge_add_debugger_test(${DEBUGGER} jit 0)
+    endif()
+  endforeach()
 endif()

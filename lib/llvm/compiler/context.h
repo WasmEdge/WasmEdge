@@ -4,6 +4,7 @@
 
 #include "llvm/compiler.h"
 
+#include "debuginfo/debug_info.h"
 #include "llvm.h"
 
 #include "aot/version.h"
@@ -79,8 +80,11 @@ struct Compiler::CompileContext {
   std::vector<std::tuple<uint32_t, LLVM::FunctionCallee,
                          const WasmEdge::AST::CodeSegment *>>
       Functions;
+  DebugInfo::ModuleDebugInfo *DI = nullptr;
   std::vector<LLVM::Value> LazyJITCacheVars;
   uint32_t ImportCount = 0;
+  uint32_t ImportedMemoryCount = 0;
+  uint32_t ImportedGlobalCount = 0;
   std::vector<LLVM::Type> MemoryAddrTypes;
   std::vector<LLVM::Type> TableAddrTypes;
   std::vector<LLVM::Type> Globals;

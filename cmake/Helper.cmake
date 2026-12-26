@@ -326,8 +326,11 @@ if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLV
   # Pack the LLVM and lld static libraries.
   find_package(LLVM REQUIRED HINTS "${LLVM_DIR}")
   set(WASMEDGE_LLVM_STATIC_COMPONENTS
-    binaryformat core native nativecodegen object passes support orcjit transformutils all-targets
+    binaryformat core debuginfodwarf native nativecodegen object passes support orcjit transformutils all-targets
   )
+  if(LLVM_VERSION_MAJOR GREATER_EQUAL 18)
+    list(APPEND WASMEDGE_LLVM_STATIC_COMPONENTS orcdebugging)
+  endif()
   if(WASMEDGE_USE_LLD)
     find_package(LLD HINTS "${LLVM_DIR}" "${LLD_DIR}")
     if(LLD_FOUND)

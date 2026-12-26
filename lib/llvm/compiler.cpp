@@ -8,12 +8,14 @@
 
 #include "common/spdlog.h"
 #include "data.h"
+#include "jit_debug.h"
 #include "llvm.h"
 #include "runtime_libcalls.h"
 #include "llvm/codegen.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace LLVM = WasmEdge::LLVM;
@@ -31,6 +33,11 @@ struct RAIICleanup {
   LLVM::Compiler::CompileContext *&Context;
 };
 
+bool isOptimized(const WasmEdge::Configure &Conf) noexcept {
+  return Conf.getCompilerConfigure().getOptimizationLevel() !=
+         WasmEdge::CompilerConfigure::OptimizationLevel::O0;
+}
+
 // Translate Compiler::OptimizationLevel to llvm::PassBuilder version
 #if LLVM_VERSION_MAJOR < 13
 static inline std::pair<unsigned int, unsigned int>
@@ -40,6 +47,7 @@ toLLVMLevel(WasmEdge::CompilerConfigure::OptimizationLevel Level) noexcept {
   case OL::O0:
     return {0, 0};
   case OL::O1:
+  case OL::Og:
     return {1, 0};
   case OL::O2:
     return {2, 0};
@@ -61,6 +69,7 @@ toLLVMLevel(WasmEdge::CompilerConfigure::OptimizationLevel Level) noexcept {
   case OL::O0:
     return "default<O0>,function(tailcallelim)";
   case OL::O1:
+  case OL::Og:
     return "default<O1>,function(tailcallelim)";
   case OL::O2:
     return "default<O2>";
@@ -89,6 +98,7 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
   case OL::O0:
     return LLVMCodeGenLevelNone;
   case OL::O1:
+  case OL::Og:
     return LLVMCodeGenLevelLess;
   case OL::O2:
     return LLVMCodeGenLevelDefault;
@@ -101,6 +111,17 @@ static inline LLVMCodeGenOptLevel toLLVMCodeGenLevel(
   default:
     assumingUnreachable();
   }
+}
+
+std::optional<std::string>
+verifyModule(LLVM::Module &M, LLVM::DebugInfo::ModuleDebugInfo *DI) noexcept {
+  if (DI) {
+    return DI->verify();
+  }
+  if (LLVM::Message Msg; M.hasVerificationError(Msg)) {
+    return std::string(Msg.string_view());
+  }
+  return std::nullopt;
 }
 } // namespace
 
@@ -184,6 +205,7 @@ Expect<void> Compiler::optimize(LLVM::Module &LLModule,
   switch (Conf.getCompilerConfigure().getOptimizationLevel()) {
   case CompilerConfigure::OptimizationLevel::O0:
   case CompilerConfigure::OptimizationLevel::O1:
+  case CompilerConfigure::OptimizationLevel::Og:
     FP.addTailCallEliminationPass();
     break;
   default:
@@ -267,6 +289,14 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
                             Conf.getCompilerConfigure().isGenericBinary());
   RAIICleanup Cleanup(Context, &NewContext);
   Context->addVersionGlobal();
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Destination)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(), DebugInfo::ModuleDebugInfo::Part::All,
+        isOptimized(Conf));
+    Context->DI = DI.get();
+    D.extract().HasDebugInfo = DI != nullptr;
+  }
 
   // Compile all sections and the function declarations.
   compileSections(Module, false);
@@ -293,17 +323,20 @@ Expect<Data> Compiler::compile(const AST::Module &Module,
     }
   }
 
+  if (DI) {
+    DI->finalize();
+  }
+
   spdlog::info("verify start"sv);
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("LLVM module verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("LLVM module verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
   EXPECTED_TRY(optimize(LLModule, TM));
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
-                  VerifyMsg.string_view());
+                  *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
@@ -541,6 +574,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto AddrType = MemType.getLimit().getAddrType();
       auto Type = toLLVMType(Context->LLContext, AddrType);
       Context->MemoryAddrTypes.push_back(Type);
+      Context->ImportedMemoryCount++;
       break;
     }
     case ExternalType::Global: // Global type
@@ -550,6 +584,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto &ValType = GlobType.getValType();
       auto Type = toLLVMType(Context->LLContext, ValType);
       Context->Globals.push_back(Type);
+      Context->ImportedGlobalCount++;
       break;
     }
     case ExternalType::Tag: // Tag type
@@ -706,17 +741,49 @@ Expect<void> Compiler::compileFunctionBody(uint32_t LocalFuncIndex) noexcept {
                                             return false;
                                           }
                                         });
+  const auto Level = Conf.getCompilerConfigure().getOptimizationLevel();
+  FunctionCompiler::DebugInputs Debug;
+  Debug.FuncIndex = GlobalFuncIndex;
+  Debug.DefinedIndex = LocalFuncIndex;
+  Debug.ExtendLiveness = Level == CompilerConfigure::OptimizationLevel::Og;
+  Debug.LocalsInMemory = Level == CompilerConfigure::OptimizationLevel::O0;
   FunctionCompiler FC(*Context, F, Locals, Type.second.size(),
                       Conf.getCompilerConfigure().isInterruptible(),
                       Conf.getStatisticsConfigure().isInstructionCounting(),
                       Conf.getStatisticsConfigure().isCostMeasuring(),
                       Conf.getRuntimeConfigure().getRunMode() ==
                           RunMode::LazyJIT,
-                      !IsSmallLeaf);
+                      !IsSmallLeaf, Debug);
   EXPECTED_TRY(FC.compile(*Code, std::move(Type)));
   F.Fn.eliminateUnreachableBlocks();
 
   return {};
+}
+
+bool Compiler::shouldEmitDebugInfo(Consumer Destination,
+                                   bool Warn) const noexcept {
+  const auto &CC = Conf.getCompilerConfigure();
+  if (!CC.isDebugInfo()) {
+    return false;
+  }
+  if (Destination == Consumer::JIT) {
+    if (!jitDebuggerSupported() && Warn) {
+      spdlog::warn("debug info: the JIT gives a debugger no debug info on "
+                   "this platform, option ignored"sv);
+    }
+    return jitDebuggerSupported();
+  }
+  if (CC.getOutputFormat() == CompilerConfigure::OutputFormat::Wasm) {
+    spdlog::warn("debug info: universal wasm output gets no native debug "
+                 "info, option ignored"sv);
+    return false;
+  }
+  if (CodeGen::usesNativeLinker(Conf)) {
+    spdlog::warn("debug info: the native linker does not write debug info, "
+                 "option ignored"sv);
+    return false;
+  }
+  return true;
 }
 
 Expect<LLVM::Data>
@@ -741,6 +808,14 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
                             Conf.getCompilerConfigure().isGenericBinary());
   RAIICleanup Cleanup(Context, &NewContext);
   Context->addVersionGlobal();
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Consumer::JIT)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(),
+        DebugInfo::ModuleDebugInfo::Part::GlobalsOnly, D.extract().DebugReader,
+        isOptimized(Conf));
+    D.extract().HasDebugInfo = DI != nullptr;
+  }
 
   // Compile all sections and the function declarations without bodies.
   compileSections(Module, false);
@@ -749,9 +824,12 @@ LLVM::Compiler::compileInfrastructure(const AST::Module &Module) noexcept {
 
   // Set initializer for constant value
   Context->finalizeIntrinsicsTable();
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("LLVM module verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (DI) {
+    DI->finalize();
+  }
+
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("LLVM module verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 
@@ -795,6 +873,14 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
   CompileContext NewContext(LLContext, LLModule,
                             Conf.getCompilerConfigure().isGenericBinary());
   RAIICleanup Cleanup(Context, &NewContext);
+  std::unique_ptr<DebugInfo::ModuleDebugInfo> DI;
+  if (shouldEmitDebugInfo(Consumer::JIT, false)) {
+    DI = DebugInfo::ModuleDebugInfo::create(
+        Module, LLModule.unwrap(),
+        DebugInfo::ModuleDebugInfo::Part::FunctionsOnly,
+        LLData.extract().DebugReader, isOptimized(Conf));
+    Context->DI = DI.get();
+  }
 
   // Emit the type wrappers as external declarations resolved against the
   // infrastructure module, then declare the functions and compile the
@@ -805,18 +891,21 @@ Compiler::compileFunctions(Data &&LLData, const AST::Module &Module,
     EXPECTED_TRY(compileFunctionBody(FuncIndex));
   }
 
+  if (DI) {
+    DI->finalize();
+  }
+
   spdlog::info("[lazy-jit]: verify batch ({} funcs) start"sv, Sorted.size());
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
-    spdlog::error("[lazy-jit]: batch verification failed: {}"sv,
-                  VerifyMsg.string_view());
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
+    spdlog::error("[lazy-jit]: batch verification failed: {}"sv, *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
   spdlog::info("[lazy-jit]: verify batch ({} funcs) done"sv, Sorted.size());
 
   EXPECTED_TRY(optimize(LLModule, TM));
-  if (LLVM::Message VerifyMsg; LLModule.hasVerificationError(VerifyMsg)) {
+  if (auto VerifyMsg = verifyModule(LLModule, DI.get())) {
     spdlog::error("LLVM module verification failed after optimization: {}"sv,
-                  VerifyMsg.string_view());
+                  *VerifyMsg);
     return Unexpect(ErrCode::Value::InvalidAOTConfigure);
   }
 

@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -55,6 +56,8 @@ TEST(VMTest, WorkflowOrder) {
   //   3.  Execute without instance fails.
   //   4.  Load validate instantiate execute.
   //   5.  Reinstantiate after register.
+  //   6.  Load a parsed module by move.
+  //   7.  Empty module pointer keeps the loaded module.
 
   // Validate before load fails.
   {
@@ -116,6 +119,35 @@ TEST(VMTest, WorkflowOrder) {
     ASSERT_TRUE(TestVM.validate());
     ASSERT_TRUE(TestVM.instantiate());
     ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    ASSERT_TRUE(TestVM.instantiate());
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // Load a parsed module by move.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    auto Mod = TestVM.getLoader().parseModule(ConstFuncWasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(TestVM.loadWasm(std::move(*Mod)));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // Empty module pointer keeps the loaded module.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    EXPECT_FALSE(TestVM.loadWasm(std::unique_ptr<AST::Module>()));
+    ASSERT_TRUE(TestVM.validate());
     ASSERT_TRUE(TestVM.instantiate());
     auto Res = TestVM.execute("f");
     ASSERT_TRUE(Res);

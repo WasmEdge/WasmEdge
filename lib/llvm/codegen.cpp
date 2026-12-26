@@ -29,6 +29,13 @@ std::pair<uint32_t, uint32_t> getSDKVersionPair() noexcept {
 }
 #endif
 
+#ifdef WASMEDGE_USE_LLD
+bool hasDebugInfo(const LLVM::Module &M) noexcept {
+  constexpr auto Name = "llvm.dbg.cu"sv;
+  return LLVMGetNamedMetadata(M.unwrap(), Name.data(), Name.size()) != nullptr;
+}
+#endif
+
 } // namespace
 
 namespace WasmEdge::LLVM {
@@ -110,7 +117,8 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
 
   // set dllexport
   for (auto GV = LLModule.getFirstGlobal(); GV; GV = GV.getNextGlobal()) {
-    if (GV.getLinkage() == LLVMExternalLinkage) {
+    if (GV.getLinkage() == LLVMExternalLinkage &&
+        GV.getVisibility() != LLVMHiddenVisibility) {
       GV.setVisibility(LLVMProtectedVisibility);
       GV.setDSOLocal(true);
       GV.setDLLStorageClass(LLVMDLLExportStorageClass);
@@ -172,7 +180,7 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
         CompilerConfigure::OutputFormat::Wasm) {
       return LLD::outputWasmLibrary(LLContext, OutputPath, WasmData, OSVec);
     }
-    return LLD::outputNativeLibrary(OutputPath, OSVec);
+    return LLD::outputNativeLibrary(OutputPath, OSVec, hasDebugInfo(LLModule));
   }
 #endif
 

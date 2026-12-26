@@ -17,9 +17,11 @@ namespace LLD {
 /// Add the definitions that lld needs in the module before code emission.
 void prepareModule(Context LLContext, Module &LLModule) noexcept;
 
-/// Link the object with lld into a native shared library.
+/// Link the object with lld into a native shared library. On macOS, debug info
+/// stays in the object, so the object then remains beside the library.
 Expect<void> outputNativeLibrary(const std::filesystem::path &OutputPath,
-                                 const MemoryBuffer &OSVec) noexcept;
+                                 const MemoryBuffer &OSVec,
+                                 bool DebugInfo = false) noexcept;
 
 /// Link the object with lld, then write the Wasm module with the linked
 /// sections in the AOT custom section.

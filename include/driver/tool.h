@@ -12,11 +12,13 @@
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
+#include "common/span.h"
 #include "driver/options.h"
 #include "plugin/plugin.h"
 #include "po/argument_parser.h"
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace WasmEdge {
@@ -24,6 +26,12 @@ namespace VM {
 class ComponentVM;
 class VM;
 } // namespace VM
+
+namespace Host {
+namespace WasiComponent {
+class WasiHosts;
+} // namespace WasiComponent
+} // namespace Host
 
 namespace Driver {
 
@@ -108,7 +116,17 @@ struct DriverToolOptions : public DriverProposalOptions,
                 "the module name to export and `path` is the WASM file path."sv),
             PO::MetaVar("MODULES"sv)),
         ForbiddenPlugins(PO::Description("List of plugins to ignore."sv),
-                         PO::MetaVar("NAMES"sv)) {}
+                         PO::MetaVar("NAMES"sv)),
+        ServeAddr(PO::Description(
+                      "Address the server listens on, as `host:port`. Default "
+                      "is 127.0.0.1:8080."sv),
+                  PO::MetaVar("ADDRESS"sv),
+                  PO::DefaultValue(std::string("127.0.0.1:8080"))),
+        ShutdownAddr(PO::Description(
+                         "Address whose first connection stops the server, as "
+                         "`host:port`."sv),
+                     PO::MetaVar("ADDRESS"sv),
+                     PO::DefaultValue(std::string())) {}
 
   PO::Option<std::string> SoName;
   PO::List<std::string> Args;
@@ -130,6 +148,8 @@ struct DriverToolOptions : public DriverProposalOptions,
   PO::Option<uint64_t> StackLim;
   PO::List<std::string> LinkedModules;
   PO::List<std::string> ForbiddenPlugins;
+  PO::Option<std::string> ServeAddr;
+  PO::Option<std::string> ShutdownAddr;
 
 private:
   void addGlobalOptions(PO::ArgumentParser &Parser) noexcept {
@@ -167,6 +187,12 @@ public:
         .add_option("table-size-limit"sv, TabLim);
   }
 
+  void addServeOptions(PO::ArgumentParser &Parser) noexcept {
+    addLinkerOptions(Parser);
+    Parser.add_option("addr"sv, ServeAddr)
+        .add_option("shutdown-addr"sv, ShutdownAddr);
+  }
+
   void addOptions(PO::ArgumentParser &Parser) noexcept {
     addLinkerOptions(Parser);
 
@@ -198,10 +224,28 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::ComponentVM &VM) noexcept;
 
+/// While it lives, a write nobody reads is an error of the write, no signal.
+struct PipeSignalScope {
+  PipeSignalScope() noexcept;
+  ~PipeSignalScope() noexcept;
+  PipeSignalScope(const PipeSignalScope &) = delete;
+  PipeSignalScope &operator=(const PipeSignalScope &) = delete;
+  void (*Saved)(int) = nullptr;
+};
+
+/// The WASI host state of a component VM; null when it registers no WASI.
+Host::WasiComponent::WasiHosts *getWasiHosts(VM::ComponentVM &VM) noexcept;
+/// Set up the WASI environment of a component VM for the program at InputPath
+/// with Args; false, with the error logged, when a string of it is no UTF-8.
+bool initWasiHosts(const struct DriverToolOptions &Opt, VM::ComponentVM &VM,
+                   const std::filesystem::path &InputPath,
+                   Span<const std::string> Args) noexcept;
+
 int Tool(struct DriverToolOptions &Opt) noexcept;
 int ParseTool(struct DriverToolOptions &Opt) noexcept;
 int ValidateTool(struct DriverToolOptions &Opt) noexcept;
 int InstantiateTool(struct DriverToolOptions &Opt) noexcept;
+int ServeTool(struct DriverToolOptions &Opt) noexcept;
 
 } // namespace Driver
 } // namespace WasmEdge

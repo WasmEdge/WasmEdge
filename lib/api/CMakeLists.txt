@@ -175,6 +175,14 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     wasmedgeCAPI
   )
 
+  # The shared library speaks TLS, the static one does not.
+  if(TARGET wasmedgeHostModuleWasiTLS)
+    target_sources(wasmedge_shared
+      PRIVATE
+      $<TARGET_OBJECTS:wasmedgeHostModuleWasiTLS>
+    )
+  endif()
+
   target_include_directories(wasmedge_shared
     PUBLIC
     ${PROJECT_BINARY_DIR}/include/api

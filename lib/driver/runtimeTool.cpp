@@ -9,6 +9,8 @@
 #include "common/types.h"
 #include "common/version.h"
 #include "driver/tool.h"
+#include "host/wasi/component/hosts.h"
+#include "host/wasi/environ.h"
 #include "host/wasi/wasimodule.h"
 #include "vm/component_vm.h"
 #include "vm/vm.h"
@@ -18,6 +20,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -433,18 +436,28 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
     }
 
     return EXIT_SUCCESS;
+  } else if (auto *Hosts = getWasiHosts(VM);
+             Result.error() == ErrCode::Value::Terminated && Hosts != nullptr) {
+    // `exit` recorded the code.
+    return static_cast<int>(Hosts->getEnv().getExitCode());
   } else {
     // It indicates that the execution of wasm has been aborted.
     return 128 + SIGABRT;
   }
 }
 
-// Run a component on its own VM: the named exported function.
+// Run a component on its own VM: a command exports `run` of its
+// `wasi:cli/run` world, a reactor the named function.
 static int runComponent(
-    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
+    const Configure &Conf, const std::filesystem::path &InputPath,
+    std::unique_ptr<AST::Component::Component> CompAST,
     struct DriverToolOptions &Opt,
     std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
   VM::ComponentVM CompVM(Conf);
+
+  // A component learns that nobody reads its output from the error of the
+  // write, so the signal of that write is ignored while it runs.
+  const PipeSignalScope PipeSignal;
 
   if (!registerLinkedModules(Opt, CompVM)) {
     return EXIT_FAILURE;
@@ -457,8 +470,50 @@ static int runComponent(
   if (auto Result = CompVM.validate(); !Result) {
     return EXIT_FAILURE;
   }
+
+  // Initialize the WASI environment; the instantiation may read it.
+  if (!initWasiHosts(Opt, CompVM, InputPath, Opt.Args.value())) {
+    return EXIT_FAILURE;
+  }
+
   if (auto Result = CompVM.instantiate(); !Result) {
     return EXIT_FAILURE;
+  }
+
+  // A command component exports `run` of its `wasi:cli/run` world.
+  std::string RunName;
+  const std::string_view RunPrefix = "wasi:cli/run@"sv;
+  const std::string_view RunSuffix = "#run"sv;
+  for (const auto &Func : CompVM.getFunctionList()) {
+    const std::string_view Name = Func.first;
+    if (Name.substr(0, RunPrefix.size()) == RunPrefix &&
+        Name.size() > RunSuffix.size() &&
+        Name.substr(Name.size() - RunSuffix.size()) == RunSuffix) {
+      RunName = Func.first;
+    }
+  }
+  const bool EnterCommandMode = !Opt.Reactor.value() && !RunName.empty();
+
+  if (EnterCommandMode) {
+    // `run` returns `result`, whose error is exit status 1; `exit`
+    // terminates with the recorded code.
+    auto Result = getAsyncResult(CompVM.asyncExecute(RunName), Timeout);
+    if (Result) {
+      if (!Result->empty()) {
+        const auto &Val = (*Result)[0].first;
+        if (isComponentVal<ResultVal>(Val) &&
+            !getComponentVal<ResultVal>(Val).IsOk) {
+          return EXIT_FAILURE;
+        }
+      }
+      return EXIT_SUCCESS;
+    }
+    if (auto *Hosts = getWasiHosts(CompVM);
+        Result.error() == ErrCode::Value::Terminated && Hosts != nullptr) {
+      return static_cast<int>(Hosts->getEnv().getExitCode());
+    }
+    // It indicates that the execution of wasm has been aborted.
+    return 128 + SIGABRT;
   }
 
   // reactor mode
@@ -567,7 +622,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
-    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+    return runComponent(Conf, *InputPath, std::move(*CompAST), Opt, Timeout);
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 

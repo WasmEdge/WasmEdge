@@ -239,10 +239,9 @@ call" test of S1 §13.
   guest table or global still holds the externref after that, it reads as null,
   because the generation of the box ended. The pointer in a box is read under the
   mutex of the boxes, so a read never races the release.
-- To decide before S2 §11 is planned: when the finalizer of a host object runs.
-  At `e4284a28a` it runs when the last handle is deleted. In S2 an extern
-  record keeps the host info until the store closes, so a long-running store
-  grows again. This does not affect S1.
+- The finalizer of a host object runs when the last handle is deleted, as at
+  `e4284a28a`. S2 keeps this time: an extern record holds only a weak share of
+  the host info (decided 2026-12-26, S2 §11).
 - A coredump finds a function by the whole word. A stale word gives the
   "missing" entry, never a wrong function.
 - The layout digest covers the new fields of `HeapHeader`, `Block`, and `Part`,
@@ -306,7 +305,7 @@ and `i32`. These change or are new:
   function slot, so these tests get the S2 result: `StaleReference`,
   `ReleasedFuncLeavesTable`, and `ReleasedInstanceLeavesTable`.
   `GlobalKeepsReleasedRef` changes too, because S2 refuses a global wrapper as
-  an externref. `PassedRefIsFinalized` waits for the decision of §8.
+  an externref. `PassedRefIsFinalized` does not change (§8).
 - Tests that build a false root from a number use an `i64` with the whole word
   (S2 §14 included). In S2 §12, a stale funcref field of an object that a false
   root keeps now names no slot, also after the slot is reused.

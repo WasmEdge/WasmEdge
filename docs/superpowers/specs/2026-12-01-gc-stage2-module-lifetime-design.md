@@ -3854,8 +3854,8 @@ Other callers such as `WasmEdge_ValueGenExternRef` box any pointer, and nothing
 frees their boxes.
 
 In S2 an extern box points at an extern record, not a raw `wasm::Ref *`. The
-record holds a mutex, a counted share of a foreign object, and an optional share
-of host info. The two shares are independent. A record that a box
+record holds a mutex, a counted share of a foreign object, and an optional weak
+share of host info. The two shares are independent. A record that a box
 names is never freed, so a guest never reaches a freed wrapper. A first boxing
 can free a record that no box names (see below).
 
@@ -3910,12 +3910,13 @@ the results that `run` converts, it is the own block of the callback. The
 wrapper can belong to another store B:
 
 - The record is keyed in A. Step 1 takes its object share and step 5 its
-  host-info share from the wrapper of B. Both are counted shares, so the
+  weak host-info share from the wrapper of B. Both are counted, so the
   record holds no reference into B, and B takes no admission.
 - A close of A clears the record, and its box then converts to null. A
-  close of B leaves the record of A open, with its shares.
+  close of B leaves the record of A open. If the close drops the last share
+  of the host info, a later read gives a wrapper with no host info.
 - A host-info replacement through the wrapper of B changes only a record
-  of B. The record of A keeps the host info of its step 5.
+  of B. The record of A keeps its weak share of the host info of its step 5.
 - The embedder keeps B open while the operation reads the wrapper of B, as
   "Wrappers of other stores" in "Host callbacks" states.
 
@@ -3929,8 +3930,13 @@ null, so a finalizer set after the link never runs. In S2 the host info and
 its finalizer live in one shared, reference-counted record. It replaces the
 copy in the manager entry and fixes this baseline bug.
 
-- The source wrapper, each copy of it, each copy in another store, and the
-  extern record each hold one share.
+- The source wrapper, each copy of it, and each copy in another store each
+  hold one share. A `wasm_global_t` can hold one more (see "The value of a
+  global" below).
+- An extern record holds only a weak share. A weak share keeps the memory of
+  the host-info record, but not the host info, and it does not delay the
+  finalizer. A reader turns it into a share only if the count of the shares is
+  not zero. The drop of a weak share runs no host code, so it needs no gate.
 - New host info makes a new record. The setter allocates it after its
   admission attempt. The wrapper then drops its
   share in the old one.
@@ -3943,28 +3949,55 @@ copy in the manager entry and fixes this baseline bug.
   `wasm_*_set_host_info_with_finalizer` states that it can run after the
   source store closed.
 
-Open point: when the finalizer of a host object runs. At `e4284a28a` it runs
-when the caller deletes the last handle, because the store keeps no reference
-(test `PassedRefIsFinalized` in `test/api/APIWasmCRegressionTest.cpp`). A
-`wasm_global_t` also keeps a copy of the value that the caller set, until the
-next set. With the rules below, an extern record keeps the host info until the
-store closes. So a store that runs for a long time and boxes new objects grows
-again. This must be decided before the implementation of this section is
-planned. It does not affect S1.
+The time of the finalizer (decided 2026-12-26). The finalizer of a host object
+runs when the host gives up its last handle and no global wrapper keeps a share
+(see below), as at `e4284a28a` (test `PassedRefIsFinalized` in
+`test/api/APIWasmCRegressionTest.cpp`). A box in a guest
+does not delay it, because the extern record holds only a weak share. If the
+record held a share, a store that runs for a long time would keep the host info
+of each object that it ever boxed. The rule has two costs:
 
-The share of the extern record:
+- If a guest still holds the object after that, a read gives a wrapper of the
+  same foreign object with no host info. It never reads freed memory. A host
+  that needs the host info later keeps a handle.
+- The foreign object and the memory of the host-info record stay until the store
+  closes. The extern record and its box stay for the life of the process (see
+  "Retention"). So memory still grows by these small parts for each boxed
+  object.
+
+The documentation of `wasm_*_set_host_info_with_finalizer` states both.
+
+The value of a global (decided 2026-12-26). At `e4284a28a` a `wasm_global_t`
+keeps in `keepval` a copy of the value that the caller set, until the next set.
+S2 keeps this effect for a host object only, and with a share in place of a
+wrapper:
+
+- If `wasm_global_new` or `wasm_global_set` stores a `wasm_foreign_t` with host
+  info, the global wrapper takes a share of that host info. So a read gives the
+  host info also after the caller deleted its handle. The share names no
+  wrapper, so a close of the store of the source wrapper is safe.
+- The next set through the same wrapper that succeeds replaces the share, also
+  with none. A refused set leaves it. The delete of the wrapper and the store
+  close drop it. Each drop goes through the gate of §3, outside every lock.
+- A copy of the global wrapper takes its own share. A set by a guest or through
+  another wrapper of the global does not drop the share. So a wrapper keeps the
+  host info of at most one old value.
+- For a function reference the wrapper keeps nothing. The collector traces the
+  value of the global. A kept root could hold the module of an old value.
+- A table keeps no such share, as today.
+
+The shares of the extern record:
 
 - The record holds no wrapper pointer, so a wrapper delete leaves it
   valid.
 - A record is open while it holds its object share. Only store close clears that
   share. A record with no host-info share is still open.
 - Before its step 3, store close moves both shares out under the record mutex,
-  which closes the record. After it drops the mutex, it drops the object share
-  at once and releases the host-info share through the gate of §3.
-- A host-info replacement on a wrapper swaps the share in the record of
-  its block for that host object, under the record mutex. It releases the
-  old share the same way. Records of other blocks and old copies keep
-  their old shares.
+  which closes the record. After it drops the mutex, it drops both at once.
+- A host-info replacement on a wrapper swaps the weak share in the record of
+  its block for that host object, under the record mutex. It drops the old weak
+  share after the mutex, and the old share of the wrapper through the gate of
+  §3. Records of other blocks and old copies keep their old shares.
 - A boxing that finds no record makes one in these steps:
   1. Allocate a record before it takes the block mutex. The record holds a share
      of the wrapper's foreign object, no host-info share, and the `Installed`
@@ -3977,12 +4010,11 @@ The share of the extern record:
   4. Box the record with `RefHeap::boxExtern`, which interns by the record
      pointer and the tag. So concurrent boxings of one record get one box.
   5. After the box exists, take the record mutex. If `Installed` is clear,
-     take a share of the boxing wrapper's host info into the record and
+     take a weak share of the boxing wrapper's host info into the record and
      set `Installed`.
 - Step 5 is the commit point. If `boxExtern` fails in step 4, the conversion
-  fails, and the record stays in the map, open, with no host-info share. So a
-  failed first boxing retains no host info, and its finalizer runs at the last
-  wrapper drop, not at store close. A replacement on another wrapper during or
+  fails, and the record stays in the map, open, with no host-info share. A
+  replacement on another wrapper during or
   after that boxing does not fill the record either. A later boxing reuses the
   record.
 - A boxing that finds a record runs steps 4 and 5 only.
@@ -3994,18 +4026,19 @@ The share of the extern record:
   `Installed`. A replacement that
   came before the record existed does not reach it, because it is ordered
   before the insertion at the block mutex.
-- So the record holds the share of the first boxing that completed step 5,
-  or of the last replacement after it, in the order of the record mutex. Each
+- So the record holds a weak share from the first boxing that completed step 5,
+  or from the last replacement after it, in the order of the record mutex. Each
   wrapper keeps its own share.
 - Example. Wrapper W of foreign object F in store A has host info H1, and C
-  is a copy of W. A guest table of A holds the box of F, so the record holds
+  is a copy of W. A guest table of A holds the box of F, so the record names
   H1. A set of H2 through C swaps the record to H2. Then W still gives H1,
   C gives H2, and a new table read gives a new wrapper with H2. A wrapper
   from an earlier read keeps H1. H1 finalizes at the last delete of W and
-  that earlier wrapper. H2 finalizes at the last drop among C, the new
-  wrapper, and the record. The close of A drops only the share of the record.
-  A copy of F in another store holds its own share of H2, so it can keep H2
-  after the close of A. A set through a wrapper of F in store B changes no
+  that earlier wrapper. H2 finalizes at the last drop of C and the new
+  wrapper, also while the table still holds the box. A read after that gives a
+  wrapper of F with no host info, also if W still holds H1. A copy of F in
+  another store holds its own share of H2, so it can keep H2 after the close of
+  A. A set through a wrapper of F in store B changes no
   read in A.
 - Only a host object gets a record, so a record never carries a module
   authority. A non-null wrapper of another kind, such as a function, table,
@@ -4027,12 +4060,13 @@ The share of the extern record:
   copy of one. S2 adds no check call.
 
 The copy to a destination store gives a null `wasm_ref_t` only for a closed
-record. An open record with no host-info share gives a wrapper of the foreign
-object with no host info. Otherwise the foreign object and its host info copy:
+record. An open record with no host-info share, or with a weak share of host
+info whose last share is gone, gives a wrapper of the foreign object with no
+host info. Otherwise the foreign object and its host info copy:
 
 1. Take the record mutex. If the record is closed, drop the mutex and give null.
-   Otherwise take another object share, and another host-info share if one is
-   set.
+   Otherwise take another object share. If a weak host-info share is set, try
+   to take a share from it.
 2. Drop the record mutex.
 3. Build a wrapper owned by the destination store that holds those shares. It
    outlives the close of the source store.
@@ -7019,9 +7053,8 @@ is the transfer check, and commit 3 moves exceptions.
    host-created objects in their own modules, exported views with pins, and
    roots in reference wrappers, in the new `retained` set of the store. Extern
    records that copy only host objects, and the backing block. Store close with
-   the store-wide admission cut and the deferred close. Host callbacks. This
-   commit needs the decision on the open point of §11 "Extern records and host
-   info". The baseline test `GlobalKeepsReleasedRef`
+   the store-wide admission cut and the deferred close. Host callbacks. The
+   baseline test `GlobalKeepsReleasedRef`
    (`test/api/APIWasmCRegressionTest.cpp`) puts a global wrapper into an
    `externref` global. It changes here, and it expects each such set to leave
    the value unchanged (see "§11 The Wasm C API" in §14).
@@ -8385,8 +8418,25 @@ Extern records and host info:
   each `wasm_table_set` on an `externref` table returns false, and the entries
   stay null. The baseline test `GlobalKeepsReleasedRef` sets an `externref`
   global to the wrapper of another global. In S2 each such set leaves the value
-  unchanged, and the test asserts that. Its finalizer counts, and the baseline
-  test `PassedRefIsFinalized`, follow the decision on the open point of §11.
+  unchanged, and the test asserts that. The baseline test
+  `PassedRefIsFinalized` passes with no change.
+- On one thread with no seam, a guest table holds the box of a `wasm_foreign_t`
+  with a counting host-info finalizer. The delete of the last handle runs the
+  finalizer once, before store close. Then two reads of the table give wrappers
+  with null host info that `wasm_ref_same` finds equal. A new
+  `wasm_foreign_set_host_info` through one of them shows in the next read while
+  that wrapper lives. ASan reports no error.
+- On one thread with no seam, `wasm_global_set` stores a `wasm_foreign_t` with a
+  counting host-info finalizer in an `externref` global, and the test deletes
+  the handle. The finalizer has not run, and `wasm_global_get` gives the host
+  info. A refused set changes nothing. In separate cases, a set to null and the
+  delete of the global wrapper each run the finalizer once. In another case the
+  handle is of a second store, which closes before the read. The read still
+  gives the host info, and ASan reports no error.
+- On one thread with no seam, `wasm_global_set` stores a function of module M in
+  a mutable `funcref` global. A guest overwrites it with null. After the owner
+  release of M and the delete of every other wrapper of M, a module collection
+  frees M while the global wrapper lives.
 - On one thread with no seam, the example of "Extern records and host
   info" runs. W keeps H1, C and a new table read give H2, and a wrapper
   from an earlier read keeps H1. Each finalizer runs once, after the last
@@ -8681,9 +8731,11 @@ Host callbacks:
   self-close, the size-1 case writes the i32. LSan reports no leak.
 - On one thread with no seam, a call on store A passes a `wasm_foreign_t`
   wrapper of store B with host info H, and the guest stores the externref in a
-  table of A. A close of B leaves the entry of A converting to a foreign
-  reference with H. A host-info replacement through the wrapper of B does not
-  change it. In a second run, A closes first. A copy of the box in a guest of a
+  table of A. A read of the entry gives H. A close of B runs the finalizer of H
+  once and leaves the entry of A converting to the same foreign object with no
+  host info. In another run, a host-info replacement through the wrapper of B
+  also runs that finalizer, and the entry gives no host info, not the new one.
+  In a third run, A closes first. A copy of the box in a guest of a
   third store converts to null, and the wrapper of B keeps H. The same runs for
   a callback result and for `wasm_table_set` on A with the wrapper of B.
 - Best effort, with a second thread that forces collections in a loop: a host

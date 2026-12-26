@@ -1033,9 +1033,9 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
 - A funcref wrapper with no exporter roots its defining module. An import
   through it takes a pin or fails with the pending-provider error, and a
   call through it still works (S2 §11).
-- An extern record holds a share of a foreign object and an optional share of
-  host info. It is open until store close clears the object share, and a missing
-  host-info share does not make it read back as null (S2 §11).
+- An extern record holds a share of a foreign object and an optional weak share
+  of host info. It is open until store close clears the object share, and a
+  missing host-info share does not make it read back as null (S2 §11).
 - A non-null wrapper that is not a `wasm_foreign_t` fails its conversion to
   `externref`, by the failure rule of each call, also in the source store. A
   null result loses a value and breaks a non-nullable destination. An
@@ -1124,17 +1124,22 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
   Copies belong to their destination, and a share is released outside its mutex.
   A host-info replacement changes only the record of the wrapper's block. A
   first boxing inserts a record with no host-info share and takes the boxing
-  wrapper's share only after its box exists. So a failed first boxing retains no
-  host info. A losing concurrent record is freed unseen. Only a replacement that
-  finds the record with `Installed` set changes it, so a setter before the
-  first box exists leaves the record empty (S2 §11).
+  wrapper's host info, as a weak share, only after its box exists. A losing
+  concurrent record is freed unseen. Only a replacement that finds the
+  record with `Installed` set changes it, so a setter before the first box
+  exists leaves the record empty (S2 §11).
 - Host info lives in one shared record with its own shares. Its finalizers
   go through the destruction gate (S2 §11). A deferred host-info finalizer
   and a ready close run in any order (S2 §11).
-- Open: when the finalizer of a host object runs. At `e4284a28a` it runs when
-  the caller deletes the last handle. With the extern records of S2 it runs at
-  store close, so a long-running store grows. This must be decided before S2 §11
-  is planned (S2 §11).
+- The finalizer of a host object runs when the host gives up its last handle, as
+  at `e4284a28a`. The extern record holds only a weak share of the host info. A
+  guest that still holds the object then gives a wrapper with no host info. With
+  a full share, a long-running store would keep the host info of each boxed
+  object (decided 2026-12-26, S2 §11).
+- A `wasm_global_t` keeps a share of the host info of the host object that the
+  caller set, until the next set. It keeps nothing for a function reference,
+  because the collector traces the value and a kept root could hold an unused
+  module (decided 2026-12-26, S2 §11).
 - A failure in `wasm_instance_exports` returns an empty vector and releases
   the views it made (S2 §11). Staging unlinks each view and drops its pin
   holder before the commit section, also with a pending close. A view

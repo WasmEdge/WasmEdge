@@ -537,11 +537,12 @@ The change notes are built from this table. The sections hold the rules.
 | `wasm.h` | If a call runs in the store, the close takes the store object. The end of the last such call makes the close ready, and the close can run later on another thread. The engine must outlive each operation on the store, but not the close | S2 | S2 §11 |
 | `wasm.h` | A callback environment lives until its finalizer runs, which can come after the close | S2 | S2 §11 |
 | `wasm.h` | Host callbacks and wrapper calls can run on one store from several threads. The embedder orders each numeric global write and each memory grow with every other access to that item. Loading, validation, and instantiation stay one thread per store | S2 | S2 §11 |
-| `wasm.h` | A non-null wrapper that is not a `wasm_foreign_t` fails a conversion to `externref`, by the failure rule of each call. It never becomes null. `wasm_global_set` has no error result, so it only leaves the value. Only a `wasm_foreign_t` goes through a guest and comes back. In the other direction, a guest struct or array held as `externref`, a box from the WasmEdge C API, and a box whose store closed come to the host as null, as a guest null does | S2 | S2 §11 |
+| `wasm.h` | A non-null wrapper that is not a `wasm_foreign_t` fails a conversion to `externref`, by the failure rule of each call. It never becomes null. `wasm_global_set` has no error result, so it only leaves the value. Only a `wasm_foreign_t` goes through a guest and comes back. In the other direction, a guest struct or array held as `externref`, a box from the WasmEdge C API, and a box whose last host handle is gone come to the host as null, as a guest null does | S2 | S2 §11 |
 | `wasm.h` | Every `*_copy` call returns a new wrapper that compares equal to its source, or null on a failure. An immortal trap returns itself | S2 | S2 §11 |
 | `wasm.h` | A copy of a reference holds its own root. A copy of an exported view shares the pin of its source, a copy of an instance shares its owner, and a copy of a module shares its AST. The delete of the source leaves the copy valid | S2 | S2 §11 |
-| `wasm.h` | Host info set through a copy does not show through its source | S2 | S2 §11 |
-| `wasm.h` | A guest read of a boxed foreign object gives the host info of the wrapper that first boxed it in the store, or of a later set through any wrapper of it there. It gives no host info after the last handle with that host info is gone, and the finalizer runs at that time | S2 | S2 §11 |
+| `wasm.h` | Host info set through a copy does not show through its source. For a `wasm_foreign_t` it shows through every wrapper of the object, as before | S2 | S2 §11 |
+| `wasm.h` | A host object lives while a wrapper in any store, or a global wrapper that set it, holds it. After that its finalizer runs, and an `externref` that a guest still holds reads as null. A host object that a callback returned lives until the store of the callback closes, for C and C++. Copies of a `wasm_global_t` no longer share the object that a set keeps. The wrapper that made the set keeps it, and so does each copy made from that wrapper after the set. A copy made before the set does not | S2 | S2 §11 |
+| `wasm.h` | The runtime deletes the result wrappers of a C callback. A callback that returns a wrapper that it keeps must return a copy | S2 | S2 §11 |
 | `wasm.h` | In C++, an `own<T>` or a `Val` that holds a wrapper of a closed store is given up with `release()` or `release_ref().release()` and never destroyed, as before. An owner is dead from the start of the store delete, also when the close runs later on another thread. The runtime gives up only the owners of that store in the result entries of a top-level `Func::call` | S2 | S2 §11 |
 | Components | A host capture must be inert. After an aborted wait, a host body must free its data and return. A component name is deleted only by the VM that registered it | S2 | S2 §12 |
 | AOT files | Compile again. An old universal file runs in the interpreter, and an old native library fails to load | S1, S2 | S1 §6 |
@@ -549,7 +550,8 @@ The change notes are built from this table. The sections hold the rules.
 Tests of the old contract change in the same commit as the rule. They are the
 plain-getter tests of `feat/ref-heap` (S1 §8), the two failed-instantiation
 tests of `wasm.h` (S2 §13), the `wasm.h` test of a function wrapper in an
-`externref` table (S2 §13), and the direct heap-attach tests (S1 §10). Any other
+`externref` table (S2 §13), the `wasm.h` test that boxes a wrapper address (S2
+§13), and the direct heap-attach tests (S1 §10). Any other
 test change needs a reason in the commit message.
 
 The change notes name, for each row, the commit that brings it. They also name

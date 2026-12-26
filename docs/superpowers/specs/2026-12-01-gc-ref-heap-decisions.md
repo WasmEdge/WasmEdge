@@ -994,7 +994,7 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
   root and shares no root with its source (S2 §11).
 - The store of S1 has no `retained` set, and its references are no host roots.
   The `retained` set of S2 is a new root registry (S1 §3, S2 §11).
-- Store close holds its rule and clears the extern records of its block.
+- Store close drops the handles of its store on host objects (S2 §11).
   A call to a host function of a closed `wasm.h` store traps, as a
   deliberate compatibility change (S2 §11).
 - A store close while the backing block admits calls leaves a
@@ -1033,14 +1033,22 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
 - A funcref wrapper with no exporter roots its defining module. An import
   through it takes a pin or fails with the pending-provider error, and a
   call through it still works (S2 §11).
-- An extern record holds a share of a foreign object and an optional weak share
-  of host info. It is open until store close clears the object share, and a
-  missing host-info share does not make it read back as null (S2 §11).
+- A host object has one foreign object, and at most one box in the process names
+  it. The foreign object counts its handles, which are the wrappers in any
+  store, the kept objects of global wrappers, and the returned objects of a
+  block. The last drop releases the box, so a stale externref reads as null, as
+  at `e4284a28a` (decided 2026-12-26, S2 §11).
+- A read takes a handle under the mutex of the boxes and gives null if the count
+  is zero (S2 §11).
+- A block keeps one handle for each host object that a callback returned, until
+  the store closes, for C and C++. Without it, an object with no other handle
+  reads as null at once. The memory grows with each new returned object (decided
+  2026-12-27, S2 §11).
 - A non-null wrapper that is not a `wasm_foreign_t` fails its conversion to
   `externref`, by the failure rule of each call, also in the source store. A
-  null result loses a value and breaks a non-nullable destination. An
-  opaque box needs a record that keeps a module authority for the life of
-  the process. This is a deliberate compatibility change (S2 §11).
+  null result loses a value and breaks a non-nullable destination. A box would
+  have to keep a module alive with no trace for the collector. This is a
+  deliberate compatibility change (S2 §11).
 - `wasm_global_set` keeps its `void` result, and S2 adds no call that checks
   a wrapper kind first. Its refusal leaves the value with no error (S2 §11).
 - Store close has one admission cut: `Closing` and one admitted count in
@@ -1054,8 +1062,9 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
   closing block (S2 §11).
 - A raw-wrapper entry in that order can be refused. It then has no effect
   and gives the refused result of its output shape (S2 §11).
-- The block mutex is a leaf that guards only the wrapper list, the extern
-  record map, and admission. Retained roots of the store use the
+- The block mutex is a leaf that guards only the wrapper list, the set of
+  returned objects, the kept object of each global wrapper, and admission.
+  Retained roots of the store use the
   shared-root registry. A conversion inserts the root, then registers the
   wrapper. Close releases the roots, then the wrappers (S1 §3, S2 §11).
 - The wrapper list is intrusive, so `link` cannot fail. A per-thread stack
@@ -1108,38 +1117,31 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
   So no `wasm.h` test reaches a tombstone, and the body-lifetime inventory
   reviews those branches (S2 §11, Overview §6).
 - `wasm::Ref::same` and every `*_same` call compare the underlying object, never
-  a wrapper or an extern record. A function compares by its whole word. So
+  a wrapper. A function compares by its whole word. So
   copies, repeated reads, and boxed foreign references compare equal (S2 §11).
 - Every `*_copy` call returns a new wrapper, except for an immortal trap. Each
-  wrapper keeps its own host-info share. `inner` names a shared trap object
+  wrapper keeps its own host-info share, except that the wrappers of a host
+  object share the one of its foreign object. `inner` names a shared trap object
   for a trap, the module instance for an instance, the AST module for a
   module, and the tag instance for a tag (S2 §11).
 - A view passed as an import after its exporter was released fails
   (S2 §11).
 - The extern box key is the pointer plus a provenance tag (S2 §11).
-- `wasm_foreign_new` allocates a reference-counted foreign object, and `inner`
-  names it. Each wrapper and extern record holds a share, so an equality key or
-  a record key is never a reused address (S2 §11).
-- An extern record belongs to one block, keyed by foreign object and block.
-  Copies belong to their destination, and a share is released outside its mutex.
-  A host-info replacement changes only the record of the wrapper's block. A
-  first boxing inserts a record with no host-info share and takes the boxing
-  wrapper's host info, as a weak share, only after its box exists. A losing
-  concurrent record is freed unseen. Only a replacement that finds the
-  record with `Installed` set changes it, so a setter before the first box
-  exists leaves the record empty (S2 §11).
+- `wasm_foreign_new` allocates a foreign object, and `inner` names it. It lives
+  while a handle exists, so an equality key is never a reused address (S2 §11).
 - Host info lives in one shared record with its own shares. Its finalizers
   go through the destruction gate (S2 §11). A deferred host-info finalizer
   and a ready close run in any order (S2 §11).
-- The finalizer of a host object runs when the host gives up its last handle, as
-  at `e4284a28a`. The extern record holds only a weak share of the host info. A
-  guest that still holds the object then gives a wrapper with no host info. With
-  a full share, a long-running store would keep the host info of each boxed
-  object (decided 2026-12-26, S2 §11).
-- A `wasm_global_t` keeps a share of the host info of the host object that the
-  caller set, until the next set. It keeps nothing for a function reference,
-  because the collector traces the value and a kept root could hold an unused
-  module (decided 2026-12-26, S2 §11).
+- The finalizer of a host object runs when its last handle drops, as at
+  `e4284a28a`. A box in a guest holds no handle. Otherwise a long-running store
+  would keep each host object that it ever boxed (decided 2026-12-26, S2 §11).
+- A `wasm_global_t` keeps a handle on the host object that the caller set, until
+  the next set. It keeps nothing for a function reference, because the collector
+  traces the value and a kept root could hold an unused module (decided
+  2026-12-26, S2 §11). Copies of the wrapper do not share the kept handle, as
+  one handle for each wrapper needs no shared slot (S2 §11).
+- `run` takes ownership of each result wrapper of a callback, for C and C++. A
+  C callback that returns a wrapper that it keeps must return a copy (S2 §11).
 - A failure in `wasm_instance_exports` returns an empty vector and releases
   the views it made (S2 §11). Staging unlinks each view and drops its pin
   holder before the commit section, also with a pending close. A view
@@ -1198,8 +1200,8 @@ the stage 1 collector design, and S2 the stage 2 module lifetime design.
 - The C result length is the smaller of the signature and the buffer, and
   zero for a null buffer. Only results within it are converted. C++ grows a
   short vector (S2 §11).
-- A conversion boxes a foreign wrapper of another store into the block of its
-  admission, and only the close of that block clears the record (S2 §11).
+- A conversion can box a host object of another store. The box belongs to no
+  store, and the last handle in any store releases it (S2 §11).
 - A nested operation commits its outputs with the close results but never
   lowers the admitted count. Only the top-level release does (S2 §11).
 - The inline finalizer of a failed host-info set runs in a `NativeScope`, also

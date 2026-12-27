@@ -29,11 +29,13 @@
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -41,6 +43,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -507,6 +510,127 @@ TEST(ThreadTest, AtomicWaitNotify) {
         EXPECT_EQ((*Result)[0].first.get<uint32_t>(), UINT32_C(1));
       }
     }
+  }
+}
+
+TEST(ThreadTest, AtomicNotifyCount) {
+  // Test that memory.atomic.notify counts only the waiters that it wakes.
+  //
+  //   1.  With one waiter, only the first notify wakes it.
+  //   2.  With two waiters, each notify wakes one of them.
+  //   3.  A waiter that has timed out is not counted, even if still queued.
+
+  // (module
+  //   (memory (export "memory") 1 1 shared)
+  //   (func (export "wait") (param i64) (result i32)
+  //     (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0)))
+  //   (func (export "notify-twice") (result i32)
+  //     (i32.add
+  //       (memory.atomic.notify (i32.const 0) (i32.const 1))
+  //       (memory.atomic.notify (i32.const 0) (i32.const 1)))))
+  std::array<WasmEdge::Byte, 101> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+      0x01, 0x7e, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00,
+      0x01, 0x05, 0x04, 0x01, 0x03, 0x01, 0x01, 0x07, 0x20, 0x03, 0x06, 0x6d,
+      0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x04, 0x77, 0x61, 0x69, 0x74,
+      0x00, 0x00, 0x0c, 0x6e, 0x6f, 0x74, 0x69, 0x66, 0x79, 0x2d, 0x74, 0x77,
+      0x69, 0x63, 0x65, 0x00, 0x01, 0x0a, 0x22, 0x02, 0x0c, 0x00, 0x41, 0x00,
+      0x41, 0x00, 0x20, 0x00, 0xfe, 0x01, 0x02, 0x00, 0x0b, 0x13, 0x00, 0x41,
+      0x00, 0x41, 0x01, 0xfe, 0x00, 0x02, 0x00, 0x41, 0x00, 0x41, 0x01, 0xfe,
+      0x00, 0x02, 0x00, 0x6a, 0x0b};
+  constexpr uint32_t Rounds = 10;
+  constexpr auto Deadline = 10s;
+  std::vector<WasmEdge::RunMode> Modes{WasmEdge::RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(WasmEdge::RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto *MemInst = VM.getActiveModule()->findMemoryExports("memory");
+    ASSERT_NE(MemInst, nullptr);
+
+    // Yields until all waiters are queued. Returns false at the deadline.
+    auto HasWaiters = [&](size_t Count) {
+      const auto Until = std::chrono::steady_clock::now() + Deadline;
+      while (std::chrono::steady_clock::now() < Until) {
+        {
+          std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+          if (MemInst->getWaiterMap().size() == Count) {
+            return true;
+          }
+        }
+        std::this_thread::yield();
+      }
+      return false;
+    };
+
+    auto StartWait = [&](std::chrono::nanoseconds Timeout) {
+      return VM.asyncExecute("wait",
+                             std::initializer_list<WasmEdge::ValVariant>{
+                                 static_cast<int64_t>(Timeout.count())},
+                             std::initializer_list<WasmEdge::ValType>{
+                                 WasmEdge::ValType(WasmEdge::TypeCode::I64)});
+    };
+
+    // The second notify races with the first waiter leaving, so repeat.
+    for (const uint32_t Count : {UINT32_C(1), UINT32_C(2)}) {
+      SCOPED_TRACE(Count);
+      bool IsPassed = true;
+      for (uint32_t Round = 0; Round < Rounds && IsPassed; ++Round) {
+        std::vector<decltype(VM.asyncExecute("wait"))> Waiters;
+        for (uint32_t I = 0; I < Count; ++I) {
+          Waiters.push_back(StartWait(Deadline));
+        }
+        EXPECT_TRUE(HasWaiters(Count));
+        auto Result = VM.execute("notify-twice");
+        const uint32_t Total = Result ? (*Result)[0].first.get<uint32_t>() : 0;
+        uint32_t Woken = 0;
+        for (auto &Waiter : Waiters) {
+          auto WaitResult = Waiter.get();
+          if (WaitResult && (*WaitResult)[0].first.get<uint32_t>() == 0) {
+            ++Woken;
+          }
+        }
+        EXPECT_EQ(Total, Count);
+        EXPECT_EQ(Woken, Count);
+        IsPassed = Total == Count && Woken == Count;
+      }
+    }
+
+    // A waiter needs the map lock to leave, so holding it keeps the waiter
+    // queued after its timeout. Retry if it left before the lock was taken.
+    bool IsMarked = false;
+    const auto Until = std::chrono::steady_clock::now() + Deadline;
+    while (!IsMarked && std::chrono::steady_clock::now() < Until) {
+      auto Waiter = StartWait(10ms);
+      while (!IsMarked && !Waiter.waitFor(0ms)) {
+        std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+        auto &WaiterMap = MemInst->getWaiterMap();
+        while (!WaiterMap.empty() && !IsMarked &&
+               std::chrono::steady_clock::now() < Until) {
+          std::this_thread::yield();
+          auto &Entry = WaiterMap.begin()->second;
+          std::unique_lock<std::mutex> EntryLock(Entry.Mutex);
+          IsMarked = Entry.Notified;
+        }
+        Lock.unlock();
+        std::this_thread::yield();
+      }
+      auto Result = VM.execute("notify-twice");
+      ASSERT_TRUE(Result);
+      EXPECT_EQ((*Result)[0].first.get<uint32_t>(), 0U);
+      auto WaitResult = Waiter.get();
+      ASSERT_TRUE(WaitResult);
+      EXPECT_EQ((*WaitResult)[0].first.get<uint32_t>(), 2U);
+    }
+    EXPECT_TRUE(IsMarked);
   }
 }
 

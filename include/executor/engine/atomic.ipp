@@ -446,6 +446,8 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
       return static_cast<uint64_t>(0); // ok
     }
     if (WaitResult == std::cv_status::timeout) {
+      // Still in the map, so keep memory.atomic.notify from counting it.
+      WaiterIterator->second.Notified = true;
       return static_cast<uint64_t>(2); // Timed-out
     }
   }

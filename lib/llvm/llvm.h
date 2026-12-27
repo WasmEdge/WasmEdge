@@ -220,6 +220,7 @@ public:
 #endif
 
   static inline unsigned int Cold = 0;
+  static inline unsigned int Memory = 0;
   static inline unsigned int MinSize = 0;
   static inline unsigned int NoAlias = 0;
   static inline unsigned int NoInline = 0;
@@ -318,6 +319,7 @@ private:
 #endif
 
     Cold = getEnumAttributeKind("cold"sv);
+    Memory = getEnumAttributeKind("memory"sv);
     MinSize = getEnumAttributeKind("minsize"sv);
     NoAlias = getEnumAttributeKind("noalias"sv);
     NoInline = getEnumAttributeKind("noinline"sv);
@@ -1609,6 +1611,21 @@ public:
                                Data, Size, Name);
     Ret.addCallSiteAttribute(
         LLVMCreateEnumAttribute(getCtx(), LLVM::Core::StrictFP, 0));
+    return Ret;
+  }
+  /// Hide a value from the optimizer, so that it stays in a register.
+  Value createOpaque(Type Ty, Value V) noexcept {
+    const std::string_view Constraints("=r,0");
+    LLVMTypeRef Param = Ty.unwrap();
+    LLVMTypeRef FTy = LLVMFunctionType(Ty.unwrap(), &Param, 1, false);
+    LLVMValueRef Asm =
+        LLVMGetInlineAsm(FTy, "", 0, Constraints.data(), Constraints.size(),
+                         false, false, LLVMInlineAsmDialectATT, false);
+    Value Ret = createCall(FunctionCallee(FTy, Asm), {V});
+    if (LLVM::Core::Memory != 0) {
+      Ret.addCallSiteAttribute(
+          LLVMCreateEnumAttribute(getCtx(), LLVM::Core::Memory, 0));
+    }
     return Ret;
   }
   Value createSelect(Value If, Value Then, Value Else,

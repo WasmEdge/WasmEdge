@@ -326,6 +326,7 @@ ArgumentParser::SubCommandDescriptor::consume_short_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 
@@ -342,6 +343,7 @@ ArgumentParser::SubCommandDescriptor::consume_long_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 

@@ -98,6 +98,84 @@ TEST(OptionTest, RejectInvalidValue) {
   }
 }
 
+TEST(OptionTest, RepeatedRequiredOptions) {
+  // Test repeated required options.
+  //
+  //   1.  A required value is missing from a later occurrence.
+  //   2.  A repeated list retains its values and requires an argument.
+
+  // A required value is missing from a later occurrence.
+  for (auto &Args : std::vector<std::vector<const char *>>{
+           {"test", "--name", "first", "--name"},
+           {"test", "--name=first", "--name", "--a"},
+           {"test", "-n", "first", "-na"},
+           {"test", "--name=first", "-n", "--"}}) {
+    SCOPED_TRACE(::testing::PrintToString(Args));
+    Option<std::string> N(Description("n option"sv));
+    Option<Toggle> A(Description("a option"sv));
+    ArgumentParser Parser;
+    Parser.add_option("n"sv, N).add_option("name"sv, N).add_option("a"sv, A);
+
+    EXPECT_FALSE(
+        Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+  }
+
+  // A repeated list retains its values and requires an argument.
+  {
+    List<std::string> N(Description("n option"sv), OneOrMore());
+    ArgumentParser Parser;
+    Parser.add_option("n"sv, N).add_option("name"sv, N);
+    std::vector<const char *> Given = {"test", "--name=first", "-n", "second"};
+    ASSERT_TRUE(
+        Parser.parse(stdout, static_cast<int>(Given.size()), Given.data()));
+    EXPECT_EQ(N.value(), (std::vector<std::string>{"first", "second"}));
+  }
+  {
+    List<std::string> N(Description("n option"sv), OneOrMore());
+    ArgumentParser Parser;
+    Parser.add_option("n"sv, N).add_option("name"sv, N);
+    std::vector<const char *> Missing = {"test", "--name=first", "-n"};
+    EXPECT_FALSE(
+        Parser.parse(stdout, static_cast<int>(Missing.size()), Missing.data()));
+  }
+}
+
+TEST(OptionTest, RepeatedDefaultOptions) {
+  // Test repeated options with a default value.
+  //
+  //   1.  A bare occurrence uses the default after an explicit value.
+  //   2.  The last explicit value is retained.
+
+  // A bare occurrence uses the default after an explicit value.
+  for (auto &Args : std::vector<std::vector<const char *>>{
+           {"test", "--b=42", "--b"},
+           {"test", "--b=42", "--b_option", "-a"},
+           {"test", "-b", "42", "-ba"}}) {
+    SCOPED_TRACE(::testing::PrintToString(Args));
+    Option<int> B(Description("b option"sv), DefaultValue<int>(-1));
+    Option<Toggle> A(Description("a option"sv));
+    ArgumentParser Parser;
+    Parser.add_option("b"sv, B)
+        .add_option("b_option"sv, B)
+        .add_option("a"sv, A);
+
+    ASSERT_TRUE(
+        Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+    EXPECT_EQ(B.value(), -1);
+  }
+
+  // The last explicit value is retained.
+  {
+    Option<int> B(Description("b option"sv), DefaultValue<int>(-1));
+    ArgumentParser Parser;
+    Parser.add_option("b"sv, B).add_option("b_option"sv, B);
+    std::vector<const char *> Given = {"test", "--b=1", "--b_option=2"};
+    ASSERT_TRUE(
+        Parser.parse(stdout, static_cast<int>(Given.size()), Given.data()));
+    EXPECT_EQ(B.value(), 2);
+  }
+}
+
 TEST(OptionTest, ValueTypes) {
   // Test the value types of the options.
   //

@@ -154,9 +154,6 @@ Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
   if (Opt.PropAll.value()) {
     Conf.addProposal(Proposal::Component);
   }
-  if (Conf.hasProposal(Proposal::Component)) {
-    spdlog::warn("component model is enabled, this is experimental."sv);
-  }
   if (Opt.EnableWAT.value()) {
     Conf.setEnableWAT(true);
 #ifdef WASMEDGE_BUILD_WAT

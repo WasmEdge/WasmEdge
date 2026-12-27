@@ -1025,6 +1025,7 @@ TEST(DriverToolTest, ParseOutput) {
   //   6.  Table memory start element data.
   //   7.  Imported tag type.
   //   8.  Tag section.
+  //   9.  Log lines.
 
   // Section headers.
   {
@@ -1118,6 +1119,13 @@ TEST(DriverToolTest, ParseOutput) {
     EXPECT_TRUE(
         containsNone(R.Stdout, {"Table[", "Memory[", "Start:", "Element[",
                                 "DataCount section", "Data["}));
+  }
+
+  // Log lines.
+  {
+    auto R = callParseCaptureStdout({nonExistPath().c_str()});
+    EXPECT_NE(R.ExitCode, EXIT_SUCCESS);
+    EXPECT_TRUE(R.Stdout.empty());
   }
 }
 #endif
@@ -2214,6 +2222,29 @@ TEST(DriverToolTest, Run) {
     EXPECT_EQ(callRun({"--enable-component", Path, "arg"}), EXIT_SUCCESS);
     EXPECT_EQ(callRun({"--enable-component", "--env", "A=b", Path}),
               EXIT_SUCCESS);
+#if !WASMEDGE_OS_WINDOWS
+    // A command that writes nothing leaves the standard error empty.
+    {
+      int Pipe[2];
+      ASSERT_EQ(pipe(Pipe), 0);
+      fflush(stderr);
+      int SavedStderr = dup(STDERR_FILENO);
+      dup2(Pipe[1], STDERR_FILENO);
+      close(Pipe[1]);
+      const int Ret = callRun({"--enable-component", Path});
+      dup2(SavedStderr, STDERR_FILENO);
+      close(SavedStderr);
+      std::string Output;
+      char Buf[4096];
+      ssize_t N;
+      while ((N = read(Pipe[0], Buf, sizeof(Buf))) > 0) {
+        Output.append(Buf, static_cast<size_t>(N));
+      }
+      close(Pipe[0]);
+      EXPECT_EQ(Ret, EXIT_SUCCESS);
+      EXPECT_TRUE(Output.empty());
+    }
+#endif
     // A component reads its arguments and its environment as strings.
     EXPECT_NE(callRun({"--enable-component", Path, "\xff"}), EXIT_SUCCESS);
     EXPECT_NE(callRun({"--enable-component", "--env", "A=\xff", Path}),

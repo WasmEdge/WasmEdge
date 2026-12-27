@@ -19,6 +19,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   using namespace std::literals;
 
   std::ios::sync_with_stdio(false);
+  Log::setLoggingToStderr();
 
   auto Parser = PO::ArgumentParser();
 

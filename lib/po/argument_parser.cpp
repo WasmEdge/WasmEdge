@@ -19,7 +19,6 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
     ProgramNames.push_back(Argv[ArgP]);
   }
   ArgumentDescriptor *CurrentDesc = nullptr;
-  bool FirstNonOption = true;
   bool Escaped = false;
   auto PositionalIter = PositionalList.cbegin();
   for (int ArgI = ArgP + 1; ArgI < Argc; ++ArgI) {
@@ -57,8 +56,7 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
       CurrentDesc = nullptr;
     } else {
       // no more options
-      if (FirstNonOption) {
-        FirstNonOption = false;
+      if (!Escaped) {
         if (!SubCommandMap.empty()) {
           if (auto Iter = SubCommandMap.find(Arg);
               Iter != SubCommandMap.end()) {

@@ -6,6 +6,7 @@
 #include "po/option.h"
 #include <array>
 #include <gtest/gtest.h>
+#include <string>
 #include <vector>
 
 using namespace WasmEdge::PO;
@@ -80,6 +81,18 @@ TEST(SubcommandTest, Siblings) {
     EXPECT_FALSE(
         Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
   }
+}
+
+TEST(SubcommandTest, AfterDoubleDash) {
+  // Test a subcommand name as a positional argument.
+  SubCommand Run(Description("run"sv));
+  Option<std::string> File;
+  ArgumentParser Parser;
+  Parser.add_option(File).begin_subcommand(Run, "run"sv).end_subcommand();
+  std::array Args = {"test", "--", "run"};
+  EXPECT_TRUE(Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+  EXPECT_FALSE(Run.is_selected());
+  EXPECT_EQ(File.value(), "run"sv);
 }
 
 TEST(SubcommandTest, Nested) {

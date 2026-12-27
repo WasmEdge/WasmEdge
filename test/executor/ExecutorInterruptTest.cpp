@@ -18,8 +18,15 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
+#include <initializer_list>
+#include <mutex>
+#include <string_view>
+#include <thread>
 
 namespace {
+
+using namespace std::literals;
 
 // (module
 //   (type (;0;) (func))
@@ -120,6 +127,114 @@ TEST(ExecutorInterruptTest, AsyncInvoke) {
     auto Result = AsyncResult.get();
     EXPECT_FALSE(Result);
     EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::Interrupted);
+  }
+}
+
+TEST(ExecutorInterruptTest, AtomicWait) {
+  // Test cancelling a thread blocked in memory.atomic.wait32.
+  //
+  //   1.  Another waiter left the same address before.
+  //   2.  Another waiter left another address before.
+  //   3.  Another waiter is blocked on another memory.
+
+  // (module
+  //   (memory (export "m0") 1 1 shared)
+  //   (memory (export "m1") 1 1 shared)
+  //   (func (export "wait0") (param i32 i64) (result i32)
+  //     (memory.atomic.wait32 0 (local.get 0) (i32.const 0) (local.get 1)))
+  //   (func (export "wait1") (param i32 i64) (result i32)
+  //     (memory.atomic.wait32 1 (local.get 0) (i32.const 0) (local.get 1))))
+  std::array<WasmEdge::Byte, 90> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60,
+      0x02, 0x7f, 0x7e, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x00, 0x05, 0x07,
+      0x02, 0x03, 0x01, 0x01, 0x03, 0x01, 0x01, 0x07, 0x1b, 0x04, 0x02, 0x6d,
+      0x30, 0x02, 0x00, 0x02, 0x6d, 0x31, 0x02, 0x01, 0x05, 0x77, 0x61, 0x69,
+      0x74, 0x30, 0x00, 0x00, 0x05, 0x77, 0x61, 0x69, 0x74, 0x31, 0x00, 0x01,
+      0x0a, 0x1c, 0x02, 0x0c, 0x00, 0x20, 0x00, 0x41, 0x00, 0x20, 0x01, 0xfe,
+      0x01, 0x02, 0x00, 0x0b, 0x0d, 0x00, 0x20, 0x00, 0x41, 0x00, 0x20, 0x01,
+      0xfe, 0x01, 0x42, 0x01, 0x00, 0x0b};
+  const std::initializer_list<WasmEdge::ValType> ParamTypes{
+      WasmEdge::ValType(WasmEdge::TypeCode::I32),
+      WasmEdge::ValType(WasmEdge::TypeCode::I64)};
+  constexpr int64_t Forever = -1;
+  constexpr int64_t OneMillisecond = 1000000;
+  constexpr auto Deadline = 10s;
+
+  // Yields until the memory has a waiter. Returns false at the deadline.
+  auto HasWaiter = [&](WasmEdge::VM::VM &VM, std::string_view Name) {
+    auto *MemInst = VM.getActiveModule()->findMemoryExports(Name);
+    const auto Until = std::chrono::steady_clock::now() + Deadline;
+    while (std::chrono::steady_clock::now() < Until) {
+      {
+        std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+        if (!MemInst->getWaiterMap().empty()) {
+          return true;
+        }
+      }
+      std::this_thread::yield();
+    }
+    return false;
+  };
+  auto ExpectInterrupted = [&](WasmEdge::VM::VM &VM, auto &AsyncResult,
+                               std::string_view Name) {
+    const bool IsDone = AsyncResult.waitFor(Deadline);
+    EXPECT_TRUE(IsDone);
+    if (!IsDone) {
+      // Release the blocked thread before the VM is destroyed.
+      VM.getActiveModule()->findMemoryExports(Name)->notifyAllWaiters();
+    }
+    auto Result = AsyncResult.get();
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::Interrupted);
+  };
+
+  // Another waiter left the same address, or another address, before.
+  for (const uint32_t Address : {UINT32_C(0), UINT32_C(8)}) {
+    SCOPED_TRACE(Address);
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto Blocked = VM.asyncExecute(
+        "wait0",
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), Forever},
+        ParamTypes);
+    EXPECT_TRUE(HasWaiter(VM, "m0"));
+    auto Left = VM.execute(
+        "wait0",
+        std::initializer_list<WasmEdge::ValVariant>{Address, OneMillisecond},
+        ParamTypes);
+    EXPECT_TRUE(Left);
+    if (Left) {
+      EXPECT_EQ((*Left)[0].first.get<uint32_t>(), UINT32_C(2));
+    }
+    Blocked.cancel();
+    ExpectInterrupted(VM, Blocked, "m0");
+  }
+
+  // Another waiter is blocked on another memory.
+  {
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    WasmEdge::VM::VM VM(Conf);
+    ASSERT_TRUE(VM.loadWasm(Wasm));
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    auto First = VM.asyncExecute(
+        "wait0",
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), Forever},
+        ParamTypes);
+    EXPECT_TRUE(HasWaiter(VM, "m0"));
+    auto Second = VM.asyncExecute(
+        "wait1",
+        std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), Forever},
+        ParamTypes);
+    EXPECT_TRUE(HasWaiter(VM, "m1"));
+    First.cancel();
+    ExpectInterrupted(VM, First, "m0");
+    ExpectInterrupted(VM, Second, "m1");
   }
 }
 

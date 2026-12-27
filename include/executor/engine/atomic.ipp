@@ -403,11 +403,19 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
                                        std::forward_as_tuple());
   }
 
-  WaitingMemory.store(&MemInst, std::memory_order_release);
+  {
+    std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
+    ++WaitingMemories[&MemInst];
+  }
   cxx20::scope_exit ScopeExitHolder([&]() noexcept {
-    WaitingMemory.store(nullptr, std::memory_order_release);
-    std::unique_lock<std::mutex> Locker(WaiterMapMtx);
-    WaiterMap.erase(WaiterIterator);
+    {
+      std::unique_lock<std::mutex> Locker(WaiterMapMtx);
+      WaiterMap.erase(WaiterIterator);
+    }
+    std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
+    if (auto It = WaitingMemories.find(&MemInst); --It->second == 0) {
+      WaitingMemories.erase(It);
+    }
   });
 
   while (true) {

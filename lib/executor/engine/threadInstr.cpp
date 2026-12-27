@@ -69,8 +69,11 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
 }
 
 void Executor::atomicNotifyAll() noexcept {
-  if (auto *MemInst = WaitingMemory.load(std::memory_order_acquire)) {
-    MemInst->notifyAllWaiters();
+  // A listed memory stays alive while the lock is held, because its waiters
+  // take the lock to leave.
+  std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
+  for (const auto &Entry : WaitingMemories) {
+    Entry.first->notifyAllWaiters();
   }
 }
 

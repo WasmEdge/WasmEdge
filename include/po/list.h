@@ -8,13 +8,17 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "po/error.h"
 #include "po/helper.h"
 #include "po/parser.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -75,7 +79,11 @@ public:
   const std::vector<T> &value() const noexcept { return Store; }
   std::vector<T> &value() noexcept { return Store; }
 
-  void default_argument() noexcept { Store = Default; }
+  void default_argument() noexcept {
+    if (Store.empty()) {
+      Store = Default;
+    }
+  }
 
   cxx20::expected<void, Error> argument(std::string Argument) noexcept {
     if (auto Res = ParserT::parse(std::move(Argument)); !Res) {

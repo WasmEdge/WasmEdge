@@ -10,10 +10,15 @@
 
 #include "po/error.h"
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <fmt/format.h>
+#include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -21,9 +26,10 @@ namespace WasmEdge {
 namespace PO {
 
 inline void tolower(std::string &String) noexcept {
-  std::transform(
-      String.begin(), String.end(), String.begin(),
-      [](char C) noexcept { return static_cast<char>(std::tolower(C)); });
+  std::transform(String.begin(), String.end(), String.begin(),
+                 [](unsigned char C) noexcept {
+                   return static_cast<char>(std::tolower(C));
+                 });
 }
 
 template <typename ConvResultT, typename ResultT = ConvResultT>

@@ -19,7 +19,6 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
     ProgramNames.push_back(Argv[ArgP]);
   }
   ArgumentDescriptor *CurrentDesc = nullptr;
-  bool FirstNonOption = true;
   bool Escaped = false;
   auto PositionalIter = PositionalList.cbegin();
   for (int ArgI = ArgP + 1; ArgI < Argc; ++ArgI) {
@@ -27,6 +26,10 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
     if (!Escaped && Arg.size() >= 2 && Arg[0] == '-') {
       if (Arg[1] == '-') {
         if (Arg.size() == 2) {
+          if (auto Res = finish_option(CurrentDesc); !Res) {
+            return cxx20::unexpected(Res.error());
+          }
+          CurrentDesc = nullptr;
           Escaped = true;
         } else {
           // long option
@@ -57,11 +60,14 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
       CurrentDesc = nullptr;
     } else {
       // no more options
-      if (FirstNonOption) {
-        FirstNonOption = false;
+      if (!Escaped) {
         if (!SubCommandMap.empty()) {
           if (auto Iter = SubCommandMap.find(Arg);
               Iter != SubCommandMap.end()) {
+            if (HelpOpt->value() && !VersionOpt) {
+              help(Out);
+              return true;
+            }
             auto &Child = this[Iter->second];
             Child.SC->select();
             return Child.parse(Out, ProgramNames, Argc, Argv, ArgI, VersionOpt);
@@ -326,6 +332,7 @@ ArgumentParser::SubCommandDescriptor::consume_short_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 
@@ -342,6 +349,7 @@ ArgumentParser::SubCommandDescriptor::consume_long_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 

@@ -20,6 +20,9 @@
 #include <string_view>
 
 namespace WasmEdge {
+namespace Host {
+class WasiModule;
+} // namespace Host
 namespace VM {
 class ComponentVM;
 class VM;
@@ -193,6 +196,8 @@ void setMemoryPageLimit(const struct DriverToolOptions &Opt,
                         Configure &Conf) noexcept;
 void setTableSizeLimit(const struct DriverToolOptions &Opt,
                        Configure &Conf) noexcept;
+Host::WasiModule *initWasi(const DriverToolOptions &Opt, VM::VM &VM,
+                           const std::filesystem::path &InputPath) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::VM &VM) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,

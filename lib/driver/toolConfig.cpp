@@ -6,6 +6,7 @@
 #include "common/spdlog.h"
 #include "driver/options.h"
 #include "driver/tool.h"
+#include "host/wasi/wasimodule.h"
 #include "vm/component_vm.h"
 #include "vm/vm.h"
 
@@ -204,6 +205,19 @@ void setTableSizeLimit(const struct DriverToolOptions &Opt,
   if (Opt.TabLim.value().size() > 0) {
     Conf.getRuntimeConfigure().setMaxTableSize(Opt.TabLim.value().back());
   }
+}
+
+Host::WasiModule *initWasi(const DriverToolOptions &Opt, VM::VM &VM,
+                           const std::filesystem::path &InputPath) noexcept {
+  auto *WasiMod = dynamic_cast<Host::WasiModule *>(
+      VM.getImportModule(HostRegistration::Wasi));
+  if (WasiMod) {
+    const auto ProgramName =
+        u8string(InputPath.filename().replace_extension(u8path("wasm"sv)));
+    WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
+                  Opt.Env.value());
+  }
+  return WasiMod;
 }
 
 bool registerLinkedModules(const struct DriverToolOptions &Opt,

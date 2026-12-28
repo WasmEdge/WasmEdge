@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+#include "ast/module.h"
 #include "common/component_valtype.h"
 #include "common/component_variant.h"
 #include "common/configure.h"
@@ -197,6 +198,30 @@ auto getAsyncResult(
     }
   }
   return AsyncResult.get();
+}
+
+const AST::FunctionType *getStartExportType(const AST::Module &Mod) noexcept {
+  const auto Types = Mod.getTypeSection().getContent();
+  for (const auto &Export : Mod.getExportSection().getContent()) {
+    if (Export.getExternalType() != ExternalType::Function ||
+        Export.getExternalName() != "_start"sv) {
+      continue;
+    }
+    auto Index = Export.getExternalIndex();
+    for (const auto &Import : Mod.getImportSection().getContent()) {
+      if (Import.getExternalType() != ExternalType::Function) {
+        continue;
+      }
+      if (Index == 0) {
+        const auto TypeIndex = Import.getExternalFuncTypeIdx();
+        return &Types[TypeIndex].getCompositeType().getFuncType();
+      }
+      --Index;
+    }
+    const auto TypeIndex = Mod.getFunctionSection().getContent()[Index];
+    return &Types[TypeIndex].getCompositeType().getFuncType();
+  }
+  return nullptr;
 }
 
 // Helper to get the exit code of a module execution that did not return.
@@ -571,58 +596,28 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
 
-  // Get WASI module instance.
-  Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
-      VM.getImportModule(HostRegistration::Wasi));
-
-  if (!registerLinkedModules(Opt, VM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the WASM module.
   if (auto Result = VM.loadWasm(*ModAST); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
     return EXIT_FAILURE;
   }
+
+  const auto *Start =
+      Opt.Reactor.value() ? nullptr : getStartExportType(*ModAST);
+  const bool EnterCommandMode = Start && Start->getParamTypes().empty() &&
+                                Start->getReturnTypes().empty();
+  if (Start && !EnterCommandMode) {
+    Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
+  }
+
+  const auto *WasiMod = initWasi(Opt, VM, *InputPath);
+  if (!WasiMod || !registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
   if (auto Result = VM.instantiate(); !Result) {
     return EXIT_FAILURE;
   }
-
-  auto HasValidCommandModStartFunc = [&]() {
-    bool HasStart = false;
-    bool Valid = false;
-
-    auto Functions = VM.getFunctionList();
-    for (auto &[FuncName, Type] : Functions) {
-      if (FuncName == "_start") {
-        HasStart = true;
-        if (Type.getReturnTypes().size() == 0 &&
-            Type.getParamTypes().size() == 0) {
-          Valid = true;
-          break;
-        }
-      }
-    }
-
-    // If HasStart is true but Valid is false, insert _start to enter reactor
-    // mode.
-    if (HasStart && !Valid) {
-      Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
-    }
-
-    return HasStart && Valid;
-  };
-
-  const bool EnterCommandMode =
-      !Opt.Reactor.value() && HasValidCommandModStartFunc();
-
-  // Initialize WASI module.
-  const std::string ProgramName =
-      u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
-  WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
-                Opt.Env.value());
 
   if (EnterCommandMode) {
     // command mode

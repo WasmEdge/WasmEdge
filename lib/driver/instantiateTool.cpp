@@ -56,13 +56,13 @@ int InstantiateTool(struct DriverToolOptions &Opt) noexcept {
     }
   } else {
     const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
-    if (!registerLinkedModules(Opt, VM)) {
-      return EXIT_FAILURE;
-    }
     if (auto Result = VM.loadWasm(*ModAST); !Result) {
       return EXIT_FAILURE;
     }
     if (auto Result = VM.validate(); !Result) {
+      return EXIT_FAILURE;
+    }
+    if (!initWasi(Opt, VM, *InputPath) || !registerLinkedModules(Opt, VM)) {
       return EXIT_FAILURE;
     }
     if (auto Result = VM.instantiate(); !Result) {

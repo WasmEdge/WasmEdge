@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "aot/version.h"
 #include "common/errcode.h"
 #include "common/span.h"
 #include "common/types.h"
@@ -23,16 +24,21 @@ bool isARMFloatABICompatible(ObjectFormat Format, Target TargetValue,
                              uint32_t Flags, bool HardFloatHost) noexcept;
 /// Link for an explicit target and object format. NativeLinker::link calls
 /// this with the host target and format.
-Expect<void> linkForTarget(Span<const Byte> Object, Span<const Byte> Wasm,
-                           const std::filesystem::path &Output, OutputKind Kind,
-                           Target TargetValue, ObjectFormat Format) noexcept;
+Expect<void>
+linkForTarget(Span<const Byte> Object, Span<const Byte> Wasm,
+              const std::filesystem::path &Output, OutputKind Kind,
+              Target TargetValue, ObjectFormat Format,
+              uint32_t BinaryVersion = AOT::kBinaryVersion) noexcept;
 } // namespace Internal
 
 class NativeLinker {
 public:
-  static Expect<void> link(Span<const Byte> Object, Span<const Byte> Wasm,
-                           const std::filesystem::path &Output,
-                           OutputKind Kind) noexcept;
+  /// Link the object. A universal Wasm output names the AOT binary version
+  /// `BinaryVersion`; a native output has it in the version symbol.
+  static Expect<void>
+  link(Span<const Byte> Object, Span<const Byte> Wasm,
+       const std::filesystem::path &Output, OutputKind Kind,
+       uint32_t BinaryVersion = AOT::kBinaryVersion) noexcept;
 };
 
 } // namespace Linker

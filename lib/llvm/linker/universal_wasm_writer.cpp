@@ -348,9 +348,9 @@ Expect<void> writeAddresses(Writer &Output, const UniversalWasmTables &Tables) {
   return {};
 }
 
-Expect<void> writeHeader(Writer &Output) {
+Expect<void> writeHeader(Writer &Output, uint32_t BinaryVersion) {
   EXPECTED_TRY(Output.writeName("wasmedge"sv));
-  EXPECTED_TRY(Output.writeU32(AOT::kBinaryVersion));
+  EXPECTED_TRY(Output.writeU32(BinaryVersion));
   EXPECTED_TRY(Output.writeByte(static_cast<uint8_t>(AOT::kHostOSType)));
   return Output.writeByte(static_cast<uint8_t>(AOT::kHostArchitecture));
 }
@@ -385,7 +385,7 @@ Expect<void> writeSections(Writer &Output,
 
 Expect<void> writePayload(Writer &Output, const UniversalWasmTables &Tables,
                           Span<const UniversalWasmSection> Sections) {
-  EXPECTED_TRY(writeHeader(Output));
+  EXPECTED_TRY(writeHeader(Output, Tables.BinaryVersion));
   EXPECTED_TRY(writeAddresses(Output, Tables));
   return writeSections(Output, Sections);
 }
@@ -450,7 +450,8 @@ LinkExpect<void> validateWasmSections(Span<const Byte> Wasm) {
 
 LinkExpect<void> UniversalWasmWriter::write(const LinkGraph &Graph,
                                             Span<const Byte> Wasm,
-                                            Writer &Result) {
+                                            Writer &Result,
+                                            uint32_t BinaryVersion) {
   EXPECTED_TRY(validateWasmSections(Wasm));
   const auto Arch =
       Internal::getArchitecture(Graph.getTarget(), Graph.getELFFlags());
@@ -480,7 +481,8 @@ LinkExpect<void> UniversalWasmWriter::write(const LinkGraph &Graph,
   const uint64_t ImageBase = Graph.getImageBase();
 
   EXPECTED_TRY(const auto Symbols, collectSemanticAddresses(Graph, ImageBase));
-  EXPECTED_TRY(const auto Tables, buildTables(Symbols));
+  EXPECTED_TRY(auto Tables, buildTables(Symbols));
+  Tables.BinaryVersion = BinaryVersion;
   EXPECTED_TRY(auto Output, buildOutputSections(Graph, ImageBase));
   return checkEncoded(encode(Result, Wasm, Tables, Output.Sections),
                       "write output");

@@ -449,6 +449,13 @@ WasmEdge_ModuleInstanceListGlobal(const WasmEdge_ModuleInstanceContext *Cxt,
 /// already been finalized, i.e. it has been used during execution and become
 /// immutable.
 ///
+/// If `FuncCxt` is NULL, for example because the function instance could not
+/// be created, this function returns `WrongVMWorkflow`. If a module instance
+/// that is not finalized cannot add the function instance, it records the
+/// failure, or `WrongInstanceAddress` for a NULL `FuncCxt`. A finalized module
+/// instance records nothing. A plugin module with a recorded failure is not
+/// used.
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_ModuleInstanceContext to add the function instance.

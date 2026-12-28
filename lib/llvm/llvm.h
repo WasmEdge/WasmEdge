@@ -319,7 +319,11 @@ private:
 #endif
 
     Cold = getEnumAttributeKind("cold"sv);
+#if LLVM_VERSION_MAJOR < 16
+    Memory = getEnumAttributeKind("readnone"sv);
+#else
     Memory = getEnumAttributeKind("memory"sv);
+#endif
     MinSize = getEnumAttributeKind("minsize"sv);
     NoAlias = getEnumAttributeKind("noalias"sv);
     NoInline = getEnumAttributeKind("noinline"sv);
@@ -1615,12 +1619,19 @@ public:
   }
   /// Hide a value from the optimizer, so that it stays in a register.
   Value createOpaque(Type Ty, Value V) noexcept {
-    const std::string_view Constraints("=r,0");
+    // LLVM 17 and older take the strings as non-const pointers.
+    char AsmString[] = "";
+    char Constraints[] = "=r,0";
     LLVMTypeRef Param = Ty.unwrap();
     LLVMTypeRef FTy = LLVMFunctionType(Ty.unwrap(), &Param, 1, false);
-    LLVMValueRef Asm =
-        LLVMGetInlineAsm(FTy, "", 0, Constraints.data(), Constraints.size(),
-                         false, false, LLVMInlineAsmDialectATT, false);
+    LLVMValueRef Asm = LLVMGetInlineAsm(FTy, AsmString, 0, Constraints,
+                                        sizeof(Constraints) - 1, false, false,
+#if LLVM_VERSION_MAJOR < 13
+                                        LLVMInlineAsmDialectATT
+#else
+                                        LLVMInlineAsmDialectATT, false
+#endif
+    );
     Value Ret = createCall(FunctionCallee(FTy, Asm), {V});
     if (LLVM::Core::Memory != 0) {
       Ret.addCallSiteAttribute(

@@ -789,6 +789,7 @@ TEST(AgentToolsTest, CallErrors) {
 // 3. A tool whose start code loops gives not-dispatched(timed-out).
 // 4. nap in a host call gives outcome-unknown(timed-out).
 // 5. A tool whose start code loops fails build at the start limit.
+// 6. A nap past its deadline is an overdue worker until it ends.
 TEST(AgentToolsTest, Deadline) {
   TempDir Dir;
   ToolSpec Kit;
@@ -871,6 +872,25 @@ TEST(AgentToolsTest, Deadline) {
     EXPECT_TRUE(Under(Begin));
     ASSERT_FALSE(Registry);
     EXPECT_EQ(Registry.error(), Loop.Path + " did not start within 300 ms");
+  }
+
+  // 6. A nap past its deadline is an overdue worker until it ends.
+  {
+    auto Registry = registryOf({Kit});
+    ASSERT_TRUE(Registry);
+    respond(*Registry, jsonCall("nap", R"({"ms":1})"));
+    EXPECT_EQ(Registry->overdueWorkers(), 0U);
+    Registry->setDeadline(std::chrono::milliseconds(500));
+    auto Job = Registry->startCall(jsonCall("nap", R"({"ms":1500})"));
+    ASSERT_TRUE(waitFor(Job));
+    EXPECT_EQ(Registry->overdueWorkers(), 1U);
+    const auto Until =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (Registry->overdueWorkers() != 0 &&
+           std::chrono::steady_clock::now() < Until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(Registry->overdueWorkers(), 0U);
   }
 }
 

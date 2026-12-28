@@ -346,6 +346,7 @@ struct ToolRegistry::State : std::enable_shared_from_this<State> {
   void timerLoop();
   void spawn(std::shared_ptr<PendingBase> Job, std::function<void()> Body);
   void shutdown();
+  size_t overdueWorkers() noexcept;
   std::shared_ptr<Pending<ListResult>> startList();
   std::shared_ptr<Pending<CallResult>> startCall(ToolCall Call);
   ListResult listUnion(std::vector<ListResult> Lists);
@@ -508,6 +509,16 @@ void ToolRegistry::State::shutdown() {
   if (Timer.joinable()) {
     Timer.join();
   }
+}
+
+size_t ToolRegistry::State::overdueWorkers() noexcept {
+  const auto Now = Clock::now();
+  std::unique_lock Lock(WorkerMutex);
+  return static_cast<size_t>(
+      std::count_if(Workers.begin(), Workers.end(), [Now](const Worker &Entry) {
+        const auto Job = Entry.Job.lock();
+        return !*Entry.Exited && Job && Job->Due <= Now;
+      }));
 }
 
 void ToolRegistry::State::settleStore(PendingBase &Job, ToolStore &Store) {
@@ -886,6 +897,10 @@ ToolRegistry::~ToolRegistry() { Shared->shutdown(); }
 
 size_t ToolRegistry::detachedWorkers() noexcept {
   return Detached.load(std::memory_order_relaxed);
+}
+
+size_t ToolRegistry::overdueWorkers() const noexcept {
+  return Shared->overdueWorkers();
 }
 
 void ToolRegistry::setDeadline(std::chrono::milliseconds Value) noexcept {

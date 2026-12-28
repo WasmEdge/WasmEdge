@@ -124,6 +124,8 @@ public:
   /// How many workers the destructors of all registries detached. While one
   /// runs, the process must not run its static destructors.
   static size_t detachedWorkers() noexcept;
+  /// How many workers still run although the deadline of their job passed.
+  size_t overdueWorkers() const noexcept;
 
   /// For tests: a shorter deadline.
   void setDeadline(std::chrono::milliseconds Value) noexcept;

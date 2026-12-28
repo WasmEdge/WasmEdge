@@ -208,6 +208,11 @@ public:
   /// Stop execution
   void stop() noexcept { ExecutorEngine.stop(); }
 
+  /// Count an asynchronous execution that is about to be created.
+  Executor::Executor::RunningCount countAsync() noexcept {
+    return ExecutorEngine.countAsync();
+  }
+
   /// Snapshot VM-owned core modules at an invocation boundary. An empty path
   /// selects the default coredump filename. Externally registered modules are
   /// included only through state imported by a VM-owned module.

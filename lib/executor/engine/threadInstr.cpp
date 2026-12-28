@@ -72,10 +72,15 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
   return Total;
 }
 
-void Executor::atomicNotifyAll() noexcept {
+void Executor::stop() noexcept {
   // A listed waiter stays alive while the lock is held, because its thread
   // takes the lock to leave.
   std::unique_lock<std::mutex> Locker(WaitersMutex);
+  // The marked waiters do not take the token. Without a running execution it
+  // would stay set and interrupt the next one.
+  if (Waiters.empty() || RunningNum != 0) {
+    StopToken.store(1, std::memory_order_relaxed);
+  }
   for (auto *Waiter : Waiters) {
     std::unique_lock<std::mutex> WaiterLocker(Waiter->Mutex);
     Waiter->Cancelled = true;
@@ -83,6 +88,44 @@ void Executor::atomicNotifyAll() noexcept {
     Waiter->Cond.notify_all();
   }
 }
+
+thread_local const Executor::RunningScope *Executor::RunningScope::Innermost =
+    nullptr;
+
+Executor::RunningCount::RunningCount(Executor &Ex) noexcept : Exec(&Ex) {
+  std::unique_lock<std::mutex> Locker(Exec->WaitersMutex);
+  ++Exec->RunningNum;
+}
+
+Executor::RunningCount::~RunningCount() noexcept {
+  if (Exec) {
+    std::unique_lock<std::mutex> Locker(Exec->WaitersMutex);
+    --Exec->RunningNum;
+  }
+}
+
+Executor::RunningScope Executor::RunningCount::enter() && noexcept {
+  return RunningScope(std::move(*this));
+}
+
+Executor::RunningScope::RunningScope(Executor &Ex) noexcept
+    : Exec(&Ex), Outer(Innermost) {
+  const auto *Scope = Outer;
+  while (Scope && Scope->Exec != Exec) {
+    Scope = Scope->Outer;
+  }
+  if (!Scope) {
+    Count.emplace(Ex);
+  }
+  Innermost = this;
+}
+
+Executor::RunningScope::RunningScope(RunningCount &&C) noexcept
+    : Exec(C.Exec), Count(std::move(C)), Outer(Innermost) {
+  Innermost = this;
+}
+
+Executor::RunningScope::~RunningScope() noexcept { Innermost = Outer; }
 
 } // namespace Executor
 } // namespace WasmEdge

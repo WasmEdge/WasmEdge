@@ -145,6 +145,11 @@ public:
   /// Stop execution.
   void stop() noexcept { CoreExecutorEngine.stop(); }
 
+  /// Count an asynchronous execution that is about to be created.
+  Executor::Executor::RunningCount countAsync() noexcept {
+    return CoreExecutorEngine.countAsync();
+  }
+
   /// ======= Functions which are stageless. =======
   /// Clean up VM status.
   void cleanup() {

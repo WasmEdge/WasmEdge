@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <initializer_list>
 #include <iostream>
@@ -788,6 +789,256 @@ TEST(ThreadTest, CancelAtomicWait) {
       }
       ExpectNotified(OtherWaiting);
       ExpectInterrupted(Waiting);
+    }
+  }
+}
+
+// Runs another execution on the thread of a Wasm call.
+class Nest : public WasmEdge::Runtime::HostFunction<Nest> {
+public:
+  using Callback = std::function<WasmEdge::Expect<void>(
+      const WasmEdge::Runtime::CallingFrame &)>;
+  Nest(const Callback &F) : Func(F) {}
+  WasmEdge::Expect<void> body(const WasmEdge::Runtime::CallingFrame &Frame) {
+    return Func(Frame);
+  }
+
+private:
+  const Callback &Func;
+};
+
+TEST(ThreadTest, CallAfterCancelledAtomicWait) {
+  // Test that a cancel taken by a waiter does not interrupt the next call.
+  //
+  //   1.  The wait and the next call are a normal or an asynchronous call.
+  //   2.  Another call trapped while the thread was waiting.
+  //   3.  An asynchronous call is cancelled before it starts.
+  //   4.  A host function called the same VM or another VM.
+  //   5.  A cancel without any execution still interrupts the next call.
+
+  // (module
+  //   (import "env" "nest" (func $nest))
+  //   (memory (import "env" "memory") 1 1 shared)
+  //   (func (export "wait") (param i64) (result i32)
+  //     (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0)))
+  //   (func (export "notify") (result i32)
+  //     (memory.atomic.notify (i32.const 0) (i32.const 1)))
+  //   (func (export "spin")
+  //     (i32.atomic.store (i32.const 8) (i32.const 1))
+  //     (loop (br_if 0 (i32.eqz (i32.atomic.load (i32.const 12))))))
+  //   (func (export "trap") (unreachable))
+  //   (func (export "nest") (call $nest)))
+  std::array<WasmEdge::Byte, 159> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x00, 0x00, 0x60, 0x01, 0x7e, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x02,
+      0x1b, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x04, 0x6e, 0x65, 0x73, 0x74, 0x00,
+      0x00, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79,
+      0x02, 0x03, 0x01, 0x01, 0x03, 0x06, 0x05, 0x01, 0x02, 0x00, 0x00, 0x00,
+      0x07, 0x26, 0x05, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x01, 0x06, 0x6e,
+      0x6f, 0x74, 0x69, 0x66, 0x79, 0x00, 0x02, 0x04, 0x73, 0x70, 0x69, 0x6e,
+      0x00, 0x03, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x04, 0x04, 0x6e, 0x65,
+      0x73, 0x74, 0x00, 0x05, 0x0a, 0x39, 0x05, 0x0c, 0x00, 0x41, 0x00, 0x41,
+      0x00, 0x20, 0x00, 0xfe, 0x01, 0x02, 0x00, 0x0b, 0x0a, 0x00, 0x41, 0x00,
+      0x41, 0x01, 0xfe, 0x00, 0x02, 0x00, 0x0b, 0x16, 0x00, 0x41, 0x08, 0x41,
+      0x01, 0xfe, 0x17, 0x02, 0x00, 0x03, 0x40, 0x41, 0x0c, 0xfe, 0x10, 0x02,
+      0x00, 0x45, 0x0d, 0x00, 0x0b, 0x0b, 0x03, 0x00, 0x00, 0x0b, 0x04, 0x00,
+      0x10, 0x00, 0x0b};
+  // The waits time out by themselves, so a failed check never leaves a thread
+  // behind.
+  constexpr auto Deadline = 5s;
+  constexpr std::chrono::nanoseconds WaitTimeout = 2 * Deadline;
+  const std::array<WasmEdge::ValVariant, 1> WaitParams{
+      static_cast<int64_t>(WaitTimeout.count())};
+  const std::array<WasmEdge::ValType, 1> WaitTypes{
+      WasmEdge::ValType(WasmEdge::TypeCode::I64)};
+  std::vector<WasmEdge::RunMode> Modes{WasmEdge::RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(WasmEdge::RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    Conf.getCompilerConfigure().setInterruptible(true);
+    WasmEdge::Runtime::Instance::ModuleInstance Env("env");
+    Env.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1, 1, true)));
+    Nest::Callback NestFunc;
+    Env.addHostFunc("nest", std::make_unique<Nest>(NestFunc));
+    auto *MemInst = Env.findMemoryExports("memory");
+    ASSERT_NE(MemInst, nullptr);
+    auto Instantiate = [&](WasmEdge::VM::VM &VM) {
+      return VM.registerModule(Env) && VM.loadWasm(Wasm) && VM.validate() &&
+             VM.instantiate();
+    };
+
+    // Yields until the condition holds. Returns false at the deadline.
+    auto WaitUntil = [&](auto &&Condition) {
+      const auto Until = std::chrono::steady_clock::now() + Deadline;
+      while (!Condition()) {
+        if (std::chrono::steady_clock::now() >= Until) {
+          return false;
+        }
+        std::this_thread::yield();
+      }
+      return true;
+    };
+    auto HasWaiters = [&](size_t Count) {
+      return WaitUntil([&]() {
+        std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+        return MemInst->getWaiterMap().size() == Count;
+      });
+    };
+    auto StartWait = [&](WasmEdge::VM::VM &VM) {
+      return VM.asyncExecute("wait", WaitParams, WaitTypes);
+    };
+    auto ExpectInterrupted = [](auto &AsyncResult) {
+      auto Result = AsyncResult.get();
+      EXPECT_FALSE(Result);
+      if (!Result) {
+        EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::Interrupted);
+      }
+    };
+    auto ExpectCallable = [](WasmEdge::VM::VM &VM) {
+      EXPECT_TRUE(VM.execute("notify"));
+    };
+    auto *Flag = MemInst->getPointer<std::atomic<uint32_t> *>(8);
+    auto *Leave = MemInst->getPointer<std::atomic<uint32_t> *>(12);
+
+    // The wait and the next call are a normal or an asynchronous call.
+    for (const bool IsAsyncWait : {false, true}) {
+      for (const bool IsAsyncNext : {false, true}) {
+        SCOPED_TRACE(IsAsyncWait);
+        SCOPED_TRACE(IsAsyncNext);
+        WasmEdge::VM::VM VM(Conf);
+        ASSERT_TRUE(Instantiate(VM));
+        if (IsAsyncWait) {
+          auto Waiting = StartWait(VM);
+          EXPECT_TRUE(HasWaiters(1));
+          Waiting.cancel();
+          ExpectInterrupted(Waiting);
+        } else {
+          auto Waiting = std::async(std::launch::async, [&]() {
+            return VM.execute("wait", WaitParams, WaitTypes);
+          });
+          EXPECT_TRUE(HasWaiters(1));
+          VM.stop();
+          ExpectInterrupted(Waiting);
+        }
+        if (IsAsyncNext) {
+          EXPECT_TRUE(VM.asyncExecute("notify").get());
+        } else {
+          ExpectCallable(VM);
+        }
+      }
+    }
+
+    // Another call trapped while the thread was waiting.
+    {
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      auto Waiting = StartWait(VM);
+      EXPECT_TRUE(HasWaiters(1));
+      EXPECT_FALSE(VM.execute("trap"));
+      EXPECT_FALSE(VM.asyncExecute("trap").get());
+      EXPECT_FALSE(VM.asyncExecute("no such function").get());
+      Waiting.cancel();
+      ExpectInterrupted(Waiting);
+      ExpectCallable(VM);
+    }
+
+    // An asynchronous call is cancelled before it starts.
+    {
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      auto Waiting = StartWait(VM);
+      EXPECT_TRUE(HasWaiters(1));
+      auto Running = VM.asyncExecute("spin");
+      Running.cancel();
+      EXPECT_TRUE(WaitUntil([&]() { return Running.waitFor(0ms); }));
+      Leave->store(1);
+      ExpectInterrupted(Running);
+      ExpectInterrupted(Waiting);
+      ExpectCallable(VM);
+      Leave->store(0);
+    }
+
+    // A host function called the same VM, which counts once.
+    {
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      NestFunc = [&](const WasmEdge::Runtime::CallingFrame &Frame)
+          -> WasmEdge::Expect<void> {
+        EXPECTED_TRY(Frame.getExecutor()->invoke(
+            Frame.getModule()->findFuncExports("wait"), WaitParams, WaitTypes));
+        return {};
+      };
+      auto Outer = VM.asyncExecute("nest");
+      EXPECT_TRUE(HasWaiters(1));
+      Outer.cancel();
+      ExpectInterrupted(Outer);
+      ExpectCallable(VM);
+    }
+
+    // A host function called another VM, which counts for that VM too.
+    {
+      WasmEdge::VM::VM VM(Conf), OtherVM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      ASSERT_TRUE(Instantiate(OtherVM));
+      WasmEdge::ErrCode NestedError;
+      NestFunc = [&](const WasmEdge::Runtime::CallingFrame &)
+          -> WasmEdge::Expect<void> {
+        if (auto Result = OtherVM.execute("wait", WaitParams, WaitTypes);
+            !Result) {
+          NestedError = Result.error();
+        }
+        return {};
+      };
+      auto Outer = VM.asyncExecute("nest");
+      EXPECT_TRUE(HasWaiters(1));
+      OtherVM.stop();
+      EXPECT_TRUE(Outer.get());
+      EXPECT_EQ(NestedError, WasmEdge::ErrCode::Value::Interrupted);
+      ExpectCallable(OtherVM);
+      ExpectCallable(VM);
+
+      NestedError = WasmEdge::ErrCode::Value::Success;
+      NestFunc = [&](const WasmEdge::Runtime::CallingFrame &)
+          -> WasmEdge::Expect<void> {
+        if (auto Result = OtherVM.execute("spin"); !Result) {
+          NestedError = Result.error();
+        }
+        return {};
+      };
+      Flag->store(0);
+      Outer = VM.asyncExecute("nest");
+      EXPECT_TRUE(WaitUntil([&]() { return Flag->load() != 0; }));
+      auto Waiting = StartWait(OtherVM);
+      EXPECT_TRUE(HasWaiters(1));
+      Waiting.cancel();
+      EXPECT_TRUE(WaitUntil([&]() { return Outer.waitFor(0ms); }));
+      Leave->store(1);
+      EXPECT_TRUE(Outer.get());
+      EXPECT_EQ(NestedError, WasmEdge::ErrCode::Value::Interrupted);
+      ExpectInterrupted(Waiting);
+      ExpectCallable(OtherVM);
+      ExpectCallable(VM);
+      Leave->store(0);
+    }
+
+    // A cancel without any execution still interrupts the next call.
+    {
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      VM.stop();
+      auto Result = VM.execute("notify");
+      EXPECT_FALSE(Result);
+      if (!Result) {
+        EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::Interrupted);
+      }
+      ExpectCallable(VM);
     }
   }
 }

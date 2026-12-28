@@ -157,6 +157,9 @@ Expect<void>
 ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
                             bool IsInstantiate,
                             const std::function<Expect<void>()> &Body) {
+  // The guest runs on other OS threads while this one waits for it.
+  const Executor::RunningScope Scope(Core);
+
   // An OS thread runs one entry at a time.
   if (InEntry) {
     spdlog::error(ErrCode::Value::ComponentCannotEnter);

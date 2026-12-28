@@ -400,12 +400,17 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
     WaiterIterator = WaiterMap.emplace(std::piecewise_construct,
                                        std::forward_as_tuple(Address),
                                        std::forward_as_tuple());
-    // stop() marks the listed waiters. A stop that came before is seen here.
+    // stop() marks the listed waiters. A stop that came before is seen here,
+    // and is left for the other running executions if there are any.
     std::unique_lock<std::mutex> WaitersLocker(WaitersMutex);
     Waiters.insert(&WaiterIterator->second);
+    --RunningNum;
     if (unlikely(StopToken.load(std::memory_order_relaxed) != 0)) {
       WaiterIterator->second.Cancelled = true;
       WaiterIterator->second.Notified = true;
+      if (RunningNum == 0) {
+        StopToken.store(0, std::memory_order_relaxed);
+      }
     }
   }
 
@@ -432,6 +437,7 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
   {
     std::unique_lock<std::mutex> Locker(WaitersMutex);
     Waiters.erase(&Waiter);
+    ++RunningNum;
     IsCancelled = Waiter.Cancelled;
   }
   {

@@ -14,6 +14,9 @@ set(WASMEDGE_API_VERSION "6")
 # Check the MMAP and PWD exists.
 include(CheckCXXSymbolExists)
 check_cxx_symbol_exists(mmap sys/mman.h HAVE_MMAP)
+if(NOT WIN32 AND NOT HAVE_MMAP)
+  message(FATAL_ERROR "The reference heap needs mmap or the Windows virtual memory API.")
+endif()
 include(CheckIncludeFileCXX)
 CHECK_INCLUDE_FILE_CXX(pwd.h HAVE_PWD_H)
 

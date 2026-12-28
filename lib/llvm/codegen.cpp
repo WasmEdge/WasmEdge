@@ -170,7 +170,8 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
   if (!NativeLinker) {
     if (Conf.getCompilerConfigure().getOutputFormat() ==
         CompilerConfigure::OutputFormat::Wasm) {
-      return LLD::outputWasmLibrary(LLContext, OutputPath, WasmData, OSVec);
+      return LLD::outputWasmLibrary(LLContext, OutputPath, WasmData,
+                                    D.extract().Version, OSVec);
     }
     return LLD::outputNativeLibrary(OutputPath, OSVec);
   }
@@ -182,7 +183,8 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
                             CompilerConfigure::OutputFormat::Wasm
                         ? Linker::OutputKind::UniversalWasm
                         : LLVM::Linker::getHostNativeOutputKind();
-  return Linker::NativeLinker::link(Object, WasmData, OutputPath, Kind);
+  return Linker::NativeLinker::link(Object, WasmData, OutputPath, Kind,
+                                    D.extract().Version);
 }
 
 } // namespace WasmEdge::LLVM

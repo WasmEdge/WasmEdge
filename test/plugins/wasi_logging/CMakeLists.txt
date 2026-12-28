@@ -21,16 +21,9 @@ target_link_libraries(wasmedgeWasiLoggingTests
 )
 
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeWasiLoggingTests
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgeWasiLoggingTests
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+target_link_libraries(wasmedgeWasiLoggingTests
+  PRIVATE
+  wasmedgeCAPI
+)
 
 add_test(wasmedgeWasiLoggingTests wasmedgeWasiLoggingTests)

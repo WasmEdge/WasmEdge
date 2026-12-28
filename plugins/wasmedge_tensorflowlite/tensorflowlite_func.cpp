@@ -17,8 +17,8 @@ namespace WasmEdgeTensorflowLite {
 
 namespace {
 
-#define MEMINST_CHECK(Out, CallFrame, Index)                                   \
-  auto *Out = CallFrame.getMemoryByIndex(Index);                               \
+#define MEMINST_CHECK(Out, CallFrame)                                          \
+  auto *Out = CallFrame.getExportedMemory();                                   \
   if (unlikely(Out == nullptr)) {                                              \
     spdlog::error("[WasmEdge-Tensorflow-Lite] Memory instance not found."sv);  \
     return static_cast<uint32_t>(ErrNo::MissingMemory);                        \
@@ -58,7 +58,7 @@ Expect<uint32_t> CreateSession::body(const Runtime::CallingFrame &Frame,
                                      uint32_t ModBufPtr, uint32_t ModBufLen,
                                      uint32_t SessionIdPtr) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Check the input model buffer.
   MEM_SPAN_CHECK(ModBufSpan, MemInst, char, ModBufPtr, ModBufLen,
@@ -132,7 +132,7 @@ Expect<uint32_t> GetOutputTensor::body(const Runtime::CallingFrame &Frame,
                                        uint32_t SessionId, uint32_t NamePtr,
                                        uint32_t NameLen, uint32_t TensorIdPtr) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Get context from ID.
   SESSION_CHECK(Cxt, SessionId, "Invalid session ID."sv, ErrNo::InvalidArgument)
@@ -168,7 +168,7 @@ Expect<uint32_t> GetTensorLen::body(const Runtime::CallingFrame &Frame,
                                     uint32_t SessionId, uint32_t TensorId,
                                     uint32_t LenPtr) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Get context from ID.
   SESSION_CHECK(Cxt, SessionId, "Invalid session ID."sv, ErrNo::InvalidArgument)
@@ -200,7 +200,7 @@ Expect<uint32_t> GetTensorData::body(const Runtime::CallingFrame &Frame,
                                      uint32_t BufPtr, uint32_t BufLen,
                                      uint32_t WrittenBytesPtr) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Get context from ID.
   SESSION_CHECK(Cxt, SessionId, "Invalid session ID."sv, ErrNo::InvalidArgument)
@@ -243,7 +243,7 @@ Expect<uint32_t> AppendInput::body(const Runtime::CallingFrame &Frame,
                                    uint32_t NameLen, uint32_t TensorBufPtr,
                                    uint32_t TensorBufLen) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Get context from ID.
   SESSION_CHECK(Cxt, SessionId, "Invalid session ID."sv, ErrNo::InvalidArgument)

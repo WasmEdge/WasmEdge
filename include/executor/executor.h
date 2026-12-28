@@ -350,9 +350,15 @@ private:
                          const RefVariant Ref, const ValVariant Val,
                          const uint32_t TypeIdx,
                          const uint32_t Off) const noexcept;
+  /// Initialization of the elements of a new array. `Default` takes no
+  /// operand, `Repeat` takes one operand for all the elements, and `Fixed`
+  /// takes one operand for each element.
+  enum class ArrayInit : uint8_t { Default, Repeat, Fixed };
   Expect<RefVariant> arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
                               const uint32_t TypeIdx, const uint32_t Length,
-                              Span<const ValVariant> Args = {}) const noexcept;
+                              const ArrayInit Init,
+                              Span<const ValVariant> Args) const noexcept;
+  Expect<uint32_t> arrayLen(const RefVariant &Ref) const noexcept;
   Expect<RefVariant>
   arrayNewData(const Runtime::Instance::ModuleInstance *ModInst,
                const uint32_t TypeIdx, const uint32_t DataIdx,
@@ -466,16 +472,30 @@ private:
   /// Helper function for cleaning unused bits of numeric values in ValVariant.
   void cleanNumericVal(ValVariant &Val, const ValType &Type) const noexcept;
 
-  /// Helper function for packing ValVariant for packed type.
-  ValVariant packVal(const ValType &Type, const ValVariant &Val) const noexcept;
+  /// Helper function for getting the checked data slot of a struct or array
+  /// reference of the kind `Kind`.
+  Expect<Runtime::RefHeap::DataView>
+  getDataView(const RefVariant &Ref,
+              const Runtime::HeapKind Kind) const noexcept;
 
-  /// Helper function for packing ValVariant vector for packed type.
-  std::vector<ValVariant>
-  packVals(const ValType &Type, std::vector<ValVariant> &&Vals) const noexcept;
+  /// Same as above, but the type of the object must also be the defined type
+  /// `TypeIdx` or a subtype of it.
+  Expect<Runtime::RefHeap::DataView>
+  getDataView(const Runtime::Instance::ModuleInstance *ModInst,
+              const RefVariant &Ref, const Runtime::HeapKind Kind,
+              const uint32_t TypeIdx) const noexcept;
 
-  /// Helper function for unpacking ValVariant for packed type.
-  ValVariant unpackVal(const ValType &Type, const ValVariant &Val,
-                       bool IsSigned = false) const noexcept;
+  /// A field of a struct: its storage type and its checked address.
+  struct StructField {
+    const ValType &Type;
+    uint8_t *Addr;
+  };
+  /// Helper function for getting the field `Off` of the struct reference
+  /// `Ref` of the defined type `TypeIdx`.
+  Expect<StructField>
+  getStructField(const Runtime::Instance::ModuleInstance *ModInst,
+                 const RefVariant &Ref, const uint32_t TypeIdx,
+                 const uint32_t Off) const noexcept;
   /// @}
 
   /// \name Interpreter - Run instructions functions
@@ -538,8 +558,7 @@ private:
   Expect<void> runGlobalSetOp(Runtime::StackManager &StackMgr,
                               uint32_t Idx) const noexcept;
   /// ======= Reference instructions =======
-  Expect<void> runRefNullOp(Runtime::StackManager &StackMgr,
-                            const ValType &Type) const noexcept;
+  Expect<void> runRefNullOp(Runtime::StackManager &StackMgr) const noexcept;
   Expect<void> runRefIsNullOp(ValVariant &Val) const noexcept;
   Expect<void> runRefFuncOp(Runtime::StackManager &StackMgr,
                             uint32_t Idx) const noexcept;
@@ -549,6 +568,7 @@ private:
                                  const AST::Instruction &Instr) const noexcept;
   Expect<void> runStructNewOp(Runtime::StackManager &StackMgr,
                               const uint32_t TypeIdx,
+                              const AST::Instruction &Instr,
                               const bool IsDefault = false) const noexcept;
   Expect<void> runStructGetOp(Runtime::StackManager &StackMgr,
                               const uint32_t TypeIdx, const uint32_t Off,
@@ -559,7 +579,7 @@ private:
                               const uint32_t Off,
                               const AST::Instruction &Instr) const noexcept;
   Expect<void> runArrayNewOp(Runtime::StackManager &StackMgr,
-                             const uint32_t TypeIdx, const uint32_t InitCnt,
+                             const uint32_t TypeIdx, const ArrayInit Init,
                              uint32_t Length,
                              const AST::Instruction &Instr) const noexcept;
   Expect<void> runArrayNewDataOp(Runtime::StackManager &StackMgr,
@@ -596,7 +616,6 @@ private:
   Expect<void> runRefTestOp(const Runtime::Instance::ModuleInstance *ModInst,
                             ValVariant &Val, const AST::Instruction &Instr,
                             const bool IsCast = false) const noexcept;
-  Expect<void> runRefConvOp(RefVariant &Val, TypeCode TCode) const noexcept;
   Expect<void> runRefI31Op(ValVariant &Val) const noexcept;
   Expect<void> runI31GetOp(ValVariant &Val, const AST::Instruction &Instr,
                            const bool IsSigned = false) const noexcept;
@@ -907,8 +926,8 @@ public:
                     ValVariant *Rets) noexcept;
   Expect<void> proxyCallRef(Runtime::StackManager &StackMgr,
                             const Runtime::Instance::ModuleInstance *ModInst,
-                            const RefVariant Ref, const ValVariant *Args,
-                            ValVariant *Rets) noexcept;
+                            const uint32_t TypeIdx, const RefVariant Ref,
+                            const ValVariant *Args, ValVariant *Rets) noexcept;
   Expect<RefVariant>
   proxyRefFunc(Runtime::StackManager &StackMgr,
                const Runtime::Instance::ModuleInstance *ModInst,
@@ -1050,7 +1069,8 @@ public:
       Runtime::Instance::ModuleInstance::ModuleContext **CalleeCtxOut) noexcept;
   Expect<void *> proxyRefGetFuncSymbol(
       Runtime::StackManager &StackMgr,
-      const Runtime::Instance::ModuleInstance *ModInst, const RefVariant Ref,
+      const Runtime::Instance::ModuleInstance *ModInst, const uint32_t TypeIdx,
+      const RefVariant Ref,
       Runtime::Instance::ModuleInstance::ModuleContext **CalleeCtxOut) noexcept;
   Expect<void *>
   proxyFuncGetFuncSymbol(Runtime::StackManager &StackMgr,
@@ -1083,6 +1103,7 @@ private:
     std::atomic_uint32_t *StopToken;
     void *const *PendingExnTagAddr;
     uint8_t *StackLimit;
+    const Runtime::RefHeapDescriptor *Heap;
   };
 
   /// Compiled code reads this struct by field index through the mirrored
@@ -1101,6 +1122,8 @@ private:
                 offsetof(ExecutorContext, PendingExnTagAddr));
   static_assert(offsetof(ExecutorContext, PendingExnTagAddr) <
                 offsetof(ExecutorContext, StackLimit));
+  static_assert(offsetof(ExecutorContext, StackLimit) <
+                offsetof(ExecutorContext, Heap));
 
   /// Restores thread local VM reference after overwriting it.
   struct SavedThreadLocal {

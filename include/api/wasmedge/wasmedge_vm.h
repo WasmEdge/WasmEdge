@@ -400,6 +400,10 @@ WasmEdge_VMValidate(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// anonymous active instance owned by the VM, and the old active instance is
 /// released. If it fails, the old active instance stays.
 ///
+/// One process can hold at most 16777216 function instances, host functions
+/// included, over all VM and store contexts. An instantiation that needs more
+/// fails with the error "reference heap full".
+///
 /// This function is thread-safe.
 ///
 /// \param Cxt the WasmEdge_VMContext.

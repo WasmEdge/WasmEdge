@@ -17,7 +17,7 @@ namespace AVFilter {
 
 Expect<int32_t> AVFilterGraphAlloc::body(const Runtime::CallingFrame &Frame,
                                          uint32_t FilterGraphPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterGraphId, MemInst, uint32_t, FilterGraphPtr, "")
   *FilterGraphId = 0;
 
@@ -61,7 +61,7 @@ Expect<int32_t> AVFilterGraphGetFilter::body(const Runtime::CallingFrame &Frame,
                                              uint32_t FilterGraphId,
                                              uint32_t NamePtr,
                                              uint32_t NameSize) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterCtxId, MemInst, uint32_t, FilterCtxPtr, "");
   *FilterCtxId = 0;
   MEM_SPAN_CHECK(NameId, MemInst, char, NamePtr, NameSize,
@@ -87,7 +87,7 @@ Expect<int32_t> AVFilterGraphParsePtr::body(const Runtime::CallingFrame &Frame,
                                             uint32_t FiltersSize,
                                             uint32_t InputsId,
                                             uint32_t OutputsId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(FiltersId, MemInst, char, FiltersString, FiltersSize, "");
 
   FFMPEG_PTR_FETCH(Inputs, InputsId, AVFilterInOut);
@@ -173,7 +173,7 @@ Expect<uint32_t> AVFilterVersion::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVFilterGetByName::body(const Runtime::CallingFrame &Frame,
                                         uint32_t FilterPtr, uint32_t StrPtr,
                                         uint32_t StrLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterId, MemInst, uint32_t, FilterPtr,
                 "Failed when accessing the return Filter memory"sv);
   *FilterId = 0;
@@ -200,7 +200,7 @@ AVFilterConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVFilterConfiguration::body(const Runtime::CallingFrame &Frame,
                                             uint32_t ConfigPtr,
                                             uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = avfilter_configuration();
@@ -216,7 +216,7 @@ Expect<int32_t> AVFilterLicenseLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> AVFilterLicense::body(const Runtime::CallingFrame &Frame,
                                       uint32_t LicensePtr,
                                       uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = avfilter_license();
@@ -228,7 +228,7 @@ Expect<int32_t> AVFilterGraphCreateFilter::body(
     const Runtime::CallingFrame &Frame, uint32_t FilterCtxPtr,
     uint32_t FilterId, uint32_t NamePtr, uint32_t NameLen, uint32_t ArgsPtr,
     uint32_t ArgsLen, uint32_t FilterGraphId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(FilterCtxId, MemInst, uint32_t, FilterCtxPtr, "")
   *FilterCtxId = 0;
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
@@ -257,7 +257,7 @@ Expect<int32_t> AVFilterGraphCreateFilter::body(
 
 Expect<int32_t> AVFilterInOutAlloc::body(const Runtime::CallingFrame &Frame,
                                          uint32_t InOutPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(InOutId, MemInst, uint32_t, InOutPtr, "")
   *InOutId = 0;
 
@@ -288,7 +288,7 @@ Expect<int32_t> AVFilterPadGetNameLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFilterPadGetName::body(const Runtime::CallingFrame &Frame,
                                          uint32_t FilterPadId, int32_t Idx,
                                          uint32_t NamePtr, uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
 
   FFMPEG_PTR_FETCH(FilterPad, FilterPadId, FilterPadView);
@@ -354,7 +354,7 @@ Expect<int32_t> AVFilterGraphDump::body(const Runtime::CallingFrame &Frame,
                                         uint32_t FilterGraphId,
                                         uint32_t GraphStrPtr,
                                         uint32_t GraphStrLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(GraphStr, MemInst, char, GraphStrPtr, GraphStrLen, "");
 
   FFMPEG_PTR_FETCH(FilterGraph, FilterGraphId, AVFilterGraph);

@@ -124,8 +124,8 @@ bool decodeImgToSize(Span<const uint8_t> Buf, uint32_t W, uint32_t H,
   return true;
 }
 
-#define MEMINST_CHECK(Out, CallFrame, Index)                                   \
-  auto *Out = CallFrame.getMemoryByIndex(Index);                               \
+#define MEMINST_CHECK(Out, CallFrame)                                          \
+  auto *Out = CallFrame.getExportedMemory();                                   \
   if (unlikely(Out == nullptr)) {                                              \
     spdlog::error("[WasmEdge-Image] Memory instance not found."sv);            \
     return static_cast<uint32_t>(ErrNo::Fail);                                 \
@@ -146,7 +146,7 @@ Expect<uint32_t> LoadJPG::body(const Runtime::CallingFrame &Frame,
                                uint32_t OutType, uint32_t OutBufPtr,
                                uint32_t OutBufLen) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Check the input image buffer.
   MEM_SPAN_CHECK(ImgBufSpan, MemInst, uint8_t, InImgBufPtr, InImgBufLen,
@@ -169,7 +169,7 @@ Expect<uint32_t> LoadPNG::body(const Runtime::CallingFrame &Frame,
                                uint32_t OutType, uint32_t OutBufPtr,
                                uint32_t OutBufLen) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Check the input image buffer.
   MEM_SPAN_CHECK(ImgBufSpan, MemInst, uint8_t, InImgBufPtr, InImgBufLen,
@@ -192,7 +192,7 @@ Expect<uint32_t> LoadImage::body(const Runtime::CallingFrame &Frame,
                                  uint32_t OutType, uint32_t OutBufPtr,
                                  uint32_t OutBufLen) {
   // Check memory instance from module.
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   // Check the input image buffer.
   MEM_SPAN_CHECK(ImgBufSpan, MemInst, uint8_t, InImgBufPtr, InImgBufLen,

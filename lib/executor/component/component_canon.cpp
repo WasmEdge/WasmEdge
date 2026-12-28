@@ -226,7 +226,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
                        .map_error(ReportError));
       auto Func = Builtin(std::move(CoreType));
       Func->setCallee(Callee);
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Resource__new:
@@ -249,7 +250,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
       }
       auto Func = Builtin(std::move(CoreType));
       Func->setResource(ResType);
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Task__return: {
@@ -266,16 +268,21 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
       }
       auto Func = Builtin(AST::FunctionType(Params, {}));
       Func->setResultTypes(std::move(ResultTypes));
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Context__get:
-      CompInst.addCoreHostFunction(
-          Builtin(AST::FunctionType({}, {Canon.getContextType()})));
+      EXPECTED_TRY(CompInst
+                       .addCoreHostFunction(Builtin(
+                           AST::FunctionType({}, {Canon.getContextType()})))
+                       .map_error(ReportError));
       break;
     case ComponentCanonOpCode::Context__set:
-      CompInst.addCoreHostFunction(
-          Builtin(AST::FunctionType({Canon.getContextType()}, {})));
+      EXPECTED_TRY(CompInst
+                       .addCoreHostFunction(Builtin(
+                           AST::FunctionType({Canon.getContextType()}, {})))
+                       .map_error(ReportError));
       break;
     case ComponentCanonOpCode::Stream__new:
     case ComponentCanonOpCode::Stream__read:
@@ -307,7 +314,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
                            ? Def->getDefValType().getStream().ValTy
                            : Def->getDefValType().getFuture().ValTy);
       Func->setTypeInstance(TypeDef->Owner);
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Thread__new_indirect: {
@@ -333,7 +341,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
                   .getParamTypes()[0]);
       auto Func = Builtin(AST::FunctionType(Params, Results));
       Func->setTable(Tab);
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Waitable_set__wait:
@@ -346,7 +355,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
       const bool WaitMem64 = Opts.isMemory64();
       const ValType WaitPtr(WaitMem64 ? TypeCode::I64 : TypeCode::I32);
       auto Func = Builtin(SharedType(WaitPtr));
-      CompInst.addCoreHostFunction(std::move(Func));
+      EXPECTED_TRY(
+          CompInst.addCoreHostFunction(std::move(Func)).map_error(ReportError));
       break;
     }
     case ComponentCanonOpCode::Backpressure__inc:
@@ -368,7 +378,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
     case ComponentCanonOpCode::Thread__yield_then_resume:
     case ComponentCanonOpCode::Thread__suspend_then_promote:
     case ComponentCanonOpCode::Thread__yield_then_promote:
-      CompInst.addCoreHostFunction(Builtin(SharedType(Ptr)));
+      EXPECTED_TRY(CompInst.addCoreHostFunction(Builtin(SharedType(Ptr)))
+                       .map_error(ReportError));
       break;
     default:
       spdlog::error(ErrCode::Value::ComponentNotImplInstantiate);

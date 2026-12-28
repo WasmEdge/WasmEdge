@@ -143,9 +143,10 @@ struct InfoMismatch {
   InfoMismatch() = delete;
 
   /// Case 1: unexpected alignment
-  InfoMismatch(const uint8_t ExpAlign, const uint32_t GotAlign) noexcept
+  InfoMismatch(const uint8_t ExpAlign, const uint32_t GotAlign,
+               const bool IsAtomic = false) noexcept
       : Category(MismatchCategory::Alignment), ExpAlignment(ExpAlign),
-        GotAlignment(GotAlign) {}
+        GotAlignment(GotAlign), IsAtomic(IsAtomic) {}
 
   /// Case 2: unexpected value type
   InfoMismatch(const ValType &ExpVT, const ValType &GotVT) noexcept
@@ -233,6 +234,7 @@ struct InfoMismatch {
   /// Case 1: unexpected alignment
   uint8_t ExpAlignment;
   uint32_t GotAlignment;
+  bool IsAtomic;
 
   /// Case 5: unexpected external type
   ExternalType ExpExtType, GotExtType;
@@ -499,15 +501,9 @@ struct fmt::formatter<WasmEdge::ErrInfo::InfoMismatch>
     };
     switch (Info.Category) {
     case WasmEdge::ErrInfo::MismatchCategory::Alignment:
-      if (Info.GotAlignment < Info.ExpAlignment) {
-        fmt::format_to(Iter, "Expected: need to == {} , Got: {}"sv,
-                       static_cast<uint32_t>(Info.ExpAlignment),
-                       static_cast<uint32_t>(Info.GotAlignment));
-      } else {
-        fmt::format_to(Iter, "Expected: need to <= {} , Got: {}"sv,
-                       static_cast<uint32_t>(Info.ExpAlignment),
-                       static_cast<uint32_t>(Info.GotAlignment));
-      }
+      fmt::format_to(Iter, "Expected: {} {} bytes , Got: 2^{} bytes"sv,
+                     Info.IsAtomic ? "=="sv : "<="sv, Info.ExpAlignment,
+                     Info.GotAlignment);
       break;
     case WasmEdge::ErrInfo::MismatchCategory::ValueType:
       fmt::format_to(Iter, "Expected: {} , Got: {}"sv, Info.ExpValType,

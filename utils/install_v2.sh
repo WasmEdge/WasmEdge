@@ -87,6 +87,46 @@ _downloader() {
 		curl --progress-bar -L -OC0 "$url"
 		popd
 	fi
+	_verify_checksum "$url"
+}
+
+_sha256() {
+	if command -v sha256sum &>/dev/null; then
+		sha256sum "$1" | cut -d ' ' -f 1
+	elif command -v shasum &>/dev/null; then
+		shasum -a 256 "$1" | cut -d ' ' -f 1
+	else
+		error "Cannot find sha256sum or shasum"
+		eprintf "Please install sha256sum or shasum"
+		return 1
+	fi
+}
+
+# Compare a downloaded package with the SHA256SUM file of the same release
+_verify_checksum() {
+	local url=$1
+	local name="${url##*/}"
+	local sums_url="${url%/*}/SHA256SUM"
+	if ! _url_exists "$sums_url"; then
+		warn "No checksums are published for ${name}: Skip the verification."
+		return 0
+	fi
+
+	local sums expected actual
+	if command -v curl &>/dev/null; then
+		sums="$(curl -sSfL "$sums_url")"
+	else
+		sums="$(wget -qO- "$sums_url")"
+	fi
+	expected="$(awk -v name="$name" '$2 == name { print $1 }' <<<"$sums")"
+	actual="$(_sha256 "$TMP_DIR/$name")"
+	if [ "$expected" != "$actual" ]; then
+		error "The checksum of ${name} is wrong"
+		eprintf "Expected: ${expected:-not listed in ${sums_url}}"
+		eprintf "Actual:   ${actual}"
+		exit 1
+	fi
+	info "The checksum of ${name} is correct"
 }
 
 _url_exists() {

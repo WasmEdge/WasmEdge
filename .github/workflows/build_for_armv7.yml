@@ -12,6 +12,7 @@ on:
       - ".github/workflows/build_for_armv7.yml"
       - ".github/scripts/armv7-apt-sources.sh"
       - ".github/scripts/run-armv7-quick-tests.sh"
+      - ".github/scripts/run-armv7-tests.sh"
       - "include/**"
       - "lib/**"
       - "test/**"
@@ -28,6 +29,7 @@ on:
       - ".github/workflows/build_for_armv7.yml"
       - ".github/scripts/armv7-apt-sources.sh"
       - ".github/scripts/run-armv7-quick-tests.sh"
+      - ".github/scripts/run-armv7-tests.sh"
       - "include/**"
       - "lib/**"
       - "test/**"
@@ -123,16 +125,18 @@ jobs:
           -DWASMEDGE_USE_LLVM=ON \
           -DLLVM_DIR=/usr/lib/llvm-20/lib/cmake/llvm \
           .
-        cmake --build build --target wasmedgeLLVMTests wasmedge
+        cmake --build build
 
     - name: Package build artifacts
       run: |
-        mkdir -p armv7-artifacts/build/test
+        mkdir -p armv7-artifacts/build
         cp -a build/tools armv7-artifacts/build/
         cp -a build/lib armv7-artifacts/build/
-        cp -a build/test/llvm armv7-artifacts/build/test/
+        # The tests read their data files and the spec test suites relative to
+        # their binary directories, so copy the full test directory.
+        cp -a build/test armv7-artifacts/build/
         find armv7-artifacts/build -type d -name CMakeFiles -exec rm -rf {} + 2>/dev/null || true
-        find armv7-artifacts/build \( -name '*.o' -o -name '*.d' \) -delete 2>/dev/null || true
+        find armv7-artifacts/build \( -name '*.o' -o -name '*.d' -o -name '*.a' \) -delete 2>/dev/null || true
         tar -czf armv7-artifacts.tar.gz armv7-artifacts/
 
     - name: Upload build artifacts
@@ -208,6 +212,9 @@ jobs:
         tar -xzf armv7-artifacts.tar.gz
         chmod +x .github/scripts/run-armv7-quick-tests.sh
         ./.github/scripts/run-armv7-quick-tests.sh armv7-artifacts
+
+    - name: Run the reference heap test suite
+      run: ./.github/scripts/run-armv7-tests.sh armv7-artifacts
 
     - name: Compile and run a module through the CLI
       run: |

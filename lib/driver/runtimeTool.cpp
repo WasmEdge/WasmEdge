@@ -211,6 +211,35 @@ int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
   // It indicates that the execution of wasm has been aborted.
   return 128 + SIGABRT;
 }
+
+// Helper to find the type of an exported function in a validated module.
+const AST::FunctionType *findExportedFuncType(const AST::Module &Mod,
+                                              std::string_view Name) {
+  for (const auto &ExpDesc : Mod.getExportSection().getContent()) {
+    if (ExpDesc.getExternalType() != ExternalType::Function ||
+        ExpDesc.getExternalName() != Name) {
+      continue;
+    }
+    // The imported functions come first in the function index space.
+    const auto Types = Mod.getTypeSection().getContent();
+    uint32_t FuncIdx = ExpDesc.getExternalIndex();
+    for (const auto &ImpDesc : Mod.getImportSection().getContent()) {
+      if (ImpDesc.getExternalType() != ExternalType::Function) {
+        continue;
+      }
+      if (FuncIdx == 0) {
+        return &Types[ImpDesc.getExternalFuncTypeIdx()]
+                    .getCompositeType()
+                    .getFuncType();
+      }
+      --FuncIdx;
+    }
+    return &Types[Mod.getFunctionSection().getContent()[FuncIdx]]
+                .getCompositeType()
+                .getFuncType();
+  }
+  return nullptr;
+}
 } // namespace
 
 static int
@@ -574,55 +603,49 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   // Get WASI module instance.
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
-
-  if (!registerLinkedModules(Opt, VM)) {
+  if (WasiMod == nullptr) {
+    spdlog::error("Failed to create the WASI module."sv);
     return EXIT_FAILURE;
   }
 
-  // Load, validate, and instantiate the WASM module.
+  // Load and validate the WASM module.
   if (auto Result = VM.loadWasm(*ModAST); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
     return EXIT_FAILURE;
   }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
-  }
 
   auto HasValidCommandModStartFunc = [&]() {
-    bool HasStart = false;
-    bool Valid = false;
-
-    auto Functions = VM.getFunctionList();
-    for (auto &[FuncName, Type] : Functions) {
-      if (FuncName == "_start") {
-        HasStart = true;
-        if (Type.getReturnTypes().size() == 0 &&
-            Type.getParamTypes().size() == 0) {
-          Valid = true;
-          break;
-        }
-      }
+    const auto *StartType = findExportedFuncType(*ModAST, "_start"sv);
+    if (StartType == nullptr) {
+      return false;
     }
-
-    // If HasStart is true but Valid is false, insert _start to enter reactor
-    // mode.
-    if (HasStart && !Valid) {
-      Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
+    if (StartType->getReturnTypes().empty() &&
+        StartType->getParamTypes().empty()) {
+      return true;
     }
-
-    return HasStart && Valid;
+    // The type of _start is not valid for command mode. Insert _start to enter
+    // reactor mode.
+    Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
+    return false;
   };
 
   const bool EnterCommandMode =
       !Opt.Reactor.value() && HasValidCommandModStartFunc();
 
-  // Initialize WASI module.
+  // Initialize WASI module before any start function can run.
   const std::string ProgramName =
       u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
   WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
                 Opt.Env.value());
+
+  if (!registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
 
   if (EnterCommandMode) {
     // command mode

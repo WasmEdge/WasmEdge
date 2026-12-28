@@ -68,7 +68,7 @@ public:
   }
 
   /// Copy constructor.
-  Instruction(const Instruction &Instr) noexcept
+  Instruction(const Instruction &Instr)
       : Data(Instr.Data), Offset(Instr.Offset), Code(Instr.Code),
         Flags(Instr.Flags) {
     if (Flags.IsAllocLabelList) {

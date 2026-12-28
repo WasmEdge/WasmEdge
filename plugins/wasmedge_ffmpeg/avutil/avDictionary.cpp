@@ -39,7 +39,7 @@ Expect<int32_t> AVDictSet::body(const Runtime::CallingFrame &Frame,
                                 uint32_t DictPtr, uint32_t KeyPtr,
                                 uint32_t KeyLen, uint32_t ValuePtr,
                                 uint32_t ValueLen, int32_t Flags) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(KeyBuf, MemInst, char, KeyPtr, KeyLen,
                  "Failed when accessing the return Key memory"sv);
   MEM_SPAN_CHECK(ValueBuf, MemInst, char, ValuePtr, ValueLen,
@@ -84,7 +84,7 @@ Expect<int32_t> AVDictSet::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> AVDictCopy::body(const Runtime::CallingFrame &Frame,
                                  uint32_t DestDictPtr, uint32_t SrcDictId,
                                  uint32_t Flags) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(DestDictId, MemInst, uint32_t, DestDictPtr,
                 "Failed to access Memory for AVDict"sv)
 
@@ -145,7 +145,7 @@ Expect<int32_t> AVDictGet::body(const Runtime::CallingFrame &Frame,
                                 uint32_t KeyLen, uint32_t PrevDictEntryIdx,
                                 uint32_t Flags, uint32_t KeyLenPtr,
                                 uint32_t ValueLenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(KeyStr, MemInst, char, KeyPtr, KeyLen,
                  "Failed when accessing the return Key memory"sv);
   MEM_PTR_CHECK(KeyLenId, MemInst, uint32_t, KeyLenPtr,
@@ -182,7 +182,7 @@ Expect<int32_t> AVDictGetKeyValue::body(
     const Runtime::CallingFrame &Frame, uint32_t DictId, uint32_t KeyPtr,
     uint32_t KeyLen, uint32_t ValBufPtr, uint32_t ValBufLen, uint32_t KeyBufPtr,
     uint32_t KeyBufLen, uint32_t PrevDictEntryIdx, uint32_t Flags) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(KeyStr, MemInst, char, KeyPtr, KeyLen,
                  "Failed when accessing the return Key memory"sv);
   MEM_SPAN_CHECK(KeyBuf, MemInst, char, KeyBufPtr, KeyBufLen, "");

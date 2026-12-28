@@ -50,7 +50,7 @@ Expect<int32_t> AVCodecGetNameLen::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVCodecGetName::body(const Runtime::CallingFrame &Frame,
                                      uint32_t AvCodecId, uint32_t NamePtr,
                                      uint32_t NameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(NameBuf, MemInst, char, NamePtr, NameLen, "");
   FFMPEG_PTR_FETCH(AvCodec, AvCodecId, const AVCodec);
   FFMPEG_PTR_CHECK(AvCodec, static_cast<int32_t>(ErrNo::InternalError));
@@ -74,7 +74,7 @@ Expect<int32_t> AVCodecGetLongName::body(const Runtime::CallingFrame &Frame,
                                          uint32_t AvCodecId,
                                          uint32_t LongNamePtr,
                                          uint32_t LongNameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LongNameBuf, MemInst, char, LongNamePtr, LongNameLen, "");
   FFMPEG_PTR_FETCH(AvCodec, AvCodecId, const AVCodec);
   FFMPEG_PTR_CHECK(AvCodec, static_cast<int32_t>(ErrNo::InternalError));
@@ -140,7 +140,7 @@ Expect<int32_t>
 AVCodecSupportedFrameratesIter::body(const Runtime::CallingFrame &Frame,
                                      uint32_t AvCodecId, uint32_t Idx,
                                      uint32_t NumPtr, uint32_t DenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(NumId, MemInst, int32_t, NumPtr,
                 "Failed when accessing the return NumPtr Memory"sv);
   MEM_PTR_CHECK(DenId, MemInst, int32_t, DenPtr,

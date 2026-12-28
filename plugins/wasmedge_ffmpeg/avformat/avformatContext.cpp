@@ -15,7 +15,7 @@ namespace AVFormat {
 Expect<int32_t> AVFormatCtxIFormat::body(const Runtime::CallingFrame &Frame,
                                          uint32_t AvFormatCtxId,
                                          uint32_t AvInputFormatPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvInputFormatId, MemInst, uint32_t, AvInputFormatPtr,
                 "Failed when accessing the return AVInputFormat Memory"sv);
   *AvInputFormatId = 0;
@@ -32,7 +32,7 @@ Expect<int32_t> AVFormatCtxIFormat::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> AVFormatCtxOFormat::body(const Runtime::CallingFrame &Frame,
                                          uint32_t AvFormatCtxId,
                                          uint32_t AvOutputFormatPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AvOutputFormatId, MemInst, uint32_t, AvOutputFormatPtr,
                 "Failed when accessing the return AVOutputFormat Memory"sv);
   *AvOutputFormatId = 0;
@@ -100,7 +100,7 @@ Expect<int32_t> AVFormatCtxSetNbChapters::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVFormatCtxMetadata::body(const Runtime::CallingFrame &Frame,
                                           uint32_t AvFormatCtxId,
                                           uint32_t DictPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(DictId, MemInst, uint32_t, DictPtr,
                 "Failed when accessing the return AVDictionary memory"sv);
   *DictId = 0;

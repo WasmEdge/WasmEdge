@@ -47,12 +47,7 @@ Expect<void> Executor::instantiate(Runtime::StackManager &StackMgr,
                        Conf.getRuntimeConfigure().getMaxTableSize());
     } else {
       // No init expression case. Use the null reference to initialize.
-      // Normalize the type to the bottom abstract heap type so that null
-      // references always carry abstract types, as an invocation reports them.
-      auto BotType = toBottomType(StackMgr.getModule(),
-                                  TabSeg.getTableType().getRefType());
-      RefVariant InitTabValue(ValType(TypeCode::RefNull, BotType));
-      ModInst.addTable(TabSeg.getTableType(), InitTabValue,
+      ModInst.addTable(TabSeg.getTableType(), RefVariant(),
                        Conf.getRuntimeConfigure().getMaxTableSize());
     }
     // Set the table pointers of the instantiated table.

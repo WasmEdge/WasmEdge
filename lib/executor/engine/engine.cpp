@@ -170,7 +170,7 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // Reference Instructions
     case OpCode::Ref__null:
-      return runRefNullOp(StackMgr, Instr.getValType());
+      return runRefNullOp(StackMgr);
     case OpCode::Ref__is_null:
       return runRefIsNullOp(StackMgr.getTop());
     case OpCode::Ref__func:
@@ -184,9 +184,9 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
 
     // Reference Instructions (GC proposal)
     case OpCode::Struct__new:
-      return runStructNewOp(StackMgr, Instr.getTargetIndex());
+      return runStructNewOp(StackMgr, Instr.getTargetIndex(), Instr);
     case OpCode::Struct__new_default:
-      return runStructNewOp(StackMgr, Instr.getTargetIndex(), true);
+      return runStructNewOp(StackMgr, Instr.getTargetIndex(), Instr, true);
     case OpCode::Struct__get:
     case OpCode::Struct__get_u:
       return runStructGetOp(StackMgr, Instr.getTargetIndex(),
@@ -198,15 +198,14 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
       return runStructSetOp(StackMgr, StackMgr.pop(), Instr.getTargetIndex(),
                             Instr.getSourceIndex(), Instr);
     case OpCode::Array__new:
-      return runArrayNewOp(StackMgr, Instr.getTargetIndex(), 1,
+      return runArrayNewOp(StackMgr, Instr.getTargetIndex(), ArrayInit::Repeat,
                            StackMgr.pop().get<uint32_t>(), Instr);
     case OpCode::Array__new_default:
-      return runArrayNewOp(StackMgr, Instr.getTargetIndex(), 0,
+      return runArrayNewOp(StackMgr, Instr.getTargetIndex(), ArrayInit::Default,
                            StackMgr.pop().get<uint32_t>(), Instr);
     case OpCode::Array__new_fixed:
-      return runArrayNewOp(StackMgr, Instr.getTargetIndex(),
-                           Instr.getSourceIndex(), Instr.getSourceIndex(),
-                           Instr);
+      return runArrayNewOp(StackMgr, Instr.getTargetIndex(), ArrayInit::Fixed,
+                           Instr.getSourceIndex(), Instr);
     case OpCode::Array__new_data:
       return runArrayNewDataOp(StackMgr, Instr.getTargetIndex(),
                                Instr.getSourceIndex(), Instr);
@@ -247,11 +246,9 @@ Expect<void> Executor::execute(Runtime::StackManager &StackMgr,
     case OpCode::Ref__cast_null:
       return runRefTestOp(StackMgr.getModule(), StackMgr.getTop(), Instr, true);
     case OpCode::Any__convert_extern:
-      return runRefConvOp(StackMgr.getTop().get<RefVariant>(),
-                          TypeCode::AnyRef);
     case OpCode::Extern__convert_any:
-      return runRefConvOp(StackMgr.getTop().get<RefVariant>(),
-                          TypeCode::ExternRef);
+      // A reference is the same value seen from inside and from outside.
+      return {};
     case OpCode::Ref__i31:
       return runRefI31Op(StackMgr.getTop());
     case OpCode::I31__get_s:

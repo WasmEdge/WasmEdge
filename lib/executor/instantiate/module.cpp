@@ -21,12 +21,6 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   // Create the stack manager.
   Runtime::StackManager StackMgr;
 
-  // Instantiate Function Types in Module Instance. (TypeSec)
-  for (auto &SubType : Mod.getTypeSection().getContent()) {
-    // Copy defined types to module instance.
-    ModInst.addDefinedType(SubType);
-  }
-
   auto ReportError = [](ASTNodeAttr Attr) {
     return [Attr](auto E) {
       spdlog::error(ErrInfo::InfoAST(Attr));
@@ -34,6 +28,19 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
       return E;
     };
   };
+  auto ReportUnloggedError = [&ReportError](ASTNodeAttr Attr) {
+    return [Report = ReportError(Attr)](auto E) {
+      spdlog::error(E);
+      return Report(E);
+    };
+  };
+
+  // Instantiate Function Types in Module Instance. (TypeSec)
+  for (auto &SubType : Mod.getTypeSection().getContent()) {
+    // Copy defined types to module instance.
+    EXPECTED_TRY(ModInst.addDefinedType(SubType).map_error(
+        ReportUnloggedError(ASTNodeAttr::Sec_Type)));
+  }
 
   // Instantiate ImportSection and do import matching. (ImportSec)
   const AST::ImportSection &ImportSec = Mod.getImportSection();
@@ -43,8 +50,8 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   // Instantiate Functions in module. (FunctionSec, CodeSec)
   const AST::FunctionSection &FuncSec = Mod.getFunctionSection();
   const AST::CodeSection &CodeSec = Mod.getCodeSection();
-  // This function will always success.
-  instantiate(ModInst, FuncSec, CodeSec);
+  EXPECTED_TRY(instantiate(ModInst, FuncSec, CodeSec)
+                   .map_error(ReportUnloggedError(ASTNodeAttr::Sec_Function)));
 
   // Instantiate MemorySection (MemorySec)
   const AST::MemorySection &MemSec = Mod.getMemorySection();
@@ -165,10 +172,13 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
         });
   };
 
-  // The instances of a failed instantiation remain referenceable.
+  // The instances of a failed instantiation remain referenceable once it can
+  // publish references to them.
   EXPECTED_TRY(instantiateModule(ModuleFinder, *ModInst, Mod)
                    .map_error([&StoreMgr, &ModInst](auto E) {
-                     StoreMgr.recycleModule(std::move(ModInst));
+                     if (ModInst->isContextBuilt()) {
+                       StoreMgr.recycleModule(std::move(ModInst));
+                     }
                      return E;
                    }));
 

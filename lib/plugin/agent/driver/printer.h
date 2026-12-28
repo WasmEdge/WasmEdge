@@ -65,5 +65,9 @@ std::string eventJson(const RunEvent &Event);
 
 std::string outcomeJson(const cxx20::expected<RunOutcome, RunError> &Outcome);
 
+/// The name of the error and its details, in one line without control
+/// characters.
+std::string runErrorText(const RunError &Error);
+
 } // namespace Agent
 } // namespace WasmEdge

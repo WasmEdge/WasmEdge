@@ -2,18 +2,23 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "core/jsonread.h"
+#include "core/run.h"
 #include "options/options.h"
 #include "serve/httprequest.h"
+#include "serve/response.h"
 #include "serve/runrequest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <optional>
+#include <simdjson.h>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -507,6 +512,620 @@ TEST(AgentServeApiTest, Body) {
   // 3. Numbers that no type holds.
   ExpectInvalid(with(R"("cosmonic":{"max_steps":99999999999999999999999})"));
   ExpectInvalid(with(R"("cosmonic":{"max_duration_secs":1e999})"));
+}
+
+// The JSON at a pointer, or (none).
+std::string at(const JsonDoc &Doc, std::string_view Pointer) {
+  simdjson::dom::element Value;
+  return Doc.root().at_pointer(Pointer).get(Value) ? "(none)"s : minify(Value);
+}
+
+JsonDoc parsed(std::string_view Json) {
+  auto Doc = JsonDoc::parse(Json);
+  EXPECT_TRUE(Doc) << Json;
+  return Doc ? std::move(*Doc) : std::move(*JsonDoc::parse("{}"));
+}
+
+RunEvent delta(std::string Text) {
+  RunEvent Event;
+  Event.Case = RunEvent::Kind::TextDelta;
+  Event.Text = std::move(Text);
+  return Event;
+}
+
+RunEvent assistant(std::vector<AssistantContent> Parts) {
+  AssistantMessage Message;
+  for (auto &Part : Parts) {
+    Message.Content.push_back({std::move(Part), {}, {}});
+  }
+  RunEvent Event;
+  Event.Case = RunEvent::Kind::StepDone;
+  Event.StepValue.Content = std::move(Message);
+  return Event;
+}
+
+RunEvent toolStep() {
+  RunEvent Event;
+  Event.Case = RunEvent::Kind::StepDone;
+  Event.StepValue.Content = ToolMessage{{{"c", {TextContent{"out"}}, false}}};
+  return Event;
+}
+
+RunOutcome finished(Finish::Kind Case, std::vector<ReplyPart> Reply = {}) {
+  RunOutcome Outcome;
+  Outcome.End.Case = Case;
+  Outcome.Reply = std::move(Reply);
+  return Outcome;
+}
+
+ResponseMeta schemaMeta() {
+  ResponseMeta Meta;
+  Meta.Format = SchemaFormat{"n", R"({"type":"object"})", "d", true};
+  return Meta;
+}
+
+// A response whose agent accepted the run, and its frames.
+struct Reply {
+  explicit Reply(ResponseMeta Meta = {})
+      : Builder(std::move(Meta), [this](std::string Frame) {
+          Frames.push_back(std::move(Frame));
+        }) {
+    Builder.accepted();
+  }
+
+  // Checks each frame and returns the data of all.
+  std::vector<JsonDoc> events() const {
+    std::vector<JsonDoc> Out;
+    for (const auto &Frame : Frames) {
+      Out.push_back(parsed("{}"));
+      const size_t Line = Frame.find('\n');
+      EXPECT_EQ(Frame.substr(0, 7), "event: ");
+      EXPECT_EQ(Frame.substr(Line, 7), "\ndata: ");
+      EXPECT_EQ(Frame.substr(Frame.size() - 2), "\n\n");
+      EXPECT_EQ(std::count(Frame.begin(), Frame.end(), '\n'), 3) << Frame;
+      EXPECT_EQ(Frame.find('\r'), std::string::npos) << Frame;
+      Out.back() = parsed(Frame.substr(Line + 7, Frame.size() - Line - 9));
+      EXPECT_EQ(at(Out.back(), "/type"), '"' + Frame.substr(7, Line - 7) + '"');
+      EXPECT_EQ(at(Out.back(), "/sequence_number"),
+                std::to_string(Out.size() - 1));
+    }
+    return Out;
+  }
+
+  // The event types from Begin on, without "response.".
+  std::string types(size_t Begin = 2) const {
+    std::string Out;
+    for (size_t I = Begin; I < Frames.size(); ++I) {
+      Out += Out.empty() ? "" : " ";
+      Out += Frames[I].substr(16, Frames[I].find('\n') - 16);
+    }
+    return Out;
+  }
+
+  // The values at a pointer in all events that have it.
+  std::string all(std::string_view Pointer) const {
+    std::string Out;
+    for (const auto &Event : events()) {
+      const auto Value = at(Event, Pointer);
+      if (Value != "(none)") {
+        Out += (Out.empty() ? "" : " ") + Value;
+      }
+    }
+    return Out;
+  }
+
+  JsonDoc object() const { return parsed(Builder.object()); }
+  std::string get(std::string_view Pointer) const {
+    return at(object(), Pointer);
+  }
+
+  std::vector<std::string> Frames;
+  ResponseBuilder Builder;
+};
+
+const std::string Opened = "output_item.added content_part.added";
+const std::string Closed =
+    "output_text.done content_part.done output_item.done";
+const std::string Whole = Opened + " output_text.delta " + Closed;
+
+// Test a run with one step.
+// 1. The order of the events, and the ids and indices that join them.
+// 2. The object, which is also in the last event.
+// 3. A builder without Emit.
+TEST(AgentServeApiTest, OneStep) {
+  const auto Drive = [](ResponseBuilder &Builder) {
+    Builder.event(delta("He"
+                        "l"));
+    Builder.event(delta(""));
+    Builder.event(delta("lo"));
+    Builder.event(assistant({TextContent{"Hello"}}));
+    auto Outcome = finished(Finish::Kind::Done, {TextContent{"Hello"}});
+    Outcome.Counts.Tokens = {10, 4, 1, 5, 2};
+    Outcome.Model = ServedModel{"main", "served"};
+    Builder.outcome(Outcome);
+  };
+  ResponseMeta Meta;
+  Meta.Id = newResponseId();
+  Meta.Model = "asked";
+  EXPECT_EQ(Meta.Id.size(), 37U);
+  EXPECT_EQ(Meta.Id.substr(0, 5), "resp_");
+  EXPECT_EQ(Meta.Id.find_first_not_of("0123456789abcdef", 5),
+            std::string::npos);
+  EXPECT_NE(Meta.Id, newResponseId());
+  Reply R(Meta);
+  EXPECT_FALSE(R.Builder.ended());
+  Drive(R.Builder);
+  EXPECT_TRUE(R.Builder.ended());
+  // 1. The order of the events, and the ids and indices that join them.
+  EXPECT_EQ(R.types(0), "created in_progress " + Opened +
+                            " output_text.delta output_text.delta " + Closed +
+                            " completed");
+  const auto Events = R.events();
+  ASSERT_EQ(Events.size(), 10U);
+  EXPECT_EQ(at(Events[0], "/response/status"), R"("in_progress")");
+  EXPECT_EQ(at(Events[1], "/response/model"), R"("asked")");
+  const auto ItemId = at(Events[2], "/item/id");
+  EXPECT_EQ(ItemId.size(), 38U);
+  EXPECT_EQ(ItemId.substr(0, 5), "\"msg_");
+  EXPECT_EQ(at(Events[2], "/item"),
+            R"({"id":)" + ItemId +
+                R"(,"type":"message","status":"in_progress",)"
+                R"("role":"assistant","content":[]})");
+  for (size_t I = 3; I < 8; ++I) {
+    EXPECT_EQ(at(Events[I], "/item_id"), ItemId);
+    EXPECT_EQ(at(Events[I], "/output_index"), "0");
+    EXPECT_EQ(at(Events[I], "/content_index"), "0");
+  }
+  EXPECT_EQ(at(Events[3], "/part/text"), R"("")");
+  EXPECT_EQ(at(Events[4], "/delta") + at(Events[5], "/delta"), R"("He)"
+                                                               R"(l""lo")");
+  EXPECT_EQ(at(Events[6], "/text"), R"("Hello")");
+  EXPECT_EQ(at(Events[7], "/part/text"), R"("Hello")");
+  EXPECT_EQ(at(Events[8], "/item/phase"), R"("final_answer")");
+  // 2. The object, which is also in the last event.
+  EXPECT_EQ(at(Events[9], "/response"), minify(R.object().root()));
+  EXPECT_EQ(R.get("/status"), R"("completed")");
+  EXPECT_EQ(R.get("/model"), R"("served")");
+  EXPECT_EQ(R.get("/output/0"), at(Events[8], "/item"));
+  EXPECT_EQ(R.get("/output/0/status"), R"("completed")");
+  EXPECT_EQ(R.get("/output/0/content/0/text"), R"("Hello")");
+  EXPECT_EQ(R.get("/output/0/content/1"), "(none)");
+  EXPECT_EQ(R.get("/output/1"), "(none)");
+  EXPECT_EQ(R.get("/usage"),
+            R"({"input_tokens":10,)"
+            R"("input_tokens_details":{"cached_tokens":4,)"
+            R"("cache_write_tokens":1},)"
+            R"("output_tokens":5,)"
+            R"("output_tokens_details":{"reasoning_tokens":2},)"
+            R"("total_tokens":15})");
+  // 3. A builder without Emit.
+  ResponseBuilder Silent(Meta, {});
+  Silent.accepted();
+  Drive(Silent);
+  EXPECT_EQ(at(parsed(Silent.object()), "/output/0/content"),
+            R.get("/output/0/content"));
+}
+
+// Test the messages of the steps.
+// 1. A tool call with text, a tool step and a final step.
+// 2. A tool call without text, and events that send nothing.
+// 3. A step without deltas.
+// 4. A step whose text differs from the deltas.
+// 5. The reply of the outcome.
+// 6. Open deltas when the outcome arrives.
+// 7. A refusal, alone and after text.
+// 8. Cited text with and without a URL.
+TEST(AgentServeApiTest, Steps) {
+  using Declined = WasmEdge::Agent::Refusal;
+  // 1. A tool call with text, a tool step and a final step.
+  {
+    Reply R;
+    R.Builder.event(delta("Look"));
+    R.Builder.event(
+        assistant({TextContent{"Look"}, ToolCall{"c", "t", {false, "{}"}}}));
+    R.Builder.event(toolStep());
+    R.Builder.event(delta("Done"));
+    R.Builder.event(assistant({TextContent{"Done"}}));
+    R.Builder.outcome(finished(Finish::Kind::Done, {TextContent{"Done"}}));
+    EXPECT_EQ(R.types(), Whole + " " + Whole + " completed");
+    EXPECT_EQ(R.all("/output_index"), "0 0 0 0 0 0 1 1 1 1 1 1");
+    EXPECT_EQ(R.all("/item/phase"), R"("commentary" "final_answer")");
+    EXPECT_EQ(R.get("/output/0/phase"), R"("commentary")");
+    EXPECT_EQ(R.get("/output/1/phase"), R"("final_answer")");
+    EXPECT_NE(R.get("/output/0/id"), R.get("/output/1/id"));
+  }
+  // 2. A tool call without text, and events that send nothing.
+  {
+    Reply R;
+    R.Builder.event(assistant({ToolCall{"c", "t", {false, "{}"}}}));
+    R.Builder.event(toolStep());
+    for (const auto Kind : {RunEvent::Kind::ReasoningDelta,
+                            RunEvent::Kind::Counts, RunEvent::Kind::Compacted,
+                            RunEvent::Kind::Plan, RunEvent::Kind::Other}) {
+      RunEvent Event;
+      Event.Case = Kind;
+      Event.Text = "hidden";
+      R.Builder.event(Event);
+    }
+    EXPECT_EQ(R.types(), "");
+    EXPECT_EQ(R.get("/output"), "[]");
+  }
+  // 3. A step without deltas.
+  {
+    Reply R;
+    R.Builder.event(assistant({TextContent{"a "}, TextContent{"b"}}));
+    EXPECT_EQ(R.types(), Whole);
+    EXPECT_EQ(R.all("/delta"), R"("a b")");
+  }
+  // 4. A step whose text differs from the deltas.
+  {
+    Reply R;
+    R.Builder.event(delta("draft"));
+    R.Builder.event(assistant({TextContent{"final"}}));
+    EXPECT_EQ(R.types(), Whole);
+    EXPECT_EQ(R.all("/delta"), R"("draft")");
+    EXPECT_EQ(R.all("/text"), R"("final")");
+    EXPECT_EQ(R.all("/item/content/0/text"), R"("final")");
+    // A step without text closes the message too.
+    R.Builder.event(delta("draft"));
+    R.Builder.event(assistant({ToolCall{"c", "t", {false, "{}"}}}));
+    EXPECT_EQ(R.types(), Whole + " " + Whole);
+    EXPECT_EQ(R.get("/output/1/content/0/text"), R"("")");
+  }
+  // 5. The reply of the outcome.
+  {
+    Reply R;
+    R.Builder.event(assistant({TextContent{"step"}}));
+    R.Builder.outcome(finished(Finish::Kind::Done,
+                               {TextContent{"re"}, OpaqueBlock{"k", "{}"},
+                                CitedReplyText{"ply", {}}, StepOther{"x"}}));
+    EXPECT_EQ(R.types(), Whole + " " + Whole + " completed");
+    EXPECT_EQ(R.get("/output/1/content/0/text"), R"("reply")");
+    EXPECT_EQ(R.get("/output/1/phase"), R"("final_answer")");
+    // The text of the last step, in other parts.
+    Reply Same;
+    Same.Builder.event(assistant({TextContent{"step"}}));
+    Same.Builder.outcome(
+        finished(Finish::Kind::Done, {TextContent{"st"}, TextContent{"ep"}}));
+    EXPECT_EQ(Same.types(), Whole + " completed");
+  }
+  // 6. Open deltas when the outcome arrives.
+  {
+    Reply R;
+    R.Builder.event(delta("dra"));
+    R.Builder.outcome(finished(Finish::Kind::Done, {TextContent{"reply"}}));
+    EXPECT_EQ(R.types(), Whole + " completed");
+    EXPECT_EQ(R.get("/output/0/content/0/text"), R"("reply")");
+    EXPECT_EQ(R.get("/output/0/status"), R"("completed")");
+    Reply Silent;
+    Silent.Builder.event(delta("dra"));
+    Silent.Builder.outcome(finished(Finish::Kind::MaxSteps));
+    EXPECT_EQ(Silent.types(), Whole + " incomplete");
+    EXPECT_EQ(Silent.get("/output/0/content/0/text"), R"("dra")");
+    EXPECT_EQ(Silent.get("/output/0/status"), R"("completed")");
+  }
+  // 7. A refusal, alone and after text.
+  {
+    const auto Refused = "content_part.added refusal.delta refusal.done "
+                         "content_part.done"s;
+    Reply R;
+    R.Builder.event(assistant({Declined{"no"}}));
+    R.Builder.outcome(finished(Finish::Kind::Refusal, {Declined{"no"}}));
+    EXPECT_EQ(R.types(),
+              "output_item.added " + Refused + " output_item.done completed");
+    EXPECT_EQ(R.all("/delta"), R"("no")");
+    EXPECT_EQ(R.all("/refusal"), R"("no")");
+    EXPECT_EQ(R.all("/content_index"), "0 0 0 0");
+    EXPECT_EQ(R.get("/output/0/content"),
+              R"([{"type":"refusal","refusal":"no"}])");
+    Reply Mixed;
+    Mixed.Builder.event(delta("well"));
+    Mixed.Builder.event(assistant({TextContent{"well"}, Declined{"no"}}));
+    EXPECT_EQ(Mixed.types(),
+              Opened +
+                  " output_text.delta output_text.done content_part.done " +
+                  Refused + " output_item.done");
+    EXPECT_EQ(Mixed.all("/content_index"), "0 0 0 0 1 1 1 1");
+    EXPECT_EQ(Mixed.get("/output/0/content/1/refusal"), R"("no")");
+  }
+  // 8. Cited text with and without a URL.
+  {
+    // The offsets of the agent count bytes, and those of the reply characters.
+    const std::vector<Citation> Cites = {
+        {"http://a/", "A", {}, std::make_pair(2U, 5U)},
+        {{}, "no url", "quote", {}},
+        {"http://b/", {}, {}, {}},
+        {"http://c/", "C", {}, std::make_pair(3U, 99U)},
+        {"http://d/", "D", {}, std::make_pair(4U, 3U)}};
+    const auto Annotation = [](std::string Url, std::string Title, int Start,
+                               int End) {
+      return R"({"type":"url_citation","start_index":)" +
+             std::to_string(Start) + R"(,"end_index":)" + std::to_string(End) +
+             R"(,"url":")" + Url + R"(","title":")" + Title + R"("})";
+    };
+    // The second part starts at character 3 and has 4 characters.
+    const auto Want = "[" + Annotation("http://a/", "A", 4, 6) + "," +
+                      Annotation("http://b/", "", 3, 7) + "," +
+                      Annotation("http://c/", "C", 3, 7) + "," +
+                      Annotation("http://d/", "D", 3, 7) + "]";
+    Reply R;
+    R.Builder.outcome(finished(Finish::Kind::Done,
+                               {TextContent{wide(3)},
+                                CitedReplyText{wide(1) + "a" + wide(2), Cites},
+                                TextContent{"z"}}));
+    EXPECT_EQ(R.get("/output/0/content/0/annotations"), Want);
+    EXPECT_EQ(R.all("/item/content/0/annotations"), Want);
+    Reply Step;
+    auto Event =
+        assistant({TextContent{wide(3)}, TextContent{wide(1) + "a" + wide(2)}});
+    std::get<AssistantMessage>(Event.StepValue.Content).Content[1].Citations =
+        Cites;
+    Step.Builder.event(Event);
+    EXPECT_EQ(Step.get("/output/0/content/0/annotations"), Want);
+    Reply Plain;
+    Plain.Builder.outcome(
+        finished(Finish::Kind::Done, {CitedReplyText{"text", {Cites[1]}}}));
+    EXPECT_EQ(Plain.get("/output/0/content/0/annotations"), "[]");
+    EXPECT_EQ(Plain.get("/output/0/content/0/text"), R"("text")");
+  }
+}
+
+// Test the ends of a run.
+// 1. Each finish of an outcome.
+// 2. Each run error.
+// 3. A stop and a failure of the server.
+// 4. An end in the middle of a message.
+// 5. Calls after the end.
+TEST(AgentServeApiTest, Ends) {
+  // 1. Each finish of an outcome.
+  {
+    using K = Finish::Kind;
+    const std::vector<std::pair<K, std::string>> Cases = {
+        {K::Done, ""},
+        {K::InputRequired, ""},
+        {K::Refusal, ""},
+        {K::MaxSteps, "max_steps"},
+        {K::MaxTotalTokens, "max_output_tokens"},
+        {K::MaxDuration, "max_duration"},
+        {K::ContentFilter, "content_filter"},
+        {K::Other, "other"}};
+    for (const auto &[Case, Reason] : Cases) {
+      Reply R;
+      R.Builder.outcome(finished(Case));
+      const std::string Status = Reason.empty() ? "completed" : "incomplete";
+      EXPECT_EQ(R.types(), Status);
+      EXPECT_EQ(R.get("/status"), '"' + Status + '"');
+      EXPECT_EQ(R.get("/incomplete_details"),
+                Reason.empty() ? "null" : R"({"reason":")" + Reason + R"("})");
+      EXPECT_EQ(R.get("/error"), "null");
+    }
+  }
+  // 2. Each run error.
+  {
+    using K = RunError::Kind;
+    const std::vector<std::pair<K, std::string>> Cases = {
+        {K::Cancelled, "agent_failed"},
+        {K::NoModel, "no_model"},
+        {K::ModelRefused, "model_refused"},
+        {K::ModelFailed, "model_failed"},
+        {K::NotRecorded, "not_recorded"},
+        {K::Superseded, "superseded"},
+        {K::OutputRejected, "output_rejected"},
+        {K::Failed, "agent_failed"},
+        {K::Other, "agent_failed"}};
+    const auto Expect = [](const RunError &Error, const std::string &Code) {
+      Reply R;
+      R.Builder.error(Error);
+      EXPECT_EQ(R.types(), "failed");
+      EXPECT_EQ(R.get("/status"), R"("failed")");
+      EXPECT_EQ(R.get("/error/code"), '"' + Code + '"');
+      EXPECT_EQ(R.get("/incomplete_details"), "null");
+      return R.get("/error/message");
+    };
+    for (const auto &[Case, Code] : Cases) {
+      RunError Error;
+      Error.Case = Case;
+      Expect(Error, Code);
+    }
+    RunError Error;
+    Error.Case = K::ModelRefused;
+    Error.Refused.Case = RequestError::Kind::RateLimited;
+    Error.Refused.Rate.Detail = "slow down";
+    EXPECT_EQ(Expect(Error, "rate_limit_exceeded"),
+              R"("model-refused: rate-limited: slow down")");
+    Error.Refused.Case = RequestError::Kind::ContextLengthExceeded;
+    Expect(Error, "context_length_exceeded");
+    Error.Case = K::ModelFailed;
+    Error.Failure.Case = GenerationError::Kind::RateLimited;
+    Expect(Error, "rate_limit_exceeded");
+    Error.Failure.Case = GenerationError::Kind::ContextLengthExceeded;
+    Expect(Error, "context_length_exceeded");
+  }
+  // 3. A stop and a failure of the server.
+  {
+    Reply R;
+    R.Builder.cancelled();
+    EXPECT_EQ(R.types(), "failed");
+    EXPECT_EQ(R.get("/status"), R"("cancelled")");
+    EXPECT_EQ(R.get("/error/code"), R"("cancelled")");
+    Reply Late;
+    Late.Builder.failed("deadline", "too late");
+    EXPECT_EQ(Late.types(), "failed");
+    EXPECT_EQ(Late.get("/status"), R"("failed")");
+    EXPECT_EQ(Late.get("/error"),
+              R"({"code":"deadline","message":"too late"})");
+  }
+  // 4. An end in the middle of a message.
+  {
+    Reply R;
+    R.Builder.event(delta("so "));
+    R.Builder.event(delta("far"));
+    EXPECT_EQ(R.get("/output/0/status"), R"("in_progress")");
+    R.Builder.cancelled();
+    EXPECT_EQ(R.types(), Opened + " output_text.delta output_text.delta " +
+                             Closed + " failed");
+    EXPECT_EQ(R.all("/text"), R"("so far")");
+    EXPECT_EQ(R.all("/item/status"), R"("in_progress" "incomplete")");
+    EXPECT_EQ(R.get("/output/0/status"), R"("incomplete")");
+    EXPECT_EQ(R.get("/output/0/content/0/text"), R"("so far")");
+    EXPECT_EQ(R.get("/output/0/phase"), "(none)");
+  }
+  // 5. Calls after the end.
+  {
+    Reply R;
+    R.Builder.failed("deadline", "too late");
+    const auto Object = R.Builder.object();
+    const size_t Count = R.Frames.size();
+    R.Builder.event(delta("more"));
+    R.Builder.event(assistant({TextContent{"more"}}));
+    R.Builder.outcome(finished(Finish::Kind::Done, {TextContent{"more"}}));
+    R.Builder.error({});
+    R.Builder.cancelled();
+    R.Builder.failed("agent_failed", "again");
+    EXPECT_EQ(R.Frames.size(), Count);
+    EXPECT_EQ(R.Builder.object(), Object);
+  }
+}
+
+// Test a run with a json_schema format.
+// 1. Two steps and a structured reply.
+// 2. A done run without JSON, or with broken JSON.
+// 3. A limit and a refusal.
+// 4. An end without an outcome.
+TEST(AgentServeApiTest, Schema) {
+  const auto Drive = [](Reply &R) {
+    R.Builder.event(delta("Look"));
+    R.Builder.event(
+        assistant({TextContent{"Look"}, ToolCall{"c", "t", {false, "{}"}}}));
+    R.Builder.event(delta("{}"));
+    R.Builder.event(assistant({TextContent{"{}"}}));
+    EXPECT_EQ(R.types(), "");
+  };
+  // 1. Two steps and a structured reply.
+  {
+    Reply R(schemaMeta());
+    Drive(R);
+    // The text is the JSON value, not the reply that it comes from.
+    auto Outcome = finished(Finish::Kind::Done, {TextContent{" {} "}});
+    Outcome.Structured = "{}";
+    R.Builder.outcome(Outcome);
+    EXPECT_EQ(R.types(), Whole + " completed");
+    EXPECT_EQ(R.get("/output/0/content/0/text"), R"("{}")");
+    EXPECT_EQ(R.get("/output/0/phase"), R"("final_answer")");
+    EXPECT_EQ(R.get("/output/1"), "(none)");
+  }
+  // 2. A done run without JSON, or with broken JSON.
+  for (const auto &Structured :
+       {std::optional<std::string>(), std::optional<std::string>("{")}) {
+    Reply R(schemaMeta());
+    Drive(R);
+    auto Outcome = finished(Finish::Kind::Done, {TextContent{"text"}});
+    Outcome.Structured = Structured;
+    R.Builder.outcome(Outcome);
+    EXPECT_EQ(R.types(), Whole + " failed");
+    EXPECT_EQ(R.get("/status"), R"("failed")");
+    EXPECT_EQ(R.get("/error/code"), R"("output_rejected")");
+  }
+  // 3. A limit and a refusal.
+  {
+    Reply R(schemaMeta());
+    R.Builder.outcome(finished(Finish::Kind::MaxSteps));
+    EXPECT_EQ(R.types(), "incomplete");
+    EXPECT_EQ(R.get("/error"), "null");
+    Reply Refused(schemaMeta());
+    Refused.Builder.outcome(
+        finished(Finish::Kind::Refusal, {WasmEdge::Agent::Refusal{"no"}}));
+    EXPECT_EQ(Refused.get("/status"), R"("completed")");
+    EXPECT_EQ(Refused.get("/output/0/content/0/refusal"), R"("no")");
+  }
+  // 4. An end without an outcome.
+  {
+    Reply R(schemaMeta());
+    R.Builder.event(delta("{"));
+    R.Builder.cancelled();
+    EXPECT_EQ(R.types(), "failed");
+    EXPECT_EQ(R.get("/output"), "[]");
+  }
+}
+
+// Test the fields of the response object.
+// 1. A run without output.
+// 2. The usage.
+// 3. The text format.
+// 4. Text that could break a frame.
+TEST(AgentServeApiTest, Object) {
+  // 1. A run without output.
+  {
+    ResponseMeta Meta;
+    Meta.Id = "resp_1";
+    Meta.CreatedAt = 1766900000;
+    Meta.Model = "m";
+    Meta.Metadata = {{"z", "1"}, {"a", "\"2\""}};
+    Reply R(Meta);
+    EXPECT_EQ(R.Builder.object(),
+              R"({"id":"resp_1","object":"response","created_at":1766900000,)"
+              R"("status":"in_progress","model":"m","output":[],"error":null,)"
+              R"("incomplete_details":null,"instructions":null,)"
+              R"("metadata":{"z":"1","a":"\"2\""},"usage":null,)"
+              R"("parallel_tool_calls":true,"tool_choice":"auto","tools":[],)"
+              R"("temperature":null,"top_p":null,"previous_response_id":null,)"
+              R"("text":{"format":{"type":"text"}}})");
+    R.Builder.outcome(finished(Finish::Kind::Done));
+    EXPECT_EQ(R.get("/model"), R"("m")");
+  }
+  // 2. The usage.
+  {
+    Reply R;
+    RunEvent Event;
+    Event.Case = RunEvent::Kind::Counts;
+    Event.CountsValue.Tokens.PromptTokens = UINT32_MAX;
+    R.Builder.event(Event);
+    Event.CountsValue.Tokens.CompletionTokens = 1;
+    R.Builder.event(Event);
+    R.Builder.failed("agent_failed", "trap");
+    EXPECT_EQ(R.get("/usage"),
+              R"({"input_tokens":4294967295,)"
+              R"("input_tokens_details":{"cached_tokens":0,)"
+              R"("cache_write_tokens":0},)"
+              R"("output_tokens":1,)"
+              R"("output_tokens_details":{"reasoning_tokens":0},)"
+              R"("total_tokens":4294967296})");
+    Reply None;
+    None.Builder.outcome(finished(Finish::Kind::Done));
+    EXPECT_EQ(None.get("/usage"), "null");
+  }
+  // 3. The text format.
+  {
+    EXPECT_EQ(Reply(schemaMeta()).get("/text"),
+              R"({"format":{"type":"json_schema","name":"n",)"
+              R"("schema":{"type":"object"},"description":"d",)"
+              R"("strict":true}})");
+    ResponseMeta Short;
+    Short.Format = SchemaFormat{"n", "{}", {}, {}};
+    EXPECT_EQ(Reply(Short).get("/text/format"),
+              R"({"type":"json_schema","name":"n","schema":{}})");
+  }
+  // 4. Text that could break a frame.
+  {
+    const auto Text = "\xff\"\r\n\n\ndata: x\n\nevent: y\0\x1b"s;
+    const auto Want = "\"\xef\xbf\xbd"
+                      R"(\"\r\n\n\ndata: x\n\nevent: y\u0000\u001b")";
+    Reply R;
+    R.Builder.event(delta(Text));
+    R.Builder.event(assistant({TextContent{Text}}));
+    R.Builder.failed(Text, Text);
+    EXPECT_EQ(R.types(), Whole + " failed");
+    EXPECT_EQ(R.all("/delta"), Want);
+    EXPECT_EQ(R.get("/output/0/content/0/text"), Want);
+    EXPECT_EQ(R.get("/error/message"), Want);
+    // A character that is split between two deltas.
+    Reply Split;
+    Split.Builder.event(delta("\xc3"));
+    Split.Builder.event(delta("\xa9"));
+    EXPECT_EQ(Split.all("/delta"), "\"\xef\xbf\xbd\" \"\xef\xbf\xbd\"");
+    Split.Builder.cancelled();
+    EXPECT_EQ(Split.all("/text"), '"' + wide(1) + '"');
+  }
 }
 
 } // namespace

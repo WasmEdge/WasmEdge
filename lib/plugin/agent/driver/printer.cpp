@@ -654,6 +654,20 @@ std::string outcomeJson(const cxx20::expected<RunOutcome, RunError> &Outcome) {
   return typedLine("error"sv, Outcome.error());
 }
 
+std::string runErrorText(const RunError &Error) {
+  std::string Line(nameOf(RunErrorNames, Error.Case));
+  if (Error.Case == RunError::Kind::ModelRefused) {
+    append(Line, nameOf(RequestErrorNames, Error.Refused.Case));
+    append(Line, oneLine(detailOf(Error.Refused)));
+  } else if (Error.Case == RunError::Kind::ModelFailed) {
+    append(Line, nameOf(GenerationErrorNames, Error.Failure.Case));
+    append(Line, oneLine(detailOf(Error.Failure)));
+  } else {
+    append(Line, oneLine(Error.Text));
+  }
+  return Line;
+}
+
 void EventPrinter::jsonLine(std::string_view Line) {
   // JSON escapes C0 controls; sanitize drops the raw DEL and C1 ones.
   std::string Text = Options.Terminal ? sanitize(Line) : std::string(Line);
@@ -849,19 +863,8 @@ void EventPrinter::error(const RunError &Error) {
     jsonLine(typedLine("error"sv, Error));
     return;
   }
-  std::string Line = "error: "s;
-  Line += nameOf(RunErrorNames, Error.Case);
-  if (Error.Case == RunError::Kind::ModelRefused) {
-    append(Line, nameOf(RequestErrorNames, Error.Refused.Case));
-    append(Line, oneLine(detailOf(Error.Refused)));
-  } else if (Error.Case == RunError::Kind::ModelFailed) {
-    append(Line, nameOf(GenerationErrorNames, Error.Failure.Case));
-    append(Line, oneLine(detailOf(Error.Failure)));
-  } else {
-    append(Line, oneLine(Error.Text));
-  }
   endLines();
-  statusLine(Line);
+  statusLine("error: "s + runErrorText(Error));
   finishRun();
 }
 

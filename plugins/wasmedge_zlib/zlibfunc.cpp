@@ -17,8 +17,8 @@
 namespace WasmEdge {
 namespace Host {
 
-#define MEMINST_CHECK(Out, CallFrame, Index)                                   \
-  auto *Out = CallFrame.getMemoryByIndex(Index);                               \
+#define MEMINST_CHECK(Out, CallFrame)                                          \
+  auto *Out = CallFrame.getExportedMemory();                                   \
   if (unlikely(Out == nullptr)) {                                              \
     spdlog::error("[WasmEdge-Zlib] Memory instance not found."sv);             \
     return Unexpect(ErrCode::Value::HostFuncError);                            \
@@ -82,7 +82,7 @@ auto SyncRun(const std::string_view &Msg, WasmEdgeZlibEnvironment &Env,
              bool ValidateOutputBuffer = false, bool SyncGZHeader = false)
     -> Expect<int32_t> {
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   WasmZStream *ModuleZStream = MemInst->getPointer<WasmZStream *>(ZStreamPtr);
   if (unlikely(ModuleZStream == nullptr)) {
     spdlog::error("[WasmEdge-Zlib] [{}-SyncRun] "sv
@@ -417,7 +417,7 @@ Expect<int32_t> WasmEdgeZlibDeflateSetDictionary::body(
     return static_cast<int32_t>(Z_STREAM_ERROR);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Dictionary, MemInst, DictionaryPtr, DictLength,
                "WasmEdgeZlibDeflateSetDictionary")
@@ -439,7 +439,7 @@ Expect<int32_t> WasmEdgeZlibDeflateGetDictionary::body(
     const Runtime::CallingFrame &Frame, uint32_t ZStreamPtr,
     uint32_t DictionaryPtr, uint32_t DictLengthPtr) {
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto ZStreamIt = Env.ZStreamMap.find(ZStreamPtr);
   if (unlikely(ZStreamIt == Env.ZStreamMap.end())) {
@@ -497,7 +497,7 @@ WasmEdgeZlibDeflateCopy::body(const Runtime::CallingFrame &Frame,
   const bool SourceRawDeflate = SourceZStreamIt->second.RawDeflate;
   const bool SourceDeflateStarted = SourceZStreamIt->second.DeflateStarted;
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   auto *SourceModuleZStream = MemInst->getPointer<WasmZStream *>(SourcePtr);
   auto *DestModuleZStream = MemInst->getPointer<WasmZStream *>(DestPtr);
   if (unlikely(SourceModuleZStream == nullptr ||
@@ -625,7 +625,7 @@ WasmEdgeZlibDeflatePending::body(const Runtime::CallingFrame &Frame,
     return static_cast<int32_t>(Z_STREAM_ERROR);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   uint32_t *Pending = nullptr;
   if (PendingPtr != 0) {
@@ -668,7 +668,7 @@ WasmEdgeZlibDeflateSetHeader::body(const Runtime::CallingFrame &Frame,
     return static_cast<int32_t>(Z_STREAM_ERROR);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   if (HeadPtr == 0) {
     const auto ZRes = SyncRun("WasmEdgeZlibDeflateSetHeader", Env, ZStreamPtr,
@@ -802,7 +802,7 @@ Expect<int32_t> WasmEdgeZlibInflateSetDictionary::body(
     return static_cast<int32_t>(Z_STREAM_ERROR);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Dictionary, MemInst, DictionaryPtr, DictLength,
                "WasmEdgeZlibInflateSetDictionary")
@@ -818,7 +818,7 @@ Expect<int32_t> WasmEdgeZlibInflateGetDictionary::body(
     const Runtime::CallingFrame &Frame, uint32_t ZStreamPtr,
     uint32_t DictionaryPtr, uint32_t DictLengthPtr) {
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto ZStreamIt = Env.ZStreamMap.find(ZStreamPtr);
   if (unlikely(ZStreamIt == Env.ZStreamMap.end())) {
@@ -884,7 +884,7 @@ WasmEdgeZlibInflateCopy::body(const Runtime::CallingFrame &Frame,
   const bool SourceRawInflate = SourceZStreamIt->second.RawInflate;
   const bool SourceMayNeedDict = SourceZStreamIt->second.MayNeedDict;
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   auto *SourceModuleZStream = MemInst->getPointer<WasmZStream *>(SourcePtr);
   auto *DestModuleZStream = MemInst->getPointer<WasmZStream *>(DestPtr);
   if (unlikely(SourceModuleZStream == nullptr ||
@@ -1021,7 +1021,7 @@ WasmEdgeZlibInflateGetHeader::body(const Runtime::CallingFrame &Frame,
     return static_cast<int32_t>(Z_STREAM_ERROR);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   if (unlikely(MemInst->getPointer<WasmGZHeader *>(HeadPtr) == nullptr)) {
     spdlog::error("[WasmEdge-Zlib] [WasmEdgeZlibInflateGetHeader] "sv
@@ -1056,7 +1056,7 @@ Expect<int32_t>
 WasmEdgeZlibInflateBackInit::body(const Runtime::CallingFrame &Frame,
                                   uint32_t ZStreamPtr, int32_t WindowBits,
                                   uint32_t WindowPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   uint8_t *Window = nullptr;
   if (WindowPtr != 0 && WindowBits >= 8 && WindowBits <= 15) {
@@ -1115,7 +1115,7 @@ Expect<int32_t> WasmEdgeZlibCompress::body(const Runtime::CallingFrame &Frame,
                                            uint32_t DestLenPtr,
                                            uint32_t SourcePtr,
                                            uint32_t SourceLen) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   PTR_CHECK(DestLen, MemInst, DestLenPtr, uint32_t, "WasmEdgeZlibCompress")
   const uint32_t DstCap = *DestLen;
@@ -1135,7 +1135,7 @@ Expect<int32_t> WasmEdgeZlibCompress2::body(const Runtime::CallingFrame &Frame,
                                             uint32_t DestLenPtr,
                                             uint32_t SourcePtr,
                                             uint32_t SourceLen, int32_t Level) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   PTR_CHECK(DestLen, MemInst, DestLenPtr, uint32_t, "WasmEdgeZlibCompress2")
   if (Level != Z_DEFAULT_COMPRESSION && (Level < 0 || Level > 9)) {
@@ -1164,7 +1164,7 @@ Expect<int32_t> WasmEdgeZlibUncompress::body(const Runtime::CallingFrame &Frame,
                                              uint32_t DestLenPtr,
                                              uint32_t SourcePtr,
                                              uint32_t SourceLen) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   PTR_CHECK(DestLen, MemInst, DestLenPtr, uint32_t, "WasmEdgeZlibUncompress")
   const uint32_t DstCap = *DestLen;
@@ -1182,7 +1182,7 @@ Expect<int32_t>
 WasmEdgeZlibUncompress2::body(const Runtime::CallingFrame &Frame,
                               uint32_t DestPtr, uint32_t DestLenPtr,
                               uint32_t SourcePtr, uint32_t SourceLenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   PTR_CHECK(DestLen, MemInst, DestLenPtr, uint32_t, "WasmEdgeZlibUncompress2")
   PTR_CHECK(SourceLen, MemInst, SourceLenPtr, uint32_t,
@@ -1345,7 +1345,7 @@ constexpr uint64_t MaxGZOpenModeLen = 63;
 
 Expect<uint32_t> WasmEdgeZlibGZOpen::body(const Runtime::CallingFrame &Frame,
                                           uint32_t PathPtr, uint32_t ModePtr) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   if (PathPtr == 0) {
     return UINT32_C(0);
@@ -1421,7 +1421,7 @@ Expect<int32_t> WasmEdgeZlibGZRead::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::HostFuncError);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   if (Len > UINT32_C(0x7fffffff)) {
     return gzread(GZFileIt->second.GZ, nullptr, Len);
@@ -1442,7 +1442,7 @@ Expect<int32_t> WasmEdgeZlibGZFread::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::HostFuncError);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const uint64_t Bytes = static_cast<uint64_t>(Size) * NItems;
   if (Bytes > UINT32_MAX) {
@@ -1463,7 +1463,7 @@ Expect<int32_t> WasmEdgeZlibGZWrite::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::HostFuncError);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   if (Len > UINT32_C(0x7fffffff)) {
     return gzwrite(GZFileIt->second.GZ, nullptr, Len);
@@ -1484,7 +1484,7 @@ Expect<int32_t> WasmEdgeZlibGZFwrite::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::HostFuncError);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const uint64_t Bytes = static_cast<uint64_t>(Size) * NItems;
   if (Bytes > UINT32_MAX) {
@@ -1504,7 +1504,7 @@ Expect<int32_t> WasmEdgeZlibGZPuts::body(const Runtime::CallingFrame &Frame,
     return Unexpect(ErrCode::Value::HostFuncError);
   }
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto String =
       getBoundedInBoundsCString(*MemInst, StringPtr, UINT64_MAX);
@@ -1732,7 +1732,7 @@ normalizeChecksumBuf(const Bytef *Buf, uint32_t BufPtr, uint32_t Len) noexcept {
 Expect<int32_t> WasmEdgeZlibAdler32::body(const Runtime::CallingFrame &Frame,
                                           uint32_t Adler, uint32_t BufPtr,
                                           uint32_t Len) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Buf, MemInst, BufPtr, Len, "WasmEdgeZlibAdler32")
 
@@ -1742,7 +1742,7 @@ Expect<int32_t> WasmEdgeZlibAdler32::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> WasmEdgeZlibAdler32_z::body(const Runtime::CallingFrame &Frame,
                                             uint32_t Adler, uint32_t BufPtr,
                                             uint32_t Len) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Buf, MemInst, BufPtr, Len, "WasmEdgeZlibAdler32_z")
 
@@ -1759,7 +1759,7 @@ Expect<int32_t> WasmEdgeZlibAdler32Combine::body(const Runtime::CallingFrame &,
 Expect<int32_t> WasmEdgeZlibCRC32::body(const Runtime::CallingFrame &Frame,
                                         uint32_t CRC, uint32_t BufPtr,
                                         uint32_t Len) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Buf, MemInst, BufPtr, Len, "WasmEdgeZlibCRC32")
 
@@ -1769,7 +1769,7 @@ Expect<int32_t> WasmEdgeZlibCRC32::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> WasmEdgeZlibCRC32_z::body(const Runtime::CallingFrame &Frame,
                                           uint32_t CRC, uint32_t BufPtr,
                                           uint32_t Len) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   BUFFER_CHECK(Buf, MemInst, BufPtr, Len, "WasmEdgeZlibCRC32_z")
 
@@ -1789,7 +1789,7 @@ WasmEdgeZlibDeflateInit_::body(const Runtime::CallingFrame &Frame,
   if (!CheckSize(StreamSize))
     return static_cast<int32_t>(Z_VERSION_ERROR);
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto WasmZlibVersion =
       getBoundedInBoundsCString(*MemInst, VersionPtr, MaxZlibVersionLen);
@@ -1812,7 +1812,7 @@ WasmEdgeZlibInflateInit_::body(const Runtime::CallingFrame &Frame,
   if (!CheckSize(StreamSize))
     return static_cast<int32_t>(Z_VERSION_ERROR);
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto WasmZlibVersion =
       getBoundedInBoundsCString(*MemInst, VersionPtr, MaxZlibVersionLen);
@@ -1834,7 +1834,7 @@ Expect<int32_t> WasmEdgeZlibDeflateInit2_::body(
   if (!CheckSize(StreamSize))
     return static_cast<int32_t>(Z_VERSION_ERROR);
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto WasmZlibVersion =
       getBoundedInBoundsCString(*MemInst, VersionPtr, MaxZlibVersionLen);
@@ -1866,7 +1866,7 @@ WasmEdgeZlibInflateInit2_::body(const Runtime::CallingFrame &Frame,
   if (!CheckSize(StreamSize))
     return static_cast<int32_t>(Z_VERSION_ERROR);
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto WasmZlibVersion =
       getBoundedInBoundsCString(*MemInst, VersionPtr, MaxZlibVersionLen);
@@ -1896,7 +1896,7 @@ Expect<int32_t> WasmEdgeZlibInflateBackInit_::body(
   if (!CheckSize(StreamSize))
     return static_cast<int32_t>(Z_VERSION_ERROR);
 
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
 
   const auto WasmZlibVersion =
       getBoundedInBoundsCString(*MemInst, VersionPtr, MaxZlibVersionLen);

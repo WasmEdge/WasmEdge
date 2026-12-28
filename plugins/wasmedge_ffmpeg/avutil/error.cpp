@@ -15,7 +15,7 @@ namespace AVUtil {
 Expect<int32_t> AVUtilAVStrError::body(const Runtime::CallingFrame &Frame,
                                        int32_t ErrNum, uint32_t ErrBuf,
                                        uint32_t BufLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
 
   MEM_SPAN_CHECK(ErrId, MemInst, char, ErrBuf, BufLen,
                  "Failed when accessing the return URL memory"sv);

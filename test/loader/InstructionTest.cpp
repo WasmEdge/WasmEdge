@@ -2157,16 +2157,30 @@ TEST(InstructionTest, LoadArrayDataInstruction) {
   EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
 
   Vec = {
-      0x00U, 0x61U, 0x73U, 0x6DU,               // Magic
-      0x01U, 0x00U, 0x00U, 0x00U,               // Version
-      0x01U, 0x04U, 0x01U, 0x5EU, 0x78U, 0x00U, // Type: (array i8)
-      0x06U, 0x0DU, 0x01U,                      // Global section (1 global)
-      0x64U, 0x00U, 0x00U,                      // (ref 0), const
-      0x41U, 0x00U,                             // i32.const 0
-      0x41U, 0x00U,                             // i32.const 0
-      0xFBU, 0x09U, 0x00U, 0x00U,               // OpCode Array__new_data.
-      0x0BU,                                    // Expression End.
-      0x0BU, 0x03U, 0x01U, 0x01U, 0x00U         // Data section (1 passive)
+      0x00U, 0x61U, 0x73U, 0x6DU, // Magic
+      0x01U, 0x00U, 0x00U, 0x00U, // Version
+
+      // --- Type section ---
+      0x01U,               // Section ID: Type
+      0x04U,               // Content size = 4
+      0x01U,               // Vector length = 1
+      0x5EU, 0x78U, 0x00U, // ArrayType: (array i8)
+
+      // --- Global section ---
+      0x06U,                      // Section ID: Global
+      0x0DU,                      // Content size = 13
+      0x01U,                      // Vector length = 1
+      0x64U, 0x00U, 0x00U,        // GlobalType: (ref 0), const
+      0x41U, 0x00U,               // OpCode I32__const 0
+      0x41U, 0x00U,               // OpCode I32__const 0
+      0xFBU, 0x09U, 0x00U, 0x00U, // OpCode Array__new_data 0 0
+      0x0BU,                      // Expression End
+
+      // --- Data section ---
+      0x0BU,       // Section ID: Data
+      0x03U,       // Content size = 3
+      0x01U,       // Vector length = 1
+      0x01U, 0x00U // Passive mode, empty data bytes
   };
   EXPECT_TRUE(Ldr.parseModule(Vec));
 }

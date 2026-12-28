@@ -450,7 +450,7 @@ private:
                               bool IsCode = false);
   Expect<OpCode> loadOpCode();
   Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound,
-                                     bool IsCode = false);
+                                     bool IsCode);
   Expect<void> loadInstruction(AST::Instruction &Instr, bool IsCode = false);
   /// @}
 

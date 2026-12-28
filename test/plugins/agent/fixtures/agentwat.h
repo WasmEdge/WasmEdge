@@ -20,7 +20,7 @@ constexpr std::string_view AgentWat = R"wat(
 ;;            200, the case names of dispatch-error in 20-byte slots from
 ;;            208, their lengths at 352, and the dispatch-error case of each
 ;;            outcome-error case at 360
-;;   368..512 more string constants
+;;   368..608 more string constants
 ;;   1024     run-event (80 bytes): case u8 at 0, payload at 8
 ;;   1152     new-entry (16 bytes) of a commit
 ;;   1280     return area of a host call (128 bytes); for tools.call the
@@ -190,6 +190,17 @@ constexpr std::string_view AgentWat = R"wat(
   (data (i32.const 456) "replay")
   (data (i32.const 464) "resume")
   (data (i32.const 472) "fixture.part")
+  (data (i32.const 484) "refuse-busy")
+  (data (i32.const 496) "refuse-again")
+  (data (i32.const 508) "refuse-input")
+  (data (i32.const 520) "refuse-later")
+  (data (i32.const 532) "early-spin")
+  (data (i32.const 544) "early-wait")
+  (data (i32.const 556) "late-spin")
+  (data (i32.const 568) "linger")
+  (data (i32.const 576) "late-wait")
+  (data (i32.const 588) "unwind")
+  (data (i32.const 596) "after-spin")
 
   ;; A bump allocator that never frees.
   (func (export "cabi_realloc")
@@ -648,22 +659,44 @@ constexpr std::string_view AgentWat = R"wat(
     (global.set $count (i32.const 4))
     (call $converse (local.get $msg) (local.get $finish) (i32.const 4)))
 
+  ;; Return the start-error that the word names, with the word as its text;
+  ;; false for another word.
+  (func $refuse (param $p i32) (param $l i32) (result i32)
+    (local $case i32)
+    (block $known
+      (br_if $known (call $streq (local.get $p) (local.get $l)
+        (i32.const 484) (i32.const 11)))
+      (local.set $case (i32.const 1))
+      (br_if $known (call $streq (local.get $p) (local.get $l)
+        (i32.const 496) (i32.const 12)))
+      (local.set $case (i32.const 2))
+      (br_if $known (call $streq (local.get $p) (local.get $l)
+        (i32.const 508) (i32.const 12)))
+      (local.set $case (i32.const 3))
+      (br_if $known (call $streq (local.get $p) (local.get $l)
+        (i32.const 520) (i32.const 12)))
+      (return (i32.const 0)))
+    (call $run-return (i32.const 1) (local.get $case) (local.get $p)
+      (local.get $l))
+    (i32.const 1))
+
+  ;; Before the run is accepted: early-spin loops, and early-wait waits for a
+  ;; session entry that never comes.
+  (func $delay (param $p i32) (param $l i32)
+    (if (call $streq (local.get $p) (local.get $l) (i32.const 532)
+          (i32.const 10))
+      (then (loop $forever (br $forever))))
+    (if (call $streq (local.get $p) (local.get $l) (i32.const 544)
+          (i32.const 10))
+      (then (drop (call $entries-read
+        (call $follow-from (i64.const 0x4000000000000000)) (i32.const 4096)
+        (i32.const 1))))))
+
   (func (export "[async-lift-stackful]cosmonic:agent/run@@VERSION@#run")
     (param $p i32)
     (local $ends i64) (local $events i64) (local $text i32) (local $len i32)
     (local $parts i32) (local $n i32) (local $i i32) (local $word i32)
     (local $finish i32) (local $s i32) (local $model i32)
-    (local.set $events (call $run-events-new))
-    (local.set $ends (call $run-outcome-new))
-    (global.set $events (i32.wrap_i64 (i64.shr_u (local.get $events)
-      (i64.const 32))))
-    (global.set $outcome (i32.wrap_i64 (i64.shr_u (local.get $ends)
-      (i64.const 32))))
-    (call $run-return (i32.const 0) (i32.wrap_i64 (local.get $events))
-      (i32.wrap_i64 (local.get $ends)) (i32.const 0))
-    (call $commit-one (i32.const 16) (i32.const 11)
-      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p))
-      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p)))
     ;; The first text part of the message.
     (local.set $parts (i32.load (local.get $p)))
     (local.set $n (i32.load offset=4 (local.get $p)))
@@ -681,6 +714,19 @@ constexpr std::string_view AgentWat = R"wat(
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $next)))
     (local.set $word (call $word (local.get $text) (local.get $len)))
+    (if (call $refuse (local.get $text) (local.get $word)) (then (return)))
+    (call $delay (local.get $text) (local.get $word))
+    (local.set $events (call $run-events-new))
+    (local.set $ends (call $run-outcome-new))
+    (global.set $events (i32.wrap_i64 (i64.shr_u (local.get $events)
+      (i64.const 32))))
+    (global.set $outcome (i32.wrap_i64 (i64.shr_u (local.get $ends)
+      (i64.const 32))))
+    (call $run-return (i32.const 0) (i32.wrap_i64 (local.get $events))
+      (i32.wrap_i64 (local.get $ends)) (i32.const 0))
+    (call $commit-one (i32.const 16) (i32.const 11)
+      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p))
+      (i32.load offset=24 (local.get $p)) (i32.load offset=28 (local.get $p)))
     (if (local.get $len)
       (then (local.set $finish (i32.eq (i32.load8_u (i32.sub (i32.add
         (local.get $text) (local.get $len)) (i32.const 1))) (i32.const 63)))))
@@ -794,6 +840,32 @@ constexpr std::string_view AgentWat = R"wat(
       (if (call $streq (local.get $text) (local.get $word) (i32.const 168)
             (i32.const 4))
         (then (drop (call $yield)) unreachable))
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 556)
+            (i32.const 9))
+        (then (drop (call $yield)) (loop $forever (br $forever))))
+      ;; late-wait waits for a session entry that never comes.
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 576)
+            (i32.const 9))
+        (then
+          (drop (call $entries-read
+            (call $follow-from (i64.const 0x4000000000000000))
+            (i32.const 4096) (i32.const 1)))
+          (br $acted)))
+      ;; linger and after-spin send no text and work on after their outcome.
+      (if (i32.or
+            (call $streq (local.get $text) (local.get $word) (i32.const 568)
+              (i32.const 6))
+            (call $streq (local.get $text) (local.get $word) (i32.const 596)
+              (i32.const 10)))
+        (then (br $acted)))
+      ;; unwind chats, and ends with model-failed(cancelled) after an error.
+      (if (call $streq (local.get $text) (local.get $word) (i32.const 588)
+            (i32.const 6))
+        (then
+          (call $converse (local.get $p) (local.get $finish) (i32.const 0))
+          (if (i32.load8_u (i32.const 1536))
+            (then (call $err (i32.const 3))))
+          (br $acted)))
       (if (call $streq (local.get $text) (local.get $word) (i32.const 384)
             (i32.const 8))
         (then
@@ -822,7 +894,14 @@ constexpr std::string_view AgentWat = R"wat(
       (call $converse (local.get $p) (local.get $finish) (i32.const 0)))
     (call $run-events-drop (global.get $events))
     (drop (call $run-outcome-write (global.get $outcome) (i32.const 1536)))
-    (call $run-outcome-drop (global.get $outcome)))
+    (call $run-outcome-drop (global.get $outcome))
+    (if (call $streq (local.get $text) (local.get $word) (i32.const 568)
+          (i32.const 6))
+      (then (call $commit-one (i32.const 376) (i32.const 5) (i32.const 0)
+        (i32.const 0) (i32.const 0) (i32.const -1))))
+    (if (call $streq (local.get $text) (local.get $word) (i32.const 596)
+          (i32.const 10))
+      (then (loop $forever (br $forever)))))
 
   (func (export "[async-lift-stackful]cosmonic:agent/compact@@VERSION@#compact")
     (param $p i32)

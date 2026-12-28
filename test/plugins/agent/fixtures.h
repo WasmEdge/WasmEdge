@@ -13,6 +13,8 @@ namespace AgentTest {
 /// The agent of fixtures/agentwat.h, for each line.
 Span<const Byte> agentFixture04();
 Span<const Byte> agentFixture05();
+/// The 0.5 agent with start code that loops.
+Span<const Byte> loopingAgent();
 /// An agent whose interfaces are newer than this host.
 Span<const Byte> tooNewAgent();
 /// An agent whose compact export has another type.

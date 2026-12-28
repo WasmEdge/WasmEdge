@@ -18,6 +18,7 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentResponsesTest.cpp
   AgentRunTest.cpp
   AgentServeApiTest.cpp
+  AgentServeTest.cpp
   AgentSessionTest.cpp
   AgentToolsTest.cpp
   AgentWitJsonTest.cpp

@@ -32,6 +32,9 @@ struct EngineError {
 class RunSink {
 public:
   virtual ~RunSink() noexcept = default;
+  /// From here on cancelCalls reaches this run; an earlier call was for the
+  /// run before.
+  virtual void starting() = 0;
   virtual void accepted() = 0;
   /// Null when the agent gave no reason.
   virtual void refused(const StartError *Error) = 0;
@@ -62,7 +65,8 @@ struct RunSpec {
   std::chrono::milliseconds Grace{};
 };
 
-/// An agent component with its host. One thread drives it.
+/// An agent component with its host. One thread drives it; only cancelCalls
+/// and stopGuest are for any thread.
 class AgentEngine {
 public:
   /// How long settle waits by default.
@@ -84,8 +88,15 @@ public:
   /// False when this engine can take no more runs.
   bool run(const RunSpec &Spec, RunSink &Sink);
   /// After a run that returned true. Waits up to Time for the tasks of the
-  /// agent; false after a trap.
+  /// agent; false after a trap or stopGuest.
   bool settle(RunSink &Sink, std::chrono::milliseconds Time = SettleTime);
+
+  /// Ends the host calls that the agent waits for in this run.
+  void cancelCalls() noexcept;
+  /// Ends the agent at its next branch, call or return. A run that was
+  /// accepted gives up, and so does settle. An agent that waits in a host call
+  /// before it accepts the run stays there. The engine takes no more runs.
+  void stopGuest() noexcept;
 
 private:
   struct State;

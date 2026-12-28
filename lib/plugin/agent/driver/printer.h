@@ -65,6 +65,9 @@ std::string eventJson(const RunEvent &Event);
 
 std::string outcomeJson(const cxx20::expected<RunOutcome, RunError> &Outcome);
 
+/// The name of the case in the contract.
+std::string_view finishName(Finish::Kind Case) noexcept;
+
 /// The name of the error and its details, in one line without control
 /// characters.
 std::string runErrorText(const RunError &Error);

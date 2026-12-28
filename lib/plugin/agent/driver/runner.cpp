@@ -55,6 +55,7 @@ public:
                              Options.ShowReasoning},
                 Io.Out, Io.Err) {}
 
+  void starting() override {}
   void accepted() override {}
   void refused(const StartError *Error) override {
     if (Error != nullptr) {

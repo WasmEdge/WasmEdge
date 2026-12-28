@@ -654,6 +654,10 @@ std::string outcomeJson(const cxx20::expected<RunOutcome, RunError> &Outcome) {
   return typedLine("error"sv, Outcome.error());
 }
 
+std::string_view finishName(Finish::Kind Case) noexcept {
+  return nameOf(FinishNames, Case);
+}
+
 std::string runErrorText(const RunError &Error) {
   std::string Line(nameOf(RunErrorNames, Error.Case));
   if (Error.Case == RunError::Kind::ModelRefused) {

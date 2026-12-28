@@ -81,8 +81,8 @@ struct EffortLayout {
 };
 
 std::vector<Byte> makeAgent(Span<const Byte> Shell, std::string_view Version,
-                            const EffortLayout &Effort) {
-  std::string Wat(AgentWat);
+                            const EffortLayout &Effort,
+                            std::string Wat = std::string(AgentWat)) {
   replaceAll(Wat, "@VERSION@"sv, Version);
   replaceAll(Wat, "@EFFORT_VARIANT@"sv, Effort.Variant);
   replaceAll(Wat, "@EFFORT_OPT@"sv, Effort.Option);
@@ -113,6 +113,19 @@ Span<const Byte> agentFixture04() {
 Span<const Byte> agentFixture05() {
   static const auto Wasm = makeAgent(
       AgentShell05, "0.5.0"sv, {"1"sv, "96"sv, "100"sv, "104"sv, "108"sv});
+  return Wasm;
+}
+
+Span<const Byte> loopingAgent() {
+  constexpr auto Memory = R"((memory (export "memory") 1))"sv;
+  static const auto Wasm = [&]() {
+    std::string Wat(AgentWat);
+    replaceAll(Wat, Memory,
+               std::string(Memory) +
+                   " (func $spin (loop $l (br $l))) (start $spin)");
+    return makeAgent(AgentShell05, "0.5.0"sv,
+                     {"1"sv, "96"sv, "100"sv, "104"sv, "108"sv}, Wat);
+  }();
   return Wasm;
 }
 

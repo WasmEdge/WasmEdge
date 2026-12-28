@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <random>
@@ -152,6 +153,9 @@ struct AgentEngine::State {
   Host::WasiComponent::WasiHosts *Hosts = nullptr;
   /// runLine of the line that the agent exports.
   bool (State::*RunLine)(const RunSpec &, RunSink &) = nullptr;
+  /// Set by stopGuest, which then signals StopWake.
+  std::atomic<bool> Stopped{false};
+  std::optional<WakeSource> StopWake;
 
 private:
   std::string cannotInstantiate(const ErrCode &Code) const {
@@ -172,6 +176,11 @@ private:
 EngineResult AgentEngine::State::load() {
   if (!Streams.open()) {
     return fail("cannot open the standard streams of the agent"sv);
+  }
+  if (auto Made = WakeSource::create(); Made) {
+    StopWake.emplace(std::move(*Made));
+  } else {
+    return fail("cannot open a wake source for the agent"sv);
   }
   Insts = Host.newInstances();
   Configure Conf;
@@ -308,6 +317,7 @@ EngineResult AgentEngine::State::startLine(const std::string &Run) {
 template <typename L>
 bool AgentEngine::State::runLine(const RunSpec &Spec, RunSink &Sink) {
   Host.beginRun();
+  Sink.starting();
   Hosts->getNetwork().allowOnly({});
   if (Fresh) {
     Fresh = false;
@@ -367,6 +377,7 @@ bool AgentEngine::State::follow(uint32_t Events, uint32_t Outcome,
     EmbedderWait W;
     W.Deadline = Deadline;
     W.WakeHandles.push_back(Wake.getHandle());
+    W.WakeHandles.push_back(StopWake->getHandle());
     return W;
   };
   auto Cancel = [&]() {
@@ -379,6 +390,10 @@ bool AgentEngine::State::follow(uint32_t Events, uint32_t Outcome,
   // False when the engine gives up on the run.
   auto CutShort = [&](EmbedderStatus Status) {
     if (Status == EmbedderStatus::Woken) {
+      if (Stopped.load(std::memory_order_acquire)) {
+        Sink.gaveUp();
+        return false;
+      }
       Wake.drain();
       Sink.woken();
       Cancel();
@@ -448,6 +463,7 @@ bool AgentEngine::State::follow(uint32_t Events, uint32_t Outcome,
 bool AgentEngine::State::settle(RunSink &Sink, std::chrono::milliseconds Time) {
   EmbedderWait Wait;
   Wait.Deadline = Clock::now() + Time;
+  Wait.WakeHandles.push_back(StopWake->getHandle());
   auto Settled = VM->settle(Wait);
   if (!Settled) {
     Sink.trapped(Settled.error());
@@ -456,7 +472,7 @@ bool AgentEngine::State::settle(RunSink &Sink, std::chrono::milliseconds Time) {
   if (*Settled == EmbedderStatus::TimedOut) {
     spdlog::debug("the agent did not settle in time"sv);
   }
-  return true;
+  return *Settled != EmbedderStatus::Woken;
 }
 
 AgentEngine::AgentEngine(std::unique_ptr<State> S) noexcept : S(std::move(S)) {}
@@ -487,6 +503,14 @@ bool AgentEngine::run(const RunSpec &Spec, RunSink &Sink) {
 
 bool AgentEngine::settle(RunSink &Sink, std::chrono::milliseconds Time) {
   return S->settle(Sink, Time);
+}
+
+void AgentEngine::cancelCalls() noexcept { S->Host.cancelCalls(); }
+
+void AgentEngine::stopGuest() noexcept {
+  S->Stopped.store(true, std::memory_order_release);
+  S->VM->stop();
+  S->StopWake->signal();
 }
 
 std::string newRunId() {

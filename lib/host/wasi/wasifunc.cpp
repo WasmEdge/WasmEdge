@@ -1641,6 +1641,10 @@ Expect<uint32_t> WasiPollOneoff<Trigger>::body(
   if (unlikely(isMisaligned<__wasi_size_t>(NEventsPtr))) {
     return Unexpect(ErrCode::Value::UnalignedAtomicAccess);
   }
+  // There is nothing to wait for without a subscription.
+  if (unlikely(NSubscriptions == 0)) {
+    return __WASI_ERRNO_INVAL;
+  }
   // Check memory instance from module.
   auto *MemInst = Frame.getMemoryByIndex(0);
   if (MemInst == nullptr) {

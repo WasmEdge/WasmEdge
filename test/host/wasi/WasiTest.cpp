@@ -8729,3 +8729,25 @@ TEST(WasiTest, SockAcceptNonblockFlag) {
       << "The accepted socket fd should have NONBLOCK flag when "
          "sock_accept is called with __WASI_FDFLAGS_NONBLOCK";
 }
+
+TEST(WasiTest, PollOneoffNoSubscriptions) {
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                    WasmEdge::AST::MemoryType(1)));
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+  WasmEdge::Host::WasiPollOneoff<WasmEdge::Host::WASI::TriggerType::Level>
+      WasiPollOneoff(Env);
+  std::array<WasmEdge::ValVariant, 1> Errno;
+
+  Env.init({}, "test"s, {}, {});
+  EXPECT_TRUE(WasiPollOneoff.run(
+      CallFrame,
+      std::initializer_list<WasmEdge::ValVariant>{UINT32_C(0), UINT32_C(128),
+                                                  UINT32_C(0), UINT32_C(256)},
+      Errno));
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL);
+  Env.fini();
+}

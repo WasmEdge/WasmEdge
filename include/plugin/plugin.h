@@ -21,6 +21,7 @@
 #include "po/argument_parser.h"
 #include "runtime/instance/component/component.h"
 #include "runtime/instance/module.h"
+#include "runtime/refheap.h"
 
 #include <cstdint>
 #include <deque>
@@ -33,6 +34,12 @@
   extern "C" WASMEDGE_EXPORT decltype(&Descriptor) GetDescriptor();            \
   extern "C" WASMEDGE_EXPORT decltype(&Descriptor) GetDescriptor() {           \
     return &Descriptor;                                                        \
+  }                                                                            \
+  extern "C" WASMEDGE_EXPORT bool wasmedge_plugin_refheap_attach(              \
+      void *Heap, void *Types) noexcept;                                       \
+  extern "C" WASMEDGE_EXPORT bool wasmedge_plugin_refheap_attach(              \
+      void *Heap, void *Types) noexcept {                                      \
+    return wasmedge_refheap_attach(Heap, Types);                               \
   }
 
 namespace WasmEdge {
@@ -64,11 +71,10 @@ public:
     return Desc->Description;
   }
 
-  std::unique_ptr<Runtime::Instance::ModuleInstance> create() const noexcept {
-    assuming(Desc);
-    return std::unique_ptr<Runtime::Instance::ModuleInstance>(
-        Desc->Create(Desc));
-  }
+  /// Create the module. Returns null and logs the error if a host function of
+  /// the module could not be added.
+  WASMEDGE_EXPORT std::unique_ptr<Runtime::Instance::ModuleInstance>
+  create() const noexcept;
 
 private:
   const ModuleDescriptor *Desc = nullptr;

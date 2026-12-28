@@ -36,6 +36,9 @@ struct UniversalWasmSection {
 };
 
 struct UniversalWasmTables {
+  /// AOT binary version in the header of the custom section.
+  uint32_t BinaryVersion = AOT::kBinaryVersion;
+  /// Address of the version symbol.
   uint64_t Version = 0;
   uint64_t Intrinsics = 0;
   std::vector<uint64_t> Types;
@@ -57,7 +60,8 @@ public:
                              const UniversalWasmTables &Tables,
                              Span<const UniversalWasmSection> Sections);
   static LinkExpect<void> write(const LinkGraph &Graph, Span<const Byte> Wasm,
-                                Writer &Output);
+                                Writer &Output,
+                                uint32_t BinaryVersion = AOT::kBinaryVersion);
 };
 
 } // namespace Linker

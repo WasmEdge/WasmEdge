@@ -20,6 +20,32 @@ char lower(char C) noexcept {
   return (C >= 'A' && C <= 'Z') ? static_cast<char>(C - 'A' + 'a') : C;
 }
 
+bool isControl(char C) noexcept {
+  const auto U = static_cast<unsigned char>(C);
+  return U < 0x20 || U == 0x7F;
+}
+
+// Append bytes of In from Pos up to and including the next LF to Line, but
+// consume at most Cap bytes. Return true when the line is complete; the line
+// end is then removed from Line.
+bool takeLine(std::string_view In, size_t &Pos, std::string &Line, size_t Cap) {
+  const size_t Window = std::min(In.size() - Pos, Cap);
+  const size_t Nl = In.substr(Pos, Window).find('\n');
+  const size_t End = Nl == std::string_view::npos ? Pos + Window : Pos + Nl;
+  Line.append(In.data() + Pos, End - Pos);
+  if (Nl == std::string_view::npos) {
+    Pos += Window;
+    return false;
+  }
+  Pos = End + 1;
+  if (!Line.empty() && Line.back() == '\r') {
+    Line.pop_back();
+  }
+  return true;
+}
+
+} // namespace
+
 bool equalNoCase(std::string_view A, std::string_view B) noexcept {
   if (A.size() != B.size()) {
     return false;
@@ -32,12 +58,7 @@ bool equalNoCase(std::string_view A, std::string_view B) noexcept {
   return true;
 }
 
-bool isControl(char C) noexcept {
-  const auto U = static_cast<unsigned char>(C);
-  return U < 0x20 || U == 0x7F;
-}
-
-bool hasControl(std::string_view Text, bool AllowTab = false) noexcept {
+bool hasControl(std::string_view Text, bool AllowTab) noexcept {
   return std::any_of(Text.begin(), Text.end(), [AllowTab](char C) {
     return isControl(C) && !(AllowTab && C == '\t');
   });
@@ -72,26 +93,38 @@ bool parseDecimal(std::string_view Text, uint64_t &Out) noexcept {
   return true;
 }
 
-// Append bytes of In from Pos up to and including the next LF to Line, but
-// consume at most Cap bytes. Return true when the line is complete; the line
-// end is then removed from Line.
-bool takeLine(std::string_view In, size_t &Pos, std::string &Line, size_t Cap) {
-  const size_t Window = std::min(In.size() - Pos, Cap);
-  const size_t Nl = In.substr(Pos, Window).find('\n');
-  const size_t End = Nl == std::string_view::npos ? Pos + Window : Pos + Nl;
-  Line.append(In.data() + Pos, End - Pos);
-  if (Nl == std::string_view::npos) {
-    Pos += Window;
+bool parseHex(std::string_view Text, uint64_t &Out) noexcept {
+  if (Text.empty()) {
     return false;
   }
-  Pos = End + 1;
-  if (!Line.empty() && Line.back() == '\r') {
-    Line.pop_back();
+  uint64_t Value = 0;
+  for (const char C : Text) {
+    unsigned Digit = 0;
+    if (C >= '0' && C <= '9') {
+      Digit = static_cast<unsigned>(C - '0');
+    } else if (lower(C) >= 'a' && lower(C) <= 'f') {
+      Digit = static_cast<unsigned>(lower(C) - 'a') + 10;
+    } else {
+      return false;
+    }
+    if (Value > (std::numeric_limits<uint64_t>::max() >> 4)) {
+      return false;
+    }
+    Value = (Value << 4) | Digit;
   }
+  Out = Value;
   return true;
 }
 
-} // namespace
+std::optional<std::string_view> findHeader(const HeaderList &Headers,
+                                           std::string_view Name) noexcept {
+  for (const auto &[Key, Value] : Headers) {
+    if (equalNoCase(Key, Name)) {
+      return std::string_view(Value);
+    }
+  }
+  return std::nullopt;
+}
 
 cxx20::expected<Url, std::string> parseUrl(std::string_view Text) {
   Url Out;
@@ -250,12 +283,7 @@ encodeRequest(const HttpRequest &Request) {
 
 std::optional<std::string_view>
 ResponseHead::header(std::string_view Name) const noexcept {
-  for (const auto &[Key, Value] : Headers) {
-    if (equalNoCase(Key, Name)) {
-      return std::string_view(Value);
-    }
-  }
-  return std::nullopt;
+  return findHeader(Headers, Name);
 }
 
 cxx20::expected<void, std::string>
@@ -391,28 +419,11 @@ cxx20::expected<bool, std::string> ResponseParser::feed(std::string_view In,
         Cur = State::ChunkSize;
         break;
       }
-      std::string_view Digits = Text;
-      Digits = trim(Digits.substr(0, Digits.find(';')));
-      if (Digits.empty()) {
-        return fail("a chunk size is empty");
+      const std::string_view Digits = Text;
+      if (!parseHex(trim(Digits.substr(0, Digits.find(';'))), Remaining)) {
+        return fail("a chunk size is not valid");
       }
-      uint64_t Size = 0;
-      for (char C : Digits) {
-        unsigned Digit = 0;
-        if (C >= '0' && C <= '9') {
-          Digit = static_cast<unsigned>(C - '0');
-        } else if (lower(C) >= 'a' && lower(C) <= 'f') {
-          Digit = static_cast<unsigned>(lower(C) - 'a') + 10;
-        } else {
-          return fail("a chunk size is not valid");
-        }
-        if (Size > (std::numeric_limits<uint64_t>::max() >> 4)) {
-          return fail("a chunk size does not fit in 64 bits");
-        }
-        Size = (Size << 4) | Digit;
-      }
-      Remaining = Size;
-      Cur = Size == 0 ? State::Trailers : State::ChunkData;
+      Cur = Remaining == 0 ? State::Trailers : State::ChunkData;
       break;
     }
     case State::ChunkData:

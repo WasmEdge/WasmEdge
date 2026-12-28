@@ -8,6 +8,7 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentChatTest.cpp
   AgentCommandTest.cpp
   AgentHostTest.cpp
+  AgentHttpServerTest.cpp
   AgentHttpTest.cpp
   AgentJsonTest.cpp
   AgentModelsTest.cpp

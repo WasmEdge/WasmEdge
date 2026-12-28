@@ -33,6 +33,19 @@ bool isLoopbackHost(std::string_view Host) noexcept;
 
 using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
+bool equalNoCase(std::string_view A, std::string_view B) noexcept;
+/// Whether Text holds a control byte.
+bool hasControl(std::string_view Text, bool AllowTab = false) noexcept;
+/// Text without the spaces and tabs around it.
+std::string_view trim(std::string_view Text) noexcept;
+/// Parse digits only; false also when the value does not fit.
+bool parseDecimal(std::string_view Text, uint64_t &Out) noexcept;
+/// Parse hexadecimal digits only; false also when the value does not fit.
+bool parseHex(std::string_view Text, uint64_t &Out) noexcept;
+/// The value of the first header with this name.
+std::optional<std::string_view> findHeader(const HeaderList &Headers,
+                                           std::string_view Name) noexcept;
+
 struct HttpRequest {
   std::string Method = "POST";
   Url Target;

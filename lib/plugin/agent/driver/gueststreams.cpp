@@ -51,7 +51,7 @@ GuestStreams::~GuestStreams() noexcept {
   closeFd(NullFd);
 }
 
-bool GuestStreams::open() noexcept {
+bool GuestStreams::open(bool DiscardOutput) noexcept {
   NullFd = ::open("/dev/null", O_RDONLY);
   if (NullFd < 0 || !closeOnExec(NullFd)) {
     return false;
@@ -65,7 +65,9 @@ bool GuestStreams::open() noexcept {
   if (!closeOnExec(ReadFd) || !closeOnExec(WriteFd)) {
     return false;
   }
-  Reader = std::thread([Fd = ReadFd, this]() { logLines(Fd, Label); });
+  Reader = std::thread([Fd = ReadFd, DiscardOutput, this]() {
+    logLines(Fd, Label, DiscardOutput);
+  });
   return true;
 }
 
@@ -76,7 +78,8 @@ void GuestStreams::closeFd(int &Fd) noexcept {
   }
 }
 
-void GuestStreams::logLines(int Fd, const std::string &Prefix) {
+void GuestStreams::logLines(int Fd, const std::string &Prefix,
+                            bool DiscardOutput) {
   std::string Pending;
   std::array<char, 4096> Buffer;
   while (true) {
@@ -86,6 +89,9 @@ void GuestStreams::logLines(int Fd, const std::string &Prefix) {
     }
     if (Got <= 0) {
       break;
+    }
+    if (DiscardOutput) {
+      continue;
     }
     Pending.append(Buffer.data(), static_cast<size_t>(Got));
     while (true) {

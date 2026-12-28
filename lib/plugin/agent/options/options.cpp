@@ -3,6 +3,7 @@
 
 #include "options/options.h"
 #include "host/wasi/component/network.h"
+#include "serve/httpserver.h"
 
 #include <algorithm>
 #include <charconv>
@@ -226,6 +227,37 @@ cxx20::expected<ToolSpec, std::string> parseToolSpec(std::string_view Arg) {
     }
   }
   return Tool;
+}
+
+cxx20::expected<ServeAddress, std::string>
+parseServeAddress(std::string_view Arg) {
+  const auto Bad = [Arg]() {
+    return fail(
+        fmt::format("--serve needs HOST:PORT or [IPV6]:PORT, got '{}'"sv, Arg));
+  };
+  const size_t Colon = Arg.rfind(':');
+  if (Colon == std::string_view::npos) {
+    return Bad();
+  }
+  std::string_view Host = Arg.substr(0, Colon);
+  const bool Bracketed =
+      Host.size() > 2 && Host.front() == '[' && Host.back() == ']';
+  if (Bracketed) {
+    Host = Host.substr(1, Host.size() - 2);
+  }
+  if (Host.empty() || Host.find_first_of("[]"sv) != std::string_view::npos ||
+      Bracketed != (Host.find(':') != std::string_view::npos)) {
+    return Bad();
+  }
+  const std::string_view Digits = Arg.substr(Colon + 1);
+  const char *End = Digits.data() + Digits.size();
+  ServeAddress Address;
+  Address.Host = std::string(Host);
+  const auto [Ptr, Ec] = std::from_chars(Digits.data(), End, Address.Port);
+  if (Ec != std::errc() || Ptr != End) {
+    return Bad();
+  }
+  return Address;
 }
 
 bool isValidSessionName(std::string_view Name) noexcept {

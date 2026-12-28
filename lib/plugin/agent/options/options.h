@@ -17,6 +17,8 @@
 namespace WasmEdge {
 namespace Agent {
 
+struct ServeAddress;
+
 enum class Provider { OpenAI, Anthropic };
 
 struct ModelBinding {
@@ -55,6 +57,8 @@ struct ToolSpec {
   std::optional<std::string> Docs;
   std::vector<std::string> AllowHosts;
   std::vector<DirGrant> Dirs;
+  /// What the guest prints is thrown away.
+  bool DiscardOutput = false;
 };
 
 struct AgentOptions {
@@ -75,6 +79,8 @@ struct AgentOptions {
   bool Compact = false;
   bool JsonEvents = false;
   bool ShowReasoning = false;
+  /// What the guest prints is thrown away.
+  bool DiscardOutput = false;
 };
 
 inline constexpr std::array<std::string_view, 6> KnownEfforts = {
@@ -89,6 +95,10 @@ cxx20::expected<void, std::string> applyModelInfo(std::string_view Arg,
 
 /// Parse one --tool value: PATH[,KEY=VALUE]...
 cxx20::expected<ToolSpec, std::string> parseToolSpec(std::string_view Arg);
+
+/// Parse the --serve value: HOST:PORT or [IPV6]:PORT.
+cxx20::expected<ServeAddress, std::string>
+parseServeAddress(std::string_view Arg);
 
 bool isValidSessionName(std::string_view Name) noexcept;
 

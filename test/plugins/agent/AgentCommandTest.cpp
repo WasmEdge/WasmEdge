@@ -7,18 +7,24 @@
 #include "core/session.h"
 #include "fixtures.h"
 #include "plugin/agent/command.h"
+#include "testserver.h"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <iterator>
 #include <memory>
+#include <netinet/in.h>
+#include <optional>
+#include <poll.h>
 #include <random>
 #include <spawn.h>
 #include <spdlog/sinks/ostream_sink.h>
@@ -26,10 +32,13 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #ifdef WASMEDGE_AGENT_TOOL
@@ -40,6 +49,7 @@ namespace {
 
 using namespace std::literals;
 using WasmEdge::Agent::AgentTest::agentFixture04;
+using WasmEdge::Agent::AgentTest::loopingAgent;
 using WasmEdge::Agent::AgentTest::toolsKit;
 
 class TempDir {
@@ -93,6 +103,127 @@ size_t countOf(std::string_view Text, std::string_view Part) {
   return Count;
 }
 
+// The environment of the tool: what the loader and the sanitizers need, a HOME
+// in Dir and Extra.
+std::vector<std::string> toolEnv(const std::filesystem::path &Dir,
+                                 std::vector<std::string> Extra) {
+  Extra.push_back("HOME=" + Dir.string());
+  for (char **Var = environ; *Var != nullptr; ++Var) {
+    const std::string_view Text = *Var;
+    for (const auto Prefix : {"LD_"sv, "DYLD_"sv, "PATH="sv, "ASAN_"sv,
+                              "LSAN_"sv, "TSAN_"sv, "UBSAN_"sv}) {
+      if (Text.substr(0, Prefix.size()) == Prefix) {
+        Extra.emplace_back(Text);
+      }
+    }
+  }
+  return Extra;
+}
+
+// A wasmedge agent with Args and its output in files of Dir that start with
+// Name. The end of this object ends the process.
+class ToolProcess {
+public:
+  ToolProcess(const std::vector<std::string> &Args,
+              const std::filesystem::path &Dir,
+              std::vector<std::string> Env = {}, const std::string &Name = "")
+      : OutPath((Dir / (Name + "out.log")).string()),
+        ErrPath((Dir / (Name + "err.log")).string()) {
+    std::vector<std::string> Texts{WASMEDGE_AGENT_TOOL, "agent"};
+    Texts.insert(Texts.end(), Args.begin(), Args.end());
+    Env = toolEnv(Dir, std::move(Env));
+    const auto Pointers = [](std::vector<std::string> &List) {
+      std::vector<char *> Out;
+      for (auto &Text : List) {
+        Out.push_back(Text.data());
+      }
+      Out.push_back(nullptr);
+      return Out;
+    };
+    const auto Argv = Pointers(Texts);
+    const auto Envp = Pointers(Env);
+    posix_spawn_file_actions_t Actions;
+    posix_spawn_file_actions_init(&Actions);
+    posix_spawn_file_actions_addopen(&Actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&Actions, 1, OutPath.c_str(),
+                                     O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_addopen(&Actions, 2, ErrPath.c_str(),
+                                     O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (posix_spawn(&Pid, Argv[0], &Actions, nullptr, Argv.data(),
+                    Envp.data()) != 0) {
+      ADD_FAILURE() << "cannot start " << Argv[0];
+      Pid = -1;
+    }
+    posix_spawn_file_actions_destroy(&Actions);
+  }
+  ~ToolProcess() { wait(0s); }
+  ToolProcess(const ToolProcess &) = delete;
+  ToolProcess &operator=(const ToolProcess &) = delete;
+
+  std::string out() const { return readAll(OutPath); }
+  std::string err() const { return readAll(ErrPath); }
+  void signal(int Signal) const {
+    if (Pid > 0) {
+      ::kill(Pid, Signal);
+    }
+  }
+  // The exit status, or -1 when the process did not exit in Limit; it is then
+  // killed.
+  int wait(std::chrono::milliseconds Limit) {
+    const auto Until = std::chrono::steady_clock::now() + Limit;
+    while (Pid > 0) {
+      int Status = 0;
+      const pid_t Got = ::waitpid(Pid, &Status, WNOHANG);
+      if (Got == Pid) {
+        Code = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+        Pid = -1;
+      } else if (Got < 0) {
+        ADD_FAILURE() << "cannot wait for the process";
+        Pid = -1;
+      } else if (std::chrono::steady_clock::now() >= Until) {
+        ::kill(Pid, SIGKILL);
+        ::waitpid(Pid, &Status, 0);
+        Pid = -1;
+      } else {
+        std::this_thread::sleep_for(10ms);
+      }
+    }
+    return Code;
+  }
+
+  // The host and the port of the line that --serve writes; the port is 0 when
+  // there is none in 20 s.
+  std::pair<std::string, uint16_t> serveAddress() const {
+    const std::string Line = "Serving on http://";
+    const auto Until = std::chrono::steady_clock::now() + 20s;
+    while (std::chrono::steady_clock::now() < Until) {
+      const std::string Text = err();
+      const auto At = Text.find(Line);
+      const auto End = Text.find('\n', At);
+      if (At != std::string::npos && End != std::string::npos) {
+        const auto Begin = At + Line.size();
+        const auto Colon = Text.rfind(':', End);
+        return {Text.substr(Begin, Colon - Begin),
+                static_cast<uint16_t>(std::atoi(Text.c_str() + Colon + 1))};
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    ADD_FAILURE() << "the server did not start: " << err();
+    return {};
+  }
+  // The port of a server on 127.0.0.1.
+  uint16_t servePort() const {
+    const auto [Host, Port] = serveAddress();
+    EXPECT_EQ(Host, "127.0.0.1");
+    return Port;
+  }
+
+private:
+  std::string OutPath, ErrPath;
+  pid_t Pid = -1;
+  int Code = -1;
+};
+
 struct Finished {
   // The exit status, or -1 when the command did not exit.
   int Status = -1;
@@ -108,35 +239,10 @@ Finished runTool(const std::vector<std::string> &Args,
                  const std::filesystem::path &Dir, std::string_view Gate = {},
                  size_t Count = 0, std::chrono::milliseconds After = {}) {
   Finished Res;
-  std::vector<char *> Argv;
-  const std::string Tool = WASMEDGE_AGENT_TOOL;
-  const std::string Agent = "agent";
-  const std::string OutPath = (Dir / "out.log").string();
-  const std::string ErrPath = (Dir / "err.log").string();
-  Argv.push_back(const_cast<char *>(Tool.c_str()));
-  Argv.push_back(const_cast<char *>(Agent.c_str()));
-  for (const auto &Arg : Args) {
-    Argv.push_back(const_cast<char *>(Arg.c_str()));
-  }
-  Argv.push_back(nullptr);
-  posix_spawn_file_actions_t Actions;
-  posix_spawn_file_actions_init(&Actions);
-  posix_spawn_file_actions_addopen(&Actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&Actions, 1, OutPath.c_str(),
-                                   O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  posix_spawn_file_actions_addopen(&Actions, 2, ErrPath.c_str(),
-                                   O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  pid_t Pid = -1;
-  const int Spawned =
-      posix_spawn(&Pid, Tool.c_str(), &Actions, nullptr, Argv.data(), environ);
-  posix_spawn_file_actions_destroy(&Actions);
-  if (Spawned != 0) {
-    ADD_FAILURE() << "cannot start " << Tool;
-    return Res;
-  }
+  ToolProcess Tool(Args, Dir);
   if (!Gate.empty()) {
     const auto GateUntil = std::chrono::steady_clock::now() + 10s;
-    while (countOf(readAll(ErrPath), Gate) < Count &&
+    while (countOf(Tool.err(), Gate) < Count &&
            std::chrono::steady_clock::now() < GateUntil) {
       std::this_thread::sleep_for(10ms);
     }
@@ -144,24 +250,63 @@ Finished runTool(const std::vector<std::string> &Args,
   }
   const auto Start = std::chrono::steady_clock::now();
   if (!Gate.empty()) {
-    ::kill(Pid, SIGINT);
+    Tool.signal(SIGINT);
   }
-  int Status = 0;
-  while (::waitpid(Pid, &Status, WNOHANG) == 0) {
-    if (std::chrono::steady_clock::now() - Start > 10s) {
-      ::kill(Pid, SIGKILL);
-      ::waitpid(Pid, &Status, 0);
+  Res.Status = Tool.wait(10s);
+  Res.Took = std::chrono::steady_clock::now() - Start;
+  Res.Out = Tool.out();
+  Res.Err = Tool.err();
+  return Res;
+}
+
+// A connection to 127.0.0.1, or -1.
+int connectTo(uint16_t Port) {
+  const int Fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in Address{};
+  Address.sin_family = AF_INET;
+  Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Address.sin_port = htons(Port);
+  if (::connect(Fd, reinterpret_cast<sockaddr *>(&Address), sizeof(Address)) !=
+      0) {
+    ::close(Fd);
+    return -1;
+  }
+  return Fd;
+}
+
+// Sends Bytes and returns the connection.
+int sendTo(uint16_t Port, std::string_view Bytes) {
+  const int Fd = connectTo(Port);
+  EXPECT_GE(Fd, 0);
+  EXPECT_EQ(::write(Fd, Bytes.data(), Bytes.size()),
+            static_cast<ssize_t>(Bytes.size()));
+  return Fd;
+}
+
+// The whole answer to Bytes.
+std::string ask(uint16_t Port, std::string_view Bytes) {
+  const int Fd = sendTo(Port, Bytes);
+  std::string Answer;
+  std::array<char, 4096> Buffer;
+  pollfd Entry{Fd, POLLIN, 0};
+  while (::poll(&Entry, 1, 20000) > 0) {
+    const auto Got = ::read(Fd, Buffer.data(), Buffer.size());
+    if (Got <= 0) {
       break;
     }
-    std::this_thread::sleep_for(10ms);
+    Answer.append(Buffer.data(), static_cast<size_t>(Got));
   }
-  Res.Took = std::chrono::steady_clock::now() - Start;
-  if (WIFEXITED(Status)) {
-    Res.Status = WEXITSTATUS(Status);
-  }
-  Res.Out = readAll(OutPath);
-  Res.Err = readAll(ErrPath);
-  return Res;
+  ::close(Fd);
+  return Answer;
+}
+
+// The request of a run. Headers are whole lines.
+std::string runRequest(std::string_view Input, std::string_view Headers = {}) {
+  const std::string Body = R"({"input":")" + std::string(Input) + "\"}";
+  return "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+         "Content-Type: application/json\r\n" +
+         std::string(Headers) +
+         "Content-Length: " + std::to_string(Body.size()) + "\r\n\r\n" + Body;
 }
 #endif
 
@@ -183,7 +328,10 @@ TEST(AgentCommandTest, Command) {
     for (const auto Part :
          {"receives the API key of PROVIDER"sv, "allow-host takes no port"sv,
           "including private ones"sv, "api=auto, responses or chat"sv,
-          "default: 1800"sv}) {
+          "default: 1800"sv, "can use the tools and their grants"sv, "no TLS"sv,
+          "WASMEDGE_AGENT_SERVE_TOKEN"sv, "checked for JSON only"sv,
+          "An IPv6 host needs brackets"sv, "are ceilings for each caller"sv,
+          "Set it also behind a reverse proxy"sv}) {
       EXPECT_NE(Help.find(Part), std::string::npos) << Help;
     }
   }
@@ -421,6 +569,281 @@ TEST(AgentCommandTest, CtrlCDuringTool) {
     EXPECT_LT(Res.Took, 3s);
     EXPECT_NE(Res.Err.find("interrupted while " + Loop), std::string::npos)
         << Res.Err;
+  }
+#endif
+}
+
+// Test the usage errors of --serve. Each one names what is wrong.
+// 1. A bad address, a message, and options of the command line mode.
+// 2. A token that is empty, too short or not visible ASCII; the error does not
+//    show it.
+// 3. An address that is not loopback needs a token.
+// 4. With a token it does not, and the signal handlers come back.
+TEST(AgentCommandTest, ServeUsage) {
+  constexpr const char *Variable = "WASMEDGE_AGENT_SERVE_TOKEN";
+  struct TokenScope {
+    std::optional<std::string> Saved;
+    TokenScope() {
+      if (const char *Value = std::getenv(Variable)) {
+        Saved = Value;
+      }
+      ::unsetenv(Variable);
+    }
+    ~TokenScope() {
+      if (Saved) {
+        ::setenv(Variable, Saved->c_str(), 1);
+      } else {
+        ::unsetenv(Variable);
+      }
+    }
+  } const Token;
+  TempDir Dir;
+  const auto Run = [&](std::vector<std::string> Args) {
+    Args.insert(Args.end(), {"--session-dir", Dir.Path.string(), "a.wasm"});
+    return runCommand(std::move(Args));
+  };
+
+  // 1. A bad address, a message, and options of the command line mode.
+  for (const auto &[More, Name] :
+       std::vector<std::pair<std::vector<std::string>, std::string>>{
+           {{"--serve", "8080"}, "--serve"},
+           {{"--serve", "127.0.0.1:0", "--run-id", "r"}, "--run-id"},
+           {{"--serve", "127.0.0.1:0", "--compact"}, "--compact"},
+           {{"--serve", "127.0.0.1:0", "--json-events"}, "--json-events"},
+           {{"--serve", "127.0.0.1:0", "--show-reasoning"},
+            "--show-reasoning"}}) {
+    const auto [Status, Err] = Run(More);
+    EXPECT_EQ(Status, 2) << Name;
+    EXPECT_NE(Err.find("--serve"), std::string::npos) << Err;
+    EXPECT_NE(Err.find(Name), std::string::npos) << Err;
+  }
+  {
+    const auto [Status, Err] =
+        runCommand({"--serve", "127.0.0.1:0", "a.wasm", "hello"});
+    EXPECT_EQ(Status, 2);
+    EXPECT_NE(Err.find("--serve does not take a message"), std::string::npos)
+        << Err;
+  }
+
+  // 2. A token that is empty, too short or not visible ASCII.
+  for (const char *Value :
+       {"", "0123456789abcde", " 0123456789abcdef", "0123456789abcdef\n",
+        "0123456789 abcdef", "0123456789abcdef\x7f",
+        "0123456789abcdef\xc3\xa9"}) {
+    ::setenv(Variable, Value, 1);
+    const auto [Status, Err] = Run({"--serve", "127.0.0.1:0"});
+    EXPECT_EQ(Status, 2);
+    EXPECT_NE(Err.find(Variable), std::string::npos) << Err;
+    EXPECT_EQ(Err.find("0123456789"), std::string::npos) << Err;
+  }
+  ::unsetenv(Variable);
+
+  // 3. An address that is not loopback needs a token.
+  for (const char *Address : {"0.0.0.0:0", "[::]:0", "[::ffff:0.0.0.0]:0"}) {
+    const auto [Status, Err] = Run({"--serve", Address});
+    EXPECT_EQ(Status, 2) << Address;
+    EXPECT_NE(Err.find(Variable), std::string::npos) << Err;
+    EXPECT_NE(Err.find("--serve"), std::string::npos) << Err;
+  }
+  EXPECT_FALSE(std::filesystem::exists(Dir.Path));
+
+  // 4. With a token it does not, and the signal handlers come back.
+  {
+    const auto HandlerOf = [](int Signal) {
+      struct sigaction Action = {};
+      ::sigaction(Signal, nullptr, &Action);
+      return Action.sa_handler;
+    };
+    const auto Int = HandlerOf(SIGINT);
+    const auto Term = HandlerOf(SIGTERM);
+    ::setenv(Variable, "0123456789abcdef", 1);
+    const auto [Status, Err] = Run({"--serve", "0.0.0.0:0"});
+    EXPECT_EQ(Status, 1);
+    EXPECT_NE(Err.find("a.wasm"), std::string::npos) << Err;
+    EXPECT_EQ(HandlerOf(SIGINT), Int);
+    EXPECT_EQ(HandlerOf(SIGTERM), Term);
+  }
+}
+
+// Test --serve with the wasmedge tool.
+// 1. The server says its port, and a post to it works.
+// 2. SIGTERM and SIGINT exit 0, and within 3 s when no run came before.
+// 3. A missing key, a bad agent and a bad effort end before the server starts.
+// 4. A second server on the same session gets the lock message.
+// 5. A log without the token, the key and the message, also after a run.
+// 6. A second signal exits 130 while an agent does not stop.
+// 7. A signal before the server is ready exits 0 at once.
+// 8. The line has the address that is bound, with brackets for IPv6.
+TEST(AgentCommandTest, Serve) {
+#ifndef WASMEDGE_AGENT_TOOL
+  GTEST_SKIP() << "the wasmedge tool is not built";
+#else
+  using WasmEdge::Agent::AgentTest::ServerScript;
+  using WasmEdge::Agent::AgentTest::ServerStep;
+  using WasmEdge::Agent::AgentTest::TestServer;
+  TestServer Model;
+  {
+    ServerScript Script;
+    Script.Connections = 100;
+    Script.Steps = {ServerStep::send(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+        R"(data: {"model":"m","choices":[{"index":0,"delta":)"
+        R"({"content":"SECRET-REPLY"},"finish_reason":"stop"}]})"
+        "\n\ndata: [DONE]\n\n")};
+    Model.expect(std::move(Script));
+  }
+  TempDir Dir;
+  const std::string Sessions = (Dir.Path / "sessions").string();
+  const std::string Agent = writeFile(Dir.Path / "a.wasm", agentFixture04());
+  const std::string Bound =
+      "default=openai:m@http://127.0.0.1:" + std::to_string(Model.port()) +
+      "/v1";
+  const auto ArgsFor = [&](std::string Session) {
+    return std::vector<std::string>{
+        "--serve",          "127.0.0.1:0", "--session-dir",
+        Sessions,           "--session",   Session,
+        "--model",          Bound,         "--model-info",
+        "default:api=chat", Agent};
+  };
+
+  // 1 and 2. A post works, and a signal exits 0; within 3 s without a run.
+  for (const int Signal : {SIGTERM, SIGINT}) {
+    ToolProcess Tool(ArgsFor("signal"), Dir.Path);
+    const uint16_t Port = Tool.servePort();
+    ASSERT_NE(Port, 0);
+    const std::string Answer = ask(Port, runRequest("hello"));
+    EXPECT_EQ(Answer.rfind("HTTP/1.1 200 ", 0), 0U) << Answer;
+    EXPECT_NE(Answer.find(R"("status":"completed")"), std::string::npos)
+        << Answer;
+    // The agent can still settle, for as long as the stop grace of 10 s.
+    Tool.signal(Signal);
+    EXPECT_EQ(Tool.wait(20s), 0) << Tool.err();
+    EXPECT_EQ(Tool.out(), "");
+
+    ToolProcess Idle(ArgsFor("signal"), Dir.Path);
+    ASSERT_NE(Idle.servePort(), 0);
+    Idle.signal(Signal);
+    EXPECT_EQ(Idle.wait(3s), 0) << Idle.err();
+  }
+
+  // 3. A missing key, a bad agent and a bad effort.
+  {
+    const std::string Bad = writeFile(
+        Dir.Path / "bad.wasm", std::array<WasmEdge::Byte, 4>{1, 2, 3, 4});
+    auto BadAgent = ArgsFor("start");
+    BadAgent.back() = Bad;
+    auto BadEffort = ArgsFor("start");
+    BadEffort.insert(BadEffort.begin(), {"--effort", "turbo"});
+    for (const auto &[Args, Status, Text] :
+         {std::tuple{std::vector<std::string>{
+                         "--serve", "127.0.0.1:0", "--session-dir", Sessions,
+                         "--model", "default=openai:m", Agent},
+                     1, "OPENAI_API_KEY"s},
+          std::tuple{BadAgent, 1, Bad}, std::tuple{BadEffort, 2, "turbo"s}}) {
+      ToolProcess Tool(Args, Dir.Path);
+      EXPECT_EQ(Tool.wait(10s), Status) << Tool.err();
+      EXPECT_NE(Tool.err().find(Text), std::string::npos) << Tool.err();
+      EXPECT_EQ(Tool.err().find("Serving on"), std::string::npos) << Tool.err();
+    }
+  }
+
+  // 4 and 5. A server with a token, and a second one on its session.
+  {
+    const std::string Token = "SECRET-TOKEN-0123456789";
+    ToolProcess Tool(
+        ArgsFor("lock"), Dir.Path,
+        {"WASMEDGE_AGENT_SERVE_TOKEN=" + Token, "OPENAI_API_KEY=SECRET-KEY"});
+    const uint16_t Port = Tool.servePort();
+    ASSERT_NE(Port, 0);
+
+    ToolProcess Second(ArgsFor("lock"), Dir.Path, {}, "second-");
+    EXPECT_EQ(Second.wait(10s), 1);
+    EXPECT_EQ(
+        Second.err(),
+        "wasmedge agent: session \"lock\" is in use by another command\n");
+
+    EXPECT_EQ(ask(Port, runRequest("SECRET-MESSAGE")).rfind("HTTP/1.1 401 ", 0),
+              0U);
+    const std::string Answer =
+        ask(Port, runRequest("SECRET-MESSAGE",
+                             "Authorization: Bearer " + Token + "\r\n"));
+    EXPECT_NE(Answer.find("SECRET-REPLY"), std::string::npos) << Answer;
+    Tool.signal(SIGTERM);
+    EXPECT_EQ(Tool.wait(15s), 0);
+    EXPECT_EQ(Tool.err().find("SECRET"), std::string::npos) << Tool.err();
+    EXPECT_EQ(Tool.out(), "");
+  }
+
+  // 6. A second signal exits 130 while an agent does not stop.
+  {
+    ToolProcess Tool(ArgsFor("second"), Dir.Path);
+    const uint16_t Port = Tool.servePort();
+    ASSERT_NE(Port, 0);
+    const int Run = sendTo(Port, runRequest("early-spin"));
+    const auto Until = std::chrono::steady_clock::now() + 10s;
+    while (ask(Port, "GET /v1/session/status HTTP/1.1\r\n"
+                     "Host: 127.0.0.1\r\n\r\n")
+                   .find("running") == std::string::npos &&
+           std::chrono::steady_clock::now() < Until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    Tool.signal(SIGTERM);
+    // The server handled the signal once it accepts no more connections.
+    for (int Fd = connectTo(Port);
+         Fd >= 0 && std::chrono::steady_clock::now() < Until;
+         Fd = connectTo(Port)) {
+      ::close(Fd);
+      std::this_thread::sleep_for(10ms);
+    }
+    Tool.signal(SIGTERM);
+    EXPECT_EQ(Tool.wait(3s), 130) << Tool.err();
+    ::close(Run);
+  }
+
+  // 7. A signal before the server is ready exits 0 at once.
+  for (const int Signal : {SIGTERM, SIGINT}) {
+    auto Args = ArgsFor("loop");
+    Args.back() = writeFile(Dir.Path / "loop.wasm", loopingAgent());
+    ToolProcess Tool(Args, Dir.Path);
+    const auto Until = std::chrono::steady_clock::now() + 10s;
+    while (Tool.err().find("experimental") == std::string::npos &&
+           std::chrono::steady_clock::now() < Until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    // The agent is loaded now, and its start code comes next.
+    std::this_thread::sleep_for(100ms);
+    Tool.signal(Signal);
+    EXPECT_EQ(Tool.wait(3s), 0) << Tool.err();
+    EXPECT_EQ(Tool.err().find("Serving on"), std::string::npos) << Tool.err();
+  }
+
+  // 8. The line has the address that is bound, with brackets for IPv6.
+  const auto HostFor = [&](const char *Address) {
+    auto Args = ArgsFor("host");
+    Args[1] = Address;
+    ToolProcess Tool(Args, Dir.Path);
+    const auto [Host, Port] = Tool.serveAddress();
+    EXPECT_NE(Port, 0);
+    Tool.signal(SIGTERM);
+    EXPECT_EQ(Tool.wait(3s), 0) << Tool.err();
+    return Host;
+  };
+  {
+    const std::string Host = HostFor("localhost:0");
+    EXPECT_TRUE(Host == "[::1]" || Host.rfind("127.", 0) == 0) << Host;
+    const int Fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    sockaddr_in6 Address{};
+    Address.sin6_family = AF_INET6;
+    Address.sin6_addr = in6addr_loopback;
+    const bool HasV6 =
+        Fd >= 0 && ::bind(Fd, reinterpret_cast<sockaddr *>(&Address),
+                          sizeof(Address)) == 0;
+    if (Fd >= 0) {
+      ::close(Fd);
+    }
+    if (HasV6) {
+      EXPECT_EQ(HostFor("[::1]:0"), "[::1]");
+    }
   }
 #endif
 }

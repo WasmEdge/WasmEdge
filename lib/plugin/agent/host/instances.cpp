@@ -441,8 +441,10 @@ public:
     Request.Options = std::move(Options.Value);
     Request.CacheScope = Host.cacheScope();
     Request.AllowUrl = [](std::string_view) { return false; };
-    for (const auto &[Name, Value] : Request.Options.Meta.Labels) {
-      spdlog::debug("chat label {}={}"sv, sanitize(Name), sanitize(Value));
+    if (!Host.discardsOutput()) {
+      for (const auto &[Name, Value] : Request.Options.Meta.Labels) {
+        spdlog::debug("chat label {}={}"sv, sanitize(Name), sanitize(Value));
+      }
     }
 
     FrameWait Wait(Frame, Host, nullptr);

@@ -3,12 +3,15 @@
 
 #include "options/options.h"
 #include "plugin/agent/command.h"
+#include "serve/httpserver.h"
 
 #include <array>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -221,6 +224,31 @@ TEST(AgentOptionsTest, DefaultSessionDir) {
   EXPECT_EQ(defaultSessionDir("state"sv, "/home/u"sv), HomeDefault);
   // 3. No usable value gives nothing.
   EXPECT_EQ(defaultSessionDir(std::nullopt, std::nullopt), std::nullopt);
+}
+
+// Test parseServeAddress.
+// 1. A name, an IPv4 address or an IPv6 address in brackets, with a port.
+// 2. Malformed values are errors that name the option.
+TEST(AgentOptionsTest, ServeAddress) {
+  // 1. A name, an IPv4 address or an IPv6 address in brackets, with a port.
+  for (const auto &[Text, Host, Port] :
+       {std::tuple{"127.0.0.1:0"sv, "127.0.0.1"sv, 0},
+        {"localhost:8080"sv, "localhost"sv, 8080},
+        {"[::1]:80"sv, "::1"sv, 80},
+        {"0.0.0.0:65535"sv, "0.0.0.0"sv, 65535}}) {
+    const auto Res = parseServeAddress(Text);
+    ASSERT_TRUE(Res) << Res.error();
+    EXPECT_EQ(Res->Host, Host);
+    EXPECT_EQ(Res->Port, Port);
+  }
+  // 2. Malformed values are errors that name the option.
+  for (const auto Text : {""sv, "8080"sv, ":80"sv, "host:"sv, "host:65536"sv,
+                          "host:+1"sv, "host:8 "sv, "::1:80"sv, "[::1]"sv,
+                          "[::1]80"sv, "[]:80"sv, "[host]:80"sv, "[::1:80"sv}) {
+    const auto Res = parseServeAddress(Text);
+    ASSERT_FALSE(Res) << Text;
+    EXPECT_NE(Res.error().find("--serve"), std::string::npos) << Res.error();
+  }
 }
 
 // Test the agent command options.

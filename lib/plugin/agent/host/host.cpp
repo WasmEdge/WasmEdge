@@ -13,9 +13,9 @@ namespace WasmEdge {
 namespace Agent {
 
 AgentHost::AgentHost(ModelRegistry Models, SessionStore &Session,
-                     std::string CacheScope)
+                     std::string CacheScope, bool DiscardOutput)
     : Models(std::move(Models)), Session(Session),
-      CacheScope(std::move(CacheScope)) {
+      CacheScope(std::move(CacheScope)), DiscardOutput(DiscardOutput) {
   if (auto Wake = WakeSource::create()) {
     CancelWake.emplace(std::move(*Wake));
   }

@@ -574,7 +574,8 @@ ListResult ToolRegistry::State::listUnion(std::vector<ListResult> Lists) {
     auto &List = Lists[I];
     if (!List) {
       spdlog::warn("{} cannot list its tools: {}"sv, Path,
-                   sanitize(List.error().Text));
+                   Tool.Spec.DiscardOutput ? "its error is not logged"s
+                                           : sanitize(List.error().Text));
       if (!FirstError) {
         FirstError = std::move(List.error());
       }
@@ -585,8 +586,10 @@ ListResult ToolRegistry::State::listUnion(std::vector<ListResult> Lists) {
     for (auto &Entry : *List) {
       if (reservedName(Entry.Def.Name) ||
           !Taken.insert(Entry.Def.Name).second) {
-        spdlog::debug("{}: {} is not offered: the name is taken"sv, Path,
-                      sanitize(Entry.Def.Name));
+        if (!Tool.Spec.DiscardOutput) {
+          spdlog::debug("{}: {} is not offered: the name is taken"sv, Path,
+                        sanitize(Entry.Def.Name));
+        }
         continue;
       }
       if (!KeepReadOnly) {

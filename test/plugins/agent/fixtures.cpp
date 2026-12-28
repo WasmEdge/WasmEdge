@@ -92,9 +92,8 @@ std::vector<Byte> makeAgent(Span<const Byte> Shell, std::string_view Version,
   return fill(Shell, Wat);
 }
 
-std::vector<Byte> makeProvider(Span<const Byte> Shell,
-                               std::string_view Version) {
-  std::string Wat(ProviderWat);
+std::vector<Byte> makeProvider(Span<const Byte> Shell, std::string_view Version,
+                               std::string Wat = std::string(ProviderWat)) {
   replaceAll(Wat, "@VERSION@"sv, Version);
   return fill(Shell, Wat);
 }
@@ -129,6 +128,22 @@ Span<const Byte> loopingAgent() {
   return Wasm;
 }
 
+// The labels of the chat-options are a list at 2264 on 0.4. It gets the one
+// label at 2900, whose strings are at 2916.
+Span<const Byte> labellingAgent() {
+  constexpr auto Memory = R"((memory (export "memory") 1))"sv;
+  static const auto Wasm = [&]() {
+    std::string Wat(AgentWat);
+    replaceAll(Wat, Memory, std::string(Memory) + R"(
+  (data (i32.const 2264) "\54\0b\00\00\01\00\00\00")
+  (data (i32.const 2900) "\64\0b\00\00\06\00\00\00\64\0b\00\00\06\00\00\00")
+  (data (i32.const 2916) "SECRET"))");
+    return makeAgent(AgentShell04, "0.4.7"sv,
+                     {"0"sv, "96"sv, "97"sv, "0"sv, "0"sv}, Wat);
+  }();
+  return Wasm;
+}
+
 Span<const Byte> tooNewAgent() { return TooNewAgent; }
 
 Span<const Byte> wrongCompact() { return WrongCompact; }
@@ -140,6 +155,23 @@ Span<const Byte> provider04() {
 
 Span<const Byte> provider05() {
   static const auto Wasm = makeProvider(ProviderShell05, "0.5.0"sv);
+  return Wasm;
+}
+
+Span<const Byte> failingProvider() {
+  constexpr auto Memory = R"((memory (export "memory") 1))"sv;
+  constexpr auto Listed = R"((call $list-return (i32.const 0) (i32.const 1024))"
+                          R"( (i32.const 2)
+      (i32.const 0)))"sv;
+  static const auto Wasm = [&]() {
+    std::string Wat(ProviderWat);
+    replaceAll(Wat, Memory,
+               std::string(Memory) + R"( (data (i32.const 96) "SECRET"))");
+    replaceAll(Wat, Listed,
+               "(call $list-return (i32.const 1) (i32.const 2) (i32.const 96) "
+               "(i32.const 6))"sv);
+    return makeProvider(ProviderShell04, "0.4.7"sv, Wat);
+  }();
   return Wasm;
 }
 

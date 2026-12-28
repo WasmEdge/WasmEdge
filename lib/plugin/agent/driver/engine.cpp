@@ -131,7 +131,8 @@ struct AgentEngine::State {
       : Options(Options), Wake(Wake), Path(sanitize(Options.AgentPath)),
         Host(std::move(Models), Session,
              std::filesystem::path(Options.AgentPath).stem().string() + "/" +
-                 Options.Session) {}
+                 Options.Session,
+             Options.DiscardOutput) {}
   ~State() noexcept {
     VM.reset();
     for (auto &Inst : Insts) {
@@ -174,7 +175,7 @@ private:
 };
 
 EngineResult AgentEngine::State::load() {
-  if (!Streams.open()) {
+  if (!Streams.open(Options.DiscardOutput)) {
     return fail("cannot open the standard streams of the agent"sv);
   }
   if (auto Made = WakeSource::create(); Made) {

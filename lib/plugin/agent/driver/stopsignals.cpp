@@ -17,8 +17,9 @@ std::atomic<int> Running{0};
 
 void onSignal(int) {
   Running.fetch_add(1);
-  if (StopSignals::Count.fetch_add(1) > 0) {
-    ::_exit(130);
+  const int Before = StopSignals::Count.fetch_add(1);
+  if (Before != 0) {
+    ::_exit(Before > 0 ? 130 : 0);
   }
   if (const auto *Wake = SignalWake.load()) {
     Wake->signal();
@@ -29,9 +30,9 @@ void onSignal(int) {
 } // namespace
 
 StopSignals::StopSignals(const WakeSource &Wake,
-                         std::initializer_list<int> Signals) {
+                         std::initializer_list<int> Signals, int StartCount) {
   Saved.reserve(Signals.size());
-  Count.store(0);
+  Count.store(StartCount);
   SignalWake.store(&Wake);
   struct sigaction Action = {};
   Action.sa_handler = onSignal;

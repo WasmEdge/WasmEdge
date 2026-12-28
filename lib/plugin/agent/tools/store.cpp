@@ -71,7 +71,7 @@ ToolStore::create(const ToolSpec &Spec, Span<const uint8_t> Bytes) {
   }
   std::unique_ptr<ToolStore> Store(new ToolStore());
   Store->Path = Path;
-  if (!Store->Streams.open()) {
+  if (!Store->Streams.open(Spec.DiscardOutput)) {
     return cxx20::unexpected(
         fmt::format("cannot open the standard streams of {}"sv, Path));
   }

@@ -29,13 +29,15 @@ public:
       Runtime::Component::ResourceTable<const ModelHandle,
                                         std::shared_ptr<const ModelHandle>>;
 
-  AgentHost(ModelRegistry Models, SessionStore &Session,
-            std::string CacheScope);
+  AgentHost(ModelRegistry Models, SessionStore &Session, std::string CacheScope,
+            bool DiscardOutput = false);
   ~AgentHost() noexcept;
 
   ModelRegistry &models() noexcept { return Models; }
   SessionStore &session() noexcept { return Session; }
   const std::string &cacheScope() const noexcept { return CacheScope; }
+  /// Whether text of the agent stays out of the log.
+  bool discardsOutput() const noexcept { return DiscardOutput; }
   ModelTable &modelHandles() noexcept { return Handles; }
   /// The tools that tools.list and tools.call serve; null when no tool was
   /// given.
@@ -65,6 +67,7 @@ private:
   ModelRegistry Models;
   SessionStore &Session;
   std::string CacheScope;
+  bool DiscardOutput;
   ModelTable Handles;
   std::shared_ptr<ToolRegistry> Tools;
   std::atomic<bool> Cancelled{false};

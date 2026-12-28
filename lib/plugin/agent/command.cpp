@@ -6,13 +6,18 @@
 #include "core/models.h"
 #include "core/session.h"
 #include "driver/runner.h"
+#include "driver/stopsignals.h"
 #include "options/options.h"
 #include "po/argument_parser.h"
+#include "serve/service.h"
+#include "system/wake.h"
 #include "tools/registry.h"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -69,6 +74,39 @@ private:
   std::vector<spdlog::sink_ptr> Saved;
 };
 
+constexpr size_t MinTokenSize = 16;
+
+/// Whether a request can carry Token as its bearer token.
+bool isValidToken(std::string_view Token) noexcept {
+  return Token.size() >= MinTokenSize &&
+         std::all_of(Token.begin(), Token.end(),
+                     [](char C) { return C >= 0x21 && C <= 0x7e; });
+}
+
+int serve(const AgentOptions &Options, ServeOptions Serve, ModelRegistry Models,
+          SessionStore &Session) {
+  const auto Stop = WakeSource::create();
+  if (!Stop) {
+    fmt::print(stderr, "wasmedge agent: cannot watch for signals: {}\n"sv,
+               Stop.error());
+    return EXIT_FAILURE;
+  }
+  // Until the server is ready there is no run to stop.
+  const StopSignals Signals(*Stop, {SIGINT, SIGTERM}, StopSignals::EndAtOnce);
+  Serve.Ready = [](const ServeAddress &Bound) {
+    const bool IsV6 = Bound.Host.find(':') != std::string::npos;
+    const std::string Host = IsV6 ? "[" + Bound.Host + "]" : Bound.Host;
+    StopSignals::Count.store(0);
+    // Unlike fmt::print, this does not throw when standard error is closed.
+    std::fputs(
+        fmt::format("Serving on http://{}:{}\n"sv, Host, Bound.Port).c_str(),
+        stderr);
+    std::fflush(stderr);
+  };
+  return serveAgent(Options, std::move(Serve), std::move(Models), Session,
+                    *Stop);
+}
+
 } // namespace
 
 int command(int Argc, const char *Argv[]) noexcept {
@@ -119,6 +157,19 @@ int command(int Argc, const char *Argv[]) noexcept {
   PO::List<std::string> Efforts(
       PO::Description("The reasoning effort copied into the run options"sv),
       PO::MetaVar("LEVEL"sv));
+  PO::List<std::string> ServeAddresses(
+      PO::Description(
+          "Serve the agent over HTTP at POST /v1/responses, in the format of "
+          "the OpenAI Responses API. An IPv6 host needs brackets. Port 0 "
+          "selects a free port. Each caller can use the tools and their "
+          "grants. --max-steps, --max-total-tokens and --max-duration are "
+          "ceilings for each caller. There is no TLS. "
+          "WASMEDGE_AGENT_SERVE_TOKEN holds the bearer token of the callers, "
+          "with 16 or more bytes of visible ASCII; an address that is not "
+          "loopback needs it. Set it also behind a reverse proxy: without it, "
+          "requests that a proxy forwarded are refused. A structured reply is "
+          "checked for JSON only, not against its schema"sv),
+      PO::MetaVar("HOST:PORT"sv));
   PO::Option<PO::Toggle> Compact(
       PO::Description("Call the compact export of the agent instead of run"sv));
   PO::Option<PO::Toggle> JsonEvents(
@@ -139,6 +190,7 @@ int command(int Argc, const char *Argv[]) noexcept {
       .add_option("max-total-tokens"sv, MaxTokens)
       .add_option("max-duration"sv, MaxDuration)
       .add_option("effort"sv, Efforts)
+      .add_option("serve"sv, ServeAddresses)
       .add_option("compact"sv, Compact)
       .add_option("json-events"sv, JsonEvents)
       .add_option("show-reasoning"sv, ShowReasoning);
@@ -159,6 +211,34 @@ int command(int Argc, const char *Argv[]) noexcept {
   Options.AgentPath = Args[0];
   if (Args.size() == 2) {
     Options.Message = Args[1];
+  }
+
+  std::optional<ServeOptions> Serve;
+  if (const auto Arg = lastOf(ServeAddresses)) {
+    auto Address = parseServeAddress(*Arg);
+    if (!Address) {
+      return usageError(Address.error());
+    }
+    const std::pair<bool, std::string_view> Refused[] = {
+        {Options.Message.has_value(), "a message"sv},
+        {!RunIds.value().empty(), "--run-id"sv},
+        {Compact.value(), "--compact"sv},
+        {JsonEvents.value(), "--json-events"sv},
+        {ShowReasoning.value(), "--show-reasoning"sv}};
+    for (const auto &[Given, Name] : Refused) {
+      if (Given) {
+        return usageError(fmt::format("--serve does not take {}"sv, Name));
+      }
+    }
+    Serve.emplace();
+    Serve->Address = std::move(*Address);
+    Serve->Token = getEnv(TokenVariable);
+    if (Serve->Token && !isValidToken(*Serve->Token)) {
+      return usageError(
+          fmt::format("--serve needs {} or more bytes of visible ASCII in {}"sv,
+                      MinTokenSize, TokenVariable));
+    }
+    Options.DiscardOutput = true;
   }
 
   for (const auto &Arg : Models.value()) {
@@ -184,6 +264,7 @@ int command(int Argc, const char *Argv[]) noexcept {
     if (!Tool) {
       return usageError(Tool.error());
     }
+    Tool->DiscardOutput = Options.DiscardOutput;
     Options.Tools.push_back(std::move(*Tool));
   }
 
@@ -239,6 +320,20 @@ int command(int Argc, const char *Argv[]) noexcept {
     Options.SessionDir = std::move(*Default);
   }
 
+  if (Serve && !Serve->Token) {
+    const auto Loopback = isLoopback(Serve->Address);
+    if (!Loopback) {
+      fmt::print(stderr, "wasmedge agent: {}\n"sv, Loopback.error());
+      return EXIT_FAILURE;
+    }
+    if (!*Loopback) {
+      return usageError(
+          fmt::format("--serve needs a token in {}, because {} is "
+                      "not a loopback address"sv,
+                      TokenVariable, Serve->Address.Host));
+    }
+  }
+
   const auto Author = std::filesystem::path(Options.AgentPath).stem().string();
   auto Store = SessionStore::open(Options.SessionDir, Options.Session, Author,
                                   Options.NewSession);
@@ -249,10 +344,15 @@ int command(int Argc, const char *Argv[]) noexcept {
 
   ModelRegistry Registry(Options.Models, Options.Infos,
                          Credentials::fromEnvironment());
-  RunnerIo Io;
-  Io.Terminal = ::isatty(1) != 0;
   const size_t Detached = ToolRegistry::detachedWorkers();
-  const int Status = runAgent(Options, std::move(Registry), **Store, Io);
+  int Status = EXIT_FAILURE;
+  if (Serve) {
+    Status = serve(Options, std::move(*Serve), std::move(Registry), **Store);
+  } else {
+    RunnerIo Io;
+    Io.Terminal = ::isatty(1) != 0;
+    Status = runAgent(Options, std::move(Registry), **Store, Io);
+  }
   if (ToolRegistry::detachedWorkers() != Detached) {
     Store->reset();
     spdlog::default_logger()->flush();

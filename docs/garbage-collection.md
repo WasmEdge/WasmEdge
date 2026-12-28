@@ -389,6 +389,22 @@ that it replaced, for each signal that is not its own. The runtime calls the
 handler that was installed before it in the same way. It does not apply the
 saved signal mask, `SA_ONSTACK`, or `SA_RESETHAND` of that handler.
 
+If the process writes a compiled file before that first run, LLVM saves the
+actions of these signals. When the process survives a signal such as `SIGINT`,
+LLVM puts them back. The next run of compiled code then installs the handlers of
+the runtime again. This has four limits:
+
+- Compiled code that runs during such a signal can have no handler until the
+  next call of compiled code in the process.
+- LLVM also removes a handler that the embedder installed after the runtime. The
+  embedder must install it again, after the next run of compiled code.
+- If the runtime does not find the actions that LLVM saved, it does not install
+  its handlers again. So the embedder must not install other handlers between
+  the signal and the next run of compiled code.
+- With independent copies of the runtime, only the first copy that wrote a
+  compiled file before its first run does this. The other copies can stay
+  without a handler.
+
 A handler that calls the runtime must pass the `siginfo_t` and the context that
 it got, and must return directly after the call. On macOS the runtime changes
 that context and returns, and the trap continues when the handler of the

@@ -149,7 +149,8 @@ bool isGuestCode(uintptr_t PC) noexcept {
   return Ranges != nullptr && Ranges->contains(PC);
 }
 
-/// Whether every handler of this copy is installed. It never clears.
+/// Whether every handler of this copy is installed, and no library can remove
+/// one of them as `HandlerState::CanReturn` tells. It never clears.
 std::atomic<bool> AllInstalled{false};
 
 #if WASMEDGE_OS_WINDOWS
@@ -209,6 +210,12 @@ struct HandlerState {
   /// The action that the handler of each signal replaced. It does not change
   /// after the install of the handler.
   struct sigaction Saved[kSignalCount] = {};
+  /// Whether `keepHandlers` ran a function that replaced the action of each
+  /// signal before the install of the handler. The library of that function can
+  /// put back the action in `Returned` later, which removes the handler.
+  /// Neither changes after the install of the handler.
+  std::atomic<bool> CanReturn[kSignalCount] = {};
+  struct sigaction Returned[kSignalCount] = {};
 };
 std::atomic<HandlerState *> Handlers{nullptr};
 
@@ -457,6 +464,15 @@ bool isSameAction(const struct sigaction &L,
                                         : L.sa_handler == R.sa_handler;
 }
 
+/// Whether a library put back the action that it saved before the install of
+/// the handler of the signal at `Index`. The handler must be installed.
+bool isHandlerLost(const HandlerState &State, size_t Index) noexcept {
+  struct sigaction Current{};
+  return State.CanReturn[Index].load(std::memory_order_relaxed) &&
+         sigaction(kSignals[Index], nullptr, &Current) == 0 &&
+         isSameAction(Current, State.Returned[Index]);
+}
+
 #endif
 
 } // namespace
@@ -546,8 +562,9 @@ Expect<void> Fault::installHandlers() noexcept {
 #else
   auto &State = getHandlerState();
   const auto IsDone = [&State]() noexcept {
-    for (const auto &Bit : State.Installed) {
-      if (!Bit.load(std::memory_order_acquire)) {
+    for (size_t I = 0; I < kSignalCount; ++I) {
+      if (!State.Installed[I].load(std::memory_order_acquire) ||
+          isHandlerLost(State, I)) {
         return false;
       }
     }
@@ -570,12 +587,15 @@ Expect<void> Fault::installHandlers() noexcept {
   New.sa_sigaction = &signalHandler;
   New.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigemptyset(&New.sa_mask);
+  bool CanLose = false;
   for (size_t I = 0; I < kSignalCount; ++I) {
-    if (State.Installed[I].load(std::memory_order_relaxed)) {
+    CanLose |= State.CanReturn[I].load(std::memory_order_relaxed);
+    const bool IsInstalled = State.Installed[I].load(std::memory_order_relaxed);
+    if (IsInstalled && !isHandlerLost(State, I)) {
       continue;
     }
     const int Signal = kSignals[I];
-    if (sigaction(Signal, nullptr, &State.Saved[I]) != 0) {
+    if (!IsInstalled && sigaction(Signal, nullptr, &State.Saved[I]) != 0) {
       spdlog::error("The action of signal {} cannot be read."sv, Signal);
       return Unexpect(ErrCode::Value::RuntimeInitFailed);
     }
@@ -584,14 +604,17 @@ Expect<void> Fault::installHandlers() noexcept {
       spdlog::error("The handler of signal {} cannot be installed."sv, Signal);
       return Unexpect(ErrCode::Value::RuntimeInitFailed);
     }
-    if (!isSameAction(Replaced, State.Saved[I])) {
+    if (!isSameAction(Replaced,
+                      IsInstalled ? State.Returned[I] : State.Saved[I])) {
       spdlog::error("The action of signal {} changed during the install of "
                     "the handler. The new action gets no fault."sv,
                     Signal);
     }
     State.Installed[I].store(true, std::memory_order_release);
   }
-  AllInstalled.store(true, std::memory_order_release);
+  if (!CanLose) {
+    AllInstalled.store(true, std::memory_order_release);
+  }
   return {};
 #endif
 }
@@ -601,7 +624,7 @@ void Fault::keepHandlers(void (*F)(const void *), const void *Data) {
   F(Data);
 #else
   struct ActionKeeper {
-    ActionKeeper() noexcept {
+    explicit ActionKeeper(HandlerState &S) noexcept : State(S) {
       for (size_t I = 0; I < kSignalCount; ++I) {
         IsRead[I] = sigaction(kSignals[I], nullptr, &Before[I]) == 0;
       }
@@ -612,14 +635,20 @@ void Fault::keepHandlers(void (*F)(const void *), const void *Data) {
         if (IsRead[I] && sigaction(kSignals[I], nullptr, &After) == 0 &&
             !isSameAction(After, Before[I])) {
           sigaction(kSignals[I], &Before[I], nullptr);
+          if (!State.Installed[I].load(std::memory_order_relaxed)) {
+            State.Returned[I] = Before[I];
+            State.CanReturn[I].store(true, std::memory_order_relaxed);
+          }
         }
       }
     }
+    HandlerState &State;
     struct sigaction Before[kSignalCount] = {};
     bool IsRead[kSignalCount] = {};
   };
-  const std::lock_guard Lock(getHandlerState().Mutex);
-  const ActionKeeper Keeper;
+  auto &State = getHandlerState();
+  const std::lock_guard Lock(State.Mutex);
+  const ActionKeeper Keeper(State);
   F(Data);
 #endif
 }

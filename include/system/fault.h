@@ -65,12 +65,15 @@ public:
   std::jmp_buf &buffer() noexcept { return Buffer; }
 
   /// Install the fault handlers of this runtime copy, once for the process.
-  /// Retries the signals whose install failed before. Takes the install lock.
+  /// Retries the signals whose install failed before. If `keepHandlers` ran
+  /// before the install, each call also installs the handlers again that the
+  /// library removed. Takes the install lock.
   static Expect<void> installHandlers() noexcept;
 
   /// Run `F` with `Data`, and then put back each action of a fault signal that
   /// it changed. Holds the install lock, so `F` must not enter compiled code.
-  /// For a function of a library that installs signal handlers.
+  /// For a function of a library that installs signal handlers. Such a library
+  /// can put back the actions that it saved later, as LLVM does at SIGINT.
   static void keepHandlers(void (*F)(const void *), const void *Data);
 
 private:

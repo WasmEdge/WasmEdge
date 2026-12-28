@@ -1190,6 +1190,67 @@ TEST(FaultTest, FileOutputKeepsHandlers) {
   });
 }
 
+std::atomic<uint32_t> Interrupts{0};
+void countInterrupt(int, siginfo_t *, void *) { Interrupts.fetch_add(1); }
+
+TEST(FaultTest, InterruptKeepsHandlers) {
+  // Test a process that writes a compiled file before its first compiled entry
+  // and survives SIGINT. LLVM then puts back the actions of the fault signals
+  // that it saved before the runtime installed its handlers.
+  //
+  //   1.  The interrupt removes the handler of the runtime.
+  //   2.  The next compiled entry installs it again, and a guest fault traps.
+  //   3.  A fault with no target reaches the action that the first install
+  //       replaced, which the embedder set after the file output.
+  //   4.  A later handler of the embedder that chains to the runtime stays the
+  //       first one, and a guest fault traps.
+  expectChild([] {
+    setAction(SIGINT, countInterrupt);
+    struct sigaction Old{};
+    ASSERT_EQ(sigaction(kPageSignal, nullptr, &Old), 0);
+    const UniversalFile File(SmallWasm);
+    ASSERT_TRUE(File);
+    setAction(kPageSignal, openPage);
+    Runner R;
+    ASSERT_TRUE(R.isValid());
+    EXPECT_EQ(R.run("base"), kSuccess);
+    constexpr std::array<int, 3> Signals{SIGSEGV, SIGBUS, SIGFPE};
+    std::array<struct sigaction, 3> Installed{};
+    for (size_t I = 0; I < Signals.size(); ++I) {
+      ASSERT_EQ(sigaction(Signals[I], nullptr, &Installed[I]), 0);
+    }
+
+    // 1.
+    ASSERT_EQ(raise(SIGINT), 0);
+    EXPECT_EQ(Interrupts.load(), 1U);
+    struct sigaction Current{};
+    ASSERT_EQ(sigaction(kPageSignal, nullptr, &Current), 0);
+    EXPECT_EQ(Current.sa_sigaction, Old.sa_sigaction);
+
+    // 2.
+    EXPECT_EQ(R.run("oob"), kOutOfBounds);
+    for (size_t I = 0; I < Signals.size(); ++I) {
+      ASSERT_EQ(sigaction(Signals[I], nullptr, &Current), 0);
+      EXPECT_EQ(Current.sa_sigaction, Installed[I].sa_sigaction) << Signals[I];
+    }
+
+    // 3.
+    readByte(makeClosedPage());
+    EXPECT_EQ(TestFaults.load(), 1U);
+
+    // 4.
+    struct sigaction Embedder{};
+    Embedder.sa_sigaction = chainEmbedder;
+    Embedder.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&Embedder.sa_mask);
+    ASSERT_EQ(sigaction(kPageSignal, &Embedder, &Replaced), 0);
+    EXPECT_EQ(R.run("oob"), kOutOfBounds);
+    EXPECT_EQ(EmbedderFaults.load(), 1U);
+    ASSERT_EQ(sigaction(kPageSignal, nullptr, &Current), 0);
+    EXPECT_EQ(Current.sa_sigaction, &chainEmbedder);
+  });
+}
+
 TEST(FaultTest, EmbedderHandlerChains) {
   // Test the handlers of two independent runtime copies and of the embedder.
   //

@@ -1768,6 +1768,9 @@ WasiExpect<void> Poller::rebuild() noexcept {
     EPollEvent.events = 0;
     if (FdData.ReadEvent) {
       EPollEvent.events |= EPOLLIN;
+#if defined(EPOLLRDHUP)
+      EPollEvent.events |= EPOLLRDHUP;
+#endif
     }
     if (FdData.WriteEvent) {
       EPollEvent.events |= EPOLLOUT;
@@ -1777,9 +1780,6 @@ WasiExpect<void> Poller::rebuild() noexcept {
           FdData.ReadEvent->type == __WASI_EVENTTYPE_CLOCK)) {
       EPollEvent.events |= EPOLLET;
     }
-#if defined(EPOLLRDHUP)
-    EPollEvent.events |= EPOLLRDHUP;
-#endif
     EPollEvent.data.fd = NodeFd;
     if (::epoll_ctl(NewFd.Fd, EPOLL_CTL_ADD, NodeFd, &EPollEvent) < 0) {
       return WasiUnexpect(fromErrNo(errno));
@@ -1888,13 +1888,13 @@ void Poller::write(const INode &Node, TriggerType Trigger,
     if (!Added) {
       assuming(Iter->second.ReadEvent != nullptr);
       EPollEvent.events |= EPOLLIN;
+#if defined(EPOLLRDHUP)
+      EPollEvent.events |= EPOLLRDHUP;
+#endif
     }
     if (Trigger == TriggerType::Edge) {
       EPollEvent.events |= EPOLLET;
     }
-#if defined(EPOLLRDHUP)
-    EPollEvent.events |= EPOLLRDHUP;
-#endif
     EPollEvent.data.fd = Node.Fd;
 
     if (likely(Added) && New) {

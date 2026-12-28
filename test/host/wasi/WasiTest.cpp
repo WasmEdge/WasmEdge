@@ -6805,6 +6805,47 @@ template <TriggerType Trigger> void testPollErrorEvent() {
         (Results{{__WASI_EVENTTYPE_FD_READ, __WASI_ERRNO_SUCCESS, Hangup, 0}}));
   }
 }
+
+template <TriggerType Trigger> void testPollPeerHalfClose(int Family) {
+  SCOPED_TRACE(Trigger == TriggerType::Edge ? "edge trigger" : "level trigger");
+  SCOPED_TRACE(Family == AF_UNIX ? "Unix socket" : "TCP socket");
+  using Poller = StdioPoller<Trigger>;
+  using Results = std::vector<typename Poller::Result>;
+  const Results Timeout{{__WASI_EVENTTYPE_CLOCK, __WASI_ERRNO_SUCCESS, 0, 0}};
+  const Results EndOfFile{
+      {__WASI_EVENTTYPE_FD_READ, __WASI_ERRNO_SUCCESS, 0, 0}};
+  auto Open = [Family](FdHolder &Local, FdHolder &Peer) {
+    if (Family == AF_UNIX) {
+      int Fds[2];
+      ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, Fds), 0)
+          << std::strerror(errno);
+      Local.emplace(Fds[0]);
+      Peer.emplace(Fds[1]);
+    } else {
+      ASSERT_TRUE(openTcpPair(Local, Peer));
+    }
+    ASSERT_TRUE(fill(Local));
+    ASSERT_EQ(::shutdown(Peer.Fd, SHUT_WR), 0) << std::strerror(errno);
+    ASSERT_TRUE(waitForEvents(Local, POLLIN | POLLOUT, POLLIN));
+  };
+
+  // full socket, expect a write to wait and a read to report the end of file
+  FdHolder Local, Peer, OtherLocal, OtherPeer;
+  ASSERT_NO_FATAL_FAILURE(Open(Local, Peer));
+  ASSERT_NO_FATAL_FAILURE(Open(OtherLocal, OtherPeer));
+  Poller P(Local.Fd, Local.Fd);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+  EXPECT_EQ(P.poll(true, true), EndOfFile);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+
+  // replace the open file behind the fd, expect the same from the rebuilt
+  // poller
+  const FdHolder Kept(::dup(Local.Fd));
+  ASSERT_TRUE(Kept.ok()) << std::strerror(errno);
+  ASSERT_EQ(::dup2(OtherLocal.Fd, Local.Fd), Local.Fd) << std::strerror(errno);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+  EXPECT_EQ(P.poll(true, true), EndOfFile);
+}
 } // namespace
 
 TEST(WasiTest, PollOneoffErrorEvent) {
@@ -6816,6 +6857,17 @@ TEST(WasiTest, PollOneoffErrorEvent) {
   // 4. Empty pipe whose writer closed.
   testPollErrorEvent<TriggerType::Level>();
   testPollErrorEvent<TriggerType::Edge>();
+}
+
+TEST(WasiTest, PollOneoffPeerHalfClose) {
+  // Test poll_oneoff on a full socket whose peer shut down its write half.
+  //
+  // 1. TCP socket.
+  // 2. Unix socket.
+  for (const int Family : {AF_INET, AF_UNIX}) {
+    testPollPeerHalfClose<TriggerType::Level>(Family);
+    testPollPeerHalfClose<TriggerType::Edge>(Family);
+  }
 }
 
 TEST(WasiTest, PollOneoffInterruptedWait) {

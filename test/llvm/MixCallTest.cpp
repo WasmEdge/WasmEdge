@@ -210,6 +210,7 @@ TEST(MixCallTest, CallAcrossModes) {
     SCOPED_TRACE(CompileCaller ? "AOT calls interpreter"sv
                                : "interpreter calls AOT"sv);
     WasmEdge::Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
     HostModule HostMod;
     WasmEdge::VM::VM VM(Conf);
     std::vector<WasmEdge::ValVariant> FuncArgs;
@@ -231,6 +232,18 @@ TEST(MixCallTest, CallAcrossModes) {
     EXPECT_TRUE(VM.loadWasm(CallerPath));
     EXPECT_TRUE(VM.validate());
     EXPECT_TRUE(VM.instantiate());
+
+    // Check that only the compiled module holds compiled functions.
+    const auto *CalleeMod = VM.getStoreManager().findModule("module");
+    const auto *CallerMod = VM.getActiveModule();
+    ASSERT_NE(CalleeMod, nullptr);
+    ASSERT_NE(CallerMod, nullptr);
+    const auto *Callee = CalleeMod->findFuncExports("impl_printAdd");
+    const auto *Caller = CallerMod->findFuncExports("printAdd");
+    ASSERT_NE(Callee, nullptr);
+    ASSERT_NE(Caller, nullptr);
+    EXPECT_EQ(Callee->isCompiledFunction(), !CompileCaller);
+    EXPECT_EQ(Caller->isCompiledFunction(), CompileCaller);
 
     // Run `printAdd`
     FuncArgs = {uint32_t(1234), uint32_t(5678)};

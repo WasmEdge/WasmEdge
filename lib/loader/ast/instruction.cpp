@@ -123,7 +123,8 @@ Expect<OpCode> Loader::loadOpCode() {
 }
 
 // Load instruction sequence. See "include/loader/loader.h".
-Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
+Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound,
+                                           bool IsCode) {
   AST::InstrVec Instrs;
   std::vector<std::pair<OpCode, uint32_t>> BlockStack;
   uint32_t Cnt = 0;
@@ -180,7 +181,7 @@ Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
 
     // Create the instruction node and load contents.
     Instrs.emplace_back(Code, static_cast<uint32_t>(Offset));
-    EXPECTED_TRY(loadInstruction(Instrs.back()));
+    EXPECTED_TRY(loadInstruction(Instrs.back(), IsCode));
 
     if (Code == OpCode::End) {
       // Post process the End instruction.
@@ -210,7 +211,7 @@ Expect<AST::InstrVec> Loader::loadInstrSeq(std::optional<uint64_t> SizeBound) {
 }
 
 // Load instruction node. See "include/loader/loader.h".
-Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
+Expect<void> Loader::loadInstruction(AST::Instruction &Instr, bool IsCode) {
   // Node: The instruction has checked for the proposals. Need to check their
   // immediates.
 
@@ -418,15 +419,20 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
   case OpCode::Array__set:
   case OpCode::Array__fill:
     return readU32(Instr.getTargetIndex());
+  case OpCode::Array__new_data:
+  case OpCode::Array__init_data:
+    if (IsCode && !HasDataSection) {
+      return logLoadError(ErrCode::Value::DataCountRequired, Instr.getOffset(),
+                          ASTNodeAttr::Instruction);
+    }
+    [[fallthrough]];
   case OpCode::Struct__get:
   case OpCode::Struct__get_s:
   case OpCode::Struct__get_u:
   case OpCode::Struct__set:
   case OpCode::Array__new_fixed:
-  case OpCode::Array__new_data:
   case OpCode::Array__new_elem:
   case OpCode::Array__copy:
-  case OpCode::Array__init_data:
   case OpCode::Array__init_elem:
     EXPECTED_TRY(readU32(Instr.getTargetIndex()));
     return readU32(Instr.getSourceIndex());
@@ -528,7 +534,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     return readMemImmediate();
 
   case OpCode::Memory__init:
-    if (!HasDataSection) {
+    if (IsCode && !HasDataSection) {
       return logLoadError(ErrCode::Value::DataCountRequired, Instr.getOffset(),
                           ASTNodeAttr::Instruction);
     }
@@ -549,7 +555,7 @@ Expect<void> Loader::loadInstruction(AST::Instruction &Instr) {
     EXPECTED_TRY(readCheckZero(Instr.getTargetIndex()));
     return readCheckZero(Instr.getSourceIndex());
   case OpCode::Data__drop:
-    if (!HasDataSection) {
+    if (IsCode && !HasDataSection) {
       return logLoadError(ErrCode::Value::DataCountRequired, Instr.getOffset(),
                           ASTNodeAttr::Instruction);
     }

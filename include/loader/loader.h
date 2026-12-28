@@ -450,10 +450,12 @@ private:
   Expect<void> loadType(AST::GlobalType &GlobType);
   Expect<void> loadType(AST::TagType &TgType);
   Expect<void> loadExpression(AST::Expression &Expr,
-                              std::optional<uint64_t> SizeBound = std::nullopt);
+                              std::optional<uint64_t> SizeBound = std::nullopt,
+                              bool IsCode = false);
   Expect<OpCode> loadOpCode();
-  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound);
-  Expect<void> loadInstruction(AST::Instruction &Instr);
+  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound,
+                                     bool IsCode);
+  Expect<void> loadInstruction(AST::Instruction &Instr, bool IsCode = false);
   /// @}
 
   /// \name Load AST nodes functions for component model

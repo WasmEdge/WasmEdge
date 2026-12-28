@@ -2079,4 +2079,110 @@ TEST(InstructionTest, LoadBrOnCastFlags) {
   EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
 }
 
+TEST(InstructionTest, LoadArrayDataInstruction) {
+  std::vector<uint8_t> Vec;
+
+  // 17. Test array.new_data and array.init_data data count checks.
+  //
+  //   1.  Load array.new_data without a data count section.
+  //   2.  Load array.init_data without a data count section.
+  //   3.  Load array.new_data with a data section and no data count section.
+  //   4.  Load array.new_data with a data count section.
+  //   5.  Load array.init_data with a data count section.
+  //   6.  Load array.new_data in a global initializer without a data count
+  //       section.
+
+  Vec = {
+      0x0AU,        // Code section
+      0x08U,        // Content size = 8
+      0x01U,        // Vector length = 1
+      0x06U,        // Code segment size = 6
+      0x00U,        // Local vec(0)
+      0xFBU, 0x09U, // OpCode Array__new_data.
+      0x00U,        // Type index.
+      0x00U,        // Data index.
+      0x0BU         // Expression End.
+  };
+  auto Result = Ldr.parseModule(prefixedVec(Vec));
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::DataCountRequired);
+
+  Vec[6] = 0x12U; // OpCode Array__init_data.
+  Result = Ldr.parseModule(prefixedVec(Vec));
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::DataCountRequired);
+
+  Vec = {
+      0x0AU,        // Code section
+      0x08U,        // Content size = 8
+      0x01U,        // Vector length = 1
+      0x06U,        // Code segment size = 6
+      0x00U,        // Local vec(0)
+      0xFBU, 0x09U, // OpCode Array__new_data.
+      0x00U,        // Type index.
+      0x00U,        // Data index.
+      0x0BU,        // Expression End.
+      0x0BU,        // Data section
+      0x03U,        // Content size = 3
+      0x01U,        // Vector length = 1
+      0x01U,        // Passive mode
+      0x00U         // Empty data bytes
+  };
+  Result = Ldr.parseModule(prefixedVec(Vec));
+  ASSERT_FALSE(Result);
+  EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::DataCountRequired);
+
+  Vec = {
+      0x0CU,        // DataCount section
+      0x01U,        // Content size = 1
+      0x01U,        // Data count = 1
+      0x0AU,        // Code section
+      0x08U,        // Content size = 8
+      0x01U,        // Vector length = 1
+      0x06U,        // Code segment size = 6
+      0x00U,        // Local vec(0)
+      0xFBU, 0x09U, // OpCode Array__new_data.
+      0x00U,        // Type index.
+      0x00U,        // Data index.
+      0x0BU,        // Expression End.
+      0x0BU,        // Data section
+      0x03U,        // Content size = 3
+      0x01U,        // Vector length = 1
+      0x01U,        // Passive mode
+      0x00U         // Empty data bytes
+  };
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec[9] = 0x12U; // OpCode Array__init_data.
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x00U, 0x61U, 0x73U, 0x6DU, // Magic
+      0x01U, 0x00U, 0x00U, 0x00U, // Version
+
+      // --- Type section ---
+      0x01U,               // Section ID: Type
+      0x04U,               // Content size = 4
+      0x01U,               // Vector length = 1
+      0x5EU, 0x78U, 0x00U, // ArrayType: (array i8)
+
+      // --- Global section ---
+      0x06U,                      // Section ID: Global
+      0x0DU,                      // Content size = 13
+      0x01U,                      // Vector length = 1
+      0x64U, 0x00U, 0x00U,        // GlobalType: (ref 0), const
+      0x41U, 0x00U,               // OpCode I32__const 0
+      0x41U, 0x00U,               // OpCode I32__const 0
+      0xFBU, 0x09U, 0x00U, 0x00U, // OpCode Array__new_data 0 0
+      0x0BU,                      // Expression End
+
+      // --- Data section ---
+      0x0BU,       // Section ID: Data
+      0x03U,       // Content size = 3
+      0x01U,       // Vector length = 1
+      0x01U, 0x00U // Passive mode, empty data bytes
+  };
+  EXPECT_TRUE(Ldr.parseModule(Vec));
+}
+
 } // namespace

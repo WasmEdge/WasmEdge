@@ -31,6 +31,7 @@ wasmedge_add_library(wasmedgeAgent
   options/options.cpp
   serve/httprequest.cpp
   serve/httpserver.cpp
+  serve/runrequest.cpp
   tools/catalog.cpp
   tools/docs.cpp
   tools/registry.cpp

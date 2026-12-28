@@ -5,8 +5,6 @@
 #include "core/json.h"
 
 #include <algorithm>
-#include <cstddef>
-#include <cstdint>
 
 namespace WasmEdge {
 namespace Agent {
@@ -47,6 +45,11 @@ std::string sanitize(std::string_view Text) {
     Text.remove_prefix(Length);
   }
   return Result;
+}
+
+size_t countChars(std::string_view Text) noexcept {
+  return static_cast<size_t>(
+      std::count_if(Text.begin(), Text.end(), startsChar));
 }
 
 } // namespace Agent

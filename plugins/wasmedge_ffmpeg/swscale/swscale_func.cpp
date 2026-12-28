@@ -81,7 +81,7 @@ SwsGetContext::body(const Runtime::CallingFrame &Frame, uint32_t SwsCtxPtr,
                     uint32_t SrcW, uint32_t SrcH, uint32_t SrcPixFormatId,
                     uint32_t DesW, uint32_t DesH, uint32_t DesPixFormatId,
                     int32_t Flags, uint32_t SrcFilterId, uint32_t DesFilterId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsCtxId, MemInst, uint32_t, SwsCtxPtr,
                 "Failed when accessing the return SWSContext Memory"sv)
   *SwsCtxId = 0;
@@ -144,7 +144,7 @@ Expect<int32_t> SwsGetCachedContext::body(
     uint32_t SwsCtxId, uint32_t SrcW, uint32_t SrcH, uint32_t SrcPixFormatId,
     uint32_t DesW, uint32_t DesH, uint32_t DesPixFormatId, int32_t Flags,
     uint32_t SrcFilterId, uint32_t DesFilterId) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsCachedCtxId, MemInst, uint32_t, SwsCachedCtxPtr, "")
   *SwsCachedCtxId = SwsCtxId;
 
@@ -210,7 +210,7 @@ Expect<int32_t> SwsGetDefaultFilter::body(
     const Runtime::CallingFrame &Frame, uint32_t SwsFilterPtr, float LumaGBlur,
     float ChromaGBlur, float LumaSharpen, float ChromaSharpen,
     float ChromaHShift, float ChromaVShift, int32_t Verbose) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsFilterId, MemInst, uint32_t, SwsFilterPtr, "")
   *SwsFilterId = 0;
   for (float const Value : {LumaGBlur, ChromaGBlur, LumaSharpen, ChromaSharpen,
@@ -234,7 +234,7 @@ Expect<int32_t> SwsGetDefaultFilter::body(
 
 Expect<int32_t> SwsGetLumaH::body(const Runtime::CallingFrame &Frame,
                                   uint32_t SwsFilterId, uint32_t SwsVectorPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
   FFMPEG_PTR_FETCH(Filter, SwsFilterId, SwsFilter);
@@ -247,7 +247,7 @@ Expect<int32_t> SwsGetLumaH::body(const Runtime::CallingFrame &Frame,
 
 Expect<int32_t> SwsGetLumaV::body(const Runtime::CallingFrame &Frame,
                                   uint32_t SwsFilterId, uint32_t SwsVectorPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
   FFMPEG_PTR_FETCH(Filter, SwsFilterId, SwsFilter);
@@ -261,7 +261,7 @@ Expect<int32_t> SwsGetLumaV::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> SwsGetChromaH::body(const Runtime::CallingFrame &Frame,
                                     uint32_t SwsFilterId,
                                     uint32_t SwsVectorPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
   FFMPEG_PTR_FETCH(Filter, SwsFilterId, SwsFilter);
@@ -275,7 +275,7 @@ Expect<int32_t> SwsGetChromaH::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> SwsGetChromaV::body(const Runtime::CallingFrame &Frame,
                                     uint32_t SwsFilterId,
                                     uint32_t SwsVectorPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
   FFMPEG_PTR_FETCH(Filter, SwsFilterId, SwsFilter);
@@ -299,7 +299,7 @@ Expect<int32_t> SwsFreeFilter::body(const Runtime::CallingFrame &,
 
 Expect<int32_t> SwsAllocVec::body(const Runtime::CallingFrame &Frame,
                                   uint32_t SwsVectorPtr, int32_t Length) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
 
@@ -317,7 +317,7 @@ Expect<int32_t> SwsAllocVec::body(const Runtime::CallingFrame &Frame,
 Expect<int32_t> SwsGetGaussianVec::body(const Runtime::CallingFrame &Frame,
                                         uint32_t SwsVectorPtr, double Variance,
                                         double Quality) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(SwsVectorId, MemInst, uint32_t, SwsVectorPtr, "")
   *SwsVectorId = 0;
 
@@ -358,7 +358,7 @@ Expect<int32_t> SwsGetCoeffVecLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> SwsGetCoeff::body(const Runtime::CallingFrame &Frame,
                                   uint32_t SwsVectorId, uint32_t CoeffBufPtr,
                                   uint32_t Len) {
-  MEMINST_CHECK(MemInst, Frame, 0)
+  MEMINST_CHECK(MemInst, Frame)
   MEM_SPAN_CHECK(Buffer, MemInst, uint8_t, CoeffBufPtr, Len, "");
   FFMPEG_PTR_FETCH(Vector, SwsVectorId, SwsVector);
 
@@ -407,7 +407,7 @@ SwscaleConfigurationLength::body(const Runtime::CallingFrame &) {
 Expect<int32_t> SwscaleConfiguration::body(const Runtime::CallingFrame &Frame,
                                            uint32_t ConfigPtr,
                                            uint32_t ConfigLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ConfigBuf, MemInst, char, ConfigPtr, ConfigLen, "");
 
   const char *Config = swscale_configuration();
@@ -422,7 +422,7 @@ Expect<int32_t> SwscaleLicenseLength::body(const Runtime::CallingFrame &) {
 
 Expect<int32_t> SwscaleLicense::body(const Runtime::CallingFrame &Frame,
                                      uint32_t LicensePtr, uint32_t LicenseLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(LicenseBuf, MemInst, char, LicensePtr, LicenseLen, "");
 
   const char *License = swscale_license();

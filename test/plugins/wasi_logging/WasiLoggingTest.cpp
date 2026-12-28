@@ -103,6 +103,8 @@ TEST(WasiLoggingTest, FuncLog) {
   //   1.  Every level and context.
   //   2.  A context file in the filesystem of the caller.
   //   3.  Out-of-bounds strings.
+  //   4.  Strings in the memory exported as "memory", not memory index 0.
+  //   5.  A caller that does not export "memory".
 
   // Every level and context.
   {
@@ -407,6 +409,68 @@ TEST(WasiLoggingTest, FuncLog) {
                                       UINT32_C(0), UINT32_C(0), UINT32_C(6),
                                       UINT32_C(65535), UINT32_C(100)},
                                   {}));
+  }
+
+  // Strings in the memory exported as "memory", not memory index 0.
+  {
+    using namespace std::literals::string_view_literals;
+    auto WasiLoggingMod = createModule();
+    ASSERT_TRUE(WasiLoggingMod);
+    auto *FuncInst = WasiLoggingMod->findFuncExports("log");
+    ASSERT_NE(FuncInst, nullptr);
+    ASSERT_TRUE(FuncInst->isHostFunction());
+    auto &HostFuncInst = FuncInst->getHostFunc();
+
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    auto *OtherMemInst = Mod.findMemoryExports("other");
+    auto *MemInst = Mod.findMemoryExports("memory");
+    ASSERT_NE(OtherMemInst, nullptr);
+    ASSERT_NE(MemInst, nullptr);
+    fillMemContent(*OtherMemInst, 0, "stdout"sv);
+    fillMemContent(*OtherMemInst, 128, "Message in other!"sv);
+    fillMemContent(*MemInst, 0, "stdout"sv);
+    fillMemContent(*MemInst, 128, "Message in memory"sv);
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+    std::ostringstream Logged;
+    auto StdoutLogger = WasiLoggingMod->getEnv().StdoutLogger;
+    ASSERT_TRUE(StdoutLogger);
+    StdoutLogger->sinks().push_back(
+        std::make_shared<spdlog::sinks::ostream_sink_mt>(Logged));
+    EXPECT_TRUE(HostFuncInst.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            UINT32_C(2), UINT32_C(0), UINT32_C(6), UINT32_C(128), UINT32_C(17)},
+        {}));
+    StdoutLogger->sinks().pop_back();
+    EXPECT_NE(Logged.str().find("Message in memory"sv), std::string::npos);
+  }
+
+  // A caller that does not export "memory".
+  {
+    auto WasiLoggingMod = createModule();
+    ASSERT_TRUE(WasiLoggingMod);
+    auto *FuncInst = WasiLoggingMod->findFuncExports("log");
+    ASSERT_NE(FuncInst, nullptr);
+    ASSERT_TRUE(FuncInst->isHostFunction());
+    auto &HostFuncInst = FuncInst->getHostFunc();
+
+    WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+    Mod.addHostMemory(
+        "other", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                     WasmEdge::AST::MemoryType(1)));
+    WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+    EXPECT_FALSE(HostFuncInst.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{
+            UINT32_C(2), UINT32_C(0), UINT32_C(6), UINT32_C(128), UINT32_C(17)},
+        {}));
   }
 }
 

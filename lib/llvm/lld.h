@@ -8,6 +8,7 @@
 #include "common/types.h"
 #include "llvm.h"
 
+#include <cstdint>
 #include <filesystem>
 
 namespace WasmEdge {
@@ -22,10 +23,11 @@ Expect<void> outputNativeLibrary(const std::filesystem::path &OutputPath,
                                  const MemoryBuffer &OSVec) noexcept;
 
 /// Link the object with lld, then write the Wasm module with the linked
-/// sections in the AOT custom section.
+/// sections in the AOT custom section, which names the AOT binary version
+/// `Version`.
 Expect<void> outputWasmLibrary(Context LLContext,
                                const std::filesystem::path &OutputPath,
-                               Span<const Byte> Data,
+                               Span<const Byte> Data, uint32_t Version,
                                const MemoryBuffer &OSVec) noexcept;
 
 } // namespace LLD

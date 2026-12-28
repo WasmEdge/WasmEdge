@@ -4,6 +4,8 @@
 #include "common/defines.h"
 #include "common/filesystem.h"
 #include "experimental/span.hpp"
+#include "runtime/instance/module.h"
+#include "runtime/refheap.h"
 #include "wasmedge/wasmedge.h"
 
 #include <algorithm>
@@ -20,6 +22,9 @@
 
 #if WASMEDGE_OS_WINDOWS
 #include "system/winapi.h"
+#endif
+#if defined(__ELF__) && (defined(__linux__) || defined(__ANDROID__))
+#include <dlfcn.h>
 #endif
 
 using namespace std::literals;
@@ -552,6 +557,23 @@ WasmEdge_Result externFail(void *, const WasmEdge_CallingFrameContext *,
   return WasmEdge_ResultGen(WasmEdge_ErrCategory_UserLevelError, 0x5678);
 }
 
+bool upperRefBytesZero(const WasmEdge_Value &Val) {
+  uint8_t Bytes[sizeof(Val.Value)];
+  std::memcpy(Bytes, &Val.Value, sizeof(Bytes));
+  const uint8_t Zero[sizeof(Bytes) - sizeof(uint64_t)] = {};
+  return std::memcmp(Bytes + sizeof(uint64_t), Zero, sizeof(Zero)) == 0;
+}
+
+WasmEdge_Result externEcho(void *Data, const WasmEdge_CallingFrameContext *,
+                           const WasmEdge_Value *In, WasmEdge_Value *Out) {
+  // {externref} -> {externref}
+  *static_cast<bool *>(Data) = upperRefBytesZero(In[0]);
+  Out[0] = In[0];
+  std::memset(reinterpret_cast<uint8_t *>(&Out[0].Value) + sizeof(uint64_t),
+              0x5A, sizeof(Out[0].Value) - sizeof(uint64_t));
+  return WasmEdge_Result_Success;
+}
+
 WasmEdge_Result externWrap(void *This, void *Data,
                            const WasmEdge_CallingFrameContext *MemCxt,
                            const WasmEdge_Value *In, const uint32_t,
@@ -825,6 +847,9 @@ TEST(APIUnitTest, Value) {
   EXPECT_FALSE(WasmEdge_ValueIsNullRef(Val));
   EXPECT_EQ(WasmEdge_ValueGetFuncRef(Val), HostFunc);
   EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), nullptr);
+  WasmEdge_Value Mistyped = Val;
+  Mistyped.Type = WasmEdge_ValTypeGenExternRef();
+  EXPECT_EQ(WasmEdge_ValueGetFuncRef(Mistyped), nullptr);
   WasmEdge_FunctionInstanceDelete(HostFunc);
   WasmEdge_FunctionTypeDelete(FuncType);
 
@@ -837,10 +862,109 @@ TEST(APIUnitTest, Value) {
   Val = WasmEdge_ValueGenExternRef(&Vec);
   EXPECT_TRUE(WasmEdge_ValTypeIsExternRef(Val.Type));
   EXPECT_EQ(WasmEdge_ValueGetFuncRef(Val), nullptr);
+  EXPECT_TRUE(upperRefBytesZero(Val));
   EXPECT_EQ(
       static_cast<std::vector<uint32_t> *>(WasmEdge_ValueGetExternRef(Val))
           ->data()[1],
       2U);
+  Val = WasmEdge_ValueGenExternRef(nullptr);
+  EXPECT_TRUE(WasmEdge_ValueIsNullRef(Val));
+  EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), nullptr);
+  {
+    WasmEdge_FunctionTypeContext *EmptyFuncType =
+        WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+    WasmEdge_FunctionInstanceContext *FuncCxt =
+        WasmEdge_FunctionInstanceCreate(EmptyFuncType, externTerm, nullptr, 0);
+    ASSERT_NE(FuncCxt, nullptr);
+    Val = WasmEdge_ValueGenFuncRef(FuncCxt);
+    Val.Type = WasmEdge_ValTypeGenExternRef();
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(Val), nullptr);
+    WasmEdge_FunctionInstanceDelete(FuncCxt);
+    WasmEdge_FunctionTypeDelete(EmptyFuncType);
+  }
+}
+
+TEST(APIUnitTest, ValueRefRoundTrip) {
+  WasmEdge_ValType RefType = WasmEdge_ValTypeGenExternRef();
+  WasmEdge_FunctionTypeContext *FuncType =
+      WasmEdge_FunctionTypeCreate(&RefType, 1, &RefType, 1);
+  bool ParamZeroed = false;
+  WasmEdge_FunctionInstanceContext *FuncCxt =
+      WasmEdge_FunctionInstanceCreate(FuncType, externEcho, &ParamZeroed, 0);
+  WasmEdge_FunctionTypeDelete(FuncType);
+  ASSERT_NE(FuncCxt, nullptr);
+  WasmEdge_ExecutorContext *ExecCxt = WasmEdge_ExecutorCreate(nullptr, nullptr);
+  ASSERT_NE(ExecCxt, nullptr);
+
+  int32_t Object = 7;
+  WasmEdge_Value P = WasmEdge_ValueGenExternRef(&Object);
+  std::memset(reinterpret_cast<uint8_t *>(&P.Value) + sizeof(uint64_t), 0xA5,
+              sizeof(P.Value) - sizeof(uint64_t));
+  WasmEdge_Value R = WasmEdge_ValueGenI32(-1);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_ExecutorInvoke(ExecCxt, FuncCxt, &P, 1, &R, 1)));
+  EXPECT_TRUE(ParamZeroed);
+  EXPECT_TRUE(WasmEdge_ValTypeIsExternRef(R.Type));
+  EXPECT_TRUE(upperRefBytesZero(R));
+  EXPECT_EQ(WasmEdge_ValueGetExternRef(R), &Object);
+
+  WasmEdge_ExecutorDelete(ExecCxt);
+  WasmEdge_FunctionInstanceDelete(FuncCxt);
+}
+
+TEST(APIUnitTest, ValueGCRefRoundTrip) {
+  // (module
+  //   (type $s (struct (field i32)))
+  //   (type $a (array i32))
+  //   (func (export "struct") (param i32) (result anyref)
+  //     (struct.new $s (local.get 0)))
+  //   (func (export "array") (param i32) (result anyref)
+  //     (array.new $a (local.get 0) (i32.const 1)))
+  //   (func (export "get") (param anyref) (result i32)
+  //     (struct.get $s 0 (ref.cast (ref $s) (local.get 0))))
+  //   (func (export "elem") (param anyref) (result i32)
+  //     (array.get $a (ref.cast (ref $a) (local.get 0)) (i32.const 0))))
+  const std::array<uint8_t, 114> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x5f,
+      0x01, 0x7f, 0x00, 0x5e, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60,
+      0x01, 0x6e, 0x01, 0x7f, 0x03, 0x05, 0x04, 0x02, 0x02, 0x03, 0x03, 0x07,
+      0x1f, 0x04, 0x06, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x00, 0x05,
+      0x61, 0x72, 0x72, 0x61, 0x79, 0x00, 0x01, 0x03, 0x67, 0x65, 0x74, 0x00,
+      0x02, 0x04, 0x65, 0x6c, 0x65, 0x6d, 0x00, 0x03, 0x0a, 0x2c, 0x04, 0x07,
+      0x00, 0x20, 0x00, 0xfb, 0x00, 0x00, 0x0b, 0x09, 0x00, 0x20, 0x00, 0x41,
+      0x01, 0xfb, 0x06, 0x01, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0xfb, 0x16, 0x00,
+      0xfb, 0x02, 0x00, 0x00, 0x0b, 0x0c, 0x00, 0x20, 0x00, 0xfb, 0x16, 0x01,
+      0x41, 0x00, 0xfb, 0x0b, 0x01, 0x0b};
+  WasmEdge_VMContext *VM = WasmEdge_VMCreate(nullptr, nullptr);
+  ASSERT_NE(VM, nullptr);
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBuffer(
+      VM, Wasm.data(), static_cast<uint32_t>(Wasm.size()))));
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VM)));
+  EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VM)));
+  const auto Call = [VM](const char *Name, WasmEdge_Value P,
+                         WasmEdge_Value &R) {
+    return WasmEdge_VMExecute(
+        VM, WasmEdge_StringWrap(Name, static_cast<uint32_t>(std::strlen(Name))),
+        &P, 1, &R, 1);
+  };
+
+  // The guest gets its own object back, not the one allocated after it.
+  WasmEdge_Value Struct = WasmEdge_ValueGenExternRef(nullptr);
+  WasmEdge_Value Array = WasmEdge_ValueGenExternRef(nullptr);
+  WasmEdge_Value R = WasmEdge_ValueGenI32(-1);
+  EXPECT_TRUE(
+      WasmEdge_ResultOK(Call("struct", WasmEdge_ValueGenI32(42), Struct)));
+  EXPECT_TRUE(WasmEdge_ResultOK(Call("array", WasmEdge_ValueGenI32(7), Array)));
+  EXPECT_FALSE(WasmEdge_ValueIsNullRef(Struct));
+  EXPECT_FALSE(WasmEdge_ValueIsNullRef(Array));
+  EXPECT_TRUE(WasmEdge_ResultOK(Call("get", Struct, R)));
+  EXPECT_EQ(WasmEdge_ValueGetI32(R), 42);
+  EXPECT_TRUE(WasmEdge_ResultOK(Call("elem", Array, R)));
+  EXPECT_EQ(WasmEdge_ValueGetI32(R), 7);
+
+  // The array keeps its type, so the cast to the struct type traps.
+  EXPECT_TRUE(isErrMatch(WasmEdge_ErrCode_CastFailed, Call("get", Array, R)));
+  WasmEdge_VMDelete(VM);
 }
 
 TEST(APIUnitTest, String) {
@@ -3691,6 +3815,98 @@ TEST(APIUnitTest, TableGlobalWriteValueType) {
   WasmEdge_GlobalTypeDelete(GlobType);
   WasmEdge_VMDelete(VM);
 }
+
+TEST(APIUnitTest, FunctionInstanceInHeap) {
+  auto *Heap = WasmEdge::Runtime::RefHeap::getGlobal();
+  ASSERT_NE(Heap, nullptr);
+  WasmEdge_FunctionTypeContext *FuncType =
+      WasmEdge_FunctionTypeCreate(nullptr, 0, nullptr, 0);
+  WasmEdge_FunctionInstanceContext *FuncCxt =
+      WasmEdge_FunctionInstanceCreate(FuncType, externTerm, nullptr, 0);
+  ASSERT_NE(FuncCxt, nullptr);
+  EXPECT_NE(Heap->getOffset(FuncCxt), 0U);
+  WasmEdge_FunctionInstanceDelete(FuncCxt);
+  EXPECT_EQ(Heap->getOffset(FuncCxt), 0U);
+
+  FuncCxt = WasmEdge_FunctionInstanceCreate(FuncType, externTerm, nullptr, 0);
+  ASSERT_NE(FuncCxt, nullptr);
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("m");
+  WasmEdge_ModuleInstanceContext *ModCxt = WasmEdge_ModuleInstanceCreate(Name);
+  EXPECT_TRUE(WasmEdge_ResultOK(
+      WasmEdge_ModuleInstanceAddFunction(ModCxt, Name, FuncCxt)));
+  EXPECT_NE(Heap->getOffset(FuncCxt), 0U);
+  WasmEdge_ModuleInstanceDelete(ModCxt);
+  EXPECT_EQ(Heap->getOffset(FuncCxt), 0U);
+  WasmEdge_StringDelete(Name);
+  WasmEdge_FunctionTypeDelete(FuncType);
+}
+
+TEST(APIUnitTest, ModuleInstanceRecordsMissingFunction) {
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("plugin");
+  WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+  WasmEdge_StringDelete(Name);
+  ASSERT_NE(Mod, nullptr);
+  const auto *Inst =
+      reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+          Mod);
+  EXPECT_FALSE(Inst->getHostAddError());
+  Name = WasmEdge_StringCreateByCString("func");
+  EXPECT_FALSE(WasmEdge_ResultOK(
+      WasmEdge_ModuleInstanceAddFunction(Mod, Name, nullptr)));
+  WasmEdge_StringDelete(Name);
+  ASSERT_TRUE(Inst->getHostAddError());
+  EXPECT_EQ(*Inst->getHostAddError(),
+            WasmEdge::ErrCode::Value::WrongInstanceAddress);
+  WasmEdge_ModuleInstanceDelete(Mod);
+}
+
+TEST(APIUnitTest, FinalizedModuleInstanceRecordsNothing) {
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("plugin");
+  WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+  WasmEdge_StringDelete(Name);
+  ASSERT_NE(Mod, nullptr);
+  const auto *Inst =
+      reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+          Mod);
+  Inst->finalizeInstantiation();
+  Name = WasmEdge_StringCreateByCString("func");
+  EXPECT_FALSE(WasmEdge_ResultOK(
+      WasmEdge_ModuleInstanceAddFunction(Mod, Name, nullptr)));
+  WasmEdge_StringDelete(Name);
+  EXPECT_FALSE(Inst->getHostAddError());
+  WasmEdge_ModuleInstanceDelete(Mod);
+}
+
+#if defined(__ELF__) &&                                                        \
+    (defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 24))
+TEST(APIUnitTest, VersionedAddRecordsMissingFunction) {
+  using AddFunctionT =
+      void (*)(WasmEdge_ModuleInstanceContext *, const WasmEdge_String,
+               WasmEdge_FunctionInstanceContext *);
+  auto AddFunction = reinterpret_cast<AddFunctionT>(dlvsym(
+      RTLD_DEFAULT, "WasmEdge_ModuleInstanceAddFunction", "WASMEDGE_0.16"));
+  ASSERT_NE(AddFunction, nullptr);
+  WasmEdge_String Name = WasmEdge_StringCreateByCString("func");
+  for (const bool Finalized : {false, true}) {
+    WasmEdge_ModuleInstanceContext *Mod = WasmEdge_ModuleInstanceCreate(Name);
+    ASSERT_NE(Mod, nullptr);
+    const auto *Inst =
+        reinterpret_cast<const WasmEdge::Runtime::Instance::ModuleInstance *>(
+            Mod);
+    if (Finalized) {
+      Inst->finalizeInstantiation();
+    }
+    AddFunction(Mod, Name, nullptr);
+    EXPECT_EQ(Inst->getHostAddError().has_value(), !Finalized) << Finalized;
+    if (!Finalized && Inst->getHostAddError()) {
+      EXPECT_EQ(*Inst->getHostAddError(),
+                WasmEdge::ErrCode::Value::WrongInstanceAddress);
+    }
+    WasmEdge_ModuleInstanceDelete(Mod);
+  }
+  WasmEdge_StringDelete(Name);
+}
+#endif
 
 TEST(APIUnitTest, ModuleInstance) {
   WasmEdge_String HostName;

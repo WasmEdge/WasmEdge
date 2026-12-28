@@ -231,7 +231,7 @@ ComponentExecutor::instantiateInlineExports(
       // A canonical function has no module of its own: the synthesized
       // instance registers its type.
       if (Func->isHostFunction() && Func->getModule() == nullptr) {
-        ModInst->importHostFunction(Func);
+        EXPECTED_TRY(ModInst->importHostFunction(Func));
       } else {
         ModInst->importFunction(Func);
       }

@@ -26,6 +26,7 @@
 #include "runtime/instance/component/component.h"
 #include "runtime/instance/composite.h"
 #include "runtime/instance/module.h"
+#include "runtime/matcher.h"
 #ifdef WASMEDGE_BUILD_WAT
 #include "wast_parser.h"
 #include "wat/parser.h"
@@ -125,44 +126,21 @@ RefHierarchy hierarchyOf(TypeCode Code) noexcept {
   }
 }
 
-// Give the runtime heap type of the reference R, which is not null. For a
-// type index, the composite type gives StructRef, ArrayRef, or FuncRef.
+// Give the runtime heap type of the reference R, which is not null. The heap
+// offset gives it, and a host object in an extern box gives AnyRef.
 TypeCode runtimeHeapType(const RefVariant &R) noexcept {
-  const auto Code = R.getType().getHeapTypeCode();
-  if (Code != TypeCode::TypeIndex) {
-    return Code;
-  }
-  const auto *Inst = R.getPtr<const Runtime::Instance::CompositeBase>();
-  const auto *ModInst = Inst->getModule();
-  if (ModInst == nullptr) {
-    return TypeCode::FuncRef;
-  }
-  const auto Type = ModInst->getType(Inst->getTypeIndex());
-  if (!Type) {
-    return TypeCode::Epsilon;
-  }
-  switch ((*Type)->getCompositeType().getContentTypeCode()) {
-  case TypeCode::Func:
-    return TypeCode::FuncRef;
-  case TypeCode::Struct:
-    return TypeCode::StructRef;
-  case TypeCode::Array:
-    return TypeCode::ArrayRef;
-  default:
-    return TypeCode::Epsilon;
-  }
+  return Runtime::Matcher::getHeapTypeCode(R).value_or(TypeCode::Epsilon);
 }
 
 // Give the hierarchy of the reference Got. For a type index, the value gives
-// it, and a null value holds the bottom type of its hierarchy.
+// it, and a null value has none.
 RefHierarchy hierarchyOf(const std::pair<ValVariant, ValType> &Got) noexcept {
   if (const auto H = hierarchyOf(Got.second.getHeapTypeCode());
       H != RefHierarchy::None) {
     return H;
   }
   const auto &R = Got.first.get<RefVariant>();
-  return hierarchyOf(R.isNull() ? R.getType().getHeapTypeCode()
-                                : runtimeHeapType(R));
+  return R.isNull() ? RefHierarchy::None : hierarchyOf(runtimeHeapType(R));
 }
 
 // Tell if a reference that is not null, with the runtime heap type Kind, fits
@@ -609,12 +587,10 @@ bool SpecTest::compareResult(const Wast::Result &Expected,
     if (Expected.Value.get<RefVariant>().isNull()) {
       return R.isNull();
     }
-    // The value is not null. Compare the pointer values. An externref can hold
-    // a numeric value.
-    auto ExpPtr = reinterpret_cast<uintptr_t>(
-        Expected.Value.get<RefVariant>().getPtr<void>());
-    auto GotPtr = reinterpret_cast<uintptr_t>(R.getPtr<void>());
-    return static_cast<uint32_t>(ExpPtr) == static_cast<uint32_t>(GotPtr);
+    // The value is not null. Each number of a host reference has one host
+    // object, so the host pointers are the same.
+    const auto *ExpPtr = Expected.Value.get<RefVariant>().getExternPtr<void>();
+    return ExpPtr != nullptr && R.getExternPtr<void>() == ExpPtr;
   };
 
   // These are the scalar numeric types. Compare their bits directly.

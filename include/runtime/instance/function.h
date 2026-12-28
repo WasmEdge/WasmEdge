@@ -17,15 +17,27 @@
 #include "common/symbol.h"
 #include "runtime/hostfunc.h"
 #include "runtime/instance/composite.h"
+#include "runtime/refheap.h"
+#include "runtime/typetable.h"
 
 #include <cstddef>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace WasmEdge {
 namespace Runtime {
+namespace Instance {
+class FunctionInstance;
+} // namespace Instance
+
+template <> struct HeapTraits<Instance::FunctionInstance> {
+  static constexpr HeapKind Kind = HeapKind::Function;
+  static constexpr bool StoresOffset = true;
+};
+
 namespace Instance {
 
 class ModuleInstance;
@@ -35,43 +47,62 @@ public:
   using CompiledFunction = void;
 
   FunctionInstance() = delete;
-  /// Move constructor.
-  FunctionInstance(FunctionInstance &&Inst) noexcept
-      : CompositeBase(Inst.ModInst, Inst.TypeIdx),
-        CompiledCode(Inst.CompiledCode), FuncType(Inst.FuncType),
-        Data(std::move(Inst.Data)) {
-    assuming(ModInst);
+  FunctionInstance(const FunctionInstance &) = delete;
+  FunctionInstance(FunctionInstance &&) = delete;
+  FunctionInstance &operator=(const FunctionInstance &) = delete;
+  FunctionInstance &operator=(FunctionInstance &&) = delete;
+
+  /// Create a function instance in a slot of the global reference heap.
+  template <typename... ArgsT>
+  static Expect<UniqueHeapPtr<FunctionInstance>>
+  create(ArgsT &&...Args) noexcept {
+    EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
+    return Heap->makeUnique<FunctionInstance>(std::forward<ArgsT>(Args)...);
   }
+
+  /// Heap offset of this instance. Every function instance lives in a heap
+  /// slot, which stores its offset in the instance without a heap lookup.
+  uint64_t getHeapOffset() const noexcept { return HeapOffset; }
+
+private:
+  friend class Runtime::RefHeap;
+
   /// Constructor for native function.
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
                    const AST::FunctionType &Type,
                    Span<const std::pair<uint32_t, ValType>> Locs,
-                   AST::InstrView Expr) noexcept
+                   AST::InstrView Expr)
       : CompositeBase(Mod, TIdx), FuncType(Type),
         Data(std::in_place_type_t<WasmFunction>(), Locs, Expr) {
     assuming(ModInst);
   }
   /// Constructor for compiled function.
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
-                   const AST::FunctionType &Type,
-                   Symbol<CompiledFunction> S) noexcept
+                   const AST::FunctionType &Type, Symbol<CompiledFunction> S)
       : CompositeBase(Mod, TIdx), CompiledCode(S.get()), FuncType(Type),
         Data(std::in_place_type_t<Symbol<CompiledFunction>>(), std::move(S)) {
     assuming(ModInst);
   }
   /// Constructors for host function.
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
-                   std::unique_ptr<HostFunctionBase> &&Func) noexcept
+                   std::unique_ptr<HostFunctionBase> &&Func)
       : CompositeBase(Mod, TIdx), FuncType(Func->getFuncType()),
         Data(std::in_place_type_t<std::unique_ptr<HostFunctionBase>>(),
              std::move(Func)) {
     assuming(ModInst);
   }
-  FunctionInstance(std::unique_ptr<HostFunctionBase> &&Func) noexcept
+  FunctionInstance(std::unique_ptr<HostFunctionBase> &&Func)
       : CompositeBase(), FuncType(Func->getFuncType()),
         Data(std::in_place_type_t<std::unique_ptr<HostFunctionBase>>(),
-             std::move(Func)) {}
+             std::move(Func)) {
+    const AST::SubType *Group[] = {&getHostFunc().getDefinedType()};
+    if (auto Id =
+            CanonicalTypeTable::getGlobal().registerRecGroup(Group, 0, {})) {
+      HostTypeId = *Id;
+    }
+  }
 
+public:
   /// Check whether this is a native wasm function.
   bool isWasmFunction() const noexcept {
     return std::holds_alternative<WasmFunction>(Data);
@@ -119,6 +150,11 @@ public:
     return *std::get_if<std::unique_ptr<HostFunctionBase>>(&Data)->get();
   }
 
+  /// Getter for the canonical type id of a host function out of any module.
+  std::optional<uint32_t> getHostCanonicalTypeId() const noexcept {
+    return HostTypeId;
+  }
+
   /// Field offsets read inline by the AOT/JIT compiler for the call_indirect
   /// fast path; offsetof-derived so they follow the target ABI.
 #if defined(__GNUC__) || defined(__clang__)
@@ -156,7 +192,7 @@ private:
     const uint32_t LocalNum;
     AST::InstrVec Instrs;
     WasmFunction(Span<const std::pair<uint32_t, ValType>> Locs,
-                 AST::InstrView Expr) noexcept
+                 AST::InstrView Expr)
         : Locals(Locs.begin(), Locs.end()),
           LocalNum(
               std::accumulate(Locals.begin(), Locals.end(), UINT32_C(0),
@@ -179,6 +215,8 @@ private:
   std::variant<WasmFunction, Symbol<CompiledFunction>,
                std::unique_ptr<HostFunctionBase>>
       Data;
+  std::optional<uint32_t> HostTypeId;
+  uint64_t HeapOffset = 0;
   /// @}
 };
 

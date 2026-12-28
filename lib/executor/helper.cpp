@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <new>
 #include <shared_mutex>
 #include <unordered_set>
 #include <utility>
@@ -37,6 +38,9 @@ Executor::SavedThreadLocal::SavedThreadLocal(
 
   SavedExecutionContext = ExecutionContext;
   ExecutionContext.StopToken = &Ex.StopToken;
+  if (auto *Heap = Runtime::RefHeap::getGlobal()) {
+    ExecutionContext.Heap = &Heap->getDescriptor();
+  }
   ExecutionContext.PendingExnTagAddr =
       reinterpret_cast<void *const *>(&PendingExn.TagInst);
   if (Ex.Stat) {
@@ -359,12 +363,8 @@ Expect<AST::InstrView::iterator> Executor::enterFunction(
     // Push local variables into the stack.
     for (auto &Def : Func.getLocals()) {
       if (Def.second.isRefType()) {
-        // Type the null refs with the bottom heap type of their hierarchy,
-        // which is the type an invocation reports for a null result.
-        const auto BotTypeCode = toBottomType(Func.getModule(), Def.second);
-        RefVariant InitVal(ValType(TypeCode::RefNull, BotTypeCode));
         for (uint32_t I = 0; I < Def.first; I++) {
-          StackMgr.push(InitVal);
+          StackMgr.push(RefVariant());
         }
       } else {
         for (uint32_t I = 0; I < Def.first; I++) {
@@ -483,17 +483,15 @@ Expect<void> Executor::throwException(
         // reuse the one passed in by throw_ref to preserve exnref identity.
         const Runtime::Instance::ExceptionInstance *Inst = ExnInst;
         if (Inst == nullptr) {
-          auto Payload = StackMgr.getTopSpan(AssocValSize);
-          std::vector<ValVariant> Vec(Payload.begin(), Payload.end());
           auto *ModInst = const_cast<Runtime::Instance::ModuleInstance *>(
               StackMgr.getModule());
-          Inst = ModInst->newException(&TagInst, std::move(Vec));
+          EXPECTED_TRY(Inst, ModInst->newException(
+                                 &TagInst, StackMgr.getTopSpan(AssocValSize)));
         }
         if (C.IsAll) {
           StackMgr.eraseValueStack(AssocValSize, 0);
         }
-        StackMgr.push(
-            RefVariant(ValType(TypeCode::Ref, TypeCode::ExnRef), Inst));
+        StackMgr.push(RefVariant::makeException(Inst));
       } else if (C.IsAll) {
         StackMgr.eraseValueStack(AssocValSize, 0);
       }
@@ -701,67 +699,70 @@ void Executor::cleanNumericVal(ValVariant &Val,
   }
 }
 
-ValVariant Executor::packVal(const ValType &Type,
-                             const ValVariant &Val) const noexcept {
-  if (Type.isPackType()) {
-    switch (Type.getCode()) {
-    case TypeCode::I8:
-      if constexpr (Endian::native == Endian::little) {
-        return ValVariant(Val.get<uint32_t>() & 0xFFU);
-      } else {
-        return ValVariant(Val.get<uint32_t>() << 24);
-      }
-    case TypeCode::I16:
-      if constexpr (Endian::native == Endian::little) {
-        return ValVariant(Val.get<uint32_t>() & 0xFFFFU);
-      } else {
-        return ValVariant(Val.get<uint32_t>() << 16);
-      }
-    default:
-      assumingUnreachable();
-    }
+Expect<Runtime::RefHeap::DataView>
+Executor::getDataView(const RefVariant &Ref,
+                      const Runtime::HeapKind Kind) const noexcept {
+  const uint64_t Off = Ref.getOffset();
+  if (Off == 0) {
+    return Unexpect(Kind == Runtime::HeapKind::Struct
+                        ? ErrCode::Value::AccessNullStruct
+                        : ErrCode::Value::AccessNullArray);
   }
-  return Val;
+  auto *Heap = Runtime::RefHeap::getGlobal();
+  if (Heap == nullptr) {
+    return Unexpect(ErrCode::Value::MemoryOutOfBounds);
+  }
+  return Heap->getDataView(Off, Kind);
 }
 
-std::vector<ValVariant>
-Executor::packVals(const ValType &Type,
-                   std::vector<ValVariant> &&Vals) const noexcept {
-  for (uint32_t I = 0; I < Vals.size(); I++) {
-    Vals[I] = packVal(Type, Vals[I]);
+Expect<Runtime::RefHeap::DataView>
+Executor::getDataView(const Runtime::Instance::ModuleInstance *ModInst,
+                      const RefVariant &Ref, const Runtime::HeapKind Kind,
+                      const uint32_t TypeIdx) const noexcept {
+  EXPECTED_TRY(const auto View, getDataView(Ref, Kind));
+  if (!Runtime::CanonicalTypeTable::getGlobal().isSubType(
+          ModInst->getCanonicalTypeId(TypeIdx), View.getHeader().TypeId)) {
+    return Unexpect(ErrCode::Value::MemoryOutOfBounds);
   }
-  return std::move(Vals);
-}
-
-ValVariant Executor::unpackVal(const ValType &Type, const ValVariant &Val,
-                               bool IsSigned) const noexcept {
-  if (Type.isPackType()) {
-    uint32_t Num = Val.get<uint32_t>();
-    switch (Type.getCode()) {
-    case TypeCode::I8:
-      if constexpr (Endian::native == Endian::big) {
-        Num >>= 24;
-      }
-      if (IsSigned) {
-        return static_cast<uint32_t>(static_cast<int8_t>(Num));
-      } else {
-        return static_cast<uint32_t>(static_cast<uint8_t>(Num));
-      }
-    case TypeCode::I16:
-      if constexpr (Endian::native == Endian::big) {
-        Num >>= 16;
-      }
-      if (IsSigned) {
-        return static_cast<uint32_t>(static_cast<int16_t>(Num));
-      } else {
-        return static_cast<uint32_t>(static_cast<uint16_t>(Num));
-      }
-    default:
-      assumingUnreachable();
-    }
-  }
-  return Val;
+  return View;
 }
 
 } // namespace Executor
+
+namespace Runtime::Instance {
+
+Expect<RefHeap::DataView> ModuleInstance::newData(HeapKind Kind,
+                                                  uint32_t TypeIdx,
+                                                  uint32_t Length,
+                                                  uint64_t FieldBytes) {
+  EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
+  EXPECTED_TRY(auto Data, Heap->makeData(Kind, getCanonicalTypeId(TypeIdx),
+                                         Length, FieldBytes));
+  std::unique_lock Lock(Mutex);
+  try {
+    OwnedDataSlots.push_back(std::move(Data.Slot));
+  } catch (const std::bad_alloc &) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  return Data.View;
+}
+
+Expect<ExceptionInstance *>
+ModuleInstance::newException(TagInstance *Tag, Span<const ValVariant> Payload) {
+  std::vector<ValVariant> Values;
+  try {
+    Values.assign(Payload.begin(), Payload.end());
+  } catch (const std::bad_alloc &) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  std::unique_lock Lock(Mutex);
+  if (!reserveMore(OwnedExceptionInsts, 1)) {
+    return Unexpect(ErrCode::Value::RefHeapFull);
+  }
+  EXPECTED_TRY(auto Inst, ExceptionInstance::create(Tag, std::move(Values)));
+  OwnedExceptionInsts.push_back(std::move(Inst));
+  return OwnedExceptionInsts.back().get();
+}
+
+} // namespace Runtime::Instance
 } // namespace WasmEdge

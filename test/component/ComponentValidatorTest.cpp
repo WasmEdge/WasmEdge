@@ -5326,6 +5326,84 @@ TEST(ComponentValidatorTest, AliasExportTarget) {
   }
 }
 
+TEST(ComponentValidatorTest, OuterAliasTypeBoundary) {
+  // Test outer aliases of a type across the boundary of a type.
+  //
+  //   1.  Resource type aliased from a component type.
+  //   2.  Borrow of the resource aliased from a component type.
+  //   3.  Instance type inside a component type.
+  //   4.  Component type inside an instance type.
+  //   5.  Resource type aliased from an instance type.
+  //   6.  Type with no resource aliased from a component type.
+
+  // Resource type aliased from a component type.
+  // (component
+  //   (type (resource (rep i32)))
+  //   (type (component (alias outer 1 0 (type)))))
+  std::array<WasmEdge::Byte, 21> ResourceWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0b, 0x02,
+      0x3f, 0x7f, 0x00, 0x41, 0x01, 0x02, 0x03, 0x02, 0x01, 0x00};
+  // Borrow of the resource aliased from a component type.
+  // (component
+  //   (type (resource (rep i32)))
+  //   (type (borrow 0))
+  //   (type (component (alias outer 1 1 (type)))))
+  std::array<WasmEdge::Byte, 23> BorrowWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0d, 0x03, 0x3f,
+      0x7f, 0x00, 0x68, 0x00, 0x41, 0x01, 0x02, 0x03, 0x02, 0x01, 0x01};
+  // Instance type inside a component type.
+  // (component
+  //   (type (resource (rep i32)))
+  //   (type (component (type (instance (alias outer 2 0 (type)))))))
+  std::array<WasmEdge::Byte, 24> InstanceInComponentWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0e, 0x02, 0x3f,
+      0x7f, 0x00, 0x41, 0x01, 0x01, 0x42, 0x01, 0x02, 0x03, 0x02, 0x02, 0x00};
+  // Component type inside an instance type.
+  // (component
+  //   (type (resource (rep i32)))
+  //   (type (instance (type (component (alias outer 2 0 (type)))))))
+  std::array<WasmEdge::Byte, 24> ComponentInInstanceWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0e, 0x02, 0x3f,
+      0x7f, 0x00, 0x42, 0x01, 0x01, 0x41, 0x01, 0x02, 0x03, 0x02, 0x02, 0x00};
+  // Resource type aliased from an instance type.
+  // (component
+  //   (type (resource (rep i32)))
+  //   (type (instance (alias outer 1 0 (type)))))
+  std::array<WasmEdge::Byte, 21> InstanceWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0b, 0x02,
+      0x3f, 0x7f, 0x00, 0x42, 0x01, 0x02, 0x03, 0x02, 0x01, 0x00};
+  // Type with no resource aliased from a component type.
+  // (component
+  //   (type (record (field "x" u32)))
+  //   (type (component (alias outer 1 0 (type)))))
+  std::array<WasmEdge::Byte, 23> NoResourceWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x0d, 0x02, 0x72,
+      0x01, 0x01, 0x78, 0x79, 0x41, 0x01, 0x02, 0x03, 0x02, 0x01, 0x00};
+
+  const std::pair<Span<const uint8_t>, ErrCode::Value> Cases[] = {
+      {ResourceWasm, ErrCode::Value::ComponentAliasResourceLeak},
+      {BorrowWasm, ErrCode::Value::ComponentAliasResourceLeak},
+      {InstanceInComponentWasm, ErrCode::Value::ComponentAliasResourceLeak},
+      {ComponentInInstanceWasm, ErrCode::Value::ComponentAliasResourceLeak},
+      {InstanceWasm, ErrCode::Value::Success},
+      {NoResourceWasm, ErrCode::Value::Success},
+  };
+  for (size_t I = 0; I < std::size(Cases); ++I) {
+    Loader::Loader Loader(Conf);
+    auto Unit = Loader.parseWasmUnit(Cases[I].first);
+    ASSERT_TRUE(Unit) << I;
+    auto &Comp = std::get<std::unique_ptr<AST::Component::Component>>(*Unit);
+    Validator::Validator V(Conf);
+    auto Res = V.validate(*Comp);
+    if (Cases[I].second == ErrCode::Value::Success) {
+      EXPECT_TRUE(Res) << I;
+    } else {
+      ASSERT_FALSE(Res) << I;
+      EXPECT_EQ(Res.error(), Cases[I].second) << I;
+    }
+  }
+}
+
 TEST(ComponentValidatorTest, InstantiateArgTypeMatch) {
   // Test the type match of instantiation arguments from binaries.
   //

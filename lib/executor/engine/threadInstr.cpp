@@ -61,7 +61,7 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
     {
       std::unique_lock<std::mutex> WaiterLocker(Iterator->second.Mutex);
       if (Iterator->second.Notified) {
-        // Woken by an earlier notify, but still in the map.
+        // Woken before, but still in the map.
         continue;
       }
       Iterator->second.Notified = true;
@@ -73,11 +73,14 @@ Executor::atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
 }
 
 void Executor::atomicNotifyAll() noexcept {
-  // A listed memory stays alive while the lock is held, because its waiters
-  // take the lock to leave.
-  std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
-  for (const auto &Entry : WaitingMemories) {
-    Entry.first->notifyAllWaiters();
+  // A listed waiter stays alive while the lock is held, because its thread
+  // takes the lock to leave.
+  std::unique_lock<std::mutex> Locker(WaitersMutex);
+  for (auto *Waiter : Waiters) {
+    std::unique_lock<std::mutex> WaiterLocker(Waiter->Mutex);
+    Waiter->Cancelled = true;
+    Waiter->Notified = true;
+    Waiter->Cond.notify_all();
   }
 }
 

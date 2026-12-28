@@ -26,7 +26,9 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -631,6 +633,162 @@ TEST(ThreadTest, AtomicNotifyCount) {
       EXPECT_EQ((*WaitResult)[0].first.get<uint32_t>(), 2U);
     }
     EXPECT_TRUE(IsMarked);
+  }
+}
+
+TEST(ThreadTest, CancelAtomicWait) {
+  // Test that a cancel ends the waiting threads of its own VM only.
+  //
+  //   1.  Another thread of the same VM is running Wasm code.
+  //   2.  A thread of another VM is waiting on the same memory.
+  //   3.  A cancelled waiter that is still queued does not take a notify.
+
+  // (module
+  //   (memory (import "env" "memory") 1 1 shared)
+  //   (func (export "wait") (param i64) (result i32)
+  //     (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0)))
+  //   (func (export "notify") (result i32)
+  //     (memory.atomic.notify (i32.const 0) (i32.const 1)))
+  //   (func (export "spin")
+  //     (i32.atomic.store (i32.const 8) (i32.const 1))
+  //     (loop (br_if 0 (i32.eqz (i32.atomic.load (i32.const 12)))))))
+  std::array<WasmEdge::Byte, 123> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x03, 0x60,
+      0x01, 0x7e, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02,
+      0x10, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72,
+      0x79, 0x02, 0x03, 0x01, 0x01, 0x03, 0x04, 0x03, 0x00, 0x01, 0x02, 0x07,
+      0x18, 0x03, 0x04, 0x77, 0x61, 0x69, 0x74, 0x00, 0x00, 0x06, 0x6e, 0x6f,
+      0x74, 0x69, 0x66, 0x79, 0x00, 0x01, 0x04, 0x73, 0x70, 0x69, 0x6e, 0x00,
+      0x02, 0x0a, 0x30, 0x03, 0x0c, 0x00, 0x41, 0x00, 0x41, 0x00, 0x20, 0x00,
+      0xfe, 0x01, 0x02, 0x00, 0x0b, 0x0a, 0x00, 0x41, 0x00, 0x41, 0x01, 0xfe,
+      0x00, 0x02, 0x00, 0x0b, 0x16, 0x00, 0x41, 0x08, 0x41, 0x01, 0xfe, 0x17,
+      0x02, 0x00, 0x03, 0x40, 0x41, 0x0c, 0xfe, 0x10, 0x02, 0x00, 0x45, 0x0d,
+      0x00, 0x0b, 0x0b};
+  // The waits time out by themselves, so a failed check never leaves a thread
+  // behind.
+  constexpr auto Deadline = 5s;
+  constexpr std::chrono::nanoseconds WaitTimeout = 2 * Deadline;
+  std::vector<WasmEdge::RunMode> Modes{WasmEdge::RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(WasmEdge::RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    Conf.getCompilerConfigure().setInterruptible(true);
+    WasmEdge::Runtime::Instance::ModuleInstance Env("env");
+    Env.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1, 1, true)));
+    auto *MemInst = Env.findMemoryExports("memory");
+    ASSERT_NE(MemInst, nullptr);
+    auto Instantiate = [&](WasmEdge::VM::VM &VM) {
+      return VM.registerModule(Env) && VM.loadWasm(Wasm) && VM.validate() &&
+             VM.instantiate();
+    };
+
+    // Yields until the condition holds. Returns false at the deadline.
+    auto WaitUntil = [&](auto &&Condition) {
+      const auto Until = std::chrono::steady_clock::now() + Deadline;
+      while (!Condition()) {
+        if (std::chrono::steady_clock::now() >= Until) {
+          return false;
+        }
+        std::this_thread::yield();
+      }
+      return true;
+    };
+    auto HasWaiters = [&](size_t Count) {
+      return WaitUntil([&]() {
+        std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+        return MemInst->getWaiterMap().size() == Count;
+      });
+    };
+    auto StartWait = [&](WasmEdge::VM::VM &VM) {
+      return VM.asyncExecute("wait",
+                             std::initializer_list<WasmEdge::ValVariant>{
+                                 static_cast<int64_t>(WaitTimeout.count())},
+                             std::initializer_list<WasmEdge::ValType>{
+                                 WasmEdge::ValType(WasmEdge::TypeCode::I64)});
+    };
+    auto ExpectInterrupted = [](auto &AsyncResult) {
+      auto Result = AsyncResult.get();
+      EXPECT_FALSE(Result);
+      if (!Result) {
+        EXPECT_EQ(Result.error(), WasmEdge::ErrCode::Value::Interrupted);
+      }
+    };
+    auto ExpectNotified = [](auto &AsyncResult) {
+      auto Result = AsyncResult.get();
+      EXPECT_TRUE(Result);
+      if (Result) {
+        EXPECT_EQ((*Result)[0].first.template get<uint32_t>(), 0U);
+      }
+    };
+
+    // Another thread of the same VM is running Wasm code.
+    {
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      auto *Flag = MemInst->getPointer<std::atomic<uint32_t> *>(8);
+      auto *Leave = MemInst->getPointer<std::atomic<uint32_t> *>(12);
+      auto Running = VM.asyncExecute("spin");
+      EXPECT_TRUE(WaitUntil([&]() { return Flag->load() != 0; }));
+      auto Waiting = StartWait(VM);
+      EXPECT_TRUE(HasWaiters(1));
+      Waiting.cancel();
+      ExpectInterrupted(Waiting);
+      EXPECT_TRUE(WaitUntil([&]() { return Running.waitFor(0ms); }));
+      Leave->store(1);
+      ExpectInterrupted(Running);
+    }
+
+    // A thread of another VM is waiting on the same memory.
+    {
+      WasmEdge::VM::VM VM(Conf), OtherVM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      ASSERT_TRUE(Instantiate(OtherVM));
+      auto Waiting = StartWait(VM);
+      auto OtherWaiting = StartWait(OtherVM);
+      EXPECT_TRUE(HasWaiters(2));
+      Waiting.cancel();
+      ExpectInterrupted(Waiting);
+      EXPECT_FALSE(OtherWaiting.waitFor(20ms));
+      EXPECT_TRUE(OtherVM.execute("notify"));
+      ExpectNotified(OtherWaiting);
+    }
+
+    // A waiter needs the map lock to leave, so holding it keeps the cancelled
+    // waiter queued.
+    {
+      WasmEdge::VM::VM VM(Conf), OtherVM(Conf);
+      ASSERT_TRUE(Instantiate(VM));
+      ASSERT_TRUE(Instantiate(OtherVM));
+      auto Waiting = StartWait(VM);
+      EXPECT_TRUE(HasWaiters(1));
+      auto OtherWaiting = StartWait(OtherVM);
+      EXPECT_TRUE(HasWaiters(2));
+      std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+      std::thread Canceller([&]() { Waiting.cancel(); });
+      EXPECT_TRUE(WaitUntil([&]() {
+        auto &WaiterMap = MemInst->getWaiterMap();
+        return std::any_of(WaiterMap.begin(), WaiterMap.end(), [](auto &Entry) {
+          std::unique_lock<std::mutex> EntryLock(Entry.second.Mutex);
+          return Entry.second.Notified;
+        });
+      }));
+      Lock.unlock();
+      auto Count = OtherVM.execute("notify");
+      Canceller.join();
+      EXPECT_TRUE(Count);
+      if (Count) {
+        EXPECT_EQ((*Count)[0].first.get<uint32_t>(), 1U);
+      }
+      ExpectNotified(OtherWaiting);
+      ExpectInterrupted(Waiting);
+    }
   }
 }
 

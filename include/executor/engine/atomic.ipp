@@ -5,7 +5,6 @@
 #include "common/types.h"
 #include "executor/executor.h"
 #include "runtime/instance/memory.h"
-#include <experimental/scope.hpp>
 
 #include <cstdint>
 
@@ -401,56 +400,48 @@ Executor::atomicWait(Runtime::Instance::MemoryInstance &MemInst,
     WaiterIterator = WaiterMap.emplace(std::piecewise_construct,
                                        std::forward_as_tuple(Address),
                                        std::forward_as_tuple());
-  }
-
-  {
-    std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
-    ++WaitingMemories[&MemInst];
-  }
-  cxx20::scope_exit ScopeExitHolder([&]() noexcept {
-    {
-      std::unique_lock<std::mutex> Locker(WaiterMapMtx);
-      WaiterMap.erase(WaiterIterator);
-    }
-    std::unique_lock<std::mutex> Locker(WaitingMemoriesMutex);
-    if (auto It = WaitingMemories.find(&MemInst); --It->second == 0) {
-      WaitingMemories.erase(It);
-    }
-  });
-
-  while (true) {
-    std::unique_lock<decltype(WaiterIterator->second.Mutex)> Locker(
-        WaiterIterator->second.Mutex);
-    // Check StopToken while holding the Waiter mutex, before entering wait.
-    // This pairs with notifyAllWaiters() which acquires+releases this mutex
-    // before calling notify_all(), ensuring we either see StopToken here or
-    // get woken by the subsequent notify_all().
-    if (unlikely(StopToken.load(std::memory_order_acquire) != 0)) {
-      return Unexpect(ErrCode::Value::Interrupted);
-    }
-    if (WaiterIterator->second.Notified) {
-      return static_cast<uint64_t>(0); // ok
-    }
-    std::cv_status WaitResult = std::cv_status::no_timeout;
-    if (!Until) {
-      WaiterIterator->second.Cond.wait(Locker);
-    } else {
-      WaitResult = WaiterIterator->second.Cond.wait_until(Locker, *Until);
-    }
+    // stop() marks the listed waiters. A stop that came before is seen here.
+    std::unique_lock<std::mutex> WaitersLocker(WaitersMutex);
+    Waiters.insert(&WaiterIterator->second);
     if (unlikely(StopToken.load(std::memory_order_relaxed) != 0)) {
-      return Unexpect(ErrCode::Value::Interrupted);
-    }
-    if (WaiterIterator->second.Notified) {
-      // Woken by memory.atomic.notify — return "ok" per the spec,
-      // regardless of the current memory value.
-      return static_cast<uint64_t>(0); // ok
-    }
-    if (WaitResult == std::cv_status::timeout) {
-      // Still in the map, so keep memory.atomic.notify from counting it.
+      WaiterIterator->second.Cancelled = true;
       WaiterIterator->second.Notified = true;
-      return static_cast<uint64_t>(2); // Timed-out
     }
   }
+
+  auto &Waiter = WaiterIterator->second;
+  uint64_t Result = 0; // ok
+  {
+    std::unique_lock<std::mutex> Locker(Waiter.Mutex);
+    while (!Waiter.Notified) {
+      if (!Until) {
+        Waiter.Cond.wait(Locker);
+      } else if (Waiter.Cond.wait_until(Locker, *Until) ==
+                     std::cv_status::timeout &&
+                 !Waiter.Notified) {
+        // Still in the map, so keep memory.atomic.notify from counting it.
+        Waiter.Notified = true;
+        Result = 2; // Timed-out
+      }
+    }
+  }
+
+  // Leave the list before the waiter is destroyed. A stop until then counts,
+  // even if the waiter was notified or timed out before.
+  bool IsCancelled = false;
+  {
+    std::unique_lock<std::mutex> Locker(WaitersMutex);
+    Waiters.erase(&Waiter);
+    IsCancelled = Waiter.Cancelled;
+  }
+  {
+    std::unique_lock<std::mutex> Locker(WaiterMapMtx);
+    WaiterMap.erase(WaiterIterator);
+  }
+  if (unlikely(IsCancelled)) {
+    return Unexpect(ErrCode::Value::Interrupted);
+  }
+  return Result;
 }
 
 } // namespace Executor

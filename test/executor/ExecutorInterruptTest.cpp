@@ -181,7 +181,15 @@ TEST(ExecutorInterruptTest, AtomicWait) {
     EXPECT_TRUE(IsDone);
     if (!IsDone) {
       // Release the blocked thread before the VM is destroyed.
-      VM.getActiveModule()->findMemoryExports(Name)->notifyAllWaiters();
+      auto *MemInst = VM.getActiveModule()->findMemoryExports(Name);
+      {
+        std::unique_lock<std::mutex> Lock(MemInst->getWaiterMapMutex());
+        for (auto &Entry : MemInst->getWaiterMap()) {
+          std::unique_lock<std::mutex> EntryLock(Entry.second.Mutex);
+          Entry.second.Notified = true;
+        }
+      }
+      MemInst->notifyAllWaiters();
     }
     auto Result = AsyncResult.get();
     ASSERT_FALSE(Result);

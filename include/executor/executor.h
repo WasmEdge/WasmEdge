@@ -39,7 +39,7 @@
 #include <shared_mutex>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1160,11 +1160,10 @@ private:
   Statistics::Statistics *Stat;
   /// Stop execution
   std::atomic_uint32_t StopToken = 0;
-  /// Memory instances with threads of this Executor waiting on them, and the
-  /// number of these threads (for stop()).
-  std::mutex WaitingMemoriesMutex;
-  std::unordered_map<Runtime::Instance::MemoryInstance *, uint32_t>
-      WaitingMemories;
+  /// Waiters of the threads of this Executor (for stop()). The mutex is taken
+  /// after the one of a waiter map and before the one of a waiter.
+  std::mutex WaitersMutex;
+  std::unordered_set<Runtime::Instance::MemoryInstance::Waiter *> Waiters;
   /// Executor Host Function Handler
   HostFuncHandler HostFuncHelper = {};
   /// Callback for lazy function compilation

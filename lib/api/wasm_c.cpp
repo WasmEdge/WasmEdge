@@ -1326,7 +1326,8 @@ wasm::Val conv_cppval_from_wasmedge(wasm::Store *store,
         make_funcref(store,
                      retrieve_funcinst(v.get<WasmEdge::RefVariant>(), vt)));
   } else if (vt.isExternRefType()) {
-    auto *ref = v.get<WasmEdge::RefVariant>().getPtr<wasm_ref_t>();
+    auto *ref =
+        WasmEdge::retrieveExternRef<wasm_ref_t>(v.get<WasmEdge::RefVariant>());
     return wasm::Val::ref(ref ? ref->copy_ref() : wasm::own<wasm_ref_t>());
   }
   // v128 and other types are not supported in wasm C API yet.
@@ -3090,7 +3091,7 @@ wasm::own<wasm::Ref> wasm::Table::get(wasm::Table::size_t index) const {
           self->store,
           retrieve_funcinst(*res, inst->getTableType().getRefType()));
     } else if (inst->getTableType().getRefType().isExternRefType()) {
-      auto *ref = (*res).getPtr<wasm_ref_t>();
+      auto *ref = WasmEdge::retrieveExternRef<wasm_ref_t>(*res);
       return ref ? ref->copy_ref() : nullptr;
     }
   }

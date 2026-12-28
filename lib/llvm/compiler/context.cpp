@@ -20,6 +20,7 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
     : LLContext(C), LLModule(M),
       Cold(LLVM::Attribute::createEnum(C, LLVM::Core::Cold, 0)),
       NoAlias(LLVM::Attribute::createEnum(C, LLVM::Core::NoAlias, 0)),
+      NoBuiltins(LLVM::Attribute::createString(C, "no-builtins"sv, {})),
       NoInline(LLVM::Attribute::createEnum(C, LLVM::Core::NoInline, 0)),
       NoReturn(LLVM::Attribute::createEnum(C, LLVM::Core::NoReturn, 0)),
       ReadOnly(LLVM::Attribute::createEnum(C, LLVM::Core::ReadOnly, 0)),
@@ -42,24 +43,29 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       Int8PtrTy(Int8Ty.getPointerTo()), Int32PtrTy(Int32Ty.getPointerTo()),
       Int64PtrTy(Int64Ty.getPointerTo()), Int128PtrTy(Int128Ty.getPointerTo()),
       Int8PtrPtrTy(Int8PtrTy.getPointerTo()),
-      ModCtxTy(
-          LLVM::Type::getStructType("ModCtx",
-                                    std::initializer_list<LLVM::Type>{
-                                        // MemoryPtrs
-                                        Int8PtrTy.getPointerTo(),
-                                        // MemorySizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // TableRefs
-                                        Int64x2Ty.getPointerTo().getPointerTo(),
-                                        // TableSizes
-                                        Int64PtrTy.getPointerTo(),
-                                        // Globals
-                                        Int128PtrTy.getPointerTo(),
-                                        // ModuleInst
-                                        Int8PtrTy,
-                                        // Tags
-                                        Int8PtrPtrTy,
-                                    })),
+      ModCtxTy(LLVM::Type::getStructType(
+          "ModCtx",
+          std::initializer_list<LLVM::Type>{
+#if WASMEDGE_ALLOCATOR_IS_STABLE
+              // MemoryPtrs
+              Int8PtrTy.getPointerTo(),
+#else
+              // MemoryPtrs
+              Int8PtrPtrTy.getPointerTo(),
+#endif
+              // MemorySizes
+              Int64PtrTy.getPointerTo(),
+              // TableRefs
+              Int64x2Ty.getPointerTo().getPointerTo().getPointerTo(),
+              // TableSizes
+              Int64PtrTy.getPointerTo(),
+              // Globals
+              Int128PtrTy.getPointerTo(),
+              // ModuleInst
+              Int8PtrTy,
+              // Tags
+              Int8PtrPtrTy,
+          })),
       ModCtxPtrTy(ModCtxTy.getPointerTo()),
       ExecCtxTy(LLVM::Type::getStructType(
           "ExecCtx",
@@ -122,13 +128,6 @@ Compiler::CompileContext::CompileContext(LLVM::Context C, LLVM::Module &M,
       }
       if (!SupportSSSE3 && Feature == "ssse3"sv) {
         SupportSSSE3 = true;
-      }
-      if (!SupportSSE2 && Feature == "sse2"sv) {
-        SupportSSE2 = true;
-      }
-#elif defined(__aarch64__)
-      if (!SupportNEON && Feature == "neon"sv) {
-        SupportNEON = true;
       }
 #endif
     }

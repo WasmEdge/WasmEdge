@@ -129,6 +129,8 @@ WasiExpect<std::tuple<DWORD_, DWORD_, DWORD_>> inline constexpr getOpenFlags(
   case __WASI_OFLAGS_TRUNC:
   case __WASI_OFLAGS_EXCL | __WASI_OFLAGS_TRUNC:
     if (VFSFlags & VFS::Write) {
+      // TRUNCATE_EXISTING is refused without the GENERIC_WRITE bit itself.
+      AccessFlags |= GENERIC_WRITE_;
       CreationDisposition = TRUNCATE_EXISTING_;
     } else {
       CreationDisposition = OPEN_EXISTING_;

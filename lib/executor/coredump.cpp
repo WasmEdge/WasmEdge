@@ -63,8 +63,9 @@ void serializeValue(const Loader::Serializer &Ser, const ValVariant &Val,
                     const ValType &Type, bool ForWasmgdb,
                     std::vector<Byte> &OutVec) noexcept {
   auto PushRaw = [&OutVec](const auto &Num) {
-    Byte Bytes[sizeof(Num)];
-    std::memcpy(Bytes, &Num, sizeof(Num));
+    const auto Raw = EndianValue(Num).le();
+    Byte Bytes[sizeof(Raw)];
+    std::memcpy(Bytes, &Raw, sizeof(Raw));
     OutVec.insert(OutVec.end(), std::begin(Bytes), std::end(Bytes));
   };
   switch (Type.getCode()) {
@@ -615,14 +616,14 @@ AST::DataSection createData(const IndexSpaces &Spaces,
     const auto Size = Mem->getSize();
     const auto Bytes = Mem->getBytes(0, Size);
     assuming(Bytes);
-    const bool Is64 = Mem->getMemoryType().getLimit().is64();
+    const auto &Limit = Mem->getMemoryType().getLimit();
     auto AddSegment = [&](uint64_t Offset, Span<const Byte> Chunk) {
       AST::DataSegment Seg;
       Seg.setMode(AST::DataSegment::DataMode::Active);
       Seg.setIdx(I);
-      AST::Instruction OffsetInstr(Is64 ? OpCode::I64__const
-                                        : OpCode::I32__const);
-      OffsetInstr.setNum(static_cast<uint128_t>(Offset));
+      AST::Instruction OffsetInstr(Limit.is64() ? OpCode::I64__const
+                                                : OpCode::I32__const);
+      OffsetInstr.setNum(emplaceAddr(Offset, Limit.getAddrType()));
       Seg.getExpr().getInstrs() = {OffsetInstr, AST::Instruction(OpCode::End)};
       Seg.getData().assign(Chunk.begin(), Chunk.end());
       Content.push_back(std::move(Seg));

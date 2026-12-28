@@ -223,7 +223,8 @@ struct InfoMismatch {
         GotCompTypes(GotV) {}
 
   /// Case 12: unexpected number of values
-  InfoMismatch(const size_t ExpC, const size_t GotC) noexcept
+  struct CountTag {};
+  InfoMismatch(CountTag, const size_t ExpC, const size_t GotC) noexcept
       : Category(MismatchCategory::Count), ExpCount(ExpC), GotCount(GotC) {}
 
   /// Mismatched category

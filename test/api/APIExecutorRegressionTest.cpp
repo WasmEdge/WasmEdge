@@ -175,6 +175,15 @@ WasmEdge_Result ExternSTLVectorSum(void *, const WasmEdge_CallingFrameContext *,
   return WasmEdge_Result_Success;
 }
 
+// Host function to tell whether an external reference holds a host object.
+WasmEdge_Result ExternIsObject(void *, const WasmEdge_CallingFrameContext *,
+                               const WasmEdge_Value *In, WasmEdge_Value *Out) {
+  // Function type: {externref} -> {i32}
+  void *Ptr = WasmEdge_ValueGetExternRef(In[0]);
+  Out[0] = WasmEdge_ValueGenI32(Ptr != nullptr ? 1 : 0);
+  return WasmEdge_Result_Success;
+}
+
 // Helper function to create the "extern_module" module instance.
 WasmEdge_ModuleInstanceContext *createExternModule() {
   WasmEdge_String HostName;
@@ -296,6 +305,15 @@ WasmEdge_ModuleInstanceContext *createExternModule() {
   WasmEdge_ModuleInstanceAddFunction(HostMod, HostName, HostFunc);
   WasmEdge_StringDelete(HostName);
 
+  // Add host function "is_object": {externref} -> {i32}
+  HostFType = WasmEdge_FunctionTypeCreate(P, 1, R, 1);
+  HostFunc =
+      WasmEdge_FunctionInstanceCreate(HostFType, ExternIsObject, nullptr, 0);
+  WasmEdge_FunctionTypeDelete(HostFType);
+  HostName = WasmEdge_StringCreateByCString("is_object");
+  WasmEdge_ModuleInstanceAddFunction(HostMod, HostName, HostFunc);
+  WasmEdge_StringDelete(HostName);
+
   return HostMod;
 }
 
@@ -304,6 +322,7 @@ TEST(APIExecutorRegressionTest, ExternRef) {
   //
   //   1.  Host functions and class objects.
   //   2.  STL streams and containers.
+  //   3.  References that a module converts from its own.
 
   // Host functions and class objects.
   {
@@ -689,6 +708,123 @@ TEST(APIExecutorRegressionTest, ExternRef) {
     WasmEdge_StringDelete(FuncName);
     EXPECT_TRUE(WasmEdge_ValTypeIsI32(R[0].Type));
     EXPECT_EQ(WasmEdge_ValueGetI32(R[0]), 40 + 50 + 60 + 70 + 80);
+
+    WasmEdge_VMDelete(VMCxt);
+    WasmEdge_ModuleInstanceDelete(HostMod);
+  }
+
+  // References that a module converts from its own.
+  {
+    // (module
+    //   (type (struct (field i32)))
+    //   (type (func (param externref) (result i32)))
+    //   (import "extern_module" "is_object" (func (type 1)))
+    //   (global (export "glob") (mut externref) (ref.null extern))
+    //   (table (export "tab") 1 externref)
+    //   (func (export "pass") (type 1)
+    //     (call 0 (local.get 0)))
+    //   (func (export "pass_any") (type 1)
+    //     (call 0 (extern.convert_any (any.convert_extern (local.get 0)))))
+    //   (func (export "pass_i31") (result i32)
+    //     (call 0 (extern.convert_any (ref.i31 (i32.const 7)))))
+    //   (func (export "pass_struct") (result i32)
+    //     (call 0 (extern.convert_any (struct.new 0 (i32.const 42)))))
+    //   (func (export "wrap_i31") (result externref)
+    //     (extern.convert_any (ref.i31 (i32.const 7))))
+    //   (func (export "store")
+    //     (global.set 0 (extern.convert_any (ref.i31 (i32.const 7))))
+    //     (table.set 0 (i32.const 0)
+    //       (extern.convert_any (struct.new 0 (i32.const 42))))))
+    std::array<uint8_t, 236> Wasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x05, 0x5f,
+        0x01, 0x7f, 0x00, 0x60, 0x01, 0x6f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f,
+        0x60, 0x00, 0x01, 0x6f, 0x60, 0x00, 0x00, 0x02, 0x1b, 0x01, 0x0d, 0x65,
+        0x78, 0x74, 0x65, 0x72, 0x6e, 0x5f, 0x6d, 0x6f, 0x64, 0x75, 0x6c, 0x65,
+        0x09, 0x69, 0x73, 0x5f, 0x6f, 0x62, 0x6a, 0x65, 0x63, 0x74, 0x00, 0x01,
+        0x03, 0x07, 0x06, 0x01, 0x01, 0x02, 0x02, 0x03, 0x04, 0x04, 0x04, 0x01,
+        0x6f, 0x00, 0x01, 0x06, 0x06, 0x01, 0x6f, 0x01, 0xd0, 0x6f, 0x0b, 0x07,
+        0x4c, 0x08, 0x04, 0x67, 0x6c, 0x6f, 0x62, 0x03, 0x00, 0x03, 0x74, 0x61,
+        0x62, 0x01, 0x00, 0x04, 0x70, 0x61, 0x73, 0x73, 0x00, 0x01, 0x08, 0x70,
+        0x61, 0x73, 0x73, 0x5f, 0x61, 0x6e, 0x79, 0x00, 0x02, 0x08, 0x70, 0x61,
+        0x73, 0x73, 0x5f, 0x69, 0x33, 0x31, 0x00, 0x03, 0x0b, 0x70, 0x61, 0x73,
+        0x73, 0x5f, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x04, 0x08, 0x77,
+        0x72, 0x61, 0x70, 0x5f, 0x69, 0x33, 0x31, 0x00, 0x05, 0x05, 0x73, 0x74,
+        0x6f, 0x72, 0x65, 0x00, 0x06, 0x0a, 0x49, 0x06, 0x06, 0x00, 0x20, 0x00,
+        0x10, 0x00, 0x0b, 0x0a, 0x00, 0x20, 0x00, 0xfb, 0x1a, 0xfb, 0x1b, 0x10,
+        0x00, 0x0b, 0x0a, 0x00, 0x41, 0x07, 0xfb, 0x1c, 0xfb, 0x1b, 0x10, 0x00,
+        0x0b, 0x0b, 0x00, 0x41, 0x2a, 0xfb, 0x00, 0x00, 0xfb, 0x1b, 0x10, 0x00,
+        0x0b, 0x08, 0x00, 0x41, 0x07, 0xfb, 0x1c, 0xfb, 0x1b, 0x0b, 0x15, 0x00,
+        0x41, 0x07, 0xfb, 0x1c, 0xfb, 0x1b, 0x24, 0x00, 0x41, 0x00, 0x41, 0x2a,
+        0xfb, 0x00, 0x00, 0xfb, 0x1b, 0x26, 0x00, 0x0b};
+
+    WasmEdge_VMContext *VMCxt = WasmEdge_VMCreate(nullptr, nullptr);
+    WasmEdge_ModuleInstanceContext *HostMod = createExternModule();
+    WasmEdge_Value P[1], R[1];
+    WasmEdge_String FuncName;
+
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMRegisterModuleFromImport(VMCxt, HostMod)));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMLoadWasmFromBuffer(
+        VMCxt, Wasm.data(), static_cast<uint32_t>(Wasm.size()))));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMValidate(VMCxt)));
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_VMInstantiate(VMCxt)));
+
+    // Host object
+    int Object = 0;
+
+    // Test 1: pass the host object -- seen, also through anyref and back
+    P[0] = WasmEdge_ValueGenExternRef(&Object);
+    FuncName = WasmEdge_StringCreateByCString("pass");
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMExecute(VMCxt, FuncName, P, 1, R, 1)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_EQ(WasmEdge_ValueGetI32(R[0]), 1);
+    FuncName = WasmEdge_StringCreateByCString("pass_any");
+    EXPECT_TRUE(
+        WasmEdge_ResultOK(WasmEdge_VMExecute(VMCxt, FuncName, P, 1, R, 1)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_EQ(WasmEdge_ValueGetI32(R[0]), 1);
+
+    // Test 2: pass a reference of the module -- not a host object
+    FuncName = WasmEdge_StringCreateByCString("pass_i31");
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_VMExecute(VMCxt, FuncName, nullptr, 0, R, 1)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_EQ(WasmEdge_ValueGetI32(R[0]), 0);
+    FuncName = WasmEdge_StringCreateByCString("pass_struct");
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_VMExecute(VMCxt, FuncName, nullptr, 0, R, 1)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_EQ(WasmEdge_ValueGetI32(R[0]), 0);
+
+    // Test 3: get a reference of the module -- not null, not a host object
+    FuncName = WasmEdge_StringCreateByCString("wrap_i31");
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_VMExecute(VMCxt, FuncName, nullptr, 0, R, 1)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_TRUE(WasmEdge_ValTypeIsExternRef(R[0].Type));
+    EXPECT_FALSE(WasmEdge_ValueIsNullRef(R[0]));
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(R[0]), nullptr);
+
+    // Test 4: read references of the module from a global and a table
+    FuncName = WasmEdge_StringCreateByCString("store");
+    EXPECT_TRUE(WasmEdge_ResultOK(
+        WasmEdge_VMExecute(VMCxt, FuncName, nullptr, 0, nullptr, 0)));
+    WasmEdge_StringDelete(FuncName);
+    const WasmEdge_ModuleInstanceContext *ModCxt =
+        WasmEdge_VMGetActiveModule(VMCxt);
+    FuncName = WasmEdge_StringCreateByCString("glob");
+    R[0] = WasmEdge_GlobalInstanceGetValue(
+        WasmEdge_ModuleInstanceFindGlobal(ModCxt, FuncName));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_FALSE(WasmEdge_ValueIsNullRef(R[0]));
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(R[0]), nullptr);
+    FuncName = WasmEdge_StringCreateByCString("tab");
+    EXPECT_TRUE(WasmEdge_ResultOK(WasmEdge_TableInstanceGetData(
+        WasmEdge_ModuleInstanceFindTable(ModCxt, FuncName), &R[0], 0)));
+    WasmEdge_StringDelete(FuncName);
+    EXPECT_FALSE(WasmEdge_ValueIsNullRef(R[0]));
+    EXPECT_EQ(WasmEdge_ValueGetExternRef(R[0]), nullptr);
 
     WasmEdge_VMDelete(VMCxt);
     WasmEdge_ModuleInstanceDelete(HostMod);

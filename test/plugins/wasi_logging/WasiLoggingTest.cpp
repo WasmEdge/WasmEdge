@@ -9,6 +9,8 @@
 #include "host/wasi/wasimodule.h"
 #include "runtime/instance/module.h"
 
+#include <array>
+#include <atomic>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <iterator>
@@ -16,6 +18,7 @@
 #include <spdlog/sinks/ostream_sink.h>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -61,6 +64,38 @@ void fillMemContent(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
 }
 
 } // namespace
+
+// Threads that create the first modules together share the loggers. This test
+// runs first: the loggers exist once a module was created.
+TEST(WasiLoggingTest, Module) {
+  using namespace std::literals::string_view_literals;
+  WasmEdge::Plugin::Plugin::loadFromDefaultPaths();
+  const auto *Plugin = WasmEdge::Plugin::Plugin::find("wasi_logging"sv);
+  ASSERT_NE(Plugin, nullptr);
+  const auto *Module = Plugin->findModule("wasi:logging/logging"sv);
+  ASSERT_NE(Module, nullptr);
+
+  std::atomic<bool> Start{false};
+  std::array<std::unique_ptr<WasmEdge::Host::WasiLoggingModule>, 16> Mods;
+  std::vector<std::thread> Threads;
+  for (auto &Mod : Mods) {
+    Threads.emplace_back([&Start, &Mod, Module]() {
+      while (!Start.load()) {
+      }
+      Mod = dynamicPointerCast<WasmEdge::Host::WasiLoggingModule>(
+          Module->create());
+    });
+  }
+  Start.store(true);
+  for (auto &Thread : Threads) {
+    Thread.join();
+  }
+  for (auto &Mod : Mods) {
+    ASSERT_TRUE(Mod);
+    EXPECT_EQ(Mod->getEnv().StdoutLogger, Mods[0]->getEnv().StdoutLogger);
+    EXPECT_EQ(Mod->getEnv().StderrLogger, Mods[0]->getEnv().StderrLogger);
+  }
+}
 
 TEST(WasiLoggingTest, FuncLog) {
   // Test the log function.

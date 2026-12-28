@@ -39,7 +39,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
   const auto ParamTypes = Func->getFuncType().getParamValTypes();
   if (Args.size() != ParamTypes.size()) {
     spdlog::error(ErrCode::Value::FuncSigMismatch);
-    spdlog::error(ErrInfo::InfoMismatch(ParamTypes.size(), Args.size()));
+    spdlog::error(ErrInfo::InfoMismatch(ErrInfo::InfoMismatch::CountTag{},
+                                        ParamTypes.size(), Args.size()));
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Start));
     return Unexpect(ErrCode::Value::FuncSigMismatch);
   }
@@ -77,7 +78,8 @@ ComponentExecutor::instantiate(Runtime::Instance::ComponentInstance &CompInst,
   // The results become values of the instance.
   if (Results.size() != Start.getResult()) {
     spdlog::error(ErrCode::Value::ComponentUnexpectedType);
-    spdlog::error(ErrInfo::InfoMismatch(static_cast<size_t>(Start.getResult()),
+    spdlog::error(ErrInfo::InfoMismatch(ErrInfo::InfoMismatch::CountTag{},
+                                        static_cast<size_t>(Start.getResult()),
                                         Results.size()));
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Comp_Start));
     return Unexpect(ErrCode::Value::ComponentUnexpectedType);

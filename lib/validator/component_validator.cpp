@@ -562,8 +562,9 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   case AST::Component::Alias::TargetType::Export: {
     if (Sort.isCore() &&
         Sort.getCoreSortType() != AST::Component::Sort::CoreSortType::Module) {
-      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
-      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentUnknownExport);
+      spdlog::error("    An instance exports no core sort but a module."sv);
+      return Unexpect(ErrCode::Value::ComponentUnknownExport);
     }
     const bool WantCoreModule = Sort.isCore();
     if (InTypeDecl &&
@@ -626,8 +627,9 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
   }
   case AST::Component::Alias::TargetType::CoreExport: {
     if (!Sort.isCore()) {
-      spdlog::error(ErrCode::Value::ComponentMalformedAliasTarget);
-      return Unexpect(ErrCode::Value::ComponentMalformedAliasTarget);
+      spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
+      spdlog::error("    A core instance exports core sorts only."sv);
+      return Unexpect(ErrCode::Value::ComponentInvalidTypeReference);
     }
     if (InTypeDecl) {
       spdlog::error(ErrCode::Value::ComponentInvalidTypeReference);
@@ -726,10 +728,15 @@ Expect<void> Validator::validate(const AST::Component::Alias &Alias) noexcept {
         spdlog::error("    Aliased type index {} out of bounds."sv, Idx);
         return Unexpect(ErrCode::Value::ComponentTypeIndexOutOfBounds);
       }
-      // A type crossing a component boundary must carry no free resource id.
-      const auto *Inside = Ct == 0 ? nullptr : CompCtx.getScope(Ct - 1);
-      if (Inside != nullptr &&
-          Inside->Kind == Component::ScopeKind::Component) {
+      // A type crossing the boundary of a component or of a component type
+      // must carry no free resource id. An instance type is transparent.
+      bool IsCrossing = false;
+      for (uint32_t Level = 0; Level < Ct && !IsCrossing; ++Level) {
+        const auto Kind = CompCtx.getScope(Level)->Kind;
+        IsCrossing = Kind == Component::ScopeKind::Component ||
+                     Kind == Component::ScopeKind::ComponentType;
+      }
+      if (IsCrossing) {
         std::unordered_set<uint32_t> Ids;
         Component::ExternInfo Probe;
         Probe.Kind = Component::ExternKind::TypeBound;

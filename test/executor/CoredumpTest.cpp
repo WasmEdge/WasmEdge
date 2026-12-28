@@ -26,7 +26,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -145,10 +144,11 @@ public:
       Failed = true;
       return 0;
     }
-    T Result = 0;
-    std::memcpy(&Result, &Content[Pos], sizeof(Result));
-    Pos += sizeof(T);
-    return Result;
+    uint64_t Result = 0;
+    for (uint32_t Shift = 0; Shift < sizeof(T) * 8; Shift += 8) {
+      Result |= static_cast<uint64_t>(Content[Pos++]) << Shift;
+    }
+    return static_cast<T>(Result);
   }
 
   int64_t readS64() noexcept {
@@ -236,8 +236,8 @@ private:
 //   (memory (export "mem") 1)
 //   (global $g (mut i32) (i32.const 42))
 //   (global $h f64 (f64.const 3.5))
-//   (func $inner (param i32) (result i32)
-//     (local i64 f32 f64 v128)
+//   (func $inner (param i32 i64) (result i32)
+//     (local f32 f64 v128)
 //     i32.const 7
 //     local.get 0
 //     i32.const 0
@@ -249,21 +249,23 @@ private:
 //     i32.const 0xcafe
 //     i32.store
 //     i32.const 0x4522f0
+//     i64.const 0x0123456789abcdef
 //     call $inner))
-std::array<WasmEdge::Byte, 153> CoredumpWasm{
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
-    0x01, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00,
-    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x12, 0x02, 0x7f, 0x01, 0x41,
-    0x2a, 0x0b, 0x7c, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c,
-    0x40, 0x0b, 0x07, 0x1e, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x14,
-    0x61, 0x63, 0x63, 0x65, 0x73, 0x73, 0x5f, 0x6f, 0x75, 0x74, 0x5f, 0x6f,
-    0x66, 0x5f, 0x62, 0x6f, 0x75, 0x6e, 0x64, 0x73, 0x00, 0x01, 0x0a, 0x2b,
-    0x02, 0x16, 0x04, 0x01, 0x7e, 0x01, 0x7d, 0x01, 0x7c, 0x01, 0x7b, 0x41,
-    0x07, 0x20, 0x00, 0x41, 0x00, 0x36, 0x02, 0x00, 0x1a, 0x20, 0x00, 0x0b,
-    0x12, 0x00, 0x41, 0x10, 0x41, 0xfe, 0x95, 0x03, 0x36, 0x02, 0x00, 0x41,
-    0xf0, 0xc5, 0x94, 0x02, 0x10, 0x00, 0x0b, 0x00, 0x18, 0x04, 0x6e, 0x61,
-    0x6d, 0x65, 0x01, 0x08, 0x01, 0x00, 0x05, 0x69, 0x6e, 0x6e, 0x65, 0x72,
-    0x07, 0x07, 0x02, 0x00, 0x01, 0x67, 0x01, 0x01, 0x68};
+std::array<WasmEdge::Byte, 162> CoredumpWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60,
+    0x02, 0x7f, 0x7e, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x03, 0x02,
+    0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x06, 0x12, 0x02, 0x7f, 0x01,
+    0x41, 0x2a, 0x0b, 0x7c, 0x00, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0c, 0x40, 0x0b, 0x07, 0x1e, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
+    0x14, 0x61, 0x63, 0x63, 0x65, 0x73, 0x73, 0x5f, 0x6f, 0x75, 0x74, 0x5f,
+    0x6f, 0x66, 0x5f, 0x62, 0x6f, 0x75, 0x6e, 0x64, 0x73, 0x00, 0x01, 0x0a,
+    0x33, 0x02, 0x14, 0x03, 0x01, 0x7d, 0x01, 0x7c, 0x01, 0x7b, 0x41, 0x07,
+    0x20, 0x00, 0x41, 0x00, 0x36, 0x02, 0x00, 0x1a, 0x20, 0x00, 0x0b, 0x1c,
+    0x00, 0x41, 0x10, 0x41, 0xfe, 0x95, 0x03, 0x36, 0x02, 0x00, 0x41, 0xf0,
+    0xc5, 0x94, 0x02, 0x42, 0xef, 0x9b, 0xaf, 0xcd, 0xf8, 0xac, 0xd1, 0x91,
+    0x01, 0x10, 0x00, 0x0b, 0x00, 0x18, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x01,
+    0x08, 0x01, 0x00, 0x05, 0x69, 0x6e, 0x6e, 0x65, 0x72, 0x07, 0x07, 0x02,
+    0x00, 0x01, 0x67, 0x01, 0x01, 0x68};
 
 // Trap the module in an empty directory and parse the generated coredump.
 void runCoredump(bool ForWasmgdb, AST::Module &Output) {
@@ -417,13 +419,13 @@ TEST(CoredumpTest, StackFrames) {
   // The code offset is relative to the first instruction of the function body,
   // the trapping `i32.store` of `$inner` follows three 2 byte instructions.
   EXPECT_EQ(Reader.readU32(), 6U);
-  // `$inner` has one i32 parameter and the i64, f32, f64, and v128 locals. The
-  // format has no encoding for a v128 value, so it is dumped as missing.
+  // `$inner` has the i32 and i64 parameters and the f32, f64, and v128 locals.
+  // The format has no encoding for a v128 value, so it is dumped as missing.
   ASSERT_EQ(Reader.readU32(), 5U);
   EXPECT_EQ(Reader.readValue(false, Value), 0x7F);
   EXPECT_EQ(Value, INT64_C(0x4522f0));
   EXPECT_EQ(Reader.readValue(false, Value), 0x7E);
-  EXPECT_EQ(Value, INT64_C(0));
+  EXPECT_EQ(Value, INT64_C(0x0123456789abcdef));
   EXPECT_EQ(Reader.readValue(false, Value), 0x7D);
   EXPECT_EQ(Reader.readValue(false, Value), 0x7C);
   EXPECT_EQ(Reader.readValue(false, Value), 0x01);
@@ -435,9 +437,9 @@ TEST(CoredumpTest, StackFrames) {
   EXPECT_EQ(Reader.readByte(), 0x00);
   EXPECT_EQ(Reader.readU32(), 0U);
   EXPECT_EQ(Reader.readU32(), 1U);
-  // The `call` of the caller follows a 2 byte, a 4 byte, a 3 byte and a 5 byte
-  // instruction.
-  EXPECT_EQ(Reader.readU32(), 14U);
+  // The `call` of the caller follows a 2 byte, a 4 byte, a 3 byte, a 5 byte and
+  // a 10 byte instruction.
+  EXPECT_EQ(Reader.readU32(), 24U);
   EXPECT_EQ(Reader.readU32(), 0U);
   EXPECT_EQ(Reader.readU32(), 0U);
 
@@ -481,7 +483,7 @@ TEST(CoredumpTest, Wasmgdb) {
   EXPECT_EQ(Reader.readValue(true, Value), 0x7F);
   EXPECT_EQ(Value, INT64_C(0x4522f0));
   EXPECT_EQ(Reader.readValue(true, Value), 0x7E);
-  EXPECT_EQ(Value, INT64_C(0));
+  EXPECT_EQ(Value, INT64_C(0x0123456789abcdef));
   EXPECT_EQ(Reader.readValue(true, Value), 0x7D);
   EXPECT_EQ(Reader.readValue(true, Value), 0x7C);
   EXPECT_EQ(Reader.readValue(true, Value), 0x01);
@@ -489,7 +491,7 @@ TEST(CoredumpTest, Wasmgdb) {
   EXPECT_EQ(Reader.readByte(), 0x00);
   EXPECT_EQ(Reader.readU32(), 0U);
   EXPECT_EQ(Reader.readU32(), 1U);
-  EXPECT_EQ(Reader.readU32(), 14U);
+  EXPECT_EQ(Reader.readU32(), 24U);
   EXPECT_EQ(Reader.readU32(), 0U);
   EXPECT_EQ(Reader.readU32(), 0U);
 
@@ -1125,6 +1127,44 @@ TEST(CoredumpTest, Tables) {
       EXPECT_TRUE(Reader.isEnd());
     }
   }
+}
+
+TEST(CoredumpTest, Memory64) {
+  // Test coredump data segments for 64-bit memory.
+  //
+  //   1.  Encode the segment offset with i64.const.
+  //   2.  Restore the data at the original offset.
+
+  // The segments of a 64-bit memory have i64.const offsets.
+  CoredumpState State;
+  // (module (memory i64 1) (data (i64.const 1024) "\fe\ca"))
+  const std::array<WasmEdge::Byte, 24> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x05, 0x03, 0x01, 0x04,
+      0x01, 0x0b, 0x09, 0x01, 0x00, 0x42, 0x80, 0x08, 0x0b, 0x02, 0xfe, 0xca};
+  ASSERT_TRUE(State.VM->loadWasm(Wasm));
+  ASSERT_TRUE(State.VM->validate());
+  ASSERT_TRUE(State.VM->instantiate());
+  const std::array Modules{State.VM->getActiveModule()};
+  Coredump::Request Req;
+  Req.Modules = Modules;
+  AST::Module Mod;
+  ASSERT_NO_FATAL_FAILURE(State.generate(Req, Mod));
+  ASSERT_EQ(Mod.getDataSection().getContent().size(), 1U);
+  const auto &Seg = Mod.getDataSection().getContent()[0];
+  ASSERT_EQ(Seg.getExpr().getInstrs().size(), 2U);
+  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getOpCode(), OpCode::I64__const);
+  EXPECT_EQ(Seg.getExpr().getInstrs()[0].getNum().get<uint64_t>(), 1024U);
+
+  // A restore puts the data back at its offset.
+  auto *Target = const_cast<Runtime::Instance::ModuleInstance *>(Modules[0]);
+  auto &Mem = *Target->getMemoryInstances()[0];
+  ASSERT_TRUE(Mem.fillBytes(0xA5, 0, Mem.getSize()));
+  const std::array Targets{Target};
+  ASSERT_TRUE(Coredump::restore({Targets, State.Path}));
+  const auto Bytes = Mem.getBytes(1024, 2);
+  ASSERT_TRUE(Bytes);
+  EXPECT_EQ((*Bytes)[0], 0xFE);
+  EXPECT_EQ((*Bytes)[1], 0xCA);
 }
 
 TEST(CoredumpTest, References) {

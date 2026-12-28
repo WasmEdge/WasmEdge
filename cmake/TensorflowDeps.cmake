@@ -12,11 +12,11 @@ endif()
 function(wasmedge_setup_tf_variables)
   # Set the system name and hash of TF and TFLite releases.
   if(ANDROID)
-    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
       set(WASMEDGE_TENSORFLOW_SYSTEM_NAME "android_aarch64" PARENT_SCOPE)
       set(WASMEDGE_TENSORFLOW_DEPS_TFLITE_HASH "3937cf406d198f633f0a5af9a9e8f599e9de4c26654cd6ba3a30ec55e910c7c2" PARENT_SCOPE)
     else()
-      message(FATAL_ERROR "Unsupported architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+      message(FATAL_ERROR "Unsupported Android ABI: ${CMAKE_ANDROID_ARCH_ABI}")
     endif()
   elseif(APPLE)
     if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" OR CMAKE_SYSTEM_PROCESSOR STREQUAL "AMD64")
@@ -151,6 +151,7 @@ endfunction()
 function(wasmedge_setup_tflite_target target)
   wasmedge_setup_tf_headers()
   wasmedge_setup_tflite_lib()
+  set(WASMEDGE_TENSORFLOW_DEPS_TFLITE_LIB ${WASMEDGE_TENSORFLOW_DEPS_TFLITE_LIB} PARENT_SCOPE)
   target_include_directories(${target}
     PUBLIC
     ${WASMEDGE_TENSORFLOW_DEPS_HEADERS}

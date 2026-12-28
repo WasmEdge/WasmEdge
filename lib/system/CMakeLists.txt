@@ -26,4 +26,9 @@ if(WIN32)
     dbghelp
     ws2_32
   )
+else()
+  target_link_libraries(wasmedgeSystem
+    PRIVATE
+    dl
+  )
 endif()

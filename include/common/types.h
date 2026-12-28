@@ -322,6 +322,9 @@ public:
 
 private:
   union {
+    // Compiled code passes a ValType to the runtime as an i64, so both need the
+    // same alignment.
+    uint64_t Value;
     uint8_t Raw[8];
     struct {
       uint16_t Padding;
@@ -631,8 +634,11 @@ retrieveFuncRef(const RefVariant &Val) {
   return Val.getPtr<Runtime::Instance::FunctionInstance>();
 }
 
-template <typename T> inline T &retrieveExternRef(const RefVariant &Val) {
-  return *Val.getPtr<T>();
+template <typename T> inline T *retrieveExternRef(const RefVariant &Val) {
+  if (!Val.getType().isExternRefType()) {
+    return nullptr;
+  }
+  return Val.getPtr<T>();
 }
 
 // <<<<<<<< Functions to retrieve reference inners <<<<<<<<<<<<<<<<<<<<<<<<<<<<<

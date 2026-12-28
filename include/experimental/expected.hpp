@@ -1738,7 +1738,7 @@ constexpr bool operator!=(const expected<T1, E1> &x,
     return x.error() != y.error();
   }
   if constexpr (is_void_v<T1> && is_void_v<T2>) {
-    return true;
+    return false;
   } else {
     return *x != *y;
   }
@@ -1758,12 +1758,12 @@ operator==(const T2 &v, const expected<T1, E1> &x) {
 template <class T1, class E1, class T2>
 constexpr enable_if_t<!is_void_v<T1> && !is_void_v<T2>, bool>
 operator!=(const expected<T1, E1> &x, const T2 &v) {
-  return bool(x) ? *x != v : false;
+  return bool(x) ? *x != v : true;
 }
 template <class T1, class E1, class T2>
 constexpr enable_if_t<!is_void_v<T1> && !is_void_v<T2>, bool>
 operator!=(const T2 &v, const expected<T1, E1> &x) {
-  return bool(x) ? *x != v : false;
+  return bool(x) ? *x != v : true;
 }
 
 // 4.9, Comparison with unexpected<E>

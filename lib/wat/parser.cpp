@@ -73,6 +73,7 @@ Expect<AST::Module> Parser::parseModule(std::string_view Src) {
   Mod = AST::Module();
   Syms.clear();
   Order = {};
+  HasDataIdx = false;
   ImportCounts = {};
   FuncTypeIndices.clear();
   FuncTypesSeen = 0;

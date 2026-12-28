@@ -449,6 +449,9 @@ private:
     bool HasTagDef = false;
     bool HasStart = false;
   } Order;
+  // An instruction names a data segment, so the binary form needs the data
+  // count section. parseModule() resets it for each module.
+  bool HasDataIdx = false;
   // The count of the imports of each external type. parseModule() resets it for
   // each module.
   static constexpr size_t ExternCount =

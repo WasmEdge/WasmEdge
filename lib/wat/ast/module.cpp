@@ -225,7 +225,7 @@ void Parser::finalizeModule() {
   // binary loader rejects it before the Bulk Memory and Reference Types
   // proposals. A serialized module then loads with the same configuration.
   auto &DataSec = Mod.getDataSection().getContent();
-  if (!DataSec.empty() && hasSegmentIds()) {
+  if ((!DataSec.empty() || HasDataIdx) && hasSegmentIds()) {
     Mod.getDataCountSection().setContent(static_cast<uint32_t>(DataSec.size()));
   }
 }

@@ -928,6 +928,41 @@ TEST(WatConverterTest, SegmentId) {
   }
 }
 
+// The binary loader rejects an instruction with a data index in a module
+// that has no data count section.
+TEST(WatConverterTest, DataCount) {
+  // Test the data count section.
+  //
+  //   1.  A data segment gives the section.
+  //   2.  An instruction with a data index gives it with no segment.
+  //   3.  A module with neither has none.
+
+  // A data segment gives the section.
+  EXPECT_EQ(parse("(module (memory 1) (data (i32.const 0) \"a\"))")
+                .getDataCountSection()
+                .getContent(),
+            1U);
+
+  // An instruction with a data index gives it with no segment.
+  EXPECT_EQ(
+      parse("(module (func (data.drop 0)))").getDataCountSection().getContent(),
+      0U);
+  EXPECT_EQ(parse("(module (memory 1) (func (memory.init 0 "
+                  "(i32.const 0) (i32.const 0) (i32.const 0))))")
+                .getDataCountSection()
+                .getContent(),
+            0U);
+  EXPECT_EQ(parse("(module (type $a (array i8)) (func (drop "
+                  "(array.new_data $a 0 (i32.const 0) (i32.const 0)))))")
+                .getDataCountSection()
+                .getContent(),
+            0U);
+
+  // A module with neither has none.
+  EXPECT_FALSE(
+      parse("(module (func))").getDataCountSection().getContent().has_value());
+}
+
 // A table use needs an offset. An active segment with no explicit reftype
 // holds (ref func) references. The type of the table does not change it.
 TEST(WatConverterTest, ActiveElemForms) {

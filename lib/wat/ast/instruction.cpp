@@ -971,11 +971,13 @@ Expect<uint32_t> Parser::convertMemControlOp(Cursor &C, OpCode Code,
     if (MemIdx) {
       EXPECTED_TRY(checkMemIdxProposal());
     }
+    HasDataIdx = true;
     return Instrs.appendIndices(Code, MemIdx.value_or(0), DataIdx, Offset);
   }
   // data.drop dataidx
   case OpCode::Data__drop: {
     EXPECTED_TRY(auto DataIdx, takeIdx(C, SymbolTable::IndexSpace::Data));
+    HasDataIdx = true;
     return Instrs.appendIndex(Code, DataIdx, Offset);
   }
   default:
@@ -1041,6 +1043,7 @@ Expect<uint32_t> Parser::convertGCOp(Cursor &C, OpCode Code, uint32_t Offset,
   case OpCode::Array__init_data: {
     EXPECTED_TRY(auto TypeIdx, takeTypeIdx(C));
     EXPECTED_TRY(auto DataIdx, takeIdx(C, SymbolTable::IndexSpace::Data));
+    HasDataIdx = true;
     return Instrs.appendIndices(Code, TypeIdx, DataIdx, Offset);
   }
   // array.copy typeidx typeidx

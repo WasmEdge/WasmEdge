@@ -1157,6 +1157,39 @@ TEST(FaultTest, ChainedHandlerKeepsTrap) {
   });
 }
 
+TEST(FaultTest, FileOutputKeepsHandlers) {
+  // Test the output of a compiled file after the runtime installed its
+  // handlers. LLVM installs handlers of its own at the first temporary file of
+  // a process.
+  //
+  //   1.  The actions of the fault signals stay the same.
+  //   2.  A guest fault still traps.
+  expectChild([] {
+    constexpr std::array<int, 3> Signals{SIGSEGV, SIGBUS, SIGFPE};
+    Runner R;
+    ASSERT_TRUE(R.isValid());
+    EXPECT_EQ(R.run("base"), kSuccess);
+    std::array<struct sigaction, 3> Before{};
+    for (size_t I = 0; I < Signals.size(); ++I) {
+      ASSERT_EQ(sigaction(Signals[I], nullptr, &Before[I]), 0);
+    }
+    const UniversalFile File(SmallWasm);
+    ASSERT_TRUE(File);
+
+    // 1.
+    for (size_t I = 0; I < Signals.size(); ++I) {
+      struct sigaction After{};
+      ASSERT_EQ(sigaction(Signals[I], nullptr, &After), 0);
+      EXPECT_EQ(After.sa_sigaction, Before[I].sa_sigaction) << Signals[I];
+      EXPECT_EQ(After.sa_flags, Before[I].sa_flags) << Signals[I];
+    }
+
+    // 2.
+    EXPECT_EQ(R.run("oob"), kOutOfBounds);
+    EXPECT_EQ(R.run("base"), kSuccess);
+  });
+}
+
 TEST(FaultTest, EmbedderHandlerChains) {
   // Test the handlers of two independent runtime copies and of the embedder.
   //

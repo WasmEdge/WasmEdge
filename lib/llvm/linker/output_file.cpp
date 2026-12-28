@@ -7,6 +7,7 @@
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "linker/writer.h"
+#include "system/fault.h"
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/FileSystem.h>
@@ -60,7 +61,12 @@ Expect<TempFile> createUniqueSibling(const std::filesystem::path &Output,
                     u8string(Directory), Error.message());
       return Unexpect(ErrCode::Value::IllegalPath);
     }
-    llvm::sys::RemoveFileOnSignal(Path);
+    Fault::keepHandlers(
+        [](const void *Data) {
+          llvm::sys::RemoveFileOnSignal(
+              *static_cast<const std::string *>(Data));
+        },
+        &Path);
     return TempFile{u8path(Path), File};
   }
   spdlog::error("cannot create a temporary file in {}: {}"sv,

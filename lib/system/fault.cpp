@@ -596,4 +596,32 @@ Expect<void> Fault::installHandlers() noexcept {
 #endif
 }
 
+void Fault::keepHandlers(void (*F)(const void *), const void *Data) {
+#if WASMEDGE_OS_WINDOWS
+  F(Data);
+#else
+  struct ActionKeeper {
+    ActionKeeper() noexcept {
+      for (size_t I = 0; I < kSignalCount; ++I) {
+        IsRead[I] = sigaction(kSignals[I], nullptr, &Before[I]) == 0;
+      }
+    }
+    ~ActionKeeper() noexcept {
+      for (size_t I = 0; I < kSignalCount; ++I) {
+        struct sigaction After{};
+        if (IsRead[I] && sigaction(kSignals[I], nullptr, &After) == 0 &&
+            !isSameAction(After, Before[I])) {
+          sigaction(kSignals[I], &Before[I], nullptr);
+        }
+      }
+    }
+    struct sigaction Before[kSignalCount] = {};
+    bool IsRead[kSignalCount] = {};
+  };
+  const std::lock_guard Lock(getHandlerState().Mutex);
+  const ActionKeeper Keeper;
+  F(Data);
+#endif
+}
+
 } // namespace WasmEdge

@@ -68,6 +68,11 @@ public:
   /// Retries the signals whose install failed before. Takes the install lock.
   static Expect<void> installHandlers() noexcept;
 
+  /// Run `F` with `Data`, and then put back each action of a fault signal that
+  /// it changed. Holds the install lock, so `F` must not enter compiled code.
+  /// For a function of a library that installs signal handlers.
+  static void keepHandlers(void (*F)(const void *), const void *Data);
+
 private:
   friend struct FaultAccess;
 

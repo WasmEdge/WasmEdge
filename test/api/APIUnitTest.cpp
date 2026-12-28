@@ -2814,6 +2814,24 @@ TEST(APIUnitTest, ExecutorWithStatistics) {
   EXPECT_GT(WasmEdge_StatisticsGetTotalCost(Stat), 0ULL);
   EXPECT_EQ(WasmEdge_StatisticsGetTotalCost(nullptr), 0ULL);
 
+  // Statistics keep the cost limit set before the executor creation
+  WasmEdge_StatisticsContext *StatLimit = WasmEdge_StatisticsCreate();
+  WasmEdge_StatisticsSetCostLimit(StatLimit, 1ULL);
+  WasmEdge_ExecutorContext *ExecLimit =
+      WasmEdge_ExecutorCreate(Conf, StatLimit);
+  EXPECT_NE(ExecLimit, nullptr);
+  FuncName = WasmEdge_StringCreateByCString("func-mul-2");
+  FuncCxt = WasmEdge_ModuleInstanceFindFunction(ModCxt, FuncName);
+  EXPECT_NE(FuncCxt, nullptr);
+  WasmEdge_StringDelete(FuncName);
+  P[0] = WasmEdge_ValueGenI32(123);
+  P[1] = WasmEdge_ValueGenI32(456);
+  EXPECT_TRUE(
+      isErrMatch(WasmEdge_ErrCode_CostLimitExceeded,
+                 WasmEdge_ExecutorInvoke(ExecLimit, FuncCxt, P, 2, R, 2)));
+  WasmEdge_ExecutorDelete(ExecLimit);
+  WasmEdge_StatisticsDelete(StatLimit);
+
   // Statistics clear
   WasmEdge_StatisticsClear(Stat);
   EXPECT_TRUE(true);

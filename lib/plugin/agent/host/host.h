@@ -39,7 +39,7 @@ public:
   ModelTable &modelHandles() noexcept { return Handles; }
   /// The tools that tools.list and tools.call serve; null when no tool was
   /// given.
-  void setTools(std::unique_ptr<ToolRegistry> Registry) noexcept;
+  void setTools(std::shared_ptr<ToolRegistry> Registry) noexcept;
   ToolRegistry *tools() noexcept { return Tools.get(); }
 
   /// Clears the cancel flag and drains the cancel wake, before each run.
@@ -66,7 +66,7 @@ private:
   SessionStore &Session;
   std::string CacheScope;
   ModelTable Handles;
-  std::unique_ptr<ToolRegistry> Tools;
+  std::shared_ptr<ToolRegistry> Tools;
   std::atomic<bool> Cancelled{false};
   std::atomic<bool> Ended{false};
   std::optional<WakeSource> CancelWake;

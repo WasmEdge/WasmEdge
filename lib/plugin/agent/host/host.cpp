@@ -23,7 +23,7 @@ AgentHost::AgentHost(ModelRegistry Models, SessionStore &Session,
 
 AgentHost::~AgentHost() noexcept = default;
 
-void AgentHost::setTools(std::unique_ptr<ToolRegistry> Registry) noexcept {
+void AgentHost::setTools(std::shared_ptr<ToolRegistry> Registry) noexcept {
   Tools = std::move(Registry);
 }
 

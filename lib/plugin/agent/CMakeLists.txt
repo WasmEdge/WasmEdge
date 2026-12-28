@@ -20,9 +20,11 @@ wasmedge_add_library(wasmedgeAgent
   core/responses.cpp
   core/session.cpp
   core/text.cpp
+  driver/engine.cpp
   driver/gueststreams.cpp
   driver/printer.cpp
   driver/runner.cpp
+  driver/stopsignals.cpp
   host/framewait.cpp
   host/host.cpp
   host/instances.cpp

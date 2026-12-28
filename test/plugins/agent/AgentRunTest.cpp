@@ -10,8 +10,10 @@
 #include "core/text.h"
 #include "driver/gueststreams.h"
 #include "driver/runner.h"
+#include "driver/stopsignals.h"
 #include "fixtures.h"
 #include "options/options.h"
+#include "system/wake.h"
 #include "testserver.h"
 #include "wit/lines.h"
 
@@ -778,6 +780,26 @@ TEST(AgentRunTest, Driver) {
     const auto Seen = Server.requests();
     ASSERT_EQ(Seen.size(), 1U);
     EXPECT_EQ(Seen[0].Head.rfind("POST /v1/responses HTTP/1.1\r\n", 0), 0U);
+  }
+}
+
+// Test the end of the signal handler while a signal is on its way: it does not
+// use the wake source after that.
+TEST(AgentRunTest, StopSignals) {
+  for (int I = 0; I < 200; ++I) {
+    const auto Wake = WakeSource::create();
+    ASSERT_TRUE(Wake);
+    std::thread Raiser;
+    {
+      const StopSignals Signals(*Wake, {SIGINT});
+      Raiser = std::thread([]() { std::raise(SIGINT); });
+      while (StopSignals::Count.load() == 0) {
+        std::this_thread::yield();
+      }
+    }
+    Wake->drain();
+    Raiser.join();
+    EXPECT_FALSE(Wake->drain()) << I;
   }
 }
 

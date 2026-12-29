@@ -268,6 +268,7 @@ Expect<ErrNo> setInput(WasiNNEnvironment &Env, WASINN::Graph &G,
     CxtRef.VisionInputChunks.reset(mtmd_input_chunks_init());
     mtmd_input_text MtmdText;
     MtmdText.text = Prompt.c_str();
+    MtmdText.text_len = Prompt.size();
     MtmdText.add_special = AddSpecial;
     MtmdText.parse_special = ParseSpecial;
     std::vector<const mtmd_bitmap *> BitmapsPtr = Bitmaps.c_ptr();

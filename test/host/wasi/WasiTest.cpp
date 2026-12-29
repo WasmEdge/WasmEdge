@@ -265,12 +265,32 @@ enum class ServerAction {
   Recv,
 };
 
+// Change the flags under the mutex. Otherwise the other thread can miss the
+// notification between its check of the flag and its sleep.
+void postAction(std::atomic<ServerAction> &Action, ServerAction Act,
+                std::condition_variable &ActionRequested,
+                std::mutex &Mutex) noexcept {
+  {
+    std::lock_guard<std::mutex> Lock(Mutex);
+    Action.store(Act);
+  }
+  ActionRequested.notify_one();
+}
+
+void postDone(std::mutex &Mutex, std::condition_variable &ActionProcessed,
+              std::atomic_bool &ActionDone) noexcept {
+  {
+    std::lock_guard<std::mutex> Lock(Mutex);
+    ActionDone.store(true);
+  }
+  ActionProcessed.notify_one();
+}
+
 void requestAction(std::atomic<ServerAction> &Action, ServerAction Act,
                    std::condition_variable &ActionRequested, std::mutex &Mutex,
                    std::condition_variable &ActionProcessed,
                    std::atomic_bool &ActionDone) noexcept {
-  Action.store(Act);
-  ActionRequested.notify_one();
+  postAction(Action, Act, ActionRequested, Mutex);
   {
     std::unique_lock<std::mutex> Lock(Mutex);
     ActionProcessed.wait(Lock, [&]() { return ActionDone.exchange(false); });
@@ -737,8 +757,7 @@ TEST(WasiTest, PollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(WasiSockAccept.run(
@@ -788,8 +807,7 @@ TEST(WasiTest, PollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -817,8 +835,7 @@ TEST(WasiTest, PollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -1102,8 +1119,7 @@ TEST(WasiTest, PollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 
@@ -1211,8 +1227,7 @@ TEST(WasiTest, PollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(WasiSockAccept.run(
@@ -1262,8 +1277,7 @@ TEST(WasiTest, PollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -1291,8 +1305,7 @@ TEST(WasiTest, PollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -1579,8 +1592,7 @@ TEST(WasiTest, PollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 
@@ -1688,8 +1700,7 @@ TEST(WasiTest, PollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(
@@ -1740,8 +1751,7 @@ TEST(WasiTest, PollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -1769,8 +1779,7 @@ TEST(WasiTest, PollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -2058,8 +2067,7 @@ TEST(WasiTest, PollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 
@@ -2167,8 +2175,7 @@ TEST(WasiTest, PollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(
@@ -2219,8 +2226,7 @@ TEST(WasiTest, PollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -2248,8 +2254,7 @@ TEST(WasiTest, PollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -2536,8 +2541,7 @@ TEST(WasiTest, PollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 }
@@ -2653,8 +2657,7 @@ TEST(WasiTest, EpollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(WasiSockAccept.run(
@@ -2704,8 +2707,7 @@ TEST(WasiTest, EpollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -2733,8 +2735,7 @@ TEST(WasiTest, EpollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -3022,8 +3023,7 @@ TEST(WasiTest, EpollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 
@@ -3131,8 +3131,7 @@ TEST(WasiTest, EpollOneoffSocket) {
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
 
           // accept port
           EXPECT_TRUE(WasiSockAccept.run(
@@ -3182,8 +3181,7 @@ TEST(WasiTest, EpollOneoffSocket) {
           EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
           EXPECT_EQ(NWritten, Data.size());
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         case ServerAction::Recv: {
@@ -3211,8 +3209,7 @@ TEST(WasiTest, EpollOneoffSocket) {
             }
           }
 
-          ActionDone.store(true);
-          ActionProcessed.notify_one();
+          postDone(Mutex, ActionProcessed, ActionDone);
           continue;
         }
         }
@@ -3499,8 +3496,7 @@ TEST(WasiTest, EpollOneoffSocket) {
       Env.fini();
     }
 
-    Action.store(ServerAction::Stop);
-    ActionRequested.notify_one();
+    postAction(Action, ServerAction::Stop, ActionRequested, Mutex);
     Server.join();
   }
 }

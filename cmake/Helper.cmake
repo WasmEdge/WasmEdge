@@ -1,18 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+# The release configurations use LTO. A generator with several configurations
+# decides it for each of them, and the variable is for the one of the others.
+set(WASMEDGE_LTO_CONFIGS)
+if(NOT WASMEDGE_FORCE_DISABLE_LTO)
+  set(WASMEDGE_LTO_CONFIGS RELEASE RELWITHDEBINFO)
+endif()
+get_property(WASMEDGE_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" WASMEDGE_BUILD_TYPE_UPPER)
 set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION OFF)
+if(NOT WASMEDGE_MULTI_CONFIG AND WASMEDGE_BUILD_TYPE_UPPER IN_LIST WASMEDGE_LTO_CONFIGS)
+  set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL Release OR CMAKE_BUILD_TYPE STREQUAL RelWithDebInfo)
-  if(NOT WASMEDGE_FORCE_DISABLE_LTO)
-    set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION ON)
-  endif()
   if(CMAKE_GENERATOR STREQUAL Ninja)
     if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
       list(TRANSFORM CMAKE_C_COMPILE_OPTIONS_IPO REPLACE "^-flto$" "-flto=auto")
       list(TRANSFORM CMAKE_CXX_COMPILE_OPTIONS_IPO REPLACE "^-flto$" "-flto=auto")
     endif()
-    set(CMAKE_JOB_POOLS "link=2")
-    set(CMAKE_JOB_POOL_LINK link)
+    if(NOT DEFINED CMAKE_JOB_POOLS)
+      set(CMAKE_JOB_POOLS "link=2")
+      set(CMAKE_JOB_POOL_LINK link)
+    endif()
   endif()
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
@@ -181,8 +191,12 @@ function(wasmedge_setup_target target)
     VISIBILITY_INLINES_HIDDEN ON
     BUILD_RPATH_USE_ORIGIN ON
     MACOSX_RPATH ON
-    INTERPROCEDURAL_OPTIMIZATION ${WASMEDGE_INTERPROCEDURAL_OPTIMIZATION}
   )
+  foreach(config IN LISTS WASMEDGE_LTO_CONFIGS)
+    set_target_properties(${target} PROPERTIES
+      INTERPROCEDURAL_OPTIMIZATION_${config} ON
+    )
+  endforeach()
   # At install time, install_name_tool renews the signature of the linker, but
   # breaks the one of Xcode.
   if(CMAKE_GENERATOR STREQUAL "Xcode" AND CMAKE_SYSTEM_NAME MATCHES "Darwin"
@@ -326,11 +340,15 @@ function(wasmedge_link_prelinked target root)
     else()
       set(inputs -Wl,--whole-archive ${files} -Wl,--no-whole-archive)
     endif()
+    set(pool)
+    if(CMAKE_JOB_POOL_LINK)
+      set(pool JOB_POOL ${CMAKE_JOB_POOL_LINK})
+    endif()
     add_custom_command(
       OUTPUT "${object}"
       COMMAND ${CMAKE_CXX_COMPILER} ${flags} -r -nostdlib ${inputs} -o "${object}"
       DEPENDS ${libs}
-      JOB_POOL link
+      ${pool}
       COMMENT "Prelinking ${root}Prelink.o"
       VERBATIM
     )

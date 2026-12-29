@@ -90,9 +90,9 @@ void Serializer::serializeInstruction(
     // Serialize the result type.
     serializeBlockType(Instr.getTryCatch().ResType);
     // Serialize the vector of catches.
-    uint32_t VecCnt = static_cast<uint32_t>(Instr.getTryCatch().Catch.size());
-    serializeU32(VecCnt, OutVec);
-    for (auto Catch : Instr.getTryCatch().Catch) {
+    const auto CatchList = Instr.getCatchList();
+    serializeU32(static_cast<uint32_t>(CatchList.size()), OutVec);
+    for (const auto &Catch : CatchList) {
       // Read the catch flags.
       uint8_t Flags = 0;
       if (Catch.IsRef) {
@@ -107,7 +107,7 @@ void Serializer::serializeInstruction(
         serializeU32(Catch.TagIndex, OutVec);
       }
       // Read the label index.
-      serializeU32(Catch.LabelIndex, OutVec);
+      serializeU32(Catch.Jump.TargetIndex, OutVec);
     }
     return;
   }
@@ -482,7 +482,7 @@ void Serializer::serializeInstruction(
   case OpCode::V128__const:
   // SIMD Shuffle Instruction.
   case OpCode::I8x16__shuffle: {
-    uint128_t Value = Instr.getNum().get<uint128_t>();
+    uint128_t Value = Instr.getNum128().get<uint128_t>();
     for (uint32_t I = 0; I < 16; ++I) {
       OutVec.push_back(static_cast<uint8_t>(Value >> (I * 8)));
     }
@@ -504,7 +504,7 @@ void Serializer::serializeInstruction(
   case OpCode::F32x4__replace_lane:
   case OpCode::F64x2__extract_lane:
   case OpCode::F64x2__replace_lane:
-    OutVec.push_back(Instr.getMemoryLane());
+    OutVec.push_back(Instr.getLane());
     return;
 
   // SIMD Numeric Instructions.

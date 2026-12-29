@@ -289,21 +289,21 @@ public:
       if (Func == nullptr || !Func->isWasmFunction()) {
         continue;
       }
-      const auto Instrs = Func->getInstrs();
+      const auto &Instrs = Func->getInstrs();
       if (Instrs.begin() == Instrs.end()) {
         continue;
       }
-      Map.emplace(Instrs.begin(), std::make_pair(I, Func));
+      // A function begin wins over the end mark of the function it abuts.
+      Map.insert_or_assign(Instrs.begin(), std::make_pair(I, Func));
       Map.emplace(Instrs.end(), std::make_pair(UINT32_MAX, nullptr));
     }
   }
 
   /// Return the index and the instance of the function containing `It`.
   std::pair<uint32_t, const FunctionInstance *>
-  resolve(const ModuleInstance *Mod,
-          AST::InstrView::iterator It) const noexcept {
+  resolve(const ModuleInstance *Mod, AST::Instruction It) const noexcept {
     const auto ModIter = Ranges.find(Mod);
-    if (ModIter == Ranges.end() || It == nullptr) {
+    if (ModIter == Ranges.end() || !It) {
       return {0U, nullptr};
     }
     const auto &Map = ModIter->second;
@@ -319,9 +319,9 @@ public:
   }
 
 private:
-  std::unordered_map<const ModuleInstance *,
-                     std::map<AST::InstrView::iterator,
-                              std::pair<uint32_t, const FunctionInstance *>>>
+  std::unordered_map<
+      const ModuleInstance *,
+      std::map<AST::Instruction, std::pair<uint32_t, const FunctionInstance *>>>
       Ranges;
 };
 
@@ -337,7 +337,7 @@ struct FrameInfo {
 
 /// Collect the wasm frames from the youngest one to the oldest one.
 std::vector<FrameInfo>
-collectFrames(const StackManager &StackMgr, AST::InstrView::iterator PC,
+collectFrames(const StackManager &StackMgr, AST::Instruction PC,
               const IndexSpaces &Spaces,
               const FunctionResolver &Resolver) noexcept {
   const auto Frames = StackMgr.getFramesSpan();
@@ -356,13 +356,21 @@ collectFrames(const StackManager &StackMgr, AST::InstrView::iterator PC,
     }
     FrameInfo Info;
     Info.InstanceIdx = Spaces.getModuleIdx(Frame.Module);
-    // The `From` of the callee frame points to the call instruction in this
-    // frame, and the innermost frame is executing the trapping instruction.
-    const auto *const It = (Idx < FrameNum) ? Frames[Idx].From : PC;
+    // The callee frame holds the continuation after the call in this frame.
+    const auto It = (Idx < FrameNum) ? Frames[Idx].From : PC;
     std::tie(Info.FuncIdx, Info.Func) = Resolver.resolve(Frame.Module, It);
     if (Info.Func != nullptr) {
+      const auto &Instrs = Info.Func->getInstrs();
+      // Walk the records to the call instruction before the continuation.
+      auto Cur = It;
+      if (Idx < FrameNum) {
+        for (auto Next = Instrs.begin(); Next != It && Next != Instrs.end();
+             ++Next) {
+          Cur = Next;
+        }
+      }
       // The code offset is relative to the start of the function body.
-      Info.CodeOffset = It->getOffset() - Info.Func->getInstrs()[0].getOffset();
+      Info.CodeOffset = Cur.getOffset() - Instrs.begin().getOffset();
     }
 
     // The locals of this frame are the values below its stack base, and its
@@ -621,10 +629,10 @@ AST::DataSection createData(const IndexSpaces &Spaces,
       AST::DataSegment Seg;
       Seg.setMode(AST::DataSegment::DataMode::Active);
       Seg.setIdx(I);
-      AST::Instruction OffsetInstr(Limit.is64() ? OpCode::I64__const
-                                                : OpCode::I32__const);
-      OffsetInstr.setNum(emplaceAddr(Offset, Limit.getAddrType()));
-      Seg.getExpr().getInstrs() = {OffsetInstr, AST::Instruction(OpCode::End)};
+      auto &Instrs = Seg.getExpr().getInstrs();
+      Instrs.appendNum(Limit.is64() ? OpCode::I64__const : OpCode::I32__const,
+                       emplaceAddr(Offset, Limit.getAddrType()));
+      Instrs.append(OpCode::End);
       Seg.getData().assign(Chunk.begin(), Chunk.end());
       Content.push_back(std::move(Seg));
     };
@@ -664,33 +672,28 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
             : OriginalType;
     AST::GlobalSegment Seg;
     Seg.getGlobalType() = AST::GlobalType(Type, ValMut::Const);
-    AST::Instruction Init(OpCode::Ref__null);
+    auto &Instrs = Seg.getExpr().getInstrs();
     switch (Type.getCode()) {
     case TypeCode::I32:
-      Init = AST::Instruction(OpCode::I32__const);
-      Init.setNum(Glob->getValue());
+      Instrs.appendNum(OpCode::I32__const, Glob->getValue());
       break;
     case TypeCode::I64:
-      Init = AST::Instruction(OpCode::I64__const);
-      Init.setNum(Glob->getValue());
+      Instrs.appendNum(OpCode::I64__const, Glob->getValue());
       break;
     case TypeCode::F32:
-      Init = AST::Instruction(OpCode::F32__const);
-      Init.setNum(Glob->getValue());
+      Instrs.appendNum(OpCode::F32__const, Glob->getValue());
       break;
     case TypeCode::F64:
-      Init = AST::Instruction(OpCode::F64__const);
-      Init.setNum(Glob->getValue());
+      Instrs.appendNum(OpCode::F64__const, Glob->getValue());
       break;
     case TypeCode::V128:
-      Init = AST::Instruction(OpCode::V128__const);
-      Init.setNum(Glob->getValue());
+      Instrs.appendNum(OpCode::V128__const, Glob->getValue());
       break;
     default:
-      Init.setValType(Type);
+      Instrs.appendValType(OpCode::Ref__null, Type);
       break;
     }
-    Seg.getExpr().getInstrs() = {Init, AST::Instruction(OpCode::End)};
+    Instrs.append(OpCode::End);
     Content.push_back(std::move(Seg));
   }
   return Globals;
@@ -699,8 +702,8 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
 } // namespace
 
 Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr,
-                 AST::InstrView::iterator PC, bool ForWasmgdb) noexcept {
+generateCoredump(const Runtime::StackManager &StackMgr, AST::Instruction PC,
+                 bool ForWasmgdb) noexcept {
   std::vector<const ModuleInstance *> Modules;
   for (const auto &Frame : StackMgr.getFramesSpan()) {
     Modules.push_back(Frame.Module);

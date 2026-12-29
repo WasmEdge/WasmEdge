@@ -64,7 +64,7 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
   instantiate(ModInst, TagSec);
 
   // Push a new frame {ModInst, locals:none}
-  StackMgr.pushFrame(&ModInst, AST::InstrView::iterator(), 0, 0);
+  StackMgr.pushFrame(&ModInst, AST::Instruction(), 0, 0);
 
   // Instantiate GlobalSection (GlobalSec)
   const AST::GlobalSection &GlobSec = Mod.getGlobalSection();

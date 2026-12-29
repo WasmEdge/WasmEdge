@@ -548,7 +548,7 @@ void DwarfReader::indexSubprograms(const AST::Module &Mod) noexcept {
   Subprograms.resize(Segs.size());
   for (size_t I = 0; I < Segs.size(); ++I) {
     llvm::SmallVector<uint64_t, 3> Addresses;
-    if (const auto Instrs = Segs[I].getExpr().getInstrs(); !Instrs.empty()) {
+    if (const auto &Instrs = Segs[I].getExpr().getInstrs(); !Instrs.empty()) {
       Addresses.push_back(toAddress(Instrs.front().getOffset()));
     }
     Addresses.push_back(toAddress(Segs[I].getSegOffset()));

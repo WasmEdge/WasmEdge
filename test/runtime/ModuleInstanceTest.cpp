@@ -193,7 +193,7 @@ TEST(ModuleInstanceTest, FunctionsInHeap) {
     HeapModule Mod("m");
     ASSERT_TRUE(Mod.addFunc(UINT32_C(0), FuncType,
                             Span<const std::pair<uint32_t, ValType>>(),
-                            AST::InstrView()));
+                            AST::InstrBuf()));
     ASSERT_TRUE(Mod.addHostFunc("h", std::make_unique<NopHost>()));
     auto Defined = Mod.getFunc(0);
     auto Host = Mod.getFunc(1);

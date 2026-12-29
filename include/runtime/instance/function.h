@@ -71,7 +71,7 @@ private:
   FunctionInstance(const ModuleInstance *Mod, const uint32_t TIdx,
                    const AST::FunctionType &Type,
                    Span<const std::pair<uint32_t, ValType>> Locs,
-                   AST::InstrView Expr)
+                   const AST::InstrBuf &Expr)
       : CompositeBase(Mod, TIdx), FuncType(Type),
         Data(std::in_place_type_t<WasmFunction>(), Locs, Expr) {
     assuming(ModInst);
@@ -132,11 +132,11 @@ public:
   }
 
   /// Getter for function body instrs.
-  AST::InstrView getInstrs() const noexcept {
+  const AST::InstrBuf &getInstrs() const noexcept {
     if (std::holds_alternative<WasmFunction>(Data)) {
       return std::get<WasmFunction>(Data).Instrs;
     } else {
-      return {};
+      return EmptyInstrs;
     }
   }
 
@@ -190,20 +190,20 @@ private:
   struct WasmFunction {
     const std::vector<std::pair<uint32_t, ValType>> Locals;
     const uint32_t LocalNum;
-    AST::InstrVec Instrs;
+    AST::InstrBuf Instrs;
     WasmFunction(Span<const std::pair<uint32_t, ValType>> Locs,
-                 AST::InstrView Expr)
+                 const AST::InstrBuf &Expr)
         : Locals(Locs.begin(), Locs.end()),
           LocalNum(
               std::accumulate(Locals.begin(), Locals.end(), UINT32_C(0),
                               [](uint32_t N, const auto &Pair) -> uint32_t {
                                 return N + Pair.first;
-                              })) {
-      // FIXME: Modify the capacity to prevent connecting 2 vectors.
-      Instrs.reserve(Expr.size() + 1);
-      Instrs.assign(Expr.begin(), Expr.end());
-    }
+                              })),
+          Instrs(Expr) {}
   };
+
+  /// The instructions of the functions without a body.
+  static inline const AST::InstrBuf EmptyInstrs;
 
   /// \name Data of function instance.
   /// @{

@@ -131,6 +131,8 @@ names the section, the symbol, or the relocation type.
 
 - The input is exactly one relocatable object. Archives and extra objects are
   not supported.
+- Debug sections are not copied. With the native linker, `--debug-info` logs a
+  warning and has no effect. Use lld to keep the debug info in the library.
 - Undefined symbols are rejected. The exceptions are the `_fltused` marker
   that MSVC-style COFF objects reference and the ARM exception-handling
   personality markers that `R_ARM_NONE` references.

@@ -43,7 +43,13 @@ set(WASMEDGE_LLVM_SOURCES
   compiler/vectorInstr.cpp
   codegen.cpp
   data.cpp
+  debuginfo/dwarf_die.cpp
+  debuginfo/dwarf_reader.cpp
+  debuginfo/function_debug_info.cpp
+  debuginfo/module_debug_info.cpp
+  debuginfo/type_translator.cpp
   jit.cpp
+  jit_debug.cpp
   lazyjit.cpp
   llvm.cpp
   runtime_libcalls.cpp
@@ -106,6 +112,7 @@ if(WASMEDGE_LINK_LLVM_STATIC)
   target_link_libraries(wasmedgeLLVM
     PUBLIC
     wasmedgeCommon
+    wasmedgeLoaderFileMgr
     wasmedgeSystem
     std::filesystem
     ${WASMEDGE_LLVM_LINK_STATIC_COMPONENTS}
@@ -146,6 +153,10 @@ else()
     list(APPEND EXTRA_COMPONENTS linker lto option)
   endif()
 
+  if(LLVM_VERSION_MAJOR GREATER_EQUAL 18)
+    list(APPEND EXTRA_COMPONENTS orcdebugging)
+  endif()
+
   # Command line warning D9025 : overriding '/EHs' with '/EHs-'
   # prevent LLVM from adding /EHs-c-.
   if(WIN32)
@@ -156,6 +167,7 @@ else()
     ${WASMEDGE_LLVM_SOURCES}
     LINK_LIBS
     wasmedgeCommon
+    wasmedgeLoaderFileMgr
     wasmedgeSystem
     ${LLD_LIBS}
     std::filesystem
@@ -163,6 +175,7 @@ else()
     LINK_COMPONENTS
     binaryformat
     core
+    debuginfodwarf
     native
     nativecodegen
     object
@@ -176,6 +189,7 @@ else()
     target_link_libraries(wasmedgeLLVM
       PRIVATE
       wasmedgeCommon
+      wasmedgeLoaderFileMgr
       wasmedgeSystem
     )
   endif()
@@ -185,6 +199,14 @@ wasmedge_setup_target(wasmedgeLLVM)
 
 if(WASMEDGE_USE_LLD)
   target_compile_definitions(wasmedgeLLVM PUBLIC WASMEDGE_USE_LLD)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+  # LLVM DWARF headers convert a ptrdiff_t to std::optional<uint32_t>.
+  set(WASMEDGE_LLVM_DEBUGINFO_SOURCES ${WASMEDGE_LLVM_SOURCES})
+  list(FILTER WASMEDGE_LLVM_DEBUGINFO_SOURCES INCLUDE REGEX "^debuginfo/")
+  set_source_files_properties(${WASMEDGE_LLVM_DEBUGINFO_SOURCES}
+    PROPERTIES COMPILE_OPTIONS /wd4244)
 endif()
 
 target_include_directories(wasmedgeLLVM

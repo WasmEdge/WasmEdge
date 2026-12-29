@@ -22,6 +22,7 @@
 #include <future>
 #include <gtest/gtest.h>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -5548,6 +5549,89 @@ TEST(WasiTest, PathOpenTruncate) {
   EXPECT_EQ(Truncate("none.txt"sv), __WASI_ERRNO_NOENT);
   EXPECT_FALSE(std::filesystem::exists(Root.Path / "none.txt"));
 
+  Env.fini();
+}
+
+TEST(WasiTest, FdAllocate) {
+  // Test fd_allocate bounds validation and allocation behavior.
+  //
+  //   1.  Offset + Len wrapping below file size fails without truncation.
+  //   2.  Offset + Len wrapping to zero fails without truncation.
+  //   3.  Len exceeding INT64_MAX fails without modifying the file.
+  //   4.  Valid Offset and Len whose sum exceeds INT64_MAX fails cleanly.
+  //   5.  Valid allocations grow past EOF, keep bytes, and skip shrinking.
+  SymlinkTestRoot Root("wasmedge-wasi-fd-allocate");
+  const std::string Content(100, 'A');
+  writeFile(Root.Path / "data.txt", Content);
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto FdResult = Env.pathOpen(
+      RootFd, "data.txt"sv, static_cast<__wasi_lookupflags_t>(0),
+      static_cast<__wasi_oflags_t>(0),
+      __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_WRITE |
+          __WASI_RIGHTS_FD_ALLOCATE,
+      static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+  ASSERT_TRUE(FdResult);
+  const __wasi_fd_t Fd = *FdResult;
+  constexpr auto MaxFileSize =
+      static_cast<__wasi_filesize_t>(std::numeric_limits<int64_t>::max());
+
+  // Offset + Len wraps to 10 (below the 100-byte file size).
+  {
+    const auto Res = Env.fdAllocate(Fd, UINT64_MAX - UINT64_C(9), UINT64_C(20));
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_INVAL);
+    EXPECT_EQ(readFile(Root.Path / "data.txt"), Content);
+  }
+
+  // Offset + Len wraps to 0.
+  {
+    const auto Res = Env.fdAllocate(Fd, UINT64_MAX - UINT64_C(9), UINT64_C(10));
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_INVAL);
+    EXPECT_EQ(readFile(Root.Path / "data.txt"), Content);
+  }
+
+  // Len exceeds INT64_MAX.
+  {
+    const auto Res = Env.fdAllocate(Fd, UINT64_C(0), MaxFileSize + UINT64_C(1));
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_INVAL);
+    EXPECT_EQ(readFile(Root.Path / "data.txt"), Content);
+  }
+
+  // Offset and Len fit in int64_t, but their sum exceeds INT64_MAX.
+  {
+    const auto Res =
+        Env.fdAllocate(Fd, MaxFileSize - UINT64_C(5), UINT64_C(10));
+    ASSERT_FALSE(Res);
+#if WASMEDGE_OS_WINDOWS
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_INVAL);
+#else
+    EXPECT_EQ(Res.error(), __WASI_ERRNO_FBIG);
+#endif
+    EXPECT_EQ(readFile(Root.Path / "data.txt"), Content);
+  }
+
+  // Already-large-enough request is a no-op; overlapping and disjoint grow.
+  {
+    ASSERT_TRUE(Env.fdAllocate(Fd, UINT64_C(10), UINT64_C(50)));
+    EXPECT_EQ(readFile(Root.Path / "data.txt").size(), 100U);
+
+    ASSERT_TRUE(Env.fdAllocate(Fd, UINT64_C(50), UINT64_C(80)));
+    std::string After = readFile(Root.Path / "data.txt");
+    EXPECT_EQ(After.size(), 130U);
+    EXPECT_EQ(After.substr(0, 100), Content);
+
+    ASSERT_TRUE(Env.fdAllocate(Fd, UINT64_C(5000), UINT64_C(16)));
+    After = readFile(Root.Path / "data.txt");
+    EXPECT_EQ(After.size(), 5016U);
+    EXPECT_EQ(After.substr(0, 100), Content);
+  }
+
+  EXPECT_TRUE(Env.fdClose(Fd));
   Env.fini();
 }
 

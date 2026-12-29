@@ -222,19 +222,30 @@ Expect<uint32_t> GetTensorData::body(const Runtime::CallingFrame &Frame,
   }
 
   // Copy tensor data to buffer.
+  *WrittenBytes = 0U;
   const TfLiteTensor *Tensor =
       TfLiteInterpreterGetOutputTensor(Cxt->Interp, TensorId);
+  if (unlikely(Tensor == nullptr)) {
+    spdlog::error("[WasmEdge-Tensorflow-Lite] Output tensor {} not found."sv,
+                  TensorId);
+    return static_cast<uint32_t>(ErrNo::InvalidArgument);
+  }
   size_t RealSize = TfLiteTensorByteSize(Tensor);
-  *WrittenBytes = 0U;
   if (unlikely(RealSize != BufLen)) {
     spdlog::error(
         "[WasmEdge-Tensorflow-Lite] Unexpected buffer length: {}, output tensor size: {}."sv,
         BufLen, RealSize);
     return static_cast<uint32_t>(ErrNo::InvalidArgument);
   }
-  if (likely(Tensor != nullptr)) {
-    TfLiteTensorCopyToBuffer(Tensor, BufSpan.data(), RealSize);
+  TfLiteStatus Stat =
+      TfLiteTensorCopyToBuffer(Tensor, BufSpan.data(), RealSize);
+  if (unlikely(Stat != TfLiteStatus::kTfLiteOk)) {
+    spdlog::error(
+        "[WasmEdge-Tensorflow-Lite] Copy data from tensor {} failed."sv,
+        TensorId);
+    return static_cast<uint32_t>(ErrNo::Busy);
   }
+  *WrittenBytes = static_cast<uint32_t>(RealSize);
   return static_cast<uint32_t>(ErrNo::Success);
 }
 

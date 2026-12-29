@@ -52,16 +52,48 @@ public:
 
   constexpr SpareEnumMap(value_type (&Array)[Size]) noexcept {
     for (size_t I = 0; I < Size; ++I) {
-      size_t J = I;
-      for (; J > 0; --J) {
-        if (std::less<>()(Data[J - 1], Array[I])) {
-          break;
+      Data[I].first = Array[I].first;
+      Data[I].second = Array[I].second;
+    }
+    std::array<std::pair<Key, T>, Size + 1> Temp;
+    bool Sorted = false;
+    while (!Sorted) {
+      Sorted = true;
+      size_t Out = 0;
+      size_t L = 0;
+      while (L < Size) {
+        size_t M = L + 1;
+        while (M < Size && !std::less<>()(Data[M].first, Data[M - 1].first)) {
+          ++M;
         }
-        Data[J].first = std::move(Data[J - 1].first);
-        Data[J].second = std::move(Data[J - 1].second);
+        if (L == 0 && M == Size) {
+          return;
+        }
+        size_t R = M;
+        if (M < Size) {
+          Sorted = false;
+          ++R;
+          while (R < Size && !std::less<>()(Data[R].first, Data[R - 1].first)) {
+            ++R;
+          }
+        }
+        size_t A = L;
+        size_t B = M;
+        while (A < M || B < R) {
+          const bool TakeB =
+              A == M || (B < R && std::less<>()(Data[B].first, Data[A].first));
+          size_t &From = TakeB ? B : A;
+          Temp[Out].first = Data[From].first;
+          Temp[Out].second = Data[From].second;
+          ++Out;
+          ++From;
+        }
+        L = R;
       }
-      Data[J].first = std::move(Array[I].first);
-      Data[J].second = std::move(Array[I].second);
+      for (size_t I = 0; I < Size; ++I) {
+        Data[I].first = Temp[I].first;
+        Data[I].second = Temp[I].second;
+      }
     }
   }
 

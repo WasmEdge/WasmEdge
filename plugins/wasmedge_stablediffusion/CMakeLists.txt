@@ -117,17 +117,7 @@ target_compile_options(wasmedgePluginWasmEdgeStableDiffusionCore
   -DWASMEDGE_PLUGIN
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeStableDiffusionCore
-    PUBLIC
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeStableDiffusionCore
-    PUBLIC
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeStableDiffusionCore PUBLIC)
 
 # Build simdjson from source and link it statically, so that every build has
 # the same parser. A simdjson of the build host (Homebrew has one) is a shared
@@ -193,17 +183,7 @@ target_compile_options(wasmedgePluginWasmEdgeStableDiffusion
   -DWASMEDGE_PLUGIN
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeStableDiffusion
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeStableDiffusion
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeStableDiffusion)
 
 target_include_directories(wasmedgePluginWasmEdgeStableDiffusion
   PUBLIC

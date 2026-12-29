@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(LLVMConfig)
 include(AddLLVM)
@@ -29,8 +28,6 @@ if(WASMEDGE_USE_LLD)
     set(LLD_INCLUDE_DIRS "${WASMEDGE_LLD_INCLUDE_DIR}")
   endif()
 endif()
-
-set(LLVM_INCLUDE_DIR "${LLVM_INCLUDE_DIR}" PARENT_SCOPE)
 
 set(WASMEDGE_LLVM_SOURCES
   compiler.cpp

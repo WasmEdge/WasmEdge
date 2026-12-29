@@ -300,11 +300,7 @@ target_include_directories(wasmedgePluginMyPlugin
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginMyPlugin PRIVATE wasmedgeCAPI)
-else()
-  target_link_libraries(wasmedgePluginMyPlugin PRIVATE wasmedge_shared)
-endif()
+wasmedge_link_plugin(wasmedgePluginMyPlugin)
 ```
 
 ## Adding New Files

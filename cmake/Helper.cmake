@@ -224,6 +224,52 @@ function(wasmedge_setup_target target)
   endif()
 endfunction()
 
+# Collect the targets that a target links, directly or through others.
+function(wasmedge_collect_link_closure target result)
+  set(seen)
+  set(queue ${target})
+  while(queue)
+    list(POP_FRONT queue item)
+    string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" item "${item}")
+    if(NOT TARGET ${item})
+      continue()
+    endif()
+    get_target_property(aliased ${item} ALIASED_TARGET)
+    if(aliased)
+      set(item ${aliased})
+    endif()
+    if(item IN_LIST seen)
+      continue()
+    endif()
+    list(APPEND seen ${item})
+    get_target_property(type ${item} TYPE)
+    if(NOT type STREQUAL "INTERFACE_LIBRARY")
+      get_target_property(libs ${item} LINK_LIBRARIES)
+      if(libs)
+        list(APPEND queue ${libs})
+      endif()
+    endif()
+    get_target_property(libs ${item} INTERFACE_LINK_LIBRARIES)
+    if(libs)
+      list(APPEND queue ${libs})
+    endif()
+  endwhile()
+  set(${result} ${seen} PARENT_SCOPE)
+endfunction()
+
+# Collect the static library targets that a target links.
+function(wasmedge_collect_static_libraries target result)
+  wasmedge_collect_link_closure(${target} closure)
+  set(libs)
+  foreach(lib IN LISTS closure)
+    get_target_property(type ${lib} TYPE)
+    if(type STREQUAL "STATIC_LIBRARY")
+      list(APPEND libs ${lib})
+    endif()
+  endforeach()
+  set(${result} ${libs} PARENT_SCOPE)
+endfunction()
+
 # Third-party targets built with WASMEDGE_CFLAGS are not ours to fix; undo the
 # shadow warning enables on them.
 function(wasmedge_suppress_shadow_warnings)
@@ -263,6 +309,29 @@ function(wasmedge_add_executable target)
     set_target_properties(${target} PROPERTIES
       INSTALL_RPATH "@executable_path/${rel}"
     )
+  endif()
+endfunction()
+
+# Link a tool to the WasmEdge library.
+function(wasmedge_link_tool target)
+  if(WASMEDGE_LINK_TOOLS_STATIC)
+    target_link_libraries(${target} PRIVATE wasmedgeCAPI)
+  else()
+    target_link_libraries(${target} PRIVATE wasmedge_shared)
+  endif()
+endfunction()
+
+# Link a plug-in or its test to the WasmEdge library. The scope is PRIVATE
+# unless it is given after the target.
+function(wasmedge_link_plugin target)
+  set(scope PRIVATE)
+  if(ARGN)
+    set(scope ${ARGN})
+  endif()
+  if(WASMEDGE_LINK_PLUGINS_STATIC)
+    target_link_libraries(${target} ${scope} wasmedgeCAPI)
+  else()
+    target_link_libraries(${target} ${scope} wasmedge_shared)
   endif()
 endfunction()
 
@@ -330,10 +399,13 @@ function(wasmedge_download URL OUTPUT HASH)
   message(FATAL_ERROR "Failed to download ${URL} after 3 attempts")
 endfunction()
 
+if(WASMEDGE_USE_LLVM)
+  find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
+endif()
+
 # Generate the list of static libs to statically link LLVM.
 if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLVM)
   # Pack the LLVM and lld static libraries.
-  find_package(LLVM REQUIRED HINTS "${LLVM_DIR}")
   set(WASMEDGE_LLVM_STATIC_COMPONENTS
     binaryformat core debuginfodwarf native nativecodegen object passes support orcjit transformutils all-targets
   )

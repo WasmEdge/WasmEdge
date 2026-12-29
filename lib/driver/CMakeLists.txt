@@ -33,10 +33,3 @@ target_link_libraries(wasmedgeDriver
   PUBLIC
   wasmedgeVM
 )
-
-if(WASMEDGE_USE_LLVM)
-  target_compile_definitions(wasmedgeDriver
-    PRIVATE
-    -DWASMEDGE_USE_LLVM
-  )
-endif()

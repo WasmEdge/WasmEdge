@@ -19,17 +19,7 @@ target_include_directories(wasmedgePluginWasmEdgeOCR
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeOCR
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeOCR
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeOCR)
 
 install(
   TARGETS wasmedgePluginWasmEdgeOCR

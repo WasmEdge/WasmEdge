@@ -2,13 +2,6 @@
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 find_package(spdlog QUIET)
-add_definitions(-DWASMEDGE_COMPILE_LIBRARY)
-if(WASMEDGE_USE_LLVM)
-  add_definitions(-DWASMEDGE_USE_LLVM)
-endif()
-if(WASMEDGE_BUILD_WASI_NN_RPC)
-  add_definitions(-DWASMEDGE_BUILD_WASI_NN_RPC)
-endif()
 
 if(CMAKE_GENERATOR STREQUAL "Xcode")
   set(CMAKE_AR_NAME libtool)
@@ -77,34 +70,22 @@ function(wasmedge_add_libs_component_command target_path)
   endif()
 endfunction()
 
-set(WASMEDGE_CAPI_HEADERS
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_ast.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_basic.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_compiler.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_configure.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_context.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_deprecated.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_execution.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_experimental.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_instance.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_plugin.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_tools.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_value.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/wasmedge_vm.h
-  ${CMAKE_CURRENT_BINARY_DIR}/../../include/api/wasmedge/version.h
-  ${CMAKE_CURRENT_BINARY_DIR}/../../include/api/wasmedge/enum.inc
-  ${CMAKE_CURRENT_BINARY_DIR}/../../include/api/wasmedge/enum_configure.h
-  ${CMAKE_CURRENT_BINARY_DIR}/../../include/api/wasmedge/enum_errcode.h
-  ${CMAKE_CURRENT_BINARY_DIR}/../../include/api/wasmedge/enum_types.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../include/api/wasmedge/int128.h
-)
-
 # Object library of the C API wrapper.
 wasmedge_add_library(wasmedgeCAPI OBJECT
   wasm_c.cpp
   wasmedge.cpp
 )
+
+target_compile_definitions(wasmedgeCAPI
+  PRIVATE
+  WASMEDGE_COMPILE_LIBRARY
+)
+if(WASMEDGE_BUILD_WASI_NN_RPC)
+  target_compile_definitions(wasmedgeCAPI
+    PRIVATE
+    WASMEDGE_BUILD_WASI_NN_RPC
+  )
+endif()
 
 # wasm.h leaves WASM_API_EXTERN empty on POSIX; under -fvisibility=hidden
 # that hides every wasm::* C++ declaration. Override the macro to apply
@@ -160,6 +141,11 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     )
   endif()
 
+  target_compile_definitions(wasmedge_shared
+    PRIVATE
+    WASMEDGE_COMPILE_LIBRARY
+  )
+
   set_target_properties(wasmedge_shared PROPERTIES
     PUBLIC_HEADER "${WASMEDGE_CAPI_HEADERS}"
     VERSION "${WASMEDGE_CAPI_VERSION}"
@@ -209,33 +195,16 @@ if(WASMEDGE_BUILD_SHARED_LIB)
 endif()
 
 if(WASMEDGE_BUILD_STATIC_LIB)
-  wasmedge_add_static_lib_component_command(fmt::fmt)
-  wasmedge_add_static_lib_component_command(spdlog::spdlog)
-  wasmedge_add_static_lib_component_command(wasmedgeSystem)
-  wasmedge_add_static_lib_component_command(wasmedgeCommon)
-  wasmedge_add_static_lib_component_command(wasmedgePO)
-  wasmedge_add_static_lib_component_command(wasmedgeLoaderFileMgr)
-  wasmedge_add_static_lib_component_command(wasmedgeLoader)
-  if(WASMEDGE_BUILD_WAT)
-    wasmedge_add_static_lib_component_command(wasmedgeWat)
-  endif()
-  wasmedge_add_static_lib_component_command(wasmedgeValidator)
-  wasmedge_add_static_lib_component_command(wasmedgeExecutor)
-  wasmedge_add_static_lib_component_command(wasmedgeHostModuleWasi)
-  wasmedge_add_static_lib_component_command(wasmedgePlugin)
-  # BUILTIN-PLUGIN: Temporarily add the wasi-logging plugin here until the new
-  # plugin architecture is ready in the future.
-  wasmedge_add_static_lib_component_command(wasmedgePluginWasiLogging)
-  wasmedge_add_static_lib_component_command(wasmedgeVM)
-  wasmedge_add_static_lib_component_command(wasmedgeDriver)
-
+  wasmedge_collect_static_libraries(wasmedgeCAPI WASMEDGE_STATIC_LIB_COMPONENTS)
+  foreach(LIB_NAME IN LISTS WASMEDGE_STATIC_LIB_COMPONENTS)
+    wasmedge_add_static_lib_component_command(${LIB_NAME})
+  endforeach()
   if(WASMEDGE_USE_LLVM)
     foreach(LIB_NAME IN LISTS WASMEDGE_LLVM_LINK_STATIC_COMPONENTS)
-      wasmedge_add_libs_component_command(${LIB_NAME})
+      if(NOT LIB_NAME IN_LIST WASMEDGE_STATIC_LIB_COMPONENTS)
+        wasmedge_add_libs_component_command(${LIB_NAME})
+      endif()
     endforeach()
-    wasmedge_add_static_lib_component_command(utilBlake3)
-    wasmedge_add_static_lib_component_command(wasmedgeAOT)
-    wasmedge_add_static_lib_component_command(wasmedgeLLVM)
   endif()
 
   if(CMAKE_AR_NAME STREQUAL "libtool")

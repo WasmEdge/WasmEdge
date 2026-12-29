@@ -25,7 +25,7 @@
 namespace WasmEdge {
 namespace AOT {
 
-static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 4;
+static inline constexpr const uint32_t kBinaryVersion [[maybe_unused]] = 5;
 
 /// Flag in the version word of a binary that decodes flat mode offsets.
 static inline constexpr const uint32_t kFlatModeVersion [[maybe_unused]] =

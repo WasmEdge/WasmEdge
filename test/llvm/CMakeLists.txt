@@ -31,6 +31,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   LinkerObjectReaderTest.cpp
   LinkerRelocationTest.cpp
   LinkerTest.cpp
+  LinkerTestHelpers.cpp
   LinkerUnwindTest.cpp
   LLVMInterruptTest.cpp
   LLVMReferenceTest.cpp

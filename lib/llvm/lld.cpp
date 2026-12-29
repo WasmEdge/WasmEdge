@@ -12,6 +12,9 @@
 #include "linker/writer.h"
 
 #include <lld/Common/Driver.h>
+#if LLVM_VERSION_MAJOR < 12
+#include <lld/Common/ErrorHandler.h>
+#endif
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Process.h>
 
@@ -244,6 +247,10 @@ Expect<void> linkLibrary(const std::filesystem::path &OutputPath,
   // concurrent link() calls from multiple threads would corrupt it.
   static std::mutex LldMutex;
   std::unique_lock<std::mutex> Lock(LldMutex);
+#if LLVM_VERSION_MAJOR < 12
+  // LLD before LLVM 12 keeps the error count of the previous link.
+  lld::errorHandler().errorCount = 0;
+#endif
   bool LinkResult = false;
 #if WASMEDGE_OS_MACOS
   const auto OSVersion = getOSVersion();

@@ -1,3 +1,79 @@
+### 0.20.0-alpha.1 (2026-12-29)
+
+Breaking changes:
+
+* [Version]
+  * Bumped the AOT binary version from `4` to `5`. The artifacts compiled by the older versions should be recompiled. (#5815)
+  * Bumped the plug-in `API_VERSION` from `6` to `7`. The plug-ins built for the older versions, including the C plug-ins, should be rebuilt. (#5815)
+* [WASI]
+  * The WASI functions and the plug-ins use the memory exported as `memory` instead of the memory index 0. The modules which pass pointers to them should export it. (#5735)
+* [Plugin]
+  * The `wasi_crypto` plug-in requires the shared OpenSSL 3.5 of the host, which the release packages embed no more. (#5722)
+
+Features:
+
+* [Runtime]
+  * Stored the references as the offsets into a process-wide reference heap with a canonical type table, so that a stale or forged reference traps. (#5815)
+* [AOT]
+  * Added the native AOT linker, selected by the `--enable-native-linker` CLI option, or used always with the `WASMEDGE_USE_LLD` CMake option turned `OFF`. (#5213)
+  * Generated the native debug info from the DWARF of the WASM modules for gdb and lldb, enabled by the `--debug-info` CLI option or the `WasmEdge_ConfigureCompilerSetDebugInfo()` API. (#5817)
+* [Plugin]
+  * Added `CallingFrame::getExportedMemory()` (#5735), and supported the `wasmedge_tensorflowlite` plug-in on arm64 Android (#5745).
+
+Fixed issues:
+
+* [Loader]
+  * Required the data count section for `array.new_data` and `array.init_data` (#5914), rejected the oversized label count of `br_table` instead of crashing (#5638), and fell back to the interpreter for a universal WASM without a code section (#5884).
+* [Component Model]
+  * Corrected the errors of the alias sort mismatches (#5863), the outer aliases of the resource types across the component types (#5916), and the `i64` context of `thread.new-indirect` (#5864).
+* [Executor]
+  * Fixed the crashes from the invocations nested in the host functions (#5894), and after the traps of the compiled code on macOS arm64 in the Go programs (#5882).
+  * Corrected the function names in the stack traces of the compiled code (#5885), and the coredumps on the big-endian hosts (#5886).
+* [AOT]
+  * Reported the failed links of lld (#5213, #5923), and corrected the generated IR before LLVM 15 (#5213).
+  * Kept the constants of the 16-bit stores in a register on x86-64, which were slow in the loops on some CPUs. (#5908)
+* [CAPI]
+  * Returned NULL from `WasmEdge_ValueGetExternRef()` for an external reference without a host object. (#5895)
+* [WASI]
+  * Corrected `path_open` with only the truncate flag on Windows (#5862), and initialized WASI before the start function in the `run` subcommand (#5907).
+* [Plugin]
+  * Fixed the crash of the `wasi_logging` modules created by the threads at the same time. (#5894)
+* [Misc]
+  * Corrected the `operator!=` of `expected` (#5830), and the builds with Xcode (#5871) and with GCC 13 without LTO (#5888).
+
+Tests:
+
+* Updated the spec test suite to the 2026/12/28 version. (#5916)
+* Added the debugger tests of gdb and lldb (#5817), and ran the compiled modules of `MixCallTest` and `APIAOTNestedVMTest` in the AOT mode (#5902).
+
+Refactored:
+
+* [AST]
+  * Flattened the instructions of an expression into one buffer, which reduced the memory of a loaded module by 42% to 56%. (#5638)
+
+Misc:
+
+* [Documentation]
+  * Updated the supported versions in `SECURITY.md`. (#5853)
+* [Chore]
+  * Removed the `wasmedge_opencvmini` plug-in temporarily. (#5744)
+
+CI:
+
+* [Runner]
+  * Added the jobs of the native linker (#5213), the chunk mode of the reference heap (#5815), and the packaged `wasi_crypto` plug-in (#5722).
+  * Updated the CMake of the Ubuntu 20.04 jobs (#5845), and moved the OpenVINO builds to manylinux_2_28 (#5846, #5865).
+* [dependabot]
+  * ci(dependabot): bump github/codeql-action from 4.39.6 to 4.39.7 (#5891)
+  * ci(dependabot): bump step-security/harden-runner from 2.24.0 to 2.24.1 (#5893)
+  * ci(dependabot): bump cachix/install-nix-action from 32.1.0 to 32.1.1 (#5892)
+
+Thank all the contributors who made this release possible!
+
+hydai, Ratnesh Jhavar, Santosh, saqlainnn, Shen-Ta Hsieh(BestSteve), Tanmay Bagadia, Wang-Yang Li, Yi-Ying He
+
+If you want to build from source, please use WasmEdge-0.20.0-alpha.1-src.tar.gz instead of the zip or tarball provided by GitHub directly.
+
 ### 0.19.0 (2026-12-18)
 
 Breaking changes:

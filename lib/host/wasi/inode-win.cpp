@@ -2005,6 +2005,9 @@ WasiExpect<void> INode::sockShutdown(__wasi_sdflags_t SdFlags) const noexcept {
 WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
                                    __wasi_sock_opt_so_t SockOptName,
                                    Span<uint8_t> &Flag) const noexcept {
+  if (SockOptName == __WASI_SOCK_OPT_SO_BINDTODEVICE) {
+    return WasiUnexpect(__WASI_ERRNO_NOPROTOOPT);
+  }
   EXPECTED_TRY(detail::ensureWSAStartup());
 
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);
@@ -2080,6 +2083,9 @@ WasiExpect<void> INode::sockGetOpt(__wasi_sock_opt_level_t SockOptLevel,
 WasiExpect<void> INode::sockSetOpt(__wasi_sock_opt_level_t SockOptLevel,
                                    __wasi_sock_opt_so_t SockOptName,
                                    Span<const uint8_t> Flag) const noexcept {
+  if (SockOptName == __WASI_SOCK_OPT_SO_BINDTODEVICE) {
+    return WasiUnexpect(__WASI_ERRNO_NOPROTOOPT);
+  }
   EXPECTED_TRY(detail::ensureWSAStartup());
 
   auto SysSockOptLevel = toSockOptLevel(SockOptLevel);

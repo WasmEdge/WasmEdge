@@ -1412,6 +1412,52 @@ TEST(WasiSocketTest, SockOpt) {
     EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
     Env.fini();
   }
+#if !defined(__linux__)
+  {
+    uint32_t AddressFamily = __WASI_ADDRESS_FAMILY_INET4;
+    uint32_t SockType = __WASI_SOCK_TYPE_SOCK_DGRAM;
+    uint32_t FdPtr = 0;
+    uint32_t ResBufSzPtr = 12;
+    uint32_t ResBufPtr = 24;
+    uint32_t ResMaxLen = 16;
+
+    writeDummyMemoryContent(MemInst);
+    WasiSockOpen.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 3>{AddressFamily, SockType, FdPtr},
+        Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+
+    int32_t Fd =
+        WasmEdge::EndianValue(*MemInst.getPointer<const int32_t *>(FdPtr)).le();
+    const uint32_t OptLevel = __WASI_SOCK_OPT_LEVEL_SOL_SOCKET;
+    const uint32_t OptName = __WASI_SOCK_OPT_SO_BINDTODEVICE;
+
+    auto ResBuf = MemInst.getSpan<uint8_t>(ResBufPtr, ResMaxLen);
+    auto ResBufSz = MemInst.getPointer<uint32_t *>(ResBufSzPtr);
+    *ResBufSz = WasmEdge::EndianValue(ResMaxLen).le();
+    std::fill_n(ResBuf.data(), ResBuf.size(), 0x00);
+
+    WasiSockGetOpt.run(CallFrame,
+                       std::array<WasmEdge::ValVariant, 5>{
+                           Fd, OptLevel, OptName, ResBufPtr, ResBufSzPtr},
+                       Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_NOPROTOOPT);
+
+    constexpr std::string_view DevName = "lo0";
+    std::copy(DevName.begin(), DevName.end(), ResBuf.data());
+    WasiSockSetOpt.run(CallFrame,
+                       std::array<WasmEdge::ValVariant, 5>{
+                           Fd, OptLevel, OptName, ResBufPtr,
+                           static_cast<uint32_t>(DevName.size())},
+                       Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_NOPROTOOPT);
+
+    WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{Fd}, Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    Env.fini();
+  }
+#endif
 }
 
 TEST(WasiSocketTest, SockGetLocalAddr4) {

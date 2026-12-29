@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(
-  wasmedgeWasiCryptoTests
+wasmedge_add_test(wasmedgeWasiCryptoTests
+  SOURCES
   WasiCryptoAeadsTest.cpp
   WasiCryptoAsymmetricTest.cpp
   WasiCryptoCommonTest.cpp
@@ -12,6 +12,8 @@ wasmedge_add_executable(
   WasiCryptoMacTest.cpp
   WasiCryptoSignaturesTest.cpp
   helper.cpp
+  LIBRARIES
+  wasmedgePluginWasiCrypto
 )
 
 add_dependencies(wasmedgeWasiCryptoTests wasmedgePluginWasiCrypto)
@@ -24,17 +26,5 @@ target_include_directories(
   $<TARGET_PROPERTY:wasmedgePluginWasiCrypto,INCLUDE_DIRECTORIES>
 )
 
-target_link_libraries(
-  wasmedgeWasiCryptoTests PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
-  wasmedgePluginWasiCrypto
-)
-
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeWasiCryptoTests PRIVATE wasmedgeCAPI)
-else()
-  target_link_libraries(wasmedgeWasiCryptoTests PRIVATE wasmedge_shared)
-endif()
-
-add_test(wasmedgeWasiCryptoTests wasmedgeWasiCryptoTests)
+wasmedge_link_plugin(wasmedgeWasiCryptoTests)

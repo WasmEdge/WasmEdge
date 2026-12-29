@@ -3,20 +3,15 @@
 
 wasmedge_setup_simdjson()
 
-wasmedge_add_executable(wasmedgeComponentTests
+wasmedge_add_test(wasmedgeComponentTests
+  SOURCES
   ComponentRegressionTest.cpp
   ComponentLoaderTest.cpp
   ComponentValidatorTest.cpp
   ComponentCanonInvokeTest.cpp
   ComponentHostFunctionTest.cpp
-)
-
-add_test(wasmedgeComponentTests wasmedgeComponentTests)
-
-target_link_libraries(wasmedgeComponentTests
-  PRIVATE
+  LIBRARIES
   wasmedgeVM
-  ${GTEST_BOTH_LIBRARIES}
 )
 
 target_include_directories(wasmedgeComponentTests

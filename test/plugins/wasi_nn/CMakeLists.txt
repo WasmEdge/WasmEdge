@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeWasiNNTests
+wasmedge_add_test(wasmedgeWasiNNTests
+  SOURCES
   helper.cpp
   WasiNNTest.cpp
 )
@@ -231,25 +232,8 @@ target_include_directories(wasmedgeWasiNNTests
   $<TARGET_PROPERTY:wasmedgePluginWasiNN,INCLUDE_DIRECTORIES>
 )
 
-target_link_libraries(wasmedgeWasiNNTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
-)
-
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeWasiNNTests
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgeWasiNNTests
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
-
-add_test(wasmedgeWasiNNTests wasmedgeWasiNNTests)
+wasmedge_link_plugin(wasmedgeWasiNNTests)
 
 if(WASMEDGE_BUILD_WASI_NN_RPC)
   add_definitions(-DWASMEDGE_BUILD_WASI_NN_RPC)

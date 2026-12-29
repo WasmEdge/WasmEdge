@@ -7,7 +7,8 @@ file(COPY
   ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-wasmedge_add_executable(wasmedgeLoaderTests
+wasmedge_add_test(wasmedgeLoaderTests
+  SOURCES
   DescriptionTest.cpp
   ExpressionTest.cpp
   FileMgrTest.cpp
@@ -23,12 +24,6 @@ wasmedge_add_executable(wasmedgeLoaderTests
   SerializeSegmentTest.cpp
   SerializeTypeTest.cpp
   TypeTest.cpp
-)
-
-add_test(wasmedgeLoaderTests wasmedgeLoaderTests)
-
-target_link_libraries(wasmedgeLoaderTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
+  LIBRARIES
   wasmedgeLoader
 )

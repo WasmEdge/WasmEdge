@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeHostWasiTests
+wasmedge_add_test(wasmedgeHostWasiTests
+  SOURCES
   LinuxTest.cpp
   MacOSTest.cpp
   WasiSocketTest.cpp
   WasiTest.cpp
-)
-
-add_test(wasmedgeHostWasiTests wasmedgeHostWasiTests)
-
-target_link_libraries(wasmedgeHostWasiTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
+  LIBRARIES
   wasmedgeHostModuleWasi
   wasmedgeExecutor
   wasmedgeLoader

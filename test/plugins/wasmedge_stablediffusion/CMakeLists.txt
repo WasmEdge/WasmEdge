@@ -1,4 +1,5 @@
-wasmedge_add_executable(wasmedgeStableDiffusionTests
+wasmedge_add_test(wasmedgeStableDiffusionTests
+  SOURCES
   WasmEdgeStableDiffusionTest.cpp
   SDAbiTest.cpp
   SDAdapterCheckTest.cpp
@@ -9,6 +10,8 @@ wasmedge_add_executable(wasmedgeStableDiffusionTests
   SDRequestTest.cpp
   SDSessionTest.cpp
   SdcppAdapterTest.cpp
+  LIBRARIES
+  wasmedgePluginWasmEdgeStableDiffusionCore
 )
 
 add_dependencies(wasmedgeStableDiffusionTests
@@ -29,29 +32,11 @@ target_include_directories(wasmedgeStableDiffusionTests
   "${stable-diffusion_SOURCE_DIR}/thirdparty"
 )
 
-target_link_libraries(wasmedgeStableDiffusionTests
-  PRIVATE
-  wasmedgePluginWasmEdgeStableDiffusionCore
-  ${GTEST_BOTH_LIBRARIES}
-)
-
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeStableDiffusionTests
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgeStableDiffusionTests
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgeStableDiffusionTests)
 message(STATUS "Download ML artifacts to ${CMAKE_CURRENT_BINARY_DIR}/stableDiffusion/sd-v1-5-fp16.safetensors")
 wasmedge_download(
   https://huggingface.co/Comfy-Org/stable-diffusion-v1-5-archive/resolve/main/v1-5-pruned-emaonly-fp16.safetensors
   ${CMAKE_CURRENT_BINARY_DIR}/stableDiffusion/sd-v1-5-fp16.safetensors
   SHA256=e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916
 )
-
-add_test(wasmedgeStableDiffusionTests wasmedgeStableDiffusionTests)

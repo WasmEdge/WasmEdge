@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeRuntimeTests
+wasmedge_add_test(wasmedgeRuntimeTests
+  SOURCES
   MemInstanceTest.cpp
   ModuleInstanceTest.cpp
   ReferenceTest.cpp
@@ -9,13 +10,7 @@ wasmedge_add_executable(wasmedgeRuntimeTests
   RefLifetimeTest.cpp
   TableInstanceTest.cpp
   TypeTableTest.cpp
-)
-
-add_test(wasmedgeRuntimeTests wasmedgeRuntimeTests)
-
-target_link_libraries(wasmedgeRuntimeTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
+  LIBRARIES
   wasmedgeVM
   Threads::Threads
 )

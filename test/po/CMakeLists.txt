@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgePOTests
+wasmedge_add_test(wasmedgePOTests
+  SOURCES
   HelpTest.cpp
   OptionTest.cpp
   SubcommandTest.cpp
-)
-
-add_test(wasmedgePOTests wasmedgePOTests)
-
-target_link_libraries(wasmedgePOTests
-  PRIVATE
+  LIBRARIES
   wasmedgePO
-  ${GTEST_BOTH_LIBRARIES}
 )
 
 target_include_directories(wasmedgePOTests

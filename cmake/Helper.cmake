@@ -270,6 +270,80 @@ function(wasmedge_collect_static_libraries target result)
   set(${result} ${libs} PARENT_SCOPE)
 endfunction()
 
+# With LTO, every executable that links the static libraries generates their
+# code again. Link the libraries of the root once into one object, and give it
+# to the target when the target links the root statically.
+function(wasmedge_link_prelinked target root)
+  if(NOT WASMEDGE_INTERPROCEDURAL_OPTIMIZATION OR WIN32
+      OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    return()
+  endif()
+  wasmedge_collect_link_closure(${target} closure)
+  if(NOT root IN_LIST closure OR wasmedge_shared IN_LIST closure)
+    return()
+  endif()
+  set(object "${CMAKE_BINARY_DIR}/lib/${root}Prelink.o")
+  if(NOT TARGET ${root}Prelink)
+    wasmedge_collect_static_libraries(${root} found)
+    set(libs)
+    set(files)
+    foreach(lib IN LISTS found)
+      get_target_property(imported ${lib} IMPORTED)
+      if(NOT imported)
+        list(APPEND libs ${lib})
+        list(APPEND files "$<TARGET_FILE:${lib}>")
+      endif()
+    endforeach()
+
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
+    separate_arguments(flags NATIVE_COMMAND
+      "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type}}")
+    list(APPEND flags ${CMAKE_CXX_COMPILE_OPTIONS_IPO})
+    # Use the linker that links the executables. ld64.lld cannot write a
+    # relocatable object, so Apple keeps ld64 for this step.
+    separate_arguments(link_flags NATIVE_COMMAND
+      "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${build_type}}")
+    if(CMAKE_LINKER_TYPE)
+      list(APPEND link_flags ${CMAKE_CXX_USING_LINKER_${CMAKE_LINKER_TYPE}})
+    endif()
+    list(FILTER link_flags INCLUDE REGEX "^(-fuse-ld=|--ld-path=)")
+    list(APPEND flags ${link_flags})
+    if(APPLE)
+      list(FILTER flags EXCLUDE REGEX "^(-fuse-ld=|--ld-path=)")
+      if(CMAKE_OSX_SYSROOT)
+        list(APPEND flags -isysroot "${CMAKE_OSX_SYSROOT}")
+      endif()
+      foreach(arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+        list(APPEND flags -arch ${arch})
+      endforeach()
+      set(inputs
+        -Wl,-keep_private_externs
+        -Wl,-all_load
+        -Wl,-mllvm,-enable-lto-internalization=false
+        -Wl,-mllvm,-compute-dead=false
+        ${files}
+      )
+    else()
+      set(inputs -Wl,--whole-archive ${files} -Wl,--no-whole-archive)
+    endif()
+    add_custom_command(
+      OUTPUT "${object}"
+      COMMAND ${CMAKE_CXX_COMPILER} ${flags} -r -nostdlib ${inputs} -o "${object}"
+      DEPENDS ${libs}
+      JOB_POOL link
+      COMMENT "Prelinking ${root}Prelink.o"
+      VERBATIM
+    )
+    add_custom_target(${root}Prelink DEPENDS "${object}")
+  endif()
+  add_dependencies(${target} ${root}Prelink)
+  target_link_options(${target} PRIVATE "${object}")
+  if(APPLE)
+    target_link_options(${target} PRIVATE "SHELL:-framework Foundation")
+  endif()
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${object}")
+endfunction()
+
 # Third-party targets built with WASMEDGE_CFLAGS are not ours to fix; undo the
 # shadow warning enables on them.
 function(wasmedge_suppress_shadow_warnings)

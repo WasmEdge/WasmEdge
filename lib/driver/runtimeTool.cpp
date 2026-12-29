@@ -8,6 +8,7 @@
 #include "common/spdlog.h"
 #include "common/types.h"
 #include "common/version.h"
+#include "driver/compiler.h"
 #include "driver/tool.h"
 #include "host/wasi/wasimodule.h"
 #include "vm/component_vm.h"
@@ -35,6 +36,29 @@ using namespace std::literals;
 
 namespace WasmEdge {
 namespace Driver {
+
+std::string_view jitOptimizationLevelHelp() noexcept {
+  static const std::string Help =
+      "Optimization level of the LLVM IR passes of the JIT and the lazy "
+      "JIT, one of " +
+      std::string(optimizationLevelNames()) +
+      ". The default is g with --debug-info, and 1 otherwise. The native "
+      "code generator keeps its own level. Has an effect only on a core "
+      "module with --run-mode=jit or --run-mode=lazyjit.";
+  return Help;
+}
+
+JITOptimizationLevel
+jitOptimizationLevel(bool DebugInfo,
+                     const std::optional<std::string> &Name) noexcept {
+  if (Name) {
+    if (auto Level = findOptimizationLevel(*Name)) {
+      return {*Level, {}};
+    }
+  }
+  const auto Default = DebugInfo ? "g"sv : "1"sv;
+  return {*findOptimizationLevel(Default), Name ? Default : ""sv};
+}
 
 std::optional<RunMode> parseRunModeArg(std::string_view S) noexcept {
   std::string Lower(S);
@@ -210,6 +234,35 @@ int getFailedExitCode(const VM::VM &VM, const ErrCode &Err) {
   }
   // It indicates that the execution of wasm has been aborted.
   return 128 + SIGABRT;
+}
+
+// Helper to find the type of an exported function in a validated module.
+const AST::FunctionType *findExportedFuncType(const AST::Module &Mod,
+                                              std::string_view Name) {
+  for (const auto &ExpDesc : Mod.getExportSection().getContent()) {
+    if (ExpDesc.getExternalType() != ExternalType::Function ||
+        ExpDesc.getExternalName() != Name) {
+      continue;
+    }
+    // The imported functions come first in the function index space.
+    const auto Types = Mod.getTypeSection().getContent();
+    uint32_t FuncIdx = ExpDesc.getExternalIndex();
+    for (const auto &ImpDesc : Mod.getImportSection().getContent()) {
+      if (ImpDesc.getExternalType() != ExternalType::Function) {
+        continue;
+      }
+      if (FuncIdx == 0) {
+        return &Types[ImpDesc.getExternalFuncTypeIdx()]
+                    .getCompositeType()
+                    .getFuncType();
+      }
+      --FuncIdx;
+    }
+    return &Types[Mod.getFunctionSection().getContent()[FuncIdx]]
+                .getCompositeType()
+                .getFuncType();
+  }
+  return nullptr;
 }
 } // namespace
 
@@ -531,9 +584,31 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     RunModeFromFlag = RunMode::Interpreter;
   }
   Conf.getRuntimeConfigure().setRunMode(RunModeFromFlag);
-  if (RunModeFromFlag == RunMode::JIT || RunModeFromFlag == RunMode::LazyJIT) {
-    Conf.getCompilerConfigure().setOptimizationLevel(
-        WasmEdge::CompilerConfigure::OptimizationLevel::O1);
+  const bool Compiled =
+      RunModeFromFlag == RunMode::JIT || RunModeFromFlag == RunMode::LazyJIT;
+  auto &CompilerConf = Conf.getCompilerConfigure();
+  if (Opt.ConfDebugInfo.value()) {
+#ifdef WASMEDGE_USE_LLVM
+    if (Compiled) {
+      CompilerConf.setDebugInfo(true);
+    } else {
+      spdlog::warn("--debug-info has an effect only with --run-mode=jit or "
+                   "--run-mode=lazyjit."sv);
+    }
+#else
+    spdlog::warn("--debug-info needs a WasmEdge built with LLVM, option "
+                 "ignored."sv);
+#endif
+  }
+  const auto &JITLevelName = Opt.PropOptimizationLevel.value();
+  if (JITLevelName && !Compiled) {
+    spdlog::warn("--optimize has an effect only with --run-mode=jit or "
+                 "--run-mode=lazyjit."sv);
+  }
+  const auto JITLevel =
+      jitOptimizationLevel(CompilerConf.isDebugInfo(), JITLevelName);
+  if (Compiled) {
+    CompilerConf.setOptimizationLevel(JITLevel.Level);
   }
   bool IsCoredumpEnabled =
       Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
@@ -567,62 +642,70 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   if (auto *CompAST =
           std::get_if<std::unique_ptr<AST::Component::Component>>(&*Unit)) {
+    if (CompilerConf.isDebugInfo()) {
+      spdlog::warn("--debug-info has no effect on a component, only on a core "
+                   "module."sv);
+    }
+    if (JITLevelName && Compiled) {
+      spdlog::warn("--optimize has no effect on a component, only on a core "
+                   "module."sv);
+    }
     return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
   }
-  const auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+  if (Compiled && !JITLevel.Fallback.empty()) {
+    spdlog::warn("Unknown --optimize value: \"{}\"; using {}. Valid values: "
+                 "{}."sv,
+                 *JITLevelName, JITLevel.Fallback, optimizationLevelNames());
+  }
+  auto &ModAST = std::get<std::unique_ptr<AST::Module>>(*Unit);
+  const AST::Module &Mod = *ModAST;
 
   // Get WASI module instance.
   Host::WasiModule *WasiMod = dynamic_cast<Host::WasiModule *>(
       VM.getImportModule(HostRegistration::Wasi));
-
-  if (!registerLinkedModules(Opt, VM)) {
+  if (WasiMod == nullptr) {
+    spdlog::error("Failed to create the WASI module."sv);
     return EXIT_FAILURE;
   }
 
-  // Load, validate, and instantiate the WASM module.
-  if (auto Result = VM.loadWasm(*ModAST); !Result) {
+  // Load and validate the WASM module.
+  if (auto Result = VM.loadWasm(std::move(ModAST)); !Result) {
     return EXIT_FAILURE;
   }
   if (auto Result = VM.validate(); !Result) {
     return EXIT_FAILURE;
   }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
-  }
 
   auto HasValidCommandModStartFunc = [&]() {
-    bool HasStart = false;
-    bool Valid = false;
-
-    auto Functions = VM.getFunctionList();
-    for (auto &[FuncName, Type] : Functions) {
-      if (FuncName == "_start") {
-        HasStart = true;
-        if (Type.getReturnTypes().size() == 0 &&
-            Type.getParamTypes().size() == 0) {
-          Valid = true;
-          break;
-        }
-      }
+    const auto *StartType = findExportedFuncType(Mod, "_start"sv);
+    if (StartType == nullptr) {
+      return false;
     }
-
-    // If HasStart is true but Valid is false, insert _start to enter reactor
-    // mode.
-    if (HasStart && !Valid) {
-      Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
+    if (StartType->getReturnTypes().empty() &&
+        StartType->getParamTypes().empty()) {
+      return true;
     }
-
-    return HasStart && Valid;
+    // The type of _start is not valid for command mode. Insert _start to enter
+    // reactor mode.
+    Opt.Args.value().insert(Opt.Args.value().begin(), "_start");
+    return false;
   };
 
   const bool EnterCommandMode =
       !Opt.Reactor.value() && HasValidCommandModStartFunc();
 
-  // Initialize WASI module.
+  // Initialize WASI module before any start function can run.
   const std::string ProgramName =
       u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
   WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
                 Opt.Env.value());
+
+  if (!registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
 
   if (EnterCommandMode) {
     // command mode

@@ -8,6 +8,8 @@ WASMEDGE_0.16 {
       wasm::*
     };
     wasm_*;
+    __jit_debug_descriptor;
+    __jit_debug_register_code;
 
   local:
     # Internal names of the backward-compat shims (see
@@ -38,6 +40,7 @@ WASMEDGE_0.17 {
 
 WASMEDGE_0.18 {
   global:
+    wasmedge_refheap_attach;
     WasmEdge_ModuleInstanceAddFunction;
     WasmEdge_ModuleInstanceAddTable;
     WasmEdge_ModuleInstanceAddMemory;

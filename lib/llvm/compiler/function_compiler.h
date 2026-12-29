@@ -5,6 +5,7 @@
 #include "compiler/context.h"
 
 #include <cstdint>
+#include <memory>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -16,11 +17,18 @@ class FunctionCompiler {
   struct Control;
 
 public:
+  struct DebugInputs {
+    uint32_t FuncIndex = 0;
+    uint32_t DefinedIndex = 0;
+    bool ExtendLiveness = false;
+    bool LocalsInMemory = false;
+  };
+
   FunctionCompiler(LLVM::Compiler::CompileContext &Context,
                    LLVM::FunctionCallee F, Span<const ValType> Locals,
                    size_t ReturnArity, bool Interruptible,
                    bool InstructionCounting, bool GasMeasuring, bool IsLazyJIT,
-                   bool StackCheck) noexcept;
+                   bool StackCheck, const DebugInputs &Debug) noexcept;
 
   LLVM::BasicBlock getTrapBB(ErrCode::Value Error) noexcept;
 
@@ -74,6 +82,24 @@ public:
   void updateGasAtTrap() noexcept;
 
 private:
+  /// Must come before the stack check, so nothing writes the frame earlier.
+  void allocateDebugFrame() noexcept;
+  void bindDebugFrame(bool LocalsInMemory) noexcept;
+  void storeMemoryBase() noexcept;
+  /// For raw debugger global lookup. The helpers read the frame slot.
+  void publishMemoryBase(LLVM::Value Base) noexcept;
+  void reloadMemoryBase() noexcept;
+  void reloadAfterCall() noexcept;
+  bool isBindable(const LLVM::DebugInfo::AddressSlot &Slot) const noexcept;
+  void refreshAddressSlots(bool MemoryMoved) noexcept;
+  /// Reloads all imported globals, because two can name one instance.
+  void refreshImportedGlobalSlots(uint32_t Written, LLVM::Value Value) noexcept;
+  /// Value is the local or global of slot I, if just written.
+  void updateAddressSlot(size_t I, LLVM::Value Value = {}) noexcept;
+  void updateAddressSlots(LLVM::DebugInfo::AddressSlot::Kind K, uint32_t Index,
+                          LLVM::Value Value) noexcept;
+  void localWritten(uint32_t Index, LLVM::Value Value) noexcept;
+
   void compileTryTableOp(const AST::Instruction &Instr) noexcept;
 
   void compileThrowOp(const uint32_t TagIndex) noexcept;
@@ -81,6 +107,12 @@ private:
   void compileThrowRefOp() noexcept;
 
   void compileCallOp(const unsigned int FuncIndex) noexcept;
+
+  /// Decode a function reference. Returns the address of the function
+  /// instance, or branches to SlowBB if the reference does not name a live
+  /// function of its generation.
+  LLVM::Value compileFuncSlotDecode(LLVM::Value Ref,
+                                    LLVM::BasicBlock SlowBB) noexcept;
 
   void compileIndirectCallOp(const uint32_t TableIndex,
                              const uint32_t FuncTypeIndex) noexcept;
@@ -245,6 +277,15 @@ private:
   LLVM::Value getTmpValues(size_t Num) noexcept;
   void endTmpValues() noexcept;
 
+  /// Native symbol of the function in `Ref` if its type matches `TypeIndex`,
+  /// else null. The callee context goes to `CalleeCtxSlot`.
+  LLVM::Value createRefGetFuncSymbol(LLVM::Type FTy, uint32_t TypeIndex,
+                                     LLVM::Value Ref) noexcept;
+  /// Call the function in `Ref` through the runtime with the arguments in
+  /// `Args` and the results to `Rets`.
+  void createCallRef(uint32_t TypeIndex, LLVM::Value Ref, LLVM::Value Args,
+                     LLVM::Value Rets) noexcept;
+
   void stackPush(LLVM::Value Value) noexcept { Stack.push_back(Value); }
   LLVM::Value stackPop() noexcept;
 
@@ -266,6 +307,14 @@ private:
   LLVM::Value TmpValues = nullptr;
   size_t TmpValuesSize = 0;
   uint64_t TmpValuesUsed = 0;
+  struct DebugFrameSlots {
+    /// Host address of memory 0.
+    LLVM::Value Memory;
+    std::vector<LLVM::Value> Addresses;
+    /// Slots of wasm globals, which a call can change.
+    std::vector<size_t> GlobalAddresses;
+  };
+  std::unique_ptr<DebugFrameSlots> DebugFrame;
   std::unordered_map<ErrCode::Value, LLVM::BasicBlock> TrapBB;
   bool IsUnreachable = false;
   bool Interruptible = false;
@@ -300,6 +349,7 @@ private:
   LLVM::Value ExecCtx;
   LLVM::BasicBlock UnwindBB;
   LLVM::Builder Builder;
+  std::unique_ptr<LLVM::DebugInfo::FunctionDebugInfo> DI;
 };
 
 } // namespace WasmEdge

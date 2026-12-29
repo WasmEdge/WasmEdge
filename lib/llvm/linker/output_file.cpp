@@ -36,7 +36,8 @@ namespace Linker {
 using namespace std::literals;
 
 Expect<TempFile> createUniqueSibling(const std::filesystem::path &Output,
-                                     std::string_view Suffix, unsigned Mode) {
+                                     std::string_view Suffix, unsigned Mode,
+                                     std::string_view Prefix) {
   constexpr unsigned Attempts = 128;
   const auto Directory = Output.parent_path();
   std::error_code Error;
@@ -46,7 +47,7 @@ Expect<TempFile> createUniqueSibling(const std::filesystem::path &Output,
                   llvm::sys::Process::GetRandomNumber(),
                   llvm::sys::Process::GetRandomNumber());
     const std::string Path =
-        u8string(Directory / u8path(fmt::format(".wasmedge-{}{}"sv,
+        u8string(Directory / u8path(fmt::format("{}{}{}"sv, Prefix,
                                                 Random.data(), Suffix)));
     int File = -1;
     Error = llvm::sys::fs::openFileForWrite(

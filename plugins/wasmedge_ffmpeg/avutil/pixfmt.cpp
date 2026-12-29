@@ -73,7 +73,7 @@ Expect<int32_t> AVColorRangeNameLength::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVColorRangeName::body(const Runtime::CallingFrame &Frame,
                                        int32_t RangeId, uint32_t RangeNamePtr,
                                        uint32_t RangeLength) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(RangeNameBuf, MemInst, char, RangeNamePtr, RangeLength, "");
 
   AVColorRange const ColorRange = static_cast<AVColorRange>(RangeId);
@@ -97,7 +97,7 @@ Expect<int32_t> AVColorTransferName::body(const Runtime::CallingFrame &Frame,
                                           int32_t TransferId,
                                           uint32_t TransferNamePtr,
                                           uint32_t TransferLength) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(TransferNameBuf, MemInst, char, TransferNamePtr,
                  TransferLength, "");
 
@@ -122,7 +122,7 @@ Expect<int32_t> AVColorSpaceName::body(const Runtime::CallingFrame &Frame,
                                        int32_t ColorSpaceId,
                                        uint32_t ColorSpaceNamePtr,
                                        uint32_t ColorSpaceLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ColorSpaceBuf, MemInst, char, ColorSpaceNamePtr, ColorSpaceLen,
                  "");
 
@@ -147,7 +147,7 @@ Expect<int32_t> AVColorPrimariesName::body(const Runtime::CallingFrame &Frame,
                                            int32_t ColorPrimariesId,
                                            uint32_t ColorPrimariesNamePtr,
                                            uint32_t ColorPrimariesLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(ColorPrimariesBuf, MemInst, char, ColorPrimariesNamePtr,
                  ColorPrimariesLen, "");
 
@@ -174,7 +174,7 @@ Expect<int32_t> AVPixelFormatName::body(const Runtime::CallingFrame &Frame,
                                         uint32_t PixFormatId,
                                         uint32_t PixFormatNamePtr,
                                         uint32_t PixFormatNameLen) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_SPAN_CHECK(PixFormatBuf, MemInst, char, PixFormatNamePtr,
                  PixFormatNameLen, "");
 

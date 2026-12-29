@@ -89,11 +89,12 @@ void storeU32(uint8_t *Bytes, uint32_t Value) noexcept {
   }
 }
 
-// Returns the bytes [Ptr, Ptr + Len) of the caller memory. Returns
-// MissingMemory if the caller has no memory or the range is outside it.
+// Returns the bytes [Ptr, Ptr + Len) of the caller memory: the memory that the
+// caller exports as "memory". Returns MissingMemory if the caller has no such
+// export or the range is outside it.
 Expected<Span<uint8_t>, ErrNo> guestBytes(const Runtime::CallingFrame &Frame,
                                           uint32_t Ptr, uint64_t Len) noexcept {
-  const auto *Memory = Frame.getMemoryByIndex(0);
+  const auto *Memory = Frame.getExportedMemory();
   if (Memory == nullptr || !Memory->checkAccessBound(Ptr, Len)) {
     return Unexpected<ErrNo>(ErrNo::MissingMemory);
   }

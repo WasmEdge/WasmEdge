@@ -168,6 +168,10 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_ExecutorContext *WasmEdge_ExecutorCreate(
 /// `WasmEdge_ModuleInstanceFindFunction`, etc. APIs to retrieve the exported
 /// instances from the result module instance.
 ///
+/// One process can hold at most 16777216 function instances, host functions
+/// included, over all VM and store contexts. An instantiation that needs more
+/// fails with the error "reference heap full".
+///
 /// \param Cxt the WasmEdge_ExecutorContext to instantiate the module.
 /// \param [out] ModuleCxt the output WasmEdge_ModuleInstanceContext if
 /// succeeded.

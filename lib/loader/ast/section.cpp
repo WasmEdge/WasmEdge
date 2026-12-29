@@ -168,6 +168,7 @@ Expect<void> Loader::loadSection(AST::ElementSection &Sec) {
 // Load vector of code section. See "include/loader/loader.h".
 Expect<void> Loader::loadSection(AST::CodeSection &Sec) {
   return loadSectionContent(Sec, [this, &Sec]() {
+    Sec.setContentOffset(FMgr.getOffset());
     return loadSectionContentVec(Sec, [this](AST::CodeSegment &CodeSeg) {
       return loadSegment(CodeSeg);
     });
@@ -203,14 +204,6 @@ Expect<void> Loader::loadSection(AST::TagSection &Sec) {
   });
 }
 
-namespace {
-
-inline constexpr uint32_t HostVersion() noexcept {
-  return WasmEdge::AOT::kBinaryVersion;
-}
-
-} // namespace
-
 // If any loader error occurs in loadSection, fall back to interpreter mode with
 // an info-level log.
 Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
@@ -220,7 +213,7 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
     return E;
   }));
   Sec.setVersion(Version);
-  if (unlikely(Sec.getVersion() != HostVersion())) {
+  if (unlikely(!AOT::isBinaryVersion(Sec.getVersion()))) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT binary version unmatched."sv);
     return Unexpect(ErrCode::Value::MalformedSection);
@@ -250,6 +243,10 @@ Expect<void> Loader::loadSection(FileMgr &VecMgr, AST::AOTSection &Sec) {
                    static_cast<uint8_t>(AOT::kHostArchitecture))) {
     spdlog::error(ErrCode::Value::MalformedSection);
     spdlog::error("    AOT arch type unmatched."sv);
+    return Unexpect(ErrCode::Value::MalformedSection);
+  }
+  EXPECTED_TRY(const bool ModeMatches, checkHeapMode(Sec.getVersion()));
+  if (unlikely(!ModeMatches)) {
     return Unexpect(ErrCode::Value::MalformedSection);
   }
 

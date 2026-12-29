@@ -243,6 +243,7 @@ Expect<void> Loader::loadSegment(AST::CodeSegment &CodeSeg) {
   EXPECTED_TRY(FMgr.readU32().map_error(ReportError).map([&](auto S) {
     CodeSeg.setSegSize(S);
   }));
+  CodeSeg.setOffsets(FMgr.getLastOffset(), FMgr.getOffset());
   auto ExprSizeBound = FMgr.getOffset() + CodeSeg.getSegSize();
 
   // Read the vector of local variable counts and types.
@@ -270,11 +271,11 @@ Expect<void> Loader::loadSegment(AST::CodeSegment &CodeSeg) {
     FMgr.seek(ExprSizeBound);
   } else {
     // Read function body with expected expression size.
-    EXPECTED_TRY(
-        loadExpression(CodeSeg.getExpr(), ExprSizeBound).map_error([](auto E) {
-          spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
-          return E;
-        }));
+    EXPECTED_TRY(loadExpression(CodeSeg.getExpr(), ExprSizeBound, true)
+                     .map_error([](auto E) {
+                       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
+                       return E;
+                     }));
   }
 
   return {};

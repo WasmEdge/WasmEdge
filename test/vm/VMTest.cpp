@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -55,6 +56,8 @@ TEST(VMTest, WorkflowOrder) {
   //   3.  Execute without instance fails.
   //   4.  Load validate instantiate execute.
   //   5.  Reinstantiate after register.
+  //   6.  Load a parsed module by move.
+  //   7.  Empty module pointer keeps the loaded module.
 
   // Validate before load fails.
   {
@@ -116,6 +119,35 @@ TEST(VMTest, WorkflowOrder) {
     ASSERT_TRUE(TestVM.validate());
     ASSERT_TRUE(TestVM.instantiate());
     ASSERT_TRUE(TestVM.registerModule("ext", ConstFuncWasm));
+    ASSERT_TRUE(TestVM.instantiate());
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // Load a parsed module by move.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    auto Mod = TestVM.getLoader().parseModule(ConstFuncWasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(TestVM.loadWasm(std::move(*Mod)));
+    ASSERT_TRUE(TestVM.validate());
+    ASSERT_TRUE(TestVM.instantiate());
+    auto Res = TestVM.execute("f");
+    ASSERT_TRUE(Res);
+    ASSERT_EQ(Res->size(), 1U);
+    EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+  }
+
+  // Empty module pointer keeps the loaded module.
+  {
+    Configure Conf;
+    VM::VM TestVM(Conf);
+    ASSERT_TRUE(TestVM.loadWasm(ConstFuncWasm));
+    EXPECT_FALSE(TestVM.loadWasm(std::unique_ptr<AST::Module>()));
+    ASSERT_TRUE(TestVM.validate());
     ASSERT_TRUE(TestVM.instantiate());
     auto Res = TestVM.execute("f");
     ASSERT_TRUE(Res);
@@ -288,6 +320,7 @@ TEST(VMTest, WasiImport) {
   //
   //   1.  The module is there only when WASI is registered.
   //   2.  A module that imports WASI gets its filesystem.
+  //   3.  A WASI call uses the memory exported as "memory".
 
   // The module is there only when WASI is registered.
   {
@@ -339,6 +372,63 @@ TEST(VMTest, WasiImport) {
     EXPECT_EQ(Runtime::CallingFrame(nullptr, TestVM.getActiveModule())
                   .getFileSystem(),
               nullptr);
+  }
+
+  // A WASI call uses the memory exported as "memory".
+  {
+    // (module
+    //   (import "wasi_snapshot_preview1" "args_sizes_get"
+    //     (func (param i32 i32) (result i32)))
+    //   (memory (export "other") 1)
+    //   (memory (export "memory") 1)
+    //   (data (memory 0) (i32.const 0) "\ff\ff\ff\ff")
+    //   (data (memory 1) (i32.const 0) "\ff\ff\ff\ff")
+    //   (func (export "f") (result i32 i32 i32)
+    //     (call 0 (i32.const 0) (i32.const 4))
+    //     (i32.load 0 (i32.const 0))
+    //     (i32.load 1 (i32.const 0))))
+    const std::array<WasmEdge::Byte, 146> WasiMemoryExportWasm{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x02, 0x60,
+        0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x03, 0x7f, 0x7f, 0x7f, 0x02,
+        0x29, 0x01, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70,
+        0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77,
+        0x31, 0x0e, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73,
+        0x5f, 0x67, 0x65, 0x74, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x05, 0x05,
+        0x02, 0x00, 0x01, 0x00, 0x01, 0x07, 0x16, 0x03, 0x05, 0x6f, 0x74, 0x68,
+        0x65, 0x72, 0x02, 0x00, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02,
+        0x01, 0x01, 0x66, 0x00, 0x01, 0x0a, 0x15, 0x01, 0x13, 0x00, 0x41, 0x00,
+        0x41, 0x04, 0x10, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x41, 0x00, 0x28,
+        0x42, 0x01, 0x00, 0x0b, 0x0b, 0x14, 0x02, 0x00, 0x41, 0x00, 0x0b, 0x04,
+        0xff, 0xff, 0xff, 0xff, 0x02, 0x01, 0x41, 0x00, 0x0b, 0x04, 0xff, 0xff,
+        0xff, 0xff};
+
+    // NoMemoryExportWasm exports that memory as "memorx", so its call fails.
+    auto NoMemoryExportWasm = WasiMemoryExportWasm;
+    NoMemoryExportWasm[94] = 0x78;
+    std::vector<RunMode> Modes{RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+    Modes.push_back(RunMode::JIT);
+#endif
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<uint32_t>(Mode));
+      Configure Conf;
+      Conf.addHostRegistration(HostRegistration::Wasi);
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM TestVM(Conf);
+      auto Res = TestVM.runWasmFile(WasiMemoryExportWasm, "f");
+      ASSERT_TRUE(Res);
+      EXPECT_EQ(
+          TestVM.getActiveModule()->findFuncExports("f")->isCompiledFunction(),
+          Mode == RunMode::JIT);
+      ASSERT_EQ(Res->size(), 3U);
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 0U);
+      EXPECT_EQ((*Res)[1].first.get<uint32_t>(), UINT32_MAX);
+      EXPECT_EQ((*Res)[2].first.get<uint32_t>(), 0U);
+
+      Res = TestVM.runWasmFile(NoMemoryExportWasm, "f");
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::HostFuncError);
+    }
   }
 }
 

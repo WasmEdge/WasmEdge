@@ -104,6 +104,8 @@ info "Extracting symbols from library..."
 # Symbols extracted here cover three exported namespaces:
 #   - WasmEdge_* : WasmEdge C API (declared with WASMEDGE_CAPI_EXPORT).
 #   - wasm_*     : wasm-c-api C functions (C-API spec).
+#   - wasmedge_refheap_attach : the hook that hands the reference heap to
+#                  plugins (see include/plugin/plugin.h).
 #   - wasm::*    : wasm-c-api C++ classes (C++-API spec); demangled and
 #                  normalized so the whitelist is toolchain-agnostic:
 #                  libc++ std::__1:: / libstdc++ std::__cxx11:: inline
@@ -119,7 +121,7 @@ NORMALIZE_AND_FILTER='
   while (gsub(/> >/, ">>") > 0) {}
   gsub(/std::__1::/, "std::")
   gsub(/std::__cxx11::/, "std::")
-  if (/^(WasmEdge_|wasm_|wasm::)/ && !/std::__/) print
+  if (/^(WasmEdge_|wasm_|wasm::|wasmedge_refheap_attach$)/ && !/std::__/) print
 }'
 
 if [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "cygwin" ]]; then
@@ -131,13 +133,13 @@ if [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "cygwin" ]]; then
     if command -v dumpbin >/dev/null 2>&1; then
         dumpbin //EXPORTS "$LIB_PATH" 2>/dev/null | \
             awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+[0-9A-Fa-f]+[[:space:]]+/ {print $4}' | \
-            grep -E "^(WasmEdge|wasm_)" | sort > "$TEMP_DIR/extracted.symbols"
+            grep -E "^(WasmEdge|wasm_|wasmedge_refheap_attach$)" | sort > "$TEMP_DIR/extracted.symbols"
     elif command -v objdump >/dev/null 2>&1; then
         info "dumpbin not found, using objdump as fallback..."
         objdump -p "$LIB_PATH" 2>/dev/null | \
             grep -E "^\s*\[[[:space:]]*[0-9]+\]" | \
             awk '{print $NF}' | \
-            grep -E "^(WasmEdge|wasm_)" | sort > "$TEMP_DIR/extracted.symbols"
+            grep -E "^(WasmEdge|wasm_|wasmedge_refheap_attach$)" | sort > "$TEMP_DIR/extracted.symbols"
     else
         error "Neither dumpbin nor objdump found. Make sure Visual Studio tools are in PATH or MinGW is installed"
         exit 1
@@ -277,4 +279,27 @@ if [ -s "$TEMP_DIR/versioned_missing.symbols" ]; then
 fi
 
 info "Symbol version check passed!"
+
+# Debuggers find the GDB JIT interface only if the library exports it.
+info "Checking debugger exports for libwasmedge..."
+nm --defined-only "$LIB_PATH" 2>/dev/null | awk '{print $NF}' | \
+    LC_ALL=C sort -u > "$TEMP_DIR/defined.symbols" || true
+nm -D --defined-only "$LIB_PATH" 2>/dev/null | \
+    awk '{sub(/@.*/, "", $NF); print $NF}' | \
+    LC_ALL=C sort -u > "$TEMP_DIR/dynamic.symbols"
+JIT_DEBUG_FOUND=0
+for Symbol in __jit_debug_descriptor __jit_debug_register_code; do
+    if grep -Fxq "$Symbol" "$TEMP_DIR/dynamic.symbols"; then
+        JIT_DEBUG_FOUND=$((JIT_DEBUG_FOUND + 1))
+    elif grep -Fxq "$Symbol" "$TEMP_DIR/defined.symbols"; then
+        error "libwasmedge defines $Symbol but does not export it"
+        exit 1
+    fi
+done
+if [ "$JIT_DEBUG_FOUND" -eq 1 ]; then
+    error "libwasmedge exports only one of the GDB JIT interface symbols"
+    exit 1
+fi
+
+info "Debugger export check passed!"
 exit 0

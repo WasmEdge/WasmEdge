@@ -205,8 +205,8 @@ Expect<ErrNo> setInput(WasiNNEnvironment &Env, WASINN::Graph &G,
     }
 
     // Get the image bitmaps.
-    // Follow this link for the supported image formats:
-    // https://github.com/ggml-org/llama.cpp/blob/master/common/stb_image.h
+    // mtmd-helper.h lists the supported image formats at
+    // mtmd_helper_bitmap_init_from_buf.
     mtmd::bitmaps Bitmaps;
     if (GraphRef.VisionContext != nullptr) {
       if (Base64ImagePos.has_value()) {

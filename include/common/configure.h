@@ -295,10 +295,14 @@ public:
     (unsafeAddSet(Args), ...);
   }
   Configure(const Configure &RHS) noexcept
-      : Proposals(RHS.Proposals), Hosts(RHS.Hosts),
-        ForbiddenPlugins(RHS.ForbiddenPlugins), CompilerConf(RHS.CompilerConf),
-        RuntimeConf(RHS.RuntimeConf), StatisticsConf(RHS.StatisticsConf),
-        EnableWAT(RHS.isEnableWAT()) {}
+      : CompilerConf(RHS.CompilerConf), RuntimeConf(RHS.RuntimeConf),
+        StatisticsConf(RHS.StatisticsConf) {
+    std::shared_lock Lock(RHS.Mutex);
+    Proposals = RHS.Proposals;
+    Hosts = RHS.Hosts;
+    ForbiddenPlugins = RHS.ForbiddenPlugins;
+    EnableWAT = RHS.EnableWAT;
+  }
 
   /// Add a proposal and the proposals it depends on. Returns the proposals
   /// added implicitly.

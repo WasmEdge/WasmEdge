@@ -1738,6 +1738,27 @@ TEST(DriverToolTest, Run) {
   EXPECT_EQ(callRun({startExit3Path().c_str()}), 3);
   EXPECT_EQ(callRun({"--reactor", startExit3Path().c_str(), "_start"}), 3);
 
+  // The status passed to proc_exit by a linked module becomes the exit code.
+  {
+    std::string Exit3Arg = "lib:" + startExit3Path();
+    std::string Exit0Arg = "lib:" + startExit0Path();
+    std::string InvalidArg = "lib:" + invalidPath();
+
+    EXPECT_EQ(callRun({"--module", Exit3Arg.c_str(), startExit0Path().c_str()}),
+              3);
+    EXPECT_EQ(
+        callRun({"--module", Exit0Arg.c_str(), commandExit3Path().c_str()}),
+        EXIT_SUCCESS);
+    EXPECT_EQ(callRun({"--reactor", "--module", Exit3Arg.c_str(),
+                       exitPath().c_str(), "exit", "0"}),
+              3);
+    EXPECT_EQ(
+        callRun({"--module", InvalidArg.c_str(), startExit0Path().c_str()}),
+        EXIT_FAILURE);
+    EXPECT_EQ(callRun({"--module", "badformat", startExit0Path().c_str()}),
+              EXIT_FAILURE);
+  }
+
   // The WASI state is available to the start functions.
   {
     std::string PathStr = startWasiPath();

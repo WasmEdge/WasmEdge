@@ -1258,6 +1258,8 @@ WasiExpect<void> INode::sockShutdown(__wasi_sdflags_t SdFlags) const noexcept {
     SysFlags = SHUT_WR;
   } else if (SdFlags == (__WASI_SDFLAGS_RD | __WASI_SDFLAGS_WR)) {
     SysFlags = SHUT_RDWR;
+  } else {
+    return WasiUnexpect(__WASI_ERRNO_INVAL);
   }
 
   if (auto Res = ::shutdown(Fd, SysFlags); unlikely(Res < 0)) {

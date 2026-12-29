@@ -124,6 +124,10 @@ FunctionCompiler::compileMemoryOp(const AST::Instruction &Instr) noexcept {
             {Context.getModuleInst(Builder, ModCtx),
              LLContext.getInt32(Instr.getTargetIndex()), NewPageSize}),
         Context.MemoryAddrTypes[Instr.getTargetIndex()]));
+    if (Instr.getTargetIndex() == 0 ||
+        Instr.getTargetIndex() < Context.ImportedMemoryCount) {
+      reloadMemoryBase();
+    }
     break;
   }
   case OpCode::Memory__init: {
@@ -291,6 +295,15 @@ void FunctionCompiler::compileStoreOp(uint32_t MemoryIndex, uint64_t Offset,
     V = Builder.createBitCast(V, LoadTy);
   }
   V = switchEndian(V);
+#if defined(__x86_64__)
+  if (LoadTy.isIntegerTy() && LoadTy.getIntegerBitWidth() == 16 &&
+      LLVMIsConstant(V.unwrap())) {
+    V = Builder.createTrunc(
+        Builder.createOpaque(Context.Int32Ty,
+                             Builder.createZExt(V, Context.Int32Ty)),
+        LoadTy);
+  }
+#endif
   auto VPtr = Builder.createInBoundsGEP1(
       Context.Int8Ty, Context.getMemory(Builder, ModCtx, MemoryIndex), Off);
   auto Ptr = Builder.createBitCast(VPtr, LoadTy.getPointerTo());

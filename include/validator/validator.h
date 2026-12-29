@@ -76,7 +76,7 @@ private:
   Expect<void> validate(const AST::ExportSection &ExportSec);
   Expect<void> validate(const AST::TagSection &TagSec);
   // Validate const expression
-  Expect<void> validateConstExpr(AST::InstrView Instrs,
+  Expect<void> validateConstExpr(const AST::InstrBuf &Instrs,
                                  Span<const ValType> Returns);
   /// @}
 

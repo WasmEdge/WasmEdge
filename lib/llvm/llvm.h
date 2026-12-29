@@ -220,6 +220,7 @@ public:
 #endif
 
   static inline unsigned int Cold = 0;
+  static inline unsigned int Memory = 0;
   static inline unsigned int MinSize = 0;
   static inline unsigned int NoAlias = 0;
   static inline unsigned int NoInline = 0;
@@ -318,6 +319,11 @@ private:
 #endif
 
     Cold = getEnumAttributeKind("cold"sv);
+#if LLVM_VERSION_MAJOR < 16
+    Memory = getEnumAttributeKind("readnone"sv);
+#else
+    Memory = getEnumAttributeKind("memory"sv);
+#endif
     MinSize = getEnumAttributeKind("minsize"sv);
     NoAlias = getEnumAttributeKind("noalias"sv);
     NoInline = getEnumAttributeKind("noinline"sv);
@@ -915,6 +921,9 @@ public:
   void setLinkage(LLVMLinkage Linkage) noexcept {
     LLVMSetLinkage(Ref, Linkage);
   }
+  LLVMVisibility getVisibility() const noexcept {
+    return LLVMGetVisibility(Ref);
+  }
   void setVisibility(LLVMVisibility Viz) noexcept {
     LLVMSetVisibility(Ref, Viz);
   }
@@ -1398,6 +1407,12 @@ public:
     return Ret;
   }
 
+  Value createGEP1(Type Ty, Value Pointer, Value Idx0,
+                   const char *Name = "") noexcept {
+    LLVMValueRef Data[1] = {Idx0.unwrap()};
+    return LLVMBuildGEP2(Ref, Ty.unwrap(), Pointer.unwrap(), Data,
+                         static_cast<unsigned>(std::size(Data)), Name);
+  }
   Value createInBoundsGEP1(Type Ty, Value Pointer, Value Idx0,
                            const char *Name = "") noexcept {
     LLVMValueRef Data[1] = {Idx0.unwrap()};
@@ -1609,6 +1624,28 @@ public:
                                Data, Size, Name);
     Ret.addCallSiteAttribute(
         LLVMCreateEnumAttribute(getCtx(), LLVM::Core::StrictFP, 0));
+    return Ret;
+  }
+  /// Hide a value from the optimizer, so that it stays in a register.
+  Value createOpaque(Type Ty, Value V) noexcept {
+    // LLVM 17 and older take the strings as non-const pointers.
+    char AsmString[] = "";
+    char Constraints[] = "=r,0";
+    LLVMTypeRef Param = Ty.unwrap();
+    LLVMTypeRef FTy = LLVMFunctionType(Ty.unwrap(), &Param, 1, false);
+    LLVMValueRef Asm = LLVMGetInlineAsm(FTy, AsmString, 0, Constraints,
+                                        sizeof(Constraints) - 1, false, false,
+#if LLVM_VERSION_MAJOR < 13
+                                        LLVMInlineAsmDialectATT
+#else
+                                        LLVMInlineAsmDialectATT, false
+#endif
+    );
+    Value Ret = createCall(FunctionCallee(FTy, Asm), {V});
+    if (LLVM::Core::Memory != 0) {
+      Ret.addCallSiteAttribute(
+          LLVMCreateEnumAttribute(getCtx(), LLVM::Core::Memory, 0));
+    }
     return Ret;
   }
   Value createSelect(Value If, Value Then, Value Else,
@@ -2444,6 +2481,8 @@ public:
     return LLVMOrcLLJITGetIRTransformLayer(Ref);
   }
 #endif
+
+  Error enableDebuggerSupport() noexcept;
 
   static LLVMOrcLLJITBuilderRef getBuilder() noexcept;
 

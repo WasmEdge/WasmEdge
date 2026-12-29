@@ -898,6 +898,7 @@ TEST_F(LinkerTest, InvalidObject) {
   //   2.  Reject an archive and keep the output.
   //   3.  Reject an undefined symbol and keep the output.
   //   4.  Reject an undefined symbol with lld.
+  //   5.  Link a valid object with lld after the failure.
 
   // Reject malformed objects and keep the output.
   {
@@ -985,6 +986,20 @@ TEST_F(LinkerTest, InvalidObject) {
     EXPECT_FALSE(WasmEdge::LLVM::LLD::outputNativeLibrary(Output, Buffer));
     EXPECT_FALSE(std::filesystem::exists(Output));
     expectNoTemporaryFiles();
+  }
+
+  // Link a valid object with lld after the failure.
+  {
+    const auto Output = Directory / "valid" WASMEDGE_LIB_EXTENSION;
+    const auto Object = makeObject(llvm::Triple(llvm::Triple::normalize(
+                                       llvm::sys::getDefaultTargetTriple())),
+                                   false, false, "_DllMainCRTStartup");
+    const WasmEdge::LLVM::MemoryBuffer Buffer(
+        LLVMCreateMemoryBufferWithMemoryRangeCopy(
+            reinterpret_cast<const char *>(Object.data()), Object.size(),
+            "valid"));
+    EXPECT_TRUE(WasmEdge::LLVM::LLD::outputNativeLibrary(Output, Buffer));
+    EXPECT_TRUE(std::filesystem::exists(Output));
   }
 #endif
 }

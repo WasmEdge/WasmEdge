@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <fmt/format.h>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -93,6 +94,17 @@ template <typename T> struct Parser;
 template <> struct Parser<std::string> {
   static cxx20::expected<std::string, Error> parse(std::string Value) noexcept {
     return Value;
+  }
+};
+
+template <typename T> struct Parser<std::optional<T>> {
+  static cxx20::expected<std::optional<T>, Error>
+  parse(std::string Value) noexcept {
+    if (auto Res = Parser<T>::parse(std::move(Value)); !Res) {
+      return cxx20::unexpected(Res.error());
+    } else {
+      return std::optional<T>(std::move(*Res));
+    }
   }
 };
 

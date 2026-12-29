@@ -68,11 +68,12 @@ struct TempFile {
   int File = -1;
 };
 
-/// Create a new file named ".wasmedge-" plus 16 random hex digits and Suffix
-/// in the directory of Output. Only the random part changes between attempts.
+/// Create a new file named Prefix plus 16 random hex digits and Suffix in the
+/// directory of Output. Only the random part changes between attempts.
 Expect<TempFile> createUniqueSibling(const std::filesystem::path &Output,
                                      std::string_view Suffix = {},
-                                     unsigned Mode = 0666);
+                                     unsigned Mode = 0666,
+                                     std::string_view Prefix = ".wasmedge-");
 
 /// Own a temporary file: close its descriptor and remove it unless published.
 class TempGuard {

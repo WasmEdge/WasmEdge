@@ -104,6 +104,19 @@ public:
   uint32_t getSegSize() const noexcept { return SegSize; }
   void setSegSize(uint32_t Size) noexcept { SegSize = Size; }
 
+  /// Getter for the size field offset in source.
+  uint64_t getSegOffset() const noexcept { return BodyOffset - SegSizeWidth; }
+
+  /// Getter for the body offset in source.
+  uint64_t getBodyOffset() const noexcept { return BodyOffset; }
+
+  /// Setter for the size field and body offsets in source.
+  void setOffsets(uint64_t SizeOffset, uint64_t BodyOff) noexcept {
+    assuming(SizeOffset < BodyOff && BodyOff - SizeOffset <= 5);
+    BodyOffset = BodyOff;
+    SegSizeWidth = static_cast<uint8_t>(BodyOff - SizeOffset);
+  }
+
   /// Getter for locals vector.
   Span<const std::pair<uint32_t, ValType>> getLocals() const noexcept {
     return Locals;
@@ -120,6 +133,8 @@ private:
   /// \name Data of CodeSegment node.
   /// @{
   uint32_t SegSize = 0;
+  uint8_t SegSizeWidth = 0;
+  uint64_t BodyOffset = 0;
   std::vector<std::pair<uint32_t, ValType>> Locals;
   Symbol<void> FuncSymbol;
   /// @}

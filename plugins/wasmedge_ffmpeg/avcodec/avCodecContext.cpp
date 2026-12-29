@@ -59,7 +59,7 @@ Expect<int32_t> AVCodecCtxSetTimebase::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVCodecCtxTimeBase::body(const Runtime::CallingFrame &Frame,
                                          uint32_t AvCodecCtxId, uint32_t NumPtr,
                                          uint32_t DenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr,
                 "Failed to access Numerator Ptr for AVRational"sv);
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr,
@@ -114,7 +114,7 @@ Expect<int32_t>
 AVCodecCtxSampleAspectRatio::body(const Runtime::CallingFrame &Frame,
                                   uint32_t AvCodecCtxId, uint32_t NumPtr,
                                   uint32_t DenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr,
                 "Failed to access Numerator Ptr for AVRational"sv);
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr,
@@ -702,7 +702,7 @@ AVCodecCtxSetCompressionLevel::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVCodecCtxFrameRate::body(const Runtime::CallingFrame &Frame,
                                           uint32_t AvCodecCtxId,
                                           uint32_t NumPtr, uint32_t DenPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(Num, MemInst, int32_t, NumPtr,
                 "Failed to access Numerator Ptr for AVRational"sv);
   MEM_PTR_CHECK(Den, MemInst, int32_t, DenPtr,
@@ -765,7 +765,7 @@ Expect<int32_t> AVCodecCtxSetDebug::body(const Runtime::CallingFrame &,
 Expect<int32_t> AVCodecCtxCodec::body(const Runtime::CallingFrame &Frame,
                                       uint32_t AvCodecCtxId,
                                       uint32_t AvCodecPtr) {
-  MEMINST_CHECK(MemInst, Frame, 0);
+  MEMINST_CHECK(MemInst, Frame);
   MEM_PTR_CHECK(AVCodecId, MemInst, uint32_t, AvCodecPtr,
                 "Failed to access Ptr for AvCodecPtr"sv);
   *AVCodecId = 0;

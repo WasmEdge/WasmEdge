@@ -9,7 +9,7 @@ message(STATUS "Downloading the WASM spec test suite")
 FetchContent_Declare(
   wasmedge_unit_test
   GIT_REPOSITORY https://github.com/WasmEdge/wasmedge-spectest
-  GIT_TAG        ff63b5a3a419a505c38a0a88e538d2e4372f59f7  # wasm-core-20261202
+  GIT_TAG        f776662743e76b64c35b56200d95794601bd2fd4  # wasm-core-20261228
 )
 FetchContent_MakeAvailable(wasmedge_unit_test)
 message(STATUS "Downloading the WASM spec test suite -- done")
@@ -141,9 +141,25 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     hostfunc_c.c
   )
 
+  if(WIN32)
+    target_link_libraries(wasmedgeTestSpecAPI
+      PUBLIC
+      wasmedgeCAPI
+    )
+
+    target_compile_definitions(wasmedgeTestSpecAPI
+      PUBLIC
+      WASMEDGE_COMPILE_LIBRARY
+    )
+  else()
+    target_link_libraries(wasmedgeTestSpecAPI
+      PUBLIC
+      wasmedge_shared
+    )
+  endif()
+
   target_link_libraries(wasmedgeTestSpecAPI
     PUBLIC
-    wasmedge_shared
     wasmedgeTestSpec
   )
 
@@ -156,7 +172,6 @@ if(WASMEDGE_BUILD_SHARED_LIB)
   target_link_libraries(wasmedgeSpecAPIVMTests
     PRIVATE
     wasmedgeTestSpecAPI
-    wasmedge_shared
   )
 
   wasmedge_add_executable(wasmedgeSpecAPIStepsTests
@@ -168,7 +183,6 @@ if(WASMEDGE_BUILD_SHARED_LIB)
   target_link_libraries(wasmedgeSpecAPIStepsTests
     PRIVATE
     wasmedgeTestSpecAPI
-    wasmedge_shared
   )
 
   if(WASMEDGE_USE_LLVM)
@@ -181,7 +195,6 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     target_link_libraries(wasmedgeSpecAPIAOTTests
       PRIVATE
       wasmedgeTestSpecAPI
-      wasmedge_shared
     )
 
     set_tests_properties(wasmedgeSpecAOTTests wasmedgeSpecAPIAOTTests

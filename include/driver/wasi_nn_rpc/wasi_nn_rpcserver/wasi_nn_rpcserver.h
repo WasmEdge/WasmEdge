@@ -194,8 +194,9 @@ public:
     uint32_t NameLen = static_cast<uint32_t>(
         Name.size()); // does not include the '\0' terminator
     uint32_t ConfigPtr = static_cast<uint32_t>(
-        Name.size() + 1);               // 1 is for the '\0' terminator of Name
-    uint32_t ConfigLen = Config.size(); // does not include the '\0' terminator
+        Name.size() + 1); // 1 is for the '\0' terminator of Name
+    uint32_t ConfigLen = static_cast<uint32_t>(
+        Config.size()); // does not include the '\0' terminator
     uint32_t OutPtr =
         NamePtr + NameLen + 1 + ConfigLen + 1; // 1 is for the '\0' terminator
     uint32_t MemorySize = OutPtr + 4;          // 4 is for sizeof(OutPtr)

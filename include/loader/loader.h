@@ -289,6 +289,10 @@ public:
                               std::shared_ptr<Executable> Library);
 
 private:
+  /// Whether the code of an AOT binary with the version word `Version` runs
+  /// on the global reference heap. Logs the reason if it does not. Gets the
+  /// heap mode only for a binary that decodes heap offsets.
+  static Expect<bool> checkHeapMode(uint32_t Version) noexcept;
   /// Find if Code is WAT text that this loader reads.
   bool isWatInput(Span<const uint8_t> Code) const;
   /// Convert WAT text into a module.
@@ -446,10 +450,12 @@ private:
   Expect<void> loadType(AST::GlobalType &GlobType);
   Expect<void> loadType(AST::TagType &TgType);
   Expect<void> loadExpression(AST::Expression &Expr,
-                              std::optional<uint64_t> SizeBound = std::nullopt);
+                              std::optional<uint64_t> SizeBound = std::nullopt,
+                              bool IsCode = false);
   Expect<OpCode> loadOpCode();
-  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound);
-  Expect<void> loadInstruction(AST::Instruction &Instr);
+  Expect<AST::InstrVec> loadInstrSeq(std::optional<uint64_t> SizeBound,
+                                     bool IsCode);
+  Expect<void> loadInstruction(AST::Instruction &Instr, bool IsCode = false);
   /// @}
 
   /// \name Load AST nodes functions for component model

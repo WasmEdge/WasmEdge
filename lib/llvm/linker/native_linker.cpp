@@ -272,7 +272,7 @@ Expect<void> prepareGraph(LinkGraph &Graph, OutputKind Kind,
 
 Expect<void> writeGraph(const LinkGraph &Graph, Span<const Byte> Wasm,
                         std::string_view DLLName, OutputKind Kind,
-                        Writer &OutputWriter) {
+                        uint32_t BinaryVersion, Writer &OutputWriter) {
   switch (Kind) {
   case OutputKind::ELF:
     return report(ELFWriter::write(Graph, OutputWriter));
@@ -281,7 +281,8 @@ Expect<void> writeGraph(const LinkGraph &Graph, Span<const Byte> Wasm,
   case OutputKind::PE:
     return report(PEWriter::write(Graph, DLLName, OutputWriter));
   case OutputKind::UniversalWasm:
-    return report(UniversalWasmWriter::write(Graph, Wasm, OutputWriter));
+    return report(
+        UniversalWasmWriter::write(Graph, Wasm, OutputWriter, BinaryVersion));
   }
   assumingUnreachable();
 }
@@ -292,7 +293,8 @@ Expect<void> Internal::linkForTarget(Span<const Byte> Object,
                                      Span<const Byte> Wasm,
                                      const std::filesystem::path &Output,
                                      OutputKind Kind, Target TargetValue,
-                                     ObjectFormat Format) noexcept {
+                                     ObjectFormat Format,
+                                     uint32_t BinaryVersion) noexcept {
   try {
     EXPECTED_TRY(validateOutputKind(Output, Kind, Format));
     if (Kind == OutputKind::UniversalWasm &&
@@ -308,7 +310,7 @@ Expect<void> Internal::linkForTarget(Span<const Byte> Object,
     EXPECTED_TRY(prepareGraph(Graph, Kind, Format));
     const auto Name = u8string(Output.filename());
     return writeOutputFile(Output, Kind, [&](Writer &OutputWriter) {
-      return writeGraph(Graph, Wasm, Name, Kind, OutputWriter);
+      return writeGraph(Graph, Wasm, Name, Kind, BinaryVersion, OutputWriter);
     });
   } catch (...) {
     return linkError();
@@ -317,7 +319,8 @@ Expect<void> Internal::linkForTarget(Span<const Byte> Object,
 
 Expect<void> NativeLinker::link(Span<const Byte> Object, Span<const Byte> Wasm,
                                 const std::filesystem::path &Output,
-                                OutputKind Kind) noexcept {
+                                OutputKind Kind,
+                                uint32_t BinaryVersion) noexcept {
   if (Kind != OutputKind::UniversalWasm && Kind != getHostNativeOutputKind()) {
     return makeStageError("output kind validation"sv);
   }
@@ -327,7 +330,7 @@ Expect<void> NativeLinker::link(Span<const Byte> Object, Span<const Byte> Wasm,
     return Unexpect(ErrCode::Value::AOTNotImpl);
   }
   return Internal::linkForTarget(Object, Wasm, Output, Kind, *TargetValue,
-                                 getHostFormat());
+                                 getHostFormat(), BinaryVersion);
 }
 
 } // namespace Linker

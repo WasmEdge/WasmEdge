@@ -746,7 +746,7 @@ Expect<void> ComponentExecutor::runCanonThreadNewIndirect(
   const AST::FunctionType StartType({Canon.getFuncType().getParamTypes()[1]},
                                     {});
   EXPECTED_TRY(auto Ref, Tab->getRefAddr(FuncIdx));
-  const auto *Func = Ref.getPtr<Runtime::Instance::FunctionInstance>();
+  const auto *Func = Ref.getFuncInst();
   if (Func == nullptr || Func->getFuncType() != StartType) {
     spdlog::error(ErrCode::Value::ComponentThreadStartTypeMismatch);
     return Unexpect(ErrCode::Value::ComponentThreadStartTypeMismatch);

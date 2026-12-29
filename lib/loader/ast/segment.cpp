@@ -270,11 +270,11 @@ Expect<void> Loader::loadSegment(AST::CodeSegment &CodeSeg) {
     FMgr.seek(ExprSizeBound);
   } else {
     // Read function body with expected expression size.
-    EXPECTED_TRY(
-        loadExpression(CodeSeg.getExpr(), ExprSizeBound).map_error([](auto E) {
-          spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
-          return E;
-        }));
+    EXPECTED_TRY(loadExpression(CodeSeg.getExpr(), ExprSizeBound, true)
+                     .map_error([](auto E) {
+                       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Code));
+                       return E;
+                     }));
   }
 
   return {};

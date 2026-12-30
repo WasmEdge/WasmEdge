@@ -26,12 +26,18 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 #if !WASMEDGE_OS_WINDOWS
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
+#endif
+#if WASMEDGE_OS_LINUX
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #endif
 
 using namespace std::literals;
@@ -6525,6 +6531,341 @@ TEST(WasiTest, PollOneoffReuseAfterFailedModify) {
 #endif
 
 #if WASMEDGE_OS_LINUX
+namespace {
+using WasmEdge::Host::WASI::FdHolder;
+using WasmEdge::Host::WASI::TriggerType;
+
+/// Polls the host fds behind the guest stdin and stdout.
+template <TriggerType Trigger> class StdioPoller {
+public:
+  /// The type, error, flags, and nbytes of an event.
+  using Result = std::tuple<uint32_t, uint32_t, uint32_t, uint64_t>;
+
+  StdioPoller(int StdInFd, int StdOutFd) : Mod(""), CallFrame(nullptr, &Mod) {
+    Mod.addHostMemory(
+        "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                      WasmEdge::AST::MemoryType(1)));
+    MemInst = Mod.findMemoryExports("memory");
+    EXPECT_TRUE(Env.initWithFds({}, "test"s, {}, {}, StdInFd, StdOutFd, 2));
+  }
+  ~StdioPoller() { Env.fini(); }
+
+  /// Polls stdin for reading and/or stdout for writing, with a clock as a
+  /// deadline.
+  std::vector<Result> poll(bool Read, bool Write,
+                           std::chrono::nanoseconds Timeout = 5s) {
+    const uint32_t NEventsPtr = 0;
+    const uint32_t InPtr = 64;
+    const uint32_t OutPtr = 512;
+    auto Subscriptions = MemInst->getSpan<__wasi_subscription_t>(InPtr, 3);
+    std::fill(Subscriptions.begin(), Subscriptions.end(),
+              __wasi_subscription_t{});
+    // Fill the events, so that a field that is not written is not zero.
+    std::fill_n(MemInst->getPointer<uint8_t *>(OutPtr),
+                sizeof(__wasi_event_t) * 3, UINT8_C(0xa5));
+    uint32_t Count = 0;
+    for (const auto Type : {__WASI_EVENTTYPE_FD_READ, __WASI_EVENTTYPE_FD_WRITE,
+                            __WASI_EVENTTYPE_CLOCK}) {
+      if ((Type == __WASI_EVENTTYPE_FD_READ && !Read) ||
+          (Type == __WASI_EVENTTYPE_FD_WRITE && !Write)) {
+        continue;
+      }
+      auto &Subscription = Subscriptions[Count++];
+      Subscription.userdata = WasmEdge::EndianValue(UserData + Type).le();
+      Subscription.u.tag = WasmEdge::EndianValue(Type).le();
+      if (Type == __WASI_EVENTTYPE_CLOCK) {
+        Subscription.u.u.clock.id =
+            WasmEdge::EndianValue(__WASI_CLOCKID_MONOTONIC).le();
+        Subscription.u.u.clock.timeout =
+            WasmEdge::EndianValue<__wasi_timestamp_t>(Timeout.count()).le();
+      } else {
+        Subscription.u.u.fd_read.file_descriptor =
+            WasmEdge::EndianValue<__wasi_fd_t>(
+                Type == __WASI_EVENTTYPE_FD_READ ? 0 : 1)
+                .le();
+      }
+    }
+
+    std::array<WasmEdge::ValVariant, 1> Errno;
+    EXPECT_TRUE(WasiPollOneoff.run(CallFrame,
+                                   std::initializer_list<WasmEdge::ValVariant>{
+                                       InPtr, OutPtr, Count, NEventsPtr},
+                                   Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    __wasi_size_t NEvents = 0;
+    EXPECT_TRUE(MemInst->loadValue(NEvents, NEventsPtr));
+    std::vector<Result> Results;
+    for (const auto &Event :
+         MemInst->getSpan<const __wasi_event_t>(OutPtr, NEvents)) {
+      const auto Type = WasmEdge::EndianValue(Event.type).le();
+      EXPECT_EQ(WasmEdge::EndianValue(Event.userdata).le(), UserData + Type);
+      const bool IsClock = Type == __WASI_EVENTTYPE_CLOCK;
+      Results.emplace_back(
+          Type, WasmEdge::EndianValue(Event.error).le(),
+          IsClock ? 0 : WasmEdge::EndianValue(Event.fd_readwrite.flags).le(),
+          IsClock ? 0 : WasmEdge::EndianValue(Event.fd_readwrite.nbytes).le());
+    }
+    return Results;
+  }
+
+private:
+  static constexpr __wasi_userdata_t UserData = UINT64_C(0x1010101010101010);
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod;
+  WasmEdge::Runtime::CallingFrame CallFrame;
+  WasmEdge::Runtime::Instance::MemoryInstance *MemInst = nullptr;
+  WasmEdge::Host::WasiPollOneoff<Trigger> WasiPollOneoff{Env};
+};
+
+testing::AssertionResult sysFailure(const char *Call) {
+  return testing::AssertionFailure() << Call << ": " << std::strerror(errno);
+}
+
+testing::AssertionResult openPipe(FdHolder &Reader, FdHolder &Writer) {
+  int Fds[2];
+  if (::pipe(Fds) != 0) {
+    return sysFailure("pipe");
+  }
+  Reader.emplace(Fds[0]);
+  Writer.emplace(Fds[1]);
+  return testing::AssertionSuccess();
+}
+
+/// Opens an IPv4 socket bound to a free loopback port.
+testing::AssertionResult openInet(int Type, FdHolder &Socket,
+                                  sockaddr_in &Address) {
+  Address = {};
+  Address.sin_family = AF_INET;
+  Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t Length = sizeof(Address);
+  auto *AddressPtr = reinterpret_cast<sockaddr *>(&Address);
+  Socket.emplace(::socket(AF_INET, Type, 0));
+  if (!Socket.ok() || ::bind(Socket.Fd, AddressPtr, Length) != 0 ||
+      ::getsockname(Socket.Fd, AddressPtr, &Length) != 0) {
+    return sysFailure("open an IPv4 socket");
+  }
+  return testing::AssertionSuccess();
+}
+
+testing::AssertionResult connectInet(const FdHolder &Socket,
+                                     const sockaddr_in &Address) {
+  if (::connect(Socket.Fd, reinterpret_cast<const sockaddr *>(&Address),
+                sizeof(Address)) != 0) {
+    return sysFailure("connect");
+  }
+  return testing::AssertionSuccess();
+}
+
+testing::AssertionResult openTcpPair(FdHolder &Local, FdHolder &Peer) {
+  FdHolder Listener;
+  sockaddr_in Address, LocalAddress;
+  if (auto Res = openInet(SOCK_STREAM, Listener, Address); !Res) {
+    return Res;
+  }
+  if (::listen(Listener.Fd, 1) != 0) {
+    return sysFailure("listen");
+  }
+  if (auto Res = openInet(SOCK_STREAM, Local, LocalAddress); !Res) {
+    return Res;
+  }
+  if (auto Res = connectInet(Local, Address); !Res) {
+    return Res;
+  }
+  Peer.emplace(::accept(Listener.Fd, nullptr, nullptr));
+  return Peer.ok() ? testing::AssertionSuccess() : sysFailure("accept");
+}
+
+/// Writes until the fd has no space left.
+testing::AssertionResult fill(const FdHolder &Holder) {
+  const int Flags = ::fcntl(Holder.Fd, F_GETFL);
+  if (Flags < 0 || ::fcntl(Holder.Fd, F_SETFL, Flags | O_NONBLOCK) != 0) {
+    return sysFailure("fcntl");
+  }
+  const std::array<char, 4096> Data{};
+  while (::write(Holder.Fd, Data.data(), Data.size()) > 0) {
+  }
+  return errno == EAGAIN ? testing::AssertionSuccess() : sysFailure("write");
+}
+
+/// Waits up to 5 seconds until the kernel reports exactly these events.
+testing::AssertionResult waitForEvents(const FdHolder &Holder, short Requested,
+                                       short Expected) {
+  const auto Deadline = std::chrono::steady_clock::now() + 5s;
+  pollfd PollFd{Holder.Fd, Requested, 0};
+  do {
+    if (::poll(&PollFd, 1, 0) < 0 && errno != EINTR) {
+      return sysFailure("poll");
+    }
+    if (PollFd.revents == Expected) {
+      return testing::AssertionSuccess();
+    }
+    std::this_thread::sleep_for(1ms);
+  } while (std::chrono::steady_clock::now() < Deadline);
+  return testing::AssertionFailure()
+         << "fd " << Holder.Fd << " requested " << Requested << " expected "
+         << Expected << " got " << PollFd.revents << " after 5 seconds";
+}
+
+template <TriggerType Trigger> void testPollErrorEvent() {
+  SCOPED_TRACE(Trigger == TriggerType::Edge ? "edge trigger" : "level trigger");
+  using Poller = StdioPoller<Trigger>;
+  using Results = std::vector<typename Poller::Result>;
+  const uint32_t Hangup = __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP;
+  const typename Poller::Result ReadError{__WASI_EVENTTYPE_FD_READ,
+                                          __WASI_ERRNO_IO, 0, 0};
+  const typename Poller::Result WriteError{__WASI_EVENTTYPE_FD_WRITE,
+                                           __WASI_ERRNO_IO, 0, 0};
+
+  // full pipe whose reader closed, expect an error on each subscription
+  {
+    FdHolder Reader, Writer, OtherReader, OtherWriter;
+    ASSERT_TRUE(openPipe(Reader, Writer));
+    ASSERT_TRUE(openPipe(OtherReader, OtherWriter));
+    ASSERT_TRUE(fill(Writer));
+    Reader.reset();
+    ASSERT_TRUE(waitForEvents(Writer, POLLOUT, POLLERR));
+    Poller P(Writer.Fd, Writer.Fd);
+    EXPECT_EQ(P.poll(false, true), Results{WriteError});
+    EXPECT_EQ(P.poll(true, true), (Results{ReadError, WriteError}));
+    EXPECT_EQ(P.poll(true, true), (Results{ReadError, WriteError}));
+    EXPECT_EQ(P.poll(true, false), Results{ReadError});
+
+    // replace the open file behind the fd, expect the rebuilt poller to report
+    // the new pipe as writable
+    const FdHolder Kept(::dup(Writer.Fd));
+    ASSERT_TRUE(Kept.ok()) << std::strerror(errno);
+    ASSERT_EQ(::dup2(OtherWriter.Fd, Writer.Fd), Writer.Fd)
+        << std::strerror(errno);
+    EXPECT_EQ(P.poll(false, true), (Results{{__WASI_EVENTTYPE_FD_WRITE,
+                                             __WASI_ERRNO_SUCCESS, 0, 1}}));
+  }
+
+  // UDP socket with a refused datagram, expect a read error that keeps the
+  // socket error for the guest, then expect the socket to receive. The other
+  // socket refuses the datagram because it is connected to itself.
+  {
+    FdHolder Socket, Other;
+    sockaddr_in Address, OtherAddress;
+    ASSERT_TRUE(openInet(SOCK_DGRAM, Socket, Address));
+    ASSERT_TRUE(openInet(SOCK_DGRAM, Other, OtherAddress));
+    ASSERT_TRUE(connectInet(Other, OtherAddress));
+    ASSERT_TRUE(connectInet(Socket, OtherAddress));
+    ASSERT_EQ(::write(Socket.Fd, "x", 1), 1) << std::strerror(errno);
+    ASSERT_TRUE(waitForEvents(Socket, POLLIN, POLLERR));
+    Poller P(Socket.Fd, Socket.Fd);
+    EXPECT_EQ(P.poll(true, false), Results{ReadError});
+    char Data;
+    EXPECT_EQ(::recv(Socket.Fd, &Data, 1, MSG_DONTWAIT), -1);
+    EXPECT_EQ(errno, ECONNREFUSED);
+    ASSERT_TRUE(connectInet(Other, Address));
+    ASSERT_EQ(::write(Other.Fd, "abc", 3), 3) << std::strerror(errno);
+    ASSERT_TRUE(waitForEvents(Socket, POLLIN, POLLIN));
+    EXPECT_EQ(P.poll(true, false), (Results{{__WASI_EVENTTYPE_FD_READ,
+                                             __WASI_ERRNO_SUCCESS, 0, 3}}));
+  }
+
+  // TCP socket with unread data that the peer reset, expect the data and a
+  // hangup
+  {
+    FdHolder Local, Peer;
+    ASSERT_TRUE(openTcpPair(Local, Peer));
+    ASSERT_EQ(::write(Peer.Fd, "12345", 5), 5) << std::strerror(errno);
+    ASSERT_TRUE(waitForEvents(Local, POLLIN, POLLIN));
+    const linger Linger{1, 0};
+    ASSERT_EQ(
+        ::setsockopt(Peer.Fd, SOL_SOCKET, SO_LINGER, &Linger, sizeof(Linger)),
+        0)
+        << std::strerror(errno);
+    Peer.reset();
+    ASSERT_TRUE(waitForEvents(Local, POLLIN, POLLIN | POLLERR | POLLHUP));
+    Poller P(Local.Fd, Local.Fd);
+    const auto Events = P.poll(true, true);
+    ASSERT_EQ(Events.size(), 2U);
+    EXPECT_EQ(Events[0],
+              (typename Poller::Result{__WASI_EVENTTYPE_FD_READ,
+                                       __WASI_ERRNO_SUCCESS, Hangup, 5}));
+    const auto [Type, Error, Flags, NBytes] = Events[1];
+    EXPECT_EQ(Type, static_cast<uint32_t>(__WASI_EVENTTYPE_FD_WRITE));
+    EXPECT_EQ(Error, static_cast<uint32_t>(__WASI_ERRNO_SUCCESS));
+    EXPECT_EQ(Flags, Hangup);
+  }
+
+  // empty pipe whose writer closed, expect a hangup
+  {
+    FdHolder Reader, Writer;
+    ASSERT_TRUE(openPipe(Reader, Writer));
+    Writer.reset();
+    Poller P(Reader.Fd, 1);
+    EXPECT_EQ(
+        P.poll(true, false),
+        (Results{{__WASI_EVENTTYPE_FD_READ, __WASI_ERRNO_SUCCESS, Hangup, 0}}));
+  }
+}
+
+template <TriggerType Trigger> void testPollPeerHalfClose(int Family) {
+  SCOPED_TRACE(Trigger == TriggerType::Edge ? "edge trigger" : "level trigger");
+  SCOPED_TRACE(Family == AF_UNIX ? "Unix socket" : "TCP socket");
+  using Poller = StdioPoller<Trigger>;
+  using Results = std::vector<typename Poller::Result>;
+  const Results Timeout{{__WASI_EVENTTYPE_CLOCK, __WASI_ERRNO_SUCCESS, 0, 0}};
+  const Results EndOfFile{
+      {__WASI_EVENTTYPE_FD_READ, __WASI_ERRNO_SUCCESS, 0, 0}};
+  auto Open = [Family](FdHolder &Local, FdHolder &Peer) {
+    if (Family == AF_UNIX) {
+      int Fds[2];
+      ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, Fds), 0)
+          << std::strerror(errno);
+      Local.emplace(Fds[0]);
+      Peer.emplace(Fds[1]);
+    } else {
+      ASSERT_TRUE(openTcpPair(Local, Peer));
+    }
+    ASSERT_TRUE(fill(Local));
+    ASSERT_EQ(::shutdown(Peer.Fd, SHUT_WR), 0) << std::strerror(errno);
+    ASSERT_TRUE(waitForEvents(Local, POLLIN | POLLOUT, POLLIN));
+  };
+
+  // full socket, expect a write to wait and a read to report the end of file
+  FdHolder Local, Peer, OtherLocal, OtherPeer;
+  ASSERT_NO_FATAL_FAILURE(Open(Local, Peer));
+  ASSERT_NO_FATAL_FAILURE(Open(OtherLocal, OtherPeer));
+  Poller P(Local.Fd, Local.Fd);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+  EXPECT_EQ(P.poll(true, true), EndOfFile);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+
+  // replace the open file behind the fd, expect the same from the rebuilt
+  // poller
+  const FdHolder Kept(::dup(Local.Fd));
+  ASSERT_TRUE(Kept.ok()) << std::strerror(errno);
+  ASSERT_EQ(::dup2(OtherLocal.Fd, Local.Fd), Local.Fd) << std::strerror(errno);
+  EXPECT_EQ(P.poll(false, true, 50ms), Timeout);
+  EXPECT_EQ(P.poll(true, true), EndOfFile);
+}
+} // namespace
+
+TEST(WasiTest, PollOneoffErrorEvent) {
+  // Test poll_oneoff when the kernel reports an error or a hangup.
+  //
+  // 1. Full pipe whose reader closed, then replaced by another pipe.
+  // 2. UDP socket with a refused datagram, then reused.
+  // 3. TCP socket with unread data that the peer reset.
+  // 4. Empty pipe whose writer closed.
+  testPollErrorEvent<TriggerType::Level>();
+  testPollErrorEvent<TriggerType::Edge>();
+}
+
+TEST(WasiTest, PollOneoffPeerHalfClose) {
+  // Test poll_oneoff on a full socket whose peer shut down its write half.
+  //
+  // 1. TCP socket.
+  // 2. Unix socket.
+  for (const int Family : {AF_INET, AF_UNIX}) {
+    testPollPeerHalfClose<TriggerType::Level>(Family);
+    testPollPeerHalfClose<TriggerType::Edge>(Family);
+  }
+}
+
 TEST(WasiTest, PollOneoffInterruptedWait) {
   WasmEdge::Host::WASI::Environ Env;
   WasmEdge::Runtime::Instance::ModuleInstance Mod("");

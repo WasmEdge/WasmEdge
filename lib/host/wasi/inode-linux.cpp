@@ -1768,6 +1768,9 @@ WasiExpect<void> Poller::rebuild() noexcept {
     EPollEvent.events = 0;
     if (FdData.ReadEvent) {
       EPollEvent.events |= EPOLLIN;
+#if defined(EPOLLRDHUP)
+      EPollEvent.events |= EPOLLRDHUP;
+#endif
     }
     if (FdData.WriteEvent) {
       EPollEvent.events |= EPOLLOUT;
@@ -1777,9 +1780,6 @@ WasiExpect<void> Poller::rebuild() noexcept {
           FdData.ReadEvent->type == __WASI_EVENTTYPE_CLOCK)) {
       EPollEvent.events |= EPOLLET;
     }
-#if defined(EPOLLRDHUP)
-    EPollEvent.events |= EPOLLRDHUP;
-#endif
     EPollEvent.data.fd = NodeFd;
     if (::epoll_ctl(NewFd.Fd, EPOLL_CTL_ADD, NodeFd, &EPollEvent) < 0) {
       return WasiUnexpect(fromErrNo(errno));
@@ -1888,13 +1888,13 @@ void Poller::write(const INode &Node, TriggerType Trigger,
     if (!Added) {
       assuming(Iter->second.ReadEvent != nullptr);
       EPollEvent.events |= EPOLLIN;
+#if defined(EPOLLRDHUP)
+      EPollEvent.events |= EPOLLRDHUP;
+#endif
     }
     if (Trigger == TriggerType::Edge) {
       EPollEvent.events |= EPOLLET;
     }
-#if defined(EPOLLRDHUP)
-    EPollEvent.events |= EPOLLRDHUP;
-#endif
     EPollEvent.data.fd = Node.Fd;
 
     if (likely(Added) && New) {
@@ -1980,6 +1980,11 @@ void Poller::wait() noexcept {
   auto ProcessEvent = [](const struct epoll_event &EPollEvent,
                          OptionalEvent &Event) noexcept {
     Event.Valid = true;
+    if ((EPollEvent.events & EPOLLERR) &&
+        !(EPollEvent.events & (EPOLLIN | EPOLLOUT | EPOLLHUP))) {
+      Event.error = __WASI_ERRNO_IO;
+      return;
+    }
     Event.error = __WASI_ERRNO_SUCCESS;
     switch (Event.type) {
     case __WASI_EVENTTYPE_CLOCK:
@@ -2039,14 +2044,16 @@ void Poller::wait() noexcept {
 
     const bool NoInOut = !(EPollEvent.events & (EPOLLIN | EPOLLOUT));
     if ((EPollEvent.events & EPOLLIN) ||
-        (NoInOut && EPollEvent.events & EPOLLHUP && Iter->second.ReadEvent)) {
+        (NoInOut && EPollEvent.events & (EPOLLHUP | EPOLLERR) &&
+         Iter->second.ReadEvent)) {
       assuming(Iter->second.ReadEvent);
       assuming(Iter->second.ReadEvent->type == __WASI_EVENTTYPE_CLOCK ||
                Iter->second.ReadEvent->type == __WASI_EVENTTYPE_FD_READ);
       ProcessEvent(EPollEvent, *Iter->second.ReadEvent);
     }
     if (EPollEvent.events & EPOLLOUT ||
-        (NoInOut && EPollEvent.events & EPOLLHUP && Iter->second.WriteEvent)) {
+        (NoInOut && EPollEvent.events & (EPOLLHUP | EPOLLERR) &&
+         Iter->second.WriteEvent)) {
       assuming(Iter->second.WriteEvent);
       assuming(Iter->second.WriteEvent->type == __WASI_EVENTTYPE_FD_WRITE);
       ProcessEvent(EPollEvent, *Iter->second.WriteEvent);

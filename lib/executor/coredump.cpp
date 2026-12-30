@@ -16,7 +16,9 @@
 #include "runtime/instance/table.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -350,12 +352,34 @@ collectFrames(const StackManager &StackMgr, AST::Instruction PC,
   Result.reserve(FrameNum);
   for (size_t Idx = FrameNum; Idx > 0; Idx--) {
     const auto &Frame = Frames[Idx - 1];
-    // The bottom frame is a dummy frame pushed before entering a function.
-    if (Frame.Module == nullptr) {
+    const auto *const Native =
+        StackMgr.getNativeFrame(static_cast<uint32_t>(Idx - 1));
+    // The bottom frame is a dummy frame pushed before entering a function, and
+    // the scope of an instantiation is no call of a function.
+    if (Frame.Module == nullptr || (Native && !Native->Func)) {
       continue;
     }
     FrameInfo Info;
     Info.InstanceIdx = Spaces.getModuleIdx(Frame.Module);
+    if (Native) {
+      // A host or a compiled function keeps no state in this stack but its
+      // arguments. Its code offset is unknown and written as 0, and its
+      // operand stack is left empty. TODO: A compiled function that another
+      // one calls directly has no frame and is not reported.
+      const auto Funcs = Frame.Module->getFunctionInstances();
+      const auto FuncIter = std::find(Funcs.begin(), Funcs.end(), Native->Func);
+      if (FuncIter == Funcs.end()) {
+        continue;
+      }
+      Info.FuncIdx = static_cast<uint32_t>(FuncIter - Funcs.begin());
+      Info.Func = Native->Func;
+      if (Frame.Locals <= Frame.VPos && Frame.VPos <= ValueStack.size()) {
+        Info.Locals =
+            ValueStack.subspan(Frame.VPos - Frame.Locals, Frame.Locals);
+      }
+      Result.push_back(Info);
+      continue;
+    }
     // The callee frame holds the continuation after the call in this frame.
     const auto It = (Idx < FrameNum) ? Frames[Idx].From : PC;
     std::tie(Info.FuncIdx, Info.Func) = Resolver.resolve(Frame.Module, It);
@@ -402,8 +426,10 @@ std::vector<ValType> collectLocalTypes(const FunctionInstance *Func) noexcept {
   }
   const auto &Params = Func->getFuncType().getParamTypes();
   Types.insert(Types.end(), Params.begin(), Params.end());
-  for (const auto &[Count, Type] : Func->getLocals()) {
-    Types.insert(Types.end(), Count, Type);
+  if (Func->isWasmFunction()) {
+    for (const auto &[Count, Type] : Func->getLocals()) {
+      Types.insert(Types.end(), Count, Type);
+    }
   }
   return Types;
 }
@@ -699,23 +725,23 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
   return Globals;
 }
 
-} // namespace
-
-Expect<std::filesystem::path>
-generateCoredump(const Runtime::StackManager &StackMgr, AST::Instruction PC,
-                 bool ForWasmgdb) noexcept {
-  std::vector<const ModuleInstance *> Modules;
-  for (const auto &Frame : StackMgr.getFramesSpan()) {
-    Modules.push_back(Frame.Module);
+/// Create an empty file to take its name. Checking and creating are one step,
+/// so that no other coredump takes the same name in between. Return false only
+/// when the name is taken; any other failure shows when the file is written.
+bool takeFileName(const std::filesystem::path &Path) noexcept {
+#if WASMEDGE_OS_WINDOWS
+  std::FILE *File = _wfopen(Path.c_str(), L"wbx");
+#else
+  std::FILE *File = std::fopen(Path.c_str(), "wbx");
+#endif
+  if (File == nullptr) {
+    return errno != EEXIST;
   }
-  Modules.push_back(StackMgr.getModule());
-  Request Req;
-  Req.Modules = Modules;
-  Req.Stack = &StackMgr;
-  Req.PC = PC;
-  Req.ForWasmgdb = ForWasmgdb;
-  return generate(Req);
+  std::fclose(File);
+  return true;
 }
+
+} // namespace
 
 Expect<std::filesystem::path> generate(const Request &Req) noexcept {
   spdlog::info("Generating coredump..."sv);
@@ -795,11 +821,14 @@ Expect<std::filesystem::path> generate(const Request &Req) noexcept {
     return Unexpect(Res);
   }
 
-  const std::filesystem::path Path =
-      Req.Path.empty()
-          ? u8path("coredump." +
-                   std::to_string(static_cast<uint64_t>(std::time(nullptr))))
-          : Req.Path;
+  std::filesystem::path Path = Req.Path;
+  if (Path.empty()) {
+    const auto Time = std::to_string(static_cast<uint64_t>(std::time(nullptr)));
+    Path = u8path("coredump." + Time);
+    for (uint32_t Index = 1; !takeFileName(Path); ++Index) {
+      Path = u8path("coredump." + std::to_string(Index) + "." + Time);
+    }
+  }
   const auto Name = u8string(Path);
   std::ofstream File(Path, std::ios::out | std::ios::binary);
   if (!File.is_open()) {

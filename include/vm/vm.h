@@ -218,7 +218,9 @@ public:
   Expect<std::filesystem::path>
   snapshot(const std::filesystem::path &Path = {});
   /// Restore the same ordered VM-owned module set. Restoring dropped segments
-  /// to live segments is unsupported.
+  /// to live segments is unsupported. The coredump of a trap also holds the
+  /// modules of the execution that the VM does not own, such as a host module
+  /// registered by reference. Such a coredump gives `CoredumpMismatch`.
   Expect<void> restore(const std::filesystem::path &Path);
 
   /// ======= Functions which are stageless. =======

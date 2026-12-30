@@ -610,15 +610,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   if (Compiled) {
     CompilerConf.setOptimizationLevel(JITLevel.Level);
   }
-  bool IsCoredumpEnabled =
-      Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
-  if (IsCoredumpEnabled && RunModeFromFlag != RunMode::Interpreter) {
-    spdlog::warn("The coredump generation is supported by the interpreter "
-                 "only; the coredump is disabled. Use --run-mode=interpreter "
-                 "to generate a coredump."sv);
-    IsCoredumpEnabled = false;
-  }
-  if (IsCoredumpEnabled) {
+  if (Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value()) {
     Conf.getRuntimeConfigure().setEnableCoredump(true);
     if (Opt.ConfCoredumpWasmgdb.value()) {
       Conf.getRuntimeConfigure().setCoredumpWasmgdb(true);

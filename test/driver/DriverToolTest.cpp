@@ -32,6 +32,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <random>
 #include <regex>
 #include <spdlog/sinks/ostream_sink.h>
 #include <sstream>
@@ -600,8 +601,11 @@ std::string trapPath() {
 // coredumps, because the coredump is written into the working directory.
 size_t countCoredumpsOf(std::initializer_list<const char *> Args,
                         const std::string &Name) {
-  const auto TempDir = std::filesystem::temp_directory_path() /
-                       WasmEdge::u8path("wasmedge-driver-coredump-" + Name);
+  // The directory is of this run only, for the runs at the same time.
+  const auto TempDir =
+      std::filesystem::temp_directory_path() /
+      WasmEdge::u8path("wasmedge-driver-coredump-" + Name + '-' +
+                       std::to_string(std::random_device()()));
   std::error_code Error;
   std::filesystem::remove_all(TempDir, Error);
   if (!std::filesystem::create_directories(TempDir, Error)) {
@@ -1712,7 +1716,7 @@ TEST(DriverToolTest, Run) {
   //   5.  Limit flag ranges.
   //   6.  Argument ranges.
   //   7.  Linked modules.
-  //   8.  Coredump requires interpreter.
+  //   8.  Coredump in every run mode.
   //   9.  Global flags.
   //   10. Components.
 
@@ -1930,12 +1934,11 @@ TEST(DriverToolTest, Run) {
               EXIT_FAILURE);
   }
 
-  // Coredump requires interpreter.
+  // Coredump in every run mode.
   {
     std::string PathStr = trapPath();
     const char *Path = PathStr.c_str();
 
-    // The interpreter is the default run mode, hence the coredump is generated.
     EXPECT_EQ(countCoredumpsOf({"--enable-coredump", Path}, "default"), 1U);
     EXPECT_EQ(countCoredumpsOf({"--coredump-for-wasmgdb", Path}, "wasmgdb"),
               1U);
@@ -1944,24 +1947,20 @@ TEST(DriverToolTest, Run) {
                          "interpreter"),
         1U);
 
-    // An explicitly requested run mode takes precedence over the coredump, so
-    // no coredump is generated and the run mode is kept.
+    // The builds without LLVM run these modes in the interpreter.
     EXPECT_EQ(
         countCoredumpsOf({"--run-mode=jit", "--enable-coredump", Path}, "jit"),
-        0U);
+        1U);
     EXPECT_EQ(
         countCoredumpsOf({"--run-mode=aot", "--enable-coredump", Path}, "aot"),
-        0U);
+        1U);
     EXPECT_EQ(
         countCoredumpsOf({"--run-mode=lazyjit", "--coredump-for-wasmgdb", Path},
                          "lazyjit"),
-        0U);
-
-    // The decision follows the requested run mode, not the effective one, hence
-    // it is deterministic on the builds without LLVM as well.
+        1U);
     EXPECT_EQ(countCoredumpsOf({"--enable-jit", "--enable-coredump", Path},
                                "deprecated-jit"),
-              0U);
+              1U);
     EXPECT_EQ(
         countCoredumpsOf({"--force-interpreter", "--enable-coredump", Path},
                          "deprecated-interpreter"),

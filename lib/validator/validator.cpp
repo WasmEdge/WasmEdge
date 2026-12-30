@@ -245,7 +245,8 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     return Unexpect(ErrCode::Value::MultiTables);
   }
   // The number of tables is limited.
-  if (Checker.getTables().size() > RuntimeConfigure::DefaultMaxTableCount) {
+  if (Checker.getTables().size() >
+      Conf.getRuntimeConfigure().getMaxTableCount()) {
     spdlog::error(ErrCode::Value::TooManyTables);
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::TooManyTables);
@@ -260,7 +261,8 @@ Expect<void> Validator::validate(const AST::Module &Mod) {
     return Unexpect(ErrCode::Value::MultiMemories);
   }
   // The number of memories is limited.
-  if (Checker.getMemories().size() > RuntimeConfigure::DefaultMaxMemoryCount) {
+  if (Checker.getMemories().size() >
+      Conf.getRuntimeConfigure().getMaxMemoryCount()) {
     spdlog::error(ErrCode::Value::TooManyMemories);
     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
     return Unexpect(ErrCode::Value::TooManyMemories);
@@ -505,6 +507,12 @@ Expect<void> Validator::validate(const AST::GlobalSegment &GlobSeg) {
 
 // Validate Element segment. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::ElementSegment &ElemSeg) {
+  // The number of items of the element segment is limited.
+  if (ElemSeg.getInitExprs().size() >
+      Conf.getRuntimeConfigure().getMaxElementSegmentLength()) {
+    spdlog::error(ErrCode::Value::ElemSegTooLong);
+    return Unexpect(ErrCode::Value::ElemSegTooLong);
+  }
   // Check that initialization expressions are const expressions.
   for (auto &Expr : ElemSeg.getInitExprs()) {
     EXPECTED_TRY(
@@ -556,6 +564,20 @@ Expect<void> Validator::validate(const AST::CodeSegment &CodeSeg,
   // be a function type.
   const auto &FuncType =
       Checker.getTypes()[TypeIdx]->getCompositeType().getFuncType();
+  // The size of the function body is limited.
+  if (CodeSeg.getSegSize() > Conf.getRuntimeConfigure().getMaxFuncSize()) {
+    spdlog::error(ErrCode::Value::FuncTooLarge);
+    return Unexpect(ErrCode::Value::FuncTooLarge);
+  }
+  // The number of locals, parameters included, is limited.
+  uint64_t LocalCnt = FuncType.getParamTypes().size();
+  for (auto Val : CodeSeg.getLocals()) {
+    LocalCnt += Val.first;
+  }
+  if (LocalCnt > Conf.getRuntimeConfigure().getMaxFuncLocalCount()) {
+    spdlog::error(ErrCode::Value::TooManyFuncLocals);
+    return Unexpect(ErrCode::Value::TooManyFuncLocals);
+  }
   // Reset stack in FormChecker.
   Checker.reset();
   // Add parameters to this frame.
@@ -757,6 +779,11 @@ Expect<void> Validator::validate(const AST::ExportDesc &ExpDesc) {
 
 Expect<void> Validator::validate(const AST::TypeSection &TypeSec) {
   const auto STypeList = TypeSec.getContent();
+  // The number of types is limited.
+  if (STypeList.size() > Conf.getRuntimeConfigure().getMaxTypeCount()) {
+    spdlog::error(ErrCode::Value::TooManyTypes);
+    return Unexpect(ErrCode::Value::TooManyTypes);
+  }
   std::vector<uint32_t> SubTypeDepthMap(STypeList.size(), Unvisited);
   std::map<std::vector<uint32_t>, uint32_t> RecTypes;
   uint32_t Idx = 0;
@@ -796,6 +823,12 @@ Expect<void> Validator::validate(const AST::TypeSection &TypeSec) {
 
 // Validate Import section. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::ImportSection &ImportSec) {
+  // The number of imports is limited.
+  if (ImportSec.getContent().size() >
+      Conf.getRuntimeConfigure().getMaxImportCount()) {
+    spdlog::error(ErrCode::Value::TooManyImports);
+    return Unexpect(ErrCode::Value::TooManyImports);
+  }
   for (auto &ImportDesc : ImportSec.getContent()) {
     EXPECTED_TRY(validate(ImportDesc).map_error([](auto E) {
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Desc_Import));
@@ -809,6 +842,13 @@ Expect<void> Validator::validate(const AST::ImportSection &ImportSec) {
 Expect<void> Validator::validate(const AST::FunctionSection &FuncSec) {
   const auto &FuncVec = FuncSec.getContent();
   const auto &TypeVec = Checker.getTypes();
+
+  // The number of functions, imports included, is limited.
+  if (Checker.getFunctions().size() + FuncVec.size() >
+      Conf.getRuntimeConfigure().getMaxFuncCount()) {
+    spdlog::error(ErrCode::Value::TooManyFuncs);
+    return Unexpect(ErrCode::Value::TooManyFuncs);
+  }
 
   // Check whether the function type ID is valid in context.
   for (auto &TId : FuncVec) {
@@ -857,6 +897,12 @@ Expect<void> Validator::validate(const AST::MemorySection &MemSec) {
 
 // Validate Global section. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::GlobalSection &GlobSec) {
+  // The number of globals, imports included, is limited.
+  if (Checker.getGlobals().size() + GlobSec.getContent().size() >
+      Conf.getRuntimeConfigure().getMaxGlobalCount()) {
+    spdlog::error(ErrCode::Value::TooManyGlobals);
+    return Unexpect(ErrCode::Value::TooManyGlobals);
+  }
   for (auto &GlobSeg : GlobSec.getContent()) {
     EXPECTED_TRY(validate(GlobSeg).map_error([](auto E) {
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Global));
@@ -869,6 +915,12 @@ Expect<void> Validator::validate(const AST::GlobalSection &GlobSec) {
 
 // Validate Element section. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::ElementSection &ElemSec) {
+  // The number of element segments is limited.
+  if (ElemSec.getContent().size() >
+      Conf.getRuntimeConfigure().getMaxElementSegmentCount()) {
+    spdlog::error(ErrCode::Value::TooManyElemSegs);
+    return Unexpect(ErrCode::Value::TooManyElemSegs);
+  }
   for (auto &ElemSeg : ElemSec.getContent()) {
     EXPECTED_TRY(validate(ElemSeg).map_error([](auto E) {
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Element));
@@ -905,6 +957,12 @@ Expect<void> Validator::validate(const AST::CodeSection &CodeSec) {
 
 // Validate Data section. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::DataSection &DataSec) {
+  // The number of data segments is limited.
+  if (DataSec.getContent().size() >
+      Conf.getRuntimeConfigure().getMaxDataSegmentCount()) {
+    spdlog::error(ErrCode::Value::TooManyDataSegs);
+    return Unexpect(ErrCode::Value::TooManyDataSegs);
+  }
   for (auto &DataSeg : DataSec.getContent()) {
     EXPECTED_TRY(validate(DataSeg).map_error([](auto E) {
       spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Seg_Data));
@@ -947,6 +1005,12 @@ Expect<void> Validator::validate(const AST::StartSection &StartSec) {
 
 // Validate Export section. See "include/validator/validator.h".
 Expect<void> Validator::validate(const AST::ExportSection &ExportSec) {
+  // The number of exports is limited.
+  if (ExportSec.getContent().size() >
+      Conf.getRuntimeConfigure().getMaxExportCount()) {
+    spdlog::error(ErrCode::Value::TooManyExports);
+    return Unexpect(ErrCode::Value::TooManyExports);
+  }
   std::unordered_set<std::string_view, Hash::Hash> ExportNames;
   for (auto &ExportDesc : ExportSec.getContent()) {
     auto Result = ExportNames.emplace(ExportDesc.getExternalName());
@@ -968,6 +1032,13 @@ Expect<void> Validator::validate(const AST::ExportSection &ExportSec) {
 Expect<void> Validator::validate(const AST::TagSection &TagSec) {
   const auto &TagVec = TagSec.getContent();
   const auto &TypeVec = Checker.getTypes();
+
+  // The number of tags, imports included, is limited.
+  if (Checker.getTags().size() + TagVec.size() >
+      Conf.getRuntimeConfigure().getMaxTagCount()) {
+    spdlog::error(ErrCode::Value::TooManyTags);
+    return Unexpect(ErrCode::Value::TooManyTags);
+  }
 
   // Check whether the tag type ID is valid in context.
   for (auto &TagType : TagVec) {

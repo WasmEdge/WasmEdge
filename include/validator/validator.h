@@ -30,7 +30,10 @@ namespace Validator {
 /// Validator flow control class.
 class Validator {
 public:
-  Validator(const Configure &Conf) noexcept : Conf(Conf) {}
+  Validator(const Configure &Conf) noexcept : Conf(Conf) {
+    Checker.setMaxArrayNewFixedLength(
+        this->Conf.getRuntimeConfigure().getMaxArrayNewFixedLength());
+  }
   ~Validator() noexcept = default;
 
   /// Validate AST::Module.

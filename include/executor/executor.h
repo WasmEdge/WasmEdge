@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -151,8 +152,10 @@ public:
     } else {
       Stat = nullptr;
     }
-    if (Stat) {
-      Stat->setCostLimit(Conf.getStatisticsConfigure().getCostLimit());
+    // A configuration without a cost limit keeps the one of the statistics.
+    if (const uint64_t CostLimit = Conf.getStatisticsConfigure().getCostLimit();
+        Stat && CostLimit != std::numeric_limits<uint64_t>::max()) {
+      Stat->setCostLimit(CostLimit);
     }
   }
 

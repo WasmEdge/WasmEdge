@@ -58,6 +58,7 @@ std::string_view optimizationLevelHelp() noexcept;
 using namespace std::literals;
 
 struct DriverCompilerOptions : public DriverProposalOptions,
+                               public DriverLimitOptions,
                                public DriverStatisticsOptions,
                                public DriverLoggingOptions {
   DriverCompilerOptions()
@@ -102,6 +103,7 @@ struct DriverCompilerOptions : public DriverProposalOptions,
     Parser.add_option("generic-binary"sv, ConfGenericBinary);
     Parser.add_option("enable-native-linker"sv, ConfNativeLinker);
     addProposalOptions(Parser);
+    addLimitOptions(Parser);
     Parser.add_option("optimize"sv, PropOptimizationLevel)
         .add_option("enable-wat"sv, EnableWAT);
   }

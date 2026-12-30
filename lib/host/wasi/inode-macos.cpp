@@ -166,8 +166,13 @@ WasiExpect<void> INode::fdAdvise(__wasi_filesize_t, __wasi_filesize_t,
 
 WasiExpect<void> INode::fdAllocate(__wasi_filesize_t Offset,
                                    __wasi_filesize_t Len) const noexcept {
-  if (Len > std::numeric_limits<int64_t>::max()) {
-    return WasiUnexpect(__WASI_ERRNO_NOSPC);
+  constexpr auto MaxFileSize =
+      static_cast<__wasi_filesize_t>(std::numeric_limits<off_t>::max());
+  if (Offset > MaxFileSize || Len > MaxFileSize) {
+    return WasiUnexpect(__WASI_ERRNO_INVAL);
+  }
+  if (Offset > MaxFileSize - Len) {
+    return WasiUnexpect(__WASI_ERRNO_FBIG);
   }
   const auto OldOffset = ::lseek(Fd, 0, SEEK_CUR);
   if (OldOffset < 0) {
@@ -177,15 +182,15 @@ WasiExpect<void> INode::fdAllocate(__wasi_filesize_t Offset,
   if (EofOffset < 0 || ::lseek(Fd, OldOffset, SEEK_SET) < 0) {
     return WasiUnexpect(fromErrNo(errno));
   }
-  if (Len <= static_cast<__wasi_filesize_t>(EofOffset) &&
-      Offset <= static_cast<__wasi_filesize_t>(EofOffset) - Len) {
+  const auto TargetSize = static_cast<off_t>(Offset + Len);
+  if (TargetSize <= EofOffset) {
     // File is already large enough.
     return {};
   }
 
   // Try to allocate contiguous space.
-  fstore_t Store = {F_ALLOCATECONTIG, F_PEOFPOSMODE, 0,
-                    static_cast<int64_t>(Len), 0};
+  const off_t AllocLen = TargetSize - EofOffset;
+  fstore_t Store = {F_ALLOCATECONTIG, F_PEOFPOSMODE, 0, AllocLen, 0};
   if (auto Res = ::fcntl(Fd, F_PREALLOCATE, &Store); unlikely(Res < 0)) {
     // Try to allocate sparse space.
     Store.fst_flags = F_ALLOCATEALL;
@@ -193,7 +198,7 @@ WasiExpect<void> INode::fdAllocate(__wasi_filesize_t Offset,
       return WasiUnexpect(fromErrNo(errno));
     }
   }
-  if (auto Res = ::ftruncate(Fd, Offset + Len); unlikely(Res < 0)) {
+  if (auto Res = ::ftruncate(Fd, TargetSize); unlikely(Res < 0)) {
     return WasiUnexpect(fromErrNo(errno));
   }
 

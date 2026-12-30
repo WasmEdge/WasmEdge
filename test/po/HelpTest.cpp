@@ -33,21 +33,55 @@ TEST(HelpTest, Version) {
 }
 
 TEST(HelpTest, TopLevelHelp) {
-  SubCommand S1(Description("s1"sv));
-  SubCommand S2(Description("s2"sv));
-  Option<Toggle> A;
-  Option<Toggle> B;
-  ArgumentParser Parser;
-  Parser.begin_subcommand(S1, "s1"sv)
-      .add_option("a"sv, A)
-      .end_subcommand()
-      .begin_subcommand(S2, "s2"sv)
-      .add_option("b"sv, B)
-      .end_subcommand();
-  std::array Args = {"test", "--help"};
-  EXPECT_TRUE(Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
-  EXPECT_FALSE(Parser.isVersion());
-  EXPECT_TRUE(Parser.isHelp());
+  // Test the help option of the top level.
+  //
+  //   1.  Alone.
+  //   2.  Before a subcommand.
+
+  // Alone.
+  {
+    SubCommand S1(Description("s1"sv));
+    SubCommand S2(Description("s2"sv));
+    Option<Toggle> A;
+    Option<Toggle> B;
+    ArgumentParser Parser;
+    Parser.begin_subcommand(S1, "s1"sv)
+        .add_option("a"sv, A)
+        .end_subcommand()
+        .begin_subcommand(S2, "s2"sv)
+        .add_option("b"sv, B)
+        .end_subcommand();
+    std::array Args = {"test", "--help"};
+    EXPECT_TRUE(
+        Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+    EXPECT_FALSE(Parser.isVersion());
+    EXPECT_TRUE(Parser.isHelp());
+  }
+
+  // Before a subcommand: the top level prints its help, and the subcommand
+  // is not selected.
+  {
+    SubCommand S1(Description("s1"sv));
+    Option<std::string> File(Description("file"sv), MetaVar("FILE"sv));
+    ArgumentParser Parser;
+    Parser.begin_subcommand(S1, "s1"sv).add_option(File).end_subcommand();
+
+    std::FILE *Fp = std::tmpfile();
+    ASSERT_NE(Fp, nullptr);
+    std::array Args = {"test", "--help", "s1", "x"};
+    EXPECT_TRUE(Parser.parse(Fp, static_cast<int>(Args.size()), Args.data()));
+    std::rewind(Fp);
+    std::string Out;
+    char Buf[256];
+    while (std::fgets(Buf, sizeof(Buf), Fp)) {
+      Out += Buf;
+    }
+    std::fclose(Fp);
+
+    EXPECT_TRUE(Parser.isHelp());
+    EXPECT_FALSE(S1.is_selected());
+    EXPECT_NE(Out.find("\ttest [SUBCOMMANDS] [OPTIONS]\n"), std::string::npos);
+  }
 }
 
 TEST(HelpTest, SubcommandHelp) {
@@ -70,8 +104,9 @@ TEST(HelpTest, SubcommandHelp) {
 
 TEST(HelpTest, OptionFormatting) {
   Option<Toggle> A(Description("option a description"sv));
+  Option<Toggle> B(Description("option b values:\n  first\n  second"sv));
   ArgumentParser Parser;
-  Parser.add_option("opt-a"sv, A);
+  Parser.add_option("opt-a"sv, A).add_option("opt-b"sv, B);
 
   std::FILE *Fp = std::tmpfile();
   ASSERT_NE(Fp, nullptr);
@@ -90,6 +125,11 @@ TEST(HelpTest, OptionFormatting) {
   EXPECT_NE(Out.find("--opt-a"), std::string::npos);
   EXPECT_NE(Out.find("\t\toption a description\n"), std::string::npos);
   EXPECT_NE(Out.find("Show this help message\n"), std::string::npos);
+
+  // A line break of a description starts an indented line and keeps the
+  // spaces after it.
+  EXPECT_NE(Out.find("\t\toption b values:\n\t\t  first\n\t\t  second\n"),
+            std::string::npos);
 }
 
 TEST(HelpTest, WrapLongWord) {

@@ -13,10 +13,13 @@
 #include "common/hash.h"
 #include "common/span.h"
 #include "po/error.h"
+#include "po/helper.h"
 #include "po/list.h"
 #include "po/option.h"
 #include "po/subcommand.h"
 
+#include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -62,6 +65,7 @@ private:
   private:
     std::string_view Desc;
     std::string_view Meta;
+    // The count of the values that the latest occurrence of the option took.
     std::size_t NArgs = 0;
     std::size_t MinNArgs;
     std::size_t MaxNArgs;

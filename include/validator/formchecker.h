@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <unordered_set>
 #include <utility>
@@ -102,6 +103,11 @@ public:
   void addRef(const uint32_t FuncIdx);
   void addLocal(const ValType &V, bool Initialized);
   void addTag(const uint32_t TypeIdx);
+
+  /// Set the limit of the array length of the array.new_fixed instruction.
+  void setMaxArrayNewFixedLength(const uint64_t Length) noexcept {
+    MaxArrayNewFixedLength = Length;
+  }
 
   std::vector<VType> result() { return ValStack; }
   auto &getTypes() const { return Types; }
@@ -190,6 +196,7 @@ private:
   std::vector<uint32_t> LocalInits;
   std::vector<ValType> Returns;
   std::vector<uint32_t> Tags;
+  uint64_t MaxArrayNewFixedLength = std::numeric_limits<uint64_t>::max();
 
   /// Running stack.
   std::vector<CtrlFrame> CtrlStack;

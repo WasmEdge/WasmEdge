@@ -19,7 +19,6 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
     ProgramNames.push_back(Argv[ArgP]);
   }
   ArgumentDescriptor *CurrentDesc = nullptr;
-  bool FirstNonOption = true;
   bool Escaped = false;
   auto PositionalIter = PositionalList.cbegin();
   for (int ArgI = ArgP + 1; ArgI < Argc; ++ArgI) {
@@ -27,6 +26,10 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
     if (!Escaped && Arg.size() >= 2 && Arg[0] == '-') {
       if (Arg[1] == '-') {
         if (Arg.size() == 2) {
+          if (auto Res = finish_option(CurrentDesc); !Res) {
+            return cxx20::unexpected(Res.error());
+          }
+          CurrentDesc = nullptr;
           Escaped = true;
         } else {
           // long option
@@ -57,11 +60,14 @@ cxx20::expected<bool, Error> ArgumentParser::SubCommandDescriptor::parse(
       CurrentDesc = nullptr;
     } else {
       // no more options
-      if (FirstNonOption) {
-        FirstNonOption = false;
+      if (!Escaped) {
         if (!SubCommandMap.empty()) {
           if (auto Iter = SubCommandMap.find(Arg);
               Iter != SubCommandMap.end()) {
+            if (HelpOpt->value() && !VersionOpt) {
+              help(Out);
+              return true;
+            }
             auto &Child = this[Iter->second];
             Child.SC->select();
             return Child.parse(Out, ProgramNames, Argc, Argv, ArgI, VersionOpt);
@@ -226,29 +232,35 @@ void ArgumentParser::SubCommandDescriptor::indent_output(
     std::FILE *Out, const std::string_view kIndent, std::size_t IndentCount,
     std::size_t ScreenWidth, std::string_view Desc) const noexcept {
   const std::size_t Width = ScreenWidth - kIndent.size() * IndentCount;
-  while (Desc.size() > Width) {
-    // Break at the last space within the width, or inside a longer word.
-    std::size_t LineEnd = Desc.find_last_of(' ', Width);
-    std::size_t NextLine = Width;
-    if (LineEnd == std::string_view::npos) {
-      LineEnd = Width;
+  while (!Desc.empty()) {
+    // Break at a line break of the description, or else at the last space
+    // within the width, or inside a longer word.
+    std::size_t LineEnd = Desc.find('\n');
+    std::size_t NextLine = Desc.size();
+    if (LineEnd <= Width) {
+      NextLine = LineEnd + 1;
+    } else if (Desc.size() <= Width) {
+      LineEnd = Desc.size();
     } else {
-      NextLine = Desc.find_first_not_of(' ', LineEnd);
-      if (NextLine == std::string_view::npos) {
-        NextLine = Desc.size();
+      LineEnd = Desc.find_last_of(' ', Width);
+      NextLine = Width;
+      if (LineEnd == std::string_view::npos) {
+        LineEnd = Width;
+      } else {
+        NextLine = Desc.find_first_not_of(' ', LineEnd);
+        if (NextLine == std::string_view::npos) {
+          NextLine = Desc.size();
+        }
       }
     }
     for (std::size_t I = 0; I < IndentCount; ++I) {
       fmt::print(Out, "{}"sv, kIndent);
     }
-    fmt::print(Out, "{}\n"sv, Desc.substr(0, LineEnd));
+    fmt::print(Out, "{}"sv, Desc.substr(0, LineEnd));
     Desc = Desc.substr(NextLine);
-  }
-  if (!Desc.empty()) {
-    for (std::size_t I = 0; I < IndentCount; ++I) {
-      fmt::print(Out, "{}"sv, kIndent);
+    if (!Desc.empty()) {
+      fmt::print(Out, "\n"sv);
     }
-    fmt::print(Out, "{}"sv, Desc);
   }
 }
 
@@ -326,6 +338,7 @@ ArgumentParser::SubCommandDescriptor::consume_short_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 
@@ -342,6 +355,7 @@ ArgumentParser::SubCommandDescriptor::consume_long_option(
     CurrentDesc.default_value();
     return nullptr;
   }
+  CurrentDesc.nargs() = 0;
   return &CurrentDesc;
 }
 

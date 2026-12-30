@@ -6,6 +6,7 @@
 #include "po/option.h"
 #include <array>
 #include <gtest/gtest.h>
+#include <string>
 #include <vector>
 
 using namespace WasmEdge::PO;
@@ -18,6 +19,7 @@ TEST(SubcommandTest, Siblings) {
   //   2.  First selected.
   //   3.  Second selected.
   //   4.  Both rejected.
+  //   5.  Name after a double dash is an argument.
 
   // None selected.
   {
@@ -79,6 +81,19 @@ TEST(SubcommandTest, Siblings) {
     std::array Args = {"test", "s1", "s2"};
     EXPECT_FALSE(
         Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+  }
+
+  // Name after a double dash is an argument.
+  {
+    SubCommand S1(Description("s1"sv));
+    Option<std::string> File;
+    ArgumentParser Parser;
+    Parser.add_option(File).begin_subcommand(S1, "s1"sv).end_subcommand();
+    std::array Args = {"test", "--", "s1"};
+    EXPECT_TRUE(
+        Parser.parse(stdout, static_cast<int>(Args.size()), Args.data()));
+    EXPECT_FALSE(S1.is_selected());
+    EXPECT_EQ(File.value(), "s1"sv);
   }
 }
 

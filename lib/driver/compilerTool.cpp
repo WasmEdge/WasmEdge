@@ -105,20 +105,16 @@ int compileModule(const Configure &Conf, Span<const Byte> Data,
 int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
   using namespace std::literals;
 
-  std::ios::sync_with_stdio(false);
   setLoggingLevel(Opt);
 
 #ifdef WASMEDGE_USE_LLVM
-
   Configure Conf = createProposalConfigure(Opt);
+  if (!setLimitConfigure(Opt, Conf)) {
+    return EXIT_FAILURE;
+  }
+  setStatisticsConfigure(Opt, Conf);
   if (Opt.EnableWAT.value()) {
-    Conf.setEnableWAT(true);
-#ifdef WASMEDGE_BUILD_WAT
-    spdlog::warn("WAT text format input is enabled, this is experimental."sv);
-#else
-    spdlog::warn("WAT text format input is not in this build. The option "
-                 "has no effect."sv);
-#endif
+    enableWATInput(Conf);
   }
 
   auto Level = findOptimizationLevel(Opt.PropOptimizationLevel.value());
@@ -134,12 +130,21 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
   // Set interpreter run mode here so the loader reads function bodies fully
   // (the AOT compiler needs the parsed instructions, not AOT symbols).
   Conf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::Interpreter);
+  Conf.getCompilerConfigure().setDumpIR(Opt.ConfDumpIR.value());
+  Conf.getCompilerConfigure().setInterruptible(Opt.ConfInterruptible.value());
+  Conf.getCompilerConfigure().setDebugInfo(Opt.ConfDebugInfo.value());
+  Conf.getCompilerConfigure().setGenericBinary(Opt.ConfGenericBinary.value());
+  Conf.getCompilerConfigure().setNativeLinker(Opt.ConfNativeLinker.value());
 
   const auto InputPath =
       getAbsolutePath(Opt.WasmName.value(), "input wasm file"sv);
   const auto OutputPath = getAbsolutePath(Opt.SoName.value(), "output file"sv);
   if (!InputPath || !OutputPath) {
     return EXIT_FAILURE;
+  }
+  if (u8string(OutputPath->extension()) == WASMEDGE_LIB_EXTENSION) {
+    Conf.getCompilerConfigure().setOutputFormat(
+        CompilerConfigure::OutputFormat::Native);
   }
 
   std::vector<Byte> Data;
@@ -149,27 +154,6 @@ int Compiler([[maybe_unused]] struct DriverCompilerOptions &Opt) noexcept {
     const auto Err = static_cast<uint32_t>(Res.error());
     spdlog::error("Load failed. Error code: {}"sv, Err);
     return EXIT_FAILURE;
-  }
-
-  if (Opt.ConfDumpIR.value()) {
-    Conf.getCompilerConfigure().setDumpIR(true);
-  }
-  if (Opt.ConfInterruptible.value()) {
-    Conf.getCompilerConfigure().setInterruptible(true);
-  }
-  if (Opt.ConfDebugInfo.value()) {
-    Conf.getCompilerConfigure().setDebugInfo(true);
-  }
-  setStatisticsConfigure(Opt, Conf);
-  if (Opt.ConfGenericBinary.value()) {
-    Conf.getCompilerConfigure().setGenericBinary(true);
-  }
-  if (Opt.ConfNativeLinker.value()) {
-    Conf.getCompilerConfigure().setNativeLinker(true);
-  }
-  if (u8string(OutputPath->extension()) == WASMEDGE_LIB_EXTENSION) {
-    Conf.getCompilerConfigure().setOutputFormat(
-        CompilerConfigure::OutputFormat::Native);
   }
 
   return compileModule(Conf, Data, *OutputPath);

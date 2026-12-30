@@ -367,6 +367,7 @@ TEST(SegmentTest, LoadCodeSegment) {
   //   6.  Load code segment with invalid local number type without Ref-Types
   //       proposal.
   //   7.  Load invalid code segment with content after the expression.
+  //   8.  Load code segment with locals within and over the bound of 2^26.
 
   Vec = {
       0x03U, // Function section
@@ -471,6 +472,39 @@ TEST(SegmentTest, LoadCodeSegment) {
       0x01U, 0x0BU // Content after the expression
   };
   EXPECT_FALSE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x03U,                             // Function section
+      0x02U,                             // Content size = 2
+      0x01U,                             // Vector length = 1
+      0x00U,                             // Function index vector
+      0x0AU,                             // Code section
+      0x09U,                             // Content size = 9
+      0x01U,                             // Vector length = 1
+      0x07U,                             // Code segment size = 7
+      0x01U,                             // Vector length = 1
+      0x80U, 0x80U, 0x80U, 0x20U, 0x7EU, // vec[0]
+      0x0BU                              // Expression
+  };
+  EXPECT_TRUE(Ldr.parseModule(prefixedVec(Vec)));
+
+  Vec = {
+      0x03U,                             // Function section
+      0x02U,                             // Content size = 2
+      0x01U,                             // Vector length = 1
+      0x00U,                             // Function index vector
+      0x0AU,                             // Code section
+      0x0BU,                             // Content size = 11
+      0x01U,                             // Vector length = 1
+      0x09U,                             // Code segment size = 9
+      0x02U,                             // Vector length = 2
+      0x80U, 0x80U, 0x80U, 0x20U, 0x7EU, // vec[0]
+      0x01U, 0x7FU,                      // vec[1]
+      0x0BU                              // Expression
+  };
+  auto Res = Ldr.parseModule(prefixedVec(Vec));
+  EXPECT_FALSE(Res);
+  EXPECT_EQ(Res.error(), WasmEdge::ErrCode::Value::TooManyLocals);
 }
 
 TEST(SegmentTest, LoadDataSegment) {

@@ -8,13 +8,17 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "po/error.h"
 #include "po/helper.h"
 #include "po/parser.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace WasmEdge {
 namespace PO {

@@ -492,26 +492,56 @@ ToolOnComponent(WasmEdge::VM::ComponentVM &VM, const std::string &FuncName,
   }
 }
 
+namespace {
+
+// The last step that a tool runs on its input.
+enum class ToolStep { Validate, Instantiate, Execute };
+
+// Load and validate the AST on the VM, then register the modules of the
+// --module option and instantiate. BeforeInstantiate runs after the
+// validation, before any start function. Give the exit code if the tool ends
+// here.
+template <typename VMType, typename ASTType, typename HookType>
+std::optional<int>
+prepareVM(VMType &VM, ASTType &&AST, const struct DriverToolOptions &Opt,
+          const ToolStep LastStep, HookType &&BeforeInstantiate) noexcept {
+  if (auto Result = VM.loadWasm(std::forward<ASTType>(AST)); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.validate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Validate) {
+    spdlog::info("Validation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  BeforeInstantiate();
+  if (!registerLinkedModules(Opt, VM)) {
+    return EXIT_FAILURE;
+  }
+  if (auto Result = VM.instantiate(); !Result) {
+    return EXIT_FAILURE;
+  }
+  if (LastStep == ToolStep::Instantiate) {
+    spdlog::info("Instantiation succeeded."sv);
+    return EXIT_SUCCESS;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 // Run a component on its own VM: the named exported function.
-static int runComponent(
-    const Configure &Conf, std::unique_ptr<AST::Component::Component> CompAST,
-    struct DriverToolOptions &Opt,
-    std::optional<std::chrono::system_clock::time_point> Timeout) noexcept {
+static int
+runComponent(const Configure &Conf,
+             std::unique_ptr<AST::Component::Component> CompAST,
+             struct DriverToolOptions &Opt,
+             std::optional<std::chrono::system_clock::time_point> Timeout,
+             const ToolStep LastStep) noexcept {
   VM::ComponentVM CompVM(Conf);
-
-  if (!registerLinkedModules(Opt, CompVM)) {
-    return EXIT_FAILURE;
-  }
-
-  // Load, validate, and instantiate the component.
-  if (auto Result = CompVM.loadWasm(std::move(CompAST)); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.validate(); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = CompVM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code =
+          prepareVM(CompVM, std::move(CompAST), Opt, LastStep, []() {})) {
+    return *Code;
   }
 
   // reactor mode
@@ -536,10 +566,15 @@ static int runComponent(
   return ToolOnComponent(CompVM, FuncName, Timeout, Opt, *FuncType);
 }
 
-int Tool(struct DriverToolOptions &Opt) noexcept {
-  std::ios::sync_with_stdio(false);
-
-  Configure Conf = createConfigure(Opt);
+// The flow of the run, the instantiate, and the validate tools, which ends
+// after the step LastStep. An option that a tool does not add has no effect.
+static int runTool(struct DriverToolOptions &Opt,
+                   const ToolStep LastStep) noexcept {
+  auto ConfRes = createConfigure(Opt);
+  if (!ConfRes) {
+    return EXIT_FAILURE;
+  }
+  Configure &Conf = *ConfRes;
 
   std::optional<std::chrono::system_clock::time_point> Timeout;
   if (Opt.TimeLim.value() > 0) {
@@ -555,9 +590,6 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     Conf.getStatisticsConfigure().setCostMeasuring(true);
     Conf.getStatisticsConfigure().setCostLimit(Opt.GasLim.value().back());
   }
-  setMemoryPageLimit(Opt, Conf);
-  setTableSizeLimit(Opt, Conf);
-  Conf.getRuntimeConfigure().setMaxStackSize(Opt.StackLim.value());
   setStatisticsConfigure(Opt, Conf);
   // Determine the effective run mode.
   // Precedence: --run-mode > deprecated --enable-jit / --force-interpreter.
@@ -612,6 +644,10 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   }
   bool IsCoredumpEnabled =
       Opt.ConfEnableCoredump.value() || Opt.ConfCoredumpWasmgdb.value();
+  if (!IsCoredumpEnabled && !Opt.ConfCoredumpPath.value().empty()) {
+    spdlog::warn("The coredump path is ignored without --enable-coredump or "
+                 "--coredump-for-wasmgdb."sv);
+  }
   if (IsCoredumpEnabled && RunModeFromFlag != RunMode::Interpreter) {
     spdlog::warn("The coredump generation is supported by the interpreter "
                  "only; the coredump is disabled. Use --run-mode=interpreter "
@@ -623,10 +659,9 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     if (Opt.ConfCoredumpWasmgdb.value()) {
       Conf.getRuntimeConfigure().setCoredumpWasmgdb(true);
     }
+    Conf.getRuntimeConfigure().setCoredumpPath(Opt.ConfCoredumpPath.value());
   }
-  if (Opt.ConfAFUNIX.value()) {
-    Conf.getRuntimeConfigure().setAllowAFUNIX(true);
-  }
+  Conf.getRuntimeConfigure().setAllowAFUNIX(Opt.ConfAFUNIX.value());
 
   Conf.addHostRegistration(HostRegistration::Wasi);
   const auto InputPath = getInputPath(Opt);
@@ -650,7 +685,7 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
       spdlog::warn("--optimize has no effect on a component, only on a core "
                    "module."sv);
     }
-    return runComponent(Conf, std::move(*CompAST), Opt, Timeout);
+    return runComponent(Conf, std::move(*CompAST), Opt, Timeout, LastStep);
   }
   if (Compiled && !JITLevel.Fallback.empty()) {
     spdlog::warn("Unknown --optimize value: \"{}\"; using {}. Valid values: "
@@ -665,14 +700,6 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
       VM.getImportModule(HostRegistration::Wasi));
   if (WasiMod == nullptr) {
     spdlog::error("Failed to create the WASI module."sv);
-    return EXIT_FAILURE;
-  }
-
-  // Load and validate the WASM module.
-  if (auto Result = VM.loadWasm(std::move(ModAST)); !Result) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.validate(); !Result) {
     return EXIT_FAILURE;
   }
 
@@ -691,20 +718,23 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     return false;
   };
 
-  const bool EnterCommandMode =
-      !Opt.Reactor.value() && HasValidCommandModStartFunc();
+  // Initialize WASI module before any start function can run. Only the run
+  // tool has the mode and the WASI options.
+  bool EnterCommandMode = false;
+  auto InitWasi = [&]() {
+    if (LastStep != ToolStep::Execute) {
+      return;
+    }
+    EnterCommandMode = !Opt.Reactor.value() && HasValidCommandModStartFunc();
+    const std::string ProgramName =
+        u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
+    WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
+                  Opt.Env.value());
+  };
 
-  // Initialize WASI module before any start function can run.
-  const std::string ProgramName =
-      u8string(InputPath->filename().replace_extension(u8path("wasm"sv)));
-  WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
-                Opt.Env.value());
-
-  if (!registerLinkedModules(Opt, VM)) {
-    return EXIT_FAILURE;
-  }
-  if (auto Result = VM.instantiate(); !Result) {
-    return EXIT_FAILURE;
+  if (const auto Code =
+          prepareVM(VM, std::move(ModAST), Opt, LastStep, InitWasi)) {
+    return *Code;
   }
 
   if (EnterCommandMode) {
@@ -755,6 +785,18 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
     }
   }
   return ToolOnModule(VM, FuncName, Timeout, Opt, *FuncType);
+}
+
+int Tool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Execute);
+}
+
+int InstantiateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Instantiate);
+}
+
+int ValidateTool(struct DriverToolOptions &Opt) noexcept {
+  return runTool(Opt, ToolStep::Validate);
 }
 
 } // namespace Driver

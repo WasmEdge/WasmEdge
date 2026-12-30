@@ -703,7 +703,7 @@ AST::GlobalSection createGlobals(const IndexSpaces &Spaces,
 
 Expect<std::filesystem::path>
 generateCoredump(const Runtime::StackManager &StackMgr, AST::Instruction PC,
-                 bool ForWasmgdb) noexcept {
+                 bool ForWasmgdb, const std::filesystem::path &Path) noexcept {
   std::vector<const ModuleInstance *> Modules;
   for (const auto &Frame : StackMgr.getFramesSpan()) {
     Modules.push_back(Frame.Module);
@@ -714,6 +714,7 @@ generateCoredump(const Runtime::StackManager &StackMgr, AST::Instruction PC,
   Req.Stack = &StackMgr;
   Req.PC = PC;
   Req.ForWasmgdb = ForWasmgdb;
+  Req.Path = Path;
   return generate(Req);
 }
 

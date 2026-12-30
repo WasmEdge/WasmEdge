@@ -19,6 +19,7 @@
 #include "gc/controller.h"
 #include "loader/serialize.h"
 #include "runtime/refheap.h"
+#include "spdlog/sinks/sink.h"
 #include "vm/vm.h"
 
 #include "../common/subprocess.h"
@@ -39,6 +40,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -51,6 +53,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <string>
@@ -2527,22 +2530,114 @@ struct Guest {
   WasmEdge::VM::VM VM;
 };
 
+// A sink of the default logger that gives each log line to the function of one
+// scope. It holds no lock while the function runs.
+class HookSink final : public spdlog::sinks::sink {
+public:
+  using Function = std::function<void(std::string_view)>;
+
+  // Add the sink to the default logger. Call it before another thread can log.
+  static void install() {
+    if (!Instance) {
+      Instance = std::make_shared<HookSink>();
+      spdlog::default_logger_raw()->sinks().push_back(Instance);
+    }
+  }
+  static HookSink &get() { return *Instance; }
+
+  // Give the lines from the info level to `F` only, until `stop`.
+  void start(Function F) {
+    {
+      const std::lock_guard Lock(Mutex);
+      EXPECT_EQ(Target, nullptr);
+      Target = std::make_shared<const Function>(std::move(F));
+    }
+    auto *Logger = spdlog::default_logger_raw();
+    for (const auto &Sink : Logger->sinks()) {
+      if (Sink.get() != this) {
+        SinkLevels.push_back(Sink->level());
+        Sink->set_level(spdlog::level::off);
+      }
+    }
+    LoggerLevel = Logger->level();
+    Logger->set_level(spdlog::level::info);
+  }
+
+  // Also wait for the calls of the function on other threads.
+  void stop() {
+    auto *Logger = spdlog::default_logger_raw();
+    Logger->set_level(LoggerLevel);
+    auto Level = SinkLevels.begin();
+    for (const auto &Sink : Logger->sinks()) {
+      if (Sink.get() != this) {
+        Sink->set_level(*Level++);
+      }
+    }
+    SinkLevels.clear();
+    std::unique_lock Lock(Mutex);
+    Target.reset();
+    Idle.wait(Lock, [this] { return Running == 0; });
+  }
+
+  void log(const spdlog::details::log_msg &Msg) override {
+    std::shared_ptr<const Function> F;
+    {
+      const std::lock_guard Lock(Mutex);
+      if (!Target) {
+        return;
+      }
+      F = Target;
+      ++Running;
+    }
+    (*F)(std::string_view(Msg.payload.data(), Msg.payload.size()));
+    F.reset();
+    const std::lock_guard Lock(Mutex);
+    if (--Running == 0) {
+      Idle.notify_all();
+    }
+  }
+  void flush() override {}
+  void set_pattern(const std::string &) override {}
+  void set_formatter(std::unique_ptr<spdlog::formatter>) override {}
+
+private:
+  static inline std::shared_ptr<HookSink> Instance;
+  std::mutex Mutex;
+  std::condition_variable Idle;
+  std::shared_ptr<const Function> Target;
+  uint32_t Running = 0;
+  spdlog::level::level_enum LoggerLevel = spdlog::level::info;
+  std::vector<spdlog::level::level_enum> SinkLevels;
+};
+
+// The sink goes in before a test starts a thread that can log.
+class HookSinkEnvironment : public testing::Environment {
+  void SetUp() override { HookSink::install(); }
+};
+const auto *const HookSinkSetUp =
+    testing::AddGlobalTestEnvironment(new HookSinkEnvironment);
+
 // Collect the log of one scope.
 class LogCapture {
 public:
   LogCapture() {
-    Log::setLoggingCallback([this](const spdlog::details::log_msg &Msg) {
-      Text.append(Msg.payload.data(), Msg.payload.size());
+    HookSink::get().start([this](std::string_view Line) {
+      const std::lock_guard Lock(Mutex);
+      Text.append(Line);
       Text.push_back('\n');
     });
   }
-  ~LogCapture() { Log::setLoggingCallback(nullptr); }
+  ~LogCapture() { HookSink::get().stop(); }
   LogCapture(const LogCapture &) = delete;
   LogCapture &operator=(const LogCapture &) = delete;
   bool has(std::string_view Part) const {
+    const std::lock_guard Lock(Mutex);
     return Text.find(Part) != std::string::npos;
   }
   std::string Text;
+
+private:
+  mutable std::mutex Mutex;
 };
 
 // Modules that a restore of `getDump` changes in each way: it grows and shrinks
@@ -4018,15 +4113,13 @@ public:
   LogHook(std::string_view Part, std::function<void()> F)
       : LogHook(Part, [Call = std::move(F)](std::string_view) { Call(); }) {}
   LogHook(std::string_view Part, std::function<void(std::string_view)> F) {
-    Log::setLoggingCallback(
-        [Part, Call = std::move(F)](const spdlog::details::log_msg &Msg) {
-          const std::string_view Line(Msg.payload.data(), Msg.payload.size());
-          if (Line.find(Part) != std::string_view::npos) {
-            Call(Line);
-          }
-        });
+    HookSink::get().start([Part, Call = std::move(F)](std::string_view Line) {
+      if (Line.find(Part) != std::string_view::npos) {
+        Call(Line);
+      }
+    });
   }
-  ~LogHook() { Log::setLoggingCallback(nullptr); }
+  ~LogHook() { HookSink::get().stop(); }
   LogHook(const LogHook &) = delete;
   LogHook &operator=(const LogHook &) = delete;
 };
@@ -4467,7 +4560,7 @@ TEST(CoredumpTest, DumpAllocationFailures) {
             }
           });
       const bool IsTrapped = traps(Trapper);
-      // The end of the hook allocates too.
+      // The checks after the run allocate too.
       Allocations.Allowed = -1;
       ASSERT_TRUE(IsTrapped);
     }

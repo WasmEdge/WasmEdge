@@ -2665,7 +2665,7 @@ TEST(RuntimeLibcallsTest, ARMExecution) {
   using OutputFormat = WasmEdge::CompilerConfigure::OutputFormat;
   std::vector<std::pair<bool, OutputFormat>> Cases;
   std::vector<bool> Linkers{true};
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   Linkers.push_back(false);
 #endif
   for (const bool NativeLinker : Linkers) {

@@ -7,8 +7,8 @@ links that object into a shared library or a universal Wasm file without lld.
 
 | Build configuration | Default linker | How to select the native linker |
 | --- | --- | --- |
-| `WASMEDGE_USE_LLD=ON` (default) | lld | `wasmedgec --enable-native-linker`, or `setNativeLinker(true)` on the compiler configuration |
-| `WASMEDGE_USE_LLD=OFF` | native linker | Always used. lld is not built or required. `--enable-native-linker` is accepted and has no effect. |
+| `WASMEDGE_AOT_USE_LIBLLD=ON` (default) | lld | `wasmedgec --enable-native-linker`, or `setNativeLinker(true)` on the compiler configuration |
+| `WASMEDGE_AOT_USE_LIBLLD=OFF` | native linker | Always used. lld is not built or required. `--enable-native-linker` is accepted and has no effect. |
 
 The C API has no setter for the native linker. A C API caller uses the default
 linker of the build.
@@ -151,5 +151,5 @@ names the section, the symbol, or the relocation type.
 A new LLVM version or a custom compiler option can make LLVM emit input
 that the native linker rejects: a relocation, a section, or an undefined
 symbol. If that occurs, keep lld available. The AOT compilation then fails with an error, so the output is
-never wrong silently. Rebuild with `WASMEDGE_USE_LLD=ON`, and report the error
+never wrong silently. Rebuild with `WASMEDGE_AOT_USE_LIBLLD=ON`, and report the error
 message.

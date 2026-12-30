@@ -6,15 +6,15 @@ list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(LLVMConfig)
 include(AddLLVM)
 
-if(WASMEDGE_USE_LLD)
+if(WASMEDGE_AOT_USE_LIBLLD)
   find_package(LLD HINTS "${LLD_CMAKE_PATH}" "${LLD_DIR}" "${LLVM_LIBRARY_DIR}/cmake/lld")
   if(LLD_FOUND)
     if(DEFINED LLD_VERSION AND
         NOT LLD_VERSION_MAJOR EQUAL LLVM_VERSION_MAJOR)
       message(FATAL_ERROR
-        "WASMEDGE_USE_LLD found LLD ${LLD_VERSION} for LLVM "
+        "WASMEDGE_AOT_USE_LIBLLD found LLD ${LLD_VERSION} for LLVM "
         "${LLVM_PACKAGE_VERSION}. Set LLD_DIR to the LLD package of the same "
-        "LLVM release, or configure with -DWASMEDGE_USE_LLD=OFF to use the "
+        "LLVM release, or configure with -DWASMEDGE_AOT_USE_LIBLLD=OFF to use the "
         "native linker.")
     endif()
     list(APPEND CMAKE_MODULE_PATH "${LLD_CMAKE_DIR}")
@@ -22,8 +22,8 @@ if(WASMEDGE_USE_LLD)
     find_path(WASMEDGE_LLD_INCLUDE_DIR lld/Common/Driver.h HINTS "${LLVM_INCLUDE_DIR}")
     if(NOT WASMEDGE_LLD_INCLUDE_DIR)
       message(FATAL_ERROR
-        "WASMEDGE_USE_LLD needs the LLD headers. Set LLD_DIR to the directory "
-        "that holds LLDConfig.cmake, or configure with -DWASMEDGE_USE_LLD=OFF "
+        "WASMEDGE_AOT_USE_LIBLLD needs the LLD headers. Set LLD_DIR to the directory "
+        "that holds LLDConfig.cmake, or configure with -DWASMEDGE_AOT_USE_LIBLLD=OFF "
         "to use the native linker.")
     endif()
     set(LLD_INCLUDE_DIRS "${WASMEDGE_LLD_INCLUDE_DIR}")
@@ -82,7 +82,7 @@ set(WASMEDGE_LLVM_LINKER_SOURCES
 )
 
 list(APPEND WASMEDGE_LLVM_SOURCES ${WASMEDGE_LLVM_LINKER_SOURCES})
-if(WASMEDGE_USE_LLD)
+if(WASMEDGE_AOT_USE_LIBLLD)
   list(APPEND WASMEDGE_LLVM_SOURCES lld.cpp)
 else()
   set(LLVM_OPTIONAL_SOURCES lld.cpp)
@@ -123,7 +123,7 @@ else()
     set(EXTRA_COMPONENTS DebugInfoPDB LibDriver WindowsManifest)
   endif()
 
-  if(WASMEDGE_USE_LLD)
+  if(WASMEDGE_AOT_USE_LIBLLD)
     if(APPLE)
       list(APPEND LLD_LIBS lldMachO)
     elseif(WIN32)
@@ -142,9 +142,9 @@ else()
           HINTS "${LLVM_LIBRARY_DIR}")
         if(NOT WASMEDGE_LLD_${WASMEDGE_LLD_NAME}_LIBRARY)
           message(FATAL_ERROR
-            "WASMEDGE_USE_LLD needs the ${WASMEDGE_LLD_NAME} library. Set LLD_DIR "
+            "WASMEDGE_AOT_USE_LIBLLD needs the ${WASMEDGE_LLD_NAME} library. Set LLD_DIR "
             "to the directory that holds LLDConfig.cmake, or configure with "
-            "-DWASMEDGE_USE_LLD=OFF to use the native linker.")
+            "-DWASMEDGE_AOT_USE_LIBLLD=OFF to use the native linker.")
         endif()
         list(APPEND WASMEDGE_LLD_LIBRARIES "${WASMEDGE_LLD_${WASMEDGE_LLD_NAME}_LIBRARY}")
       endforeach()
@@ -197,8 +197,8 @@ endif()
 
 wasmedge_setup_target(wasmedgeLLVM)
 
-if(WASMEDGE_USE_LLD)
-  target_compile_definitions(wasmedgeLLVM PUBLIC WASMEDGE_USE_LLD)
+if(WASMEDGE_AOT_USE_LIBLLD)
+  target_compile_definitions(wasmedgeLLVM PUBLIC WASMEDGE_AOT_USE_LIBLLD)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -226,7 +226,7 @@ target_include_directories(wasmedgeLLVM
   ${PROJECT_BINARY_DIR}/include
 )
 
-if(WASMEDGE_USE_LLD)
+if(WASMEDGE_AOT_USE_LIBLLD)
   include(CheckCXXSourceCompiles)
   set(CMAKE_REQUIRED_LINK_OPTIONS "-Wl,-lc,--exclude-libs=libc.a")
   check_cxx_source_compiles("int main(){}" SUPPORT_EXCLUDE_LIBS)

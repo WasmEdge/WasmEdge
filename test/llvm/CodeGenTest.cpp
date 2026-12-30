@@ -190,7 +190,7 @@ protected:
   void checkLibcallArtifacts(Span<const Byte> Wasm, bool GenericBinary,
                              const std::function<void(VM::VM &)> &Check) {
     std::vector<bool> Linkers{true};
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
     Linkers.push_back(false);
 #endif
     for (const bool NativeLinker : Linkers) {
@@ -435,7 +435,7 @@ TEST_F(CodeGenTest, LeafFunction) {
 
 TEST_F(CodeGenTest, NativeLinkerFollowsBuildAndConfigure) {
   Configure Conf;
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   EXPECT_FALSE(LLVM::CodeGen::usesNativeLinker(Conf));
 #else
   EXPECT_TRUE(LLVM::CodeGen::usesNativeLinker(Conf));

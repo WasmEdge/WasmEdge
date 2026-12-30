@@ -5,7 +5,7 @@
 #include "jit_debug.h"
 
 #include <llvm/IR/GlobalValue.h>
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 #include <llvm/Object/ObjectFile.h>
 #endif
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
@@ -106,7 +106,7 @@ void Value::eliminateUnreachableBlocks() noexcept {
       *llvm::cast<llvm::Function>(reinterpret_cast<llvm::Value *>(Ref)));
 }
 
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 bool SectionIterator::isText() const noexcept {
   auto *S = reinterpret_cast<const llvm::object::section_iterator *>(Ref);
   return (*S)->isText();

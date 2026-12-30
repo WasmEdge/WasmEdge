@@ -83,7 +83,7 @@ if(WASMEDGE_USE_LLVM AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND
     "either linker. Configure with -DWASMEDGE_USE_LLVM=OFF.")
 endif()
 include(CMakeDependentOption)
-cmake_dependent_option(WASMEDGE_USE_LLD "Link liblld as the default AOT linker. --enable-native-linker selects the native linker. When OFF, lld is not required and AOT output always uses the native linker." ON "WASMEDGE_USE_LLVM" OFF)
+cmake_dependent_option(WASMEDGE_AOT_USE_LIBLLD "Link liblld into WasmEdge as the default linker of the AOT output. --enable-native-linker selects the native linker. When OFF, lld is not required and AOT output always uses the native linker." ON "WASMEDGE_USE_LLVM" OFF)
 option(WASMEDGE_FORCE_DISABLE_LTO "Forcefully disable link time optimization when linking even in Release/RelWithDeb build." OFF)
 option(WASMEDGE_LINK_LLVM_STATIC "Statically link the LLVM library into the WasmEdge tools and libraries." OFF)
 option(WASMEDGE_LINK_TOOLS_STATIC "Statically link the wasmedge and wasmedgec tools. Will forcefully link the LLVM library statically." OFF)

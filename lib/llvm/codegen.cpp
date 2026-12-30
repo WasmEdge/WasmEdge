@@ -8,7 +8,7 @@
 #include "linker/native_linker.h"
 #include "llvm.h"
 #include "runtime_libcalls.h"
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 #include "lld.h"
 #endif
 
@@ -29,7 +29,7 @@ std::pair<uint32_t, uint32_t> getSDKVersionPair() noexcept {
 }
 #endif
 
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 bool hasDebugInfo(const LLVM::Module &M) noexcept {
   constexpr auto Name = "llvm.dbg.cu"sv;
   return LLVMGetNamedMetadata(M.unwrap(), Name.data(), Name.size()) != nullptr;
@@ -42,7 +42,7 @@ namespace WasmEdge::LLVM {
 
 bool CodeGen::usesNativeLinker(
     [[maybe_unused]] const Configure &Conf) noexcept {
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   return Conf.getCompilerConfigure().isNativeLinker();
 #else
   return true;
@@ -67,7 +67,7 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
   auto LLContext = D.extract().getLLContext();
   auto &LLModule = D.extract().LLModule;
   auto &TM = D.extract().TM;
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   const bool NativeLinker = D.extract().NativeLinker;
   if (!NativeLinker) {
     LLD::prepareModule(LLContext, LLModule);
@@ -174,7 +174,7 @@ Expect<void> CodeGen::codegen(Span<const Byte> WasmData, Data D,
     }
   }
 
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   if (!NativeLinker) {
     if (Conf.getCompilerConfigure().getOutputFormat() ==
         CompilerConfigure::OutputFormat::Wasm) {

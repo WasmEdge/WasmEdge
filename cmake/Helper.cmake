@@ -340,7 +340,7 @@ if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLV
   if(LLVM_VERSION_MAJOR GREATER_EQUAL 18)
     list(APPEND WASMEDGE_LLVM_STATIC_COMPONENTS orcdebugging)
   endif()
-  if(WASMEDGE_USE_LLD)
+  if(WASMEDGE_AOT_USE_LIBLLD)
     find_package(LLD HINTS "${LLVM_DIR}" "${LLD_DIR}")
     if(LLD_FOUND)
       get_property(LLD_LIBRARY_DIR TARGET lldELF PROPERTY IMPORTED_LOCATION_RELEASE)
@@ -362,7 +362,7 @@ if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLV
         message(FATAL_ERROR
           "Missing required lld archive: ${LIB_PATH}. Set LLD_DIR to the LLD "
           "package of LLVM ${LLVM_PACKAGE_VERSION}, or configure with "
-          "-DWASMEDGE_USE_LLD=OFF to use the native linker.")
+          "-DWASMEDGE_AOT_USE_LIBLLD=OFF to use the native linker.")
       endif()
       list(APPEND WASMEDGE_LLVM_LINK_STATIC_COMPONENTS ${LIB_PATH})
     endforeach()

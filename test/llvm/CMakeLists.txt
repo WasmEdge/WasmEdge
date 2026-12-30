@@ -44,7 +44,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   RuntimeLibcallsTest.cpp
 )
 
-if(WASMEDGE_USE_LLD)
+if(WASMEDGE_AOT_USE_LIBLLD)
   # The native linker does not write debug info.
   target_sources(wasmedgeLLVMTests PRIVATE DebugInfoAOTTest.cpp)
 endif()
@@ -174,7 +174,7 @@ if(Python3_FOUND AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Windows)$"
       TIMEOUT 1800)
   endfunction()
   foreach(DEBUGGER ${WASMEDGE_DEBUGGERS})
-    if(WASMEDGE_USE_LLD)
+    if(WASMEDGE_AOT_USE_LIBLLD)
       wasmedge_add_debugger_test(${DEBUGGER} aot default)
       wasmedge_add_debugger_test(${DEBUGGER} aot g)
     endif()

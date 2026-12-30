@@ -16,7 +16,7 @@
 #include <llvm-c/Core.h>
 #include <llvm-c/Error.h>
 #include <llvm/Config/llvm-config.h>
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 #include <llvm-c/Object.h>
 #endif
 #if LLVM_VERSION_MAJOR < 11
@@ -571,7 +571,7 @@ public:
     swap(LHS.Ref, RHS.Ref);
   }
 
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
   static std::pair<MemoryBuffer, Message> getFile(const char *Path) noexcept {
     std::pair<MemoryBuffer, Message> Result;
     LLVMCreateMemoryBufferWithContentsOfFile(Path, &Result.first.unwrap(),
@@ -2108,7 +2108,7 @@ private:
 };
 #endif
 
-#ifdef WASMEDGE_USE_LLD
+#ifdef WASMEDGE_AOT_USE_LIBLLD
 class SectionIterator {
 public:
   constexpr SectionIterator() noexcept = default;

@@ -183,7 +183,7 @@ frame of a wasm function, for example with `up`.
 - If the library name is too long for the file system, the object file name
   has only the first part of `<name>`.
 - AOT debug info needs lld. With `--enable-native-linker`, or in a build with
-  `-DWASMEDGE_USE_LLD=OFF`, `wasmedgec --debug-info` prints a warning and
+  `-DWASMEDGE_AOT_USE_LIBLLD=OFF`, `wasmedgec --debug-info` prints a warning and
   writes a library without debug info. JIT debug info does not need lld.
 - Universal wasm output gets no native debug info. The file still holds
   the wasm DWARF sections of the input module, because it keeps the

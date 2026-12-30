@@ -970,7 +970,7 @@ TEST_F(LinkerTest, InvalidObject) {
     expectNoTemporaryFiles();
   }
 
-#if defined(WASMEDGE_USE_LLD) &&                                               \
+#if defined(WASMEDGE_AOT_USE_LIBLLD) &&                                        \
     (!defined(__arm__) || (defined(__ARM_FP) && __ARM_FP != 0))
   // Reject an undefined symbol with lld.
   {

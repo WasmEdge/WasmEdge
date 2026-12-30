@@ -153,7 +153,7 @@ jobs:
           rm -rf build output
           mkdir -p output
           if [[ "${{ matrix.native_linker }}" == "true" ]]; then
-            LINKER_OPTIONS=(-DWASMEDGE_USE_LLD=OFF)
+            LINKER_OPTIONS=(-DWASMEDGE_AOT_USE_LIBLLD=OFF)
           else
             LINKER_OPTIONS=("-DLLD_DIR:PATH=$(brew --prefix)/opt/${LLD_KEG}/lib/cmake/lld")
           fi

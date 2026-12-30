@@ -36,6 +36,9 @@ class SpecAOTTest : public testing::TestWithParam<std::string> {};
 
 TEST_P(SpecAOTTest, Native) {
   auto [Proposal, Config, UnitName] = T.resolve(GetParam());
+  if (Config.hasProposal(WasmEdge::Proposal::Component)) {
+    GTEST_SKIP() << "a component does not compile into a shared library";
+  }
   // Opt into RunMode::AOT so the produced shared library is loaded as AOT
   // instead of falling back to the interpreter.
   Config.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);

@@ -76,6 +76,8 @@ struct DriverCompilerOptions : public DriverProposalOptions,
         PropOptimizationLevel(
             PO::Description(optimizationLevelHelp()),
             PO::DefaultValue(std::string(DefaultOptimizationLevel))),
+        PropComponent(PO::Description(
+            "Enable Component Model proposal, this is experimental"sv)),
         EnableWAT(PO::Description(
             "Enable WAT text format input, this is experimental"sv)) {}
 
@@ -89,6 +91,7 @@ struct DriverCompilerOptions : public DriverProposalOptions,
   PO::Option<PO::Toggle> ConfInterruptible;
   PO::Option<PO::Toggle> ConfDebugInfo;
   PO::Option<std::string> PropOptimizationLevel;
+  PO::Option<PO::Toggle> PropComponent;
   PO::Option<PO::Toggle> EnableWAT;
 
   void addOptions(PO::ArgumentParser &Parser) noexcept {
@@ -103,6 +106,7 @@ struct DriverCompilerOptions : public DriverProposalOptions,
     Parser.add_option("enable-native-linker"sv, ConfNativeLinker);
     addProposalOptions(Parser);
     Parser.add_option("optimize"sv, PropOptimizationLevel)
+        .add_option("enable-component"sv, PropComponent)
         .add_option("enable-wat"sv, EnableWAT);
   }
 };

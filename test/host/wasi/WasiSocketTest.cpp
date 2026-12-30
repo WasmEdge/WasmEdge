@@ -1955,6 +1955,111 @@ TEST(WasiSocketTest, GetAddrinfoRejectsShortCanonName) {
 #endif
 }
 
+TEST(WasiSocketTest, SockShutdown) {
+  // Test sock_shutdown.
+  //
+  //   1.  Invalid FD precedence between BADF and INVAL.
+  //   2.  Open unconnected socket with zero and out-of-range sdflags.
+  //   3.  Connected socket with zero and valid sdflags.
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                    WasmEdge::AST::MemoryType(1)));
+  auto *MemInstPtr = Mod.findMemoryExports("memory");
+  ASSERT_NE(MemInstPtr, nullptr);
+  auto &MemInst = *MemInstPtr;
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+  WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
+  WasmEdge::Host::WasiSockConnectV2 WasiSockConnect(Env);
+  WasmEdge::Host::WasiSockShutdown WasiSockShutdown(Env);
+  WasmEdge::Host::WasiFdClose WasiFdClose(Env);
+  std::array<WasmEdge::ValVariant, 1> Errno;
+
+  Env.init({}, "test"s, {}, {});
+
+  auto OpenUdpSocket = [&]() -> int32_t {
+    constexpr uint32_t FdPtr = 0;
+    EXPECT_TRUE(WasiSockOpen.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 3>{
+            static_cast<uint32_t>(__WASI_ADDRESS_FAMILY_INET4),
+            static_cast<uint32_t>(__WASI_SOCK_TYPE_SOCK_DGRAM), FdPtr},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    return WasmEdge::EndianValue(*MemInst.getPointer<const int32_t *>(FdPtr))
+        .le();
+  };
+
+  auto CloseSocket = [&](int32_t Fd) {
+    EXPECT_TRUE(WasiFdClose.run(
+        CallFrame, std::array<WasmEdge::ValVariant, 1>{Fd}, Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+  };
+
+  // Invalid FD precedence between BADF and INVAL.
+  EXPECT_TRUE(WasiSockShutdown.run(
+      CallFrame, std::array<WasmEdge::ValVariant, 2>{-1, UINT32_C(0)}, Errno));
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_BADF);
+
+  EXPECT_TRUE(WasiSockShutdown.run(
+      CallFrame, std::array<WasmEdge::ValVariant, 2>{-1, UINT32_C(4)}, Errno));
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL);
+
+  // Open unconnected socket with zero and out-of-range sdflags.
+  {
+    int32_t Fd = OpenUdpSocket();
+
+    EXPECT_TRUE(WasiSockShutdown.run(
+        CallFrame, std::array<WasmEdge::ValVariant, 2>{Fd, UINT32_C(0)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL);
+
+    EXPECT_TRUE(WasiSockShutdown.run(
+        CallFrame, std::array<WasmEdge::ValVariant, 2>{Fd, UINT32_C(4)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL);
+
+    CloseSocket(Fd);
+  }
+
+  // Connected socket with zero and valid sdflags.
+  {
+    constexpr uint32_t AddrPtr = 16;
+    constexpr uint32_t AddrBufPtr = 64;
+    constexpr uint32_t AddrBufLen = 4;
+    constexpr uint32_t Port = 12345;
+    int32_t Fd = OpenUdpSocket();
+
+    auto *Addr = MemInst.getPointer<__wasi_address_t *>(AddrPtr);
+    unalignedCopy(MemInst.getPointer<uint32_t *>(AddrBufPtr),
+                  static_cast<uint32_t>(htonl(INADDR_LOOPBACK)));
+    Addr->buf = WasmEdge::EndianValue(AddrBufPtr).le();
+    Addr->buf_len = WasmEdge::EndianValue(AddrBufLen).le();
+
+    EXPECT_TRUE(WasiSockConnect.run(
+        CallFrame, std::array<WasmEdge::ValVariant, 3>{Fd, AddrPtr, Port},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+
+    EXPECT_TRUE(WasiSockShutdown.run(
+        CallFrame, std::array<WasmEdge::ValVariant, 2>{Fd, UINT32_C(0)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL);
+
+    EXPECT_TRUE(WasiSockShutdown.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 2>{
+            Fd, static_cast<uint32_t>(__WASI_SDFLAGS_RD | __WASI_SDFLAGS_WR)},
+        Errno));
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+
+    CloseSocket(Fd);
+  }
+
+  Env.fini();
+}
+
 // TODO: add af_unix for windows
 #if WASMEDGE_OS_MACOS || WASMEDGE_OS_LINUX
 TEST(WasiSocketTest, UnixSocket) {

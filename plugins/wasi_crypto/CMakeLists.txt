@@ -112,17 +112,7 @@ target_link_libraries(wasmedgePluginWasiCrypto
   PUBLIC
   OpenSSL::Crypto
 )
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasiCrypto
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasiCrypto
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasiCrypto)
 
 install(
   TARGETS wasmedgePluginWasiCrypto

@@ -122,17 +122,7 @@ if(WASMEDGE_BUILD_WASI_NN_RPC)
   )
 endif()
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasiNN
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasiNN
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasiNN)
 
 install(
   TARGETS wasmedgePluginWasiNN

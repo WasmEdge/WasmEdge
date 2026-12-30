@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeCommonTests
+wasmedge_add_test(wasmedgeCommonTests
+  SOURCES
   BitTest.cpp
   ByteswapTest.cpp
   DenseEnumMapTest.cpp
@@ -26,13 +27,7 @@ wasmedge_add_executable(wasmedgeCommonTests
   SpdlogTest.cpp
   StatisticsTest.cpp
   UTF8Test.cpp
-)
-
-add_test(wasmedgeCommonTests wasmedgeCommonTests)
-
-target_link_libraries(wasmedgeCommonTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
+  LIBRARIES
   wasmedgeCommon
   wasmedgeSystem
 )

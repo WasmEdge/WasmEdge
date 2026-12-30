@@ -16,8 +16,11 @@
 #include "linker/universal_wasm_writer.h"
 #include "linker/writer.h"
 
+#include "aot/version.h"
+#include "common/configure.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "loader/loader.h"
 
 #include <gtest/gtest.h>
 

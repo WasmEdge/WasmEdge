@@ -19,7 +19,6 @@
 #include "common/enum_errcode.hpp"
 #include "common/enum_errinfo.hpp"
 #include "common/enum_types.hpp"
-#include "common/filesystem.h"
 #include "common/fmt.h"
 #include "common/spdlog.h"
 #include "common/types.h"
@@ -36,6 +35,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace WasmEdge {
@@ -44,9 +44,9 @@ namespace ErrInfo {
 /// Information structures.
 struct InfoFile {
   InfoFile() = delete;
-  InfoFile(const std::filesystem::path &FName) noexcept : FileName(FName) {}
+  InfoFile(std::string FName) noexcept : FileName(std::move(FName)) {}
 
-  std::filesystem::path FileName;
+  std::string FileName;
 };
 
 struct InfoLoading {
@@ -310,9 +310,18 @@ struct fmt::formatter<WasmEdge::ErrInfo::InfoFile>
   auto format(const WasmEdge::ErrInfo::InfoFile &Info,
               FmtCtx &Ctx) WASMEDGE_FMT_CONST noexcept -> decltype(Ctx.out()) {
     using namespace std::literals;
+    constexpr const char Delimiter = '"';
+    constexpr const char Escape = '\\';
     fmt::memory_buffer Buffer;
-    fmt::format_to(std::back_inserter(Buffer), "    File name: {}"sv,
-                   Info.FileName);
+    auto Iter = fmt::format_to(std::back_inserter(Buffer),
+                               "    File name: {}"sv, Delimiter);
+    for (const auto C : Info.FileName) {
+      if (C == Delimiter || C == Escape) {
+        *Iter++ = Escape;
+      }
+      *Iter++ = C;
+    }
+    *Iter++ = Delimiter;
     return formatter<std::string_view>::format(
         std::string_view(Buffer.data(), Buffer.size()), Ctx);
   }

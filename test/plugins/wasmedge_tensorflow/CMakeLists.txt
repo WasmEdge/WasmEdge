@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeTensorflowTests
+wasmedge_add_test(wasmedgeTensorflowTests
+  SOURCES
   WasmEdgeTensorflowTest.cpp
 )
 
@@ -17,22 +18,5 @@ target_include_directories(wasmedgeTensorflowTests
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
   $<TARGET_PROPERTY:wasmedgePluginWasmEdgeTensorflow,INCLUDE_DIRECTORIES>
 )
-
-target_link_libraries(wasmedgeTensorflowTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
-)
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeTensorflowTests
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgeTensorflowTests
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
-
-add_test(wasmedgeTensorflowTests wasmedgeTensorflowTests)
+wasmedge_link_plugin(wasmedgeTensorflowTests)

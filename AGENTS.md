@@ -245,7 +245,7 @@ Test files are located in `test/`, with a structure mirroring `lib/`:
 
 ### Test Case Guidelines
 
-- **Avoid adding new test targets**: Do not casually register a new test executable (`wasmedge_add_executable` + `add_test`) for new cases. Prefer adding `TEST(...)` cases to an existing test target whose scope matches (e.g. add loader/serializer cases to `test/loader`), so the suite stays consolidated and CI does not gain extra binaries to build and run.
+- **Avoid adding new test targets**: Do not casually register a new test executable (`wasmedge_add_test`) for new cases. Prefer adding `TEST(...)` cases to an existing test target whose scope matches (e.g. add loader/serializer cases to `test/loader`), so the suite stays consolidated and CI does not gain extra binaries to build and run.
 - Only create a new test target when the work introduces a genuinely new component or test category with no suitable existing home; when you do, justify it and register it in the directory's `CMakeLists.txt` following the surrounding pattern.
 - **Naming**: test files are `<Topic>Test.cpp` with one suite per file named after the file (`TEST(ExpressionTest, LoadExpression)` in `ExpressionTest.cpp`). Test names are PascalCase without underscores and under 40 characters: the function, section, or construct under test, or a subject and its behavior without articles (`DoubleRemoveIsRejected`).
 - **Wasm binaries**: declare the byte array as a `std::array` inside the test that uses it (at file scope only when several tests share it), with the module text as a `//` comment right above it and the bytes as one plain list, as in `test/validator/ValidatorRegressionTest.cpp`.
@@ -300,11 +300,7 @@ target_include_directories(wasmedgePluginMyPlugin
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginMyPlugin PRIVATE wasmedgeCAPI)
-else()
-  target_link_libraries(wasmedgePluginMyPlugin PRIVATE wasmedge_shared)
-endif()
+wasmedge_link_plugin(wasmedgePluginMyPlugin)
 ```
 
 ## Adding New Files

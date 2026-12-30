@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeWasiLoggingTests
+wasmedge_add_test(wasmedgeWasiLoggingTests
+  SOURCES
   WasiLoggingTest.cpp
+  LIBRARIES
+  wasmedgeCAPI
 )
 
 add_dependencies(wasmedgeWasiLoggingTests
@@ -14,16 +17,3 @@ target_include_directories(wasmedgeWasiLoggingTests
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
   $<TARGET_PROPERTY:wasmedgePluginWasiLogging,INCLUDE_DIRECTORIES>
 )
-
-target_link_libraries(wasmedgeWasiLoggingTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
-)
-
-# Link to the WasmEdge library
-target_link_libraries(wasmedgeWasiLoggingTests
-  PRIVATE
-  wasmedgeCAPI
-)
-
-add_test(wasmedgeWasiLoggingTests wasmedgeWasiLoggingTests)

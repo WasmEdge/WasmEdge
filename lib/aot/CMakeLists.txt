@@ -17,12 +17,6 @@ target_link_libraries(wasmedgeAOT
 )
 
 target_include_directories(wasmedgeAOT
-  SYSTEM
-  PRIVATE
-  ${LLVM_INCLUDE_DIR}
-)
-
-target_include_directories(wasmedgeAOT
   PUBLIC
   ${PROJECT_BINARY_DIR}/include
 )

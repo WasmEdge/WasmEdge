@@ -26,17 +26,7 @@ target_link_libraries(wasmedgePluginWasmEdgeImage
   wasmedgeDepsSTBImage
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeImage
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeImage
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeImage)
 
 install(
   TARGETS wasmedgePluginWasmEdgeImage

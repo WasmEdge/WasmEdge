@@ -28,33 +28,9 @@ if(DEFINED LIB_FUZZING_ENGINE)
   )
 endif()
 
-if(WASMEDGE_LINK_TOOLS_STATIC)
-  target_link_libraries(wasmedge-fuzztool
-    PRIVATE
-    wasmedgeCAPI
-  )
-  target_link_libraries(wasmedge-fuzzpo
-    PRIVATE
-    wasmedgeCAPI
-  )
-  target_link_libraries(wasmedge-fuzzcomponent
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedge-fuzztool
-    PRIVATE
-    wasmedge_shared
-  )
-  target_link_libraries(wasmedge-fuzzpo
-    PRIVATE
-    wasmedge_shared
-  )
-  target_link_libraries(wasmedge-fuzzcomponent
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_tool(wasmedge-fuzztool)
+wasmedge_link_tool(wasmedge-fuzzpo)
+wasmedge_link_tool(wasmedge-fuzzcomponent)
 
 if(WASMEDGE_BUILD_WAT)
   wasmedge_add_executable(wasmedge-fuzzwat
@@ -66,15 +42,5 @@ if(WASMEDGE_BUILD_WAT)
       ${LIB_FUZZING_ENGINE}
     )
   endif()
-  if(WASMEDGE_LINK_TOOLS_STATIC)
-    target_link_libraries(wasmedge-fuzzwat
-      PRIVATE
-      wasmedgeCAPI
-    )
-  else()
-    target_link_libraries(wasmedge-fuzzwat
-      PRIVATE
-      wasmedge_shared
-    )
-  endif()
+  wasmedge_link_tool(wasmedge-fuzzwat)
 endif()

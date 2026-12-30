@@ -20,22 +20,38 @@ endif()
 include(CheckIncludeFileCXX)
 CHECK_INCLUDE_FILE_CXX(pwd.h HAVE_PWD_H)
 
-configure_file(api/wasmedge/int128.h api/wasmedge/int128.h COPYONLY)
+set(WASMEDGE_CAPI_HEADERS
+  ${CMAKE_CURRENT_BINARY_DIR}/api/wasmedge/version.h
+)
+foreach(HEADER
+    int128.h
+    wasmedge.h
+    wasmedge_ast.h
+    wasmedge_basic.h
+    wasmedge_compiler.h
+    wasmedge_configure.h
+    wasmedge_context.h
+    wasmedge_deprecated.h
+    wasmedge_execution.h
+    wasmedge_experimental.h
+    wasmedge_instance.h
+    wasmedge_plugin.h
+    wasmedge_tools.h
+    wasmedge_value.h
+    wasmedge_vm.h)
+  configure_file(api/wasmedge/${HEADER} api/wasmedge/${HEADER} COPYONLY)
+  list(APPEND WASMEDGE_CAPI_HEADERS
+    ${CMAKE_CURRENT_SOURCE_DIR}/api/wasmedge/${HEADER}
+  )
+endforeach()
+foreach(HEADER enum.inc enum_configure.h enum_errcode.h enum_types.h)
+  configure_file(common/${HEADER} api/wasmedge/${HEADER} COPYONLY)
+  list(APPEND WASMEDGE_CAPI_HEADERS
+    ${CMAKE_CURRENT_BINARY_DIR}/api/wasmedge/${HEADER}
+  )
+endforeach()
+set(WASMEDGE_CAPI_HEADERS ${WASMEDGE_CAPI_HEADERS} PARENT_SCOPE)
 configure_file(api/wasmedge/version.h.in api/wasmedge/version.h)
-configure_file(api/wasmedge/wasmedge.h api/wasmedge/wasmedge.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_ast.h api/wasmedge/wasmedge_ast.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_basic.h api/wasmedge/wasmedge_basic.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_compiler.h api/wasmedge/wasmedge_compiler.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_configure.h api/wasmedge/wasmedge_configure.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_context.h api/wasmedge/wasmedge_context.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_deprecated.h api/wasmedge/wasmedge_deprecated.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_execution.h api/wasmedge/wasmedge_execution.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_experimental.h api/wasmedge/wasmedge_experimental.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_instance.h api/wasmedge/wasmedge_instance.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_plugin.h api/wasmedge/wasmedge_plugin.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_tools.h api/wasmedge/wasmedge_tools.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_value.h api/wasmedge/wasmedge_value.h COPYONLY)
-configure_file(api/wasmedge/wasmedge_vm.h api/wasmedge/wasmedge_vm.h COPYONLY)
 # The plug-in install directory, relative to the directory of the WasmEdge
 # library. The library is installed in the binary directory on Windows.
 if(WIN32)
@@ -47,10 +63,6 @@ file(RELATIVE_PATH WASMEDGE_PLUGIN_INSTALL_DIR ${WASMEDGE_LIB_INSTALL_DIR}
   ${CMAKE_INSTALL_FULL_LIBDIR}/wasmedge
 )
 configure_file(common/config.h.in common/config.h)
-configure_file(common/enum.inc api/wasmedge/enum.inc COPYONLY)
-configure_file(common/enum_configure.h api/wasmedge/enum_configure.h COPYONLY)
-configure_file(common/enum_errcode.h api/wasmedge/enum_errcode.h COPYONLY)
-configure_file(common/enum_types.h api/wasmedge/enum_types.h COPYONLY)
 configure_file(common/version.h.in common/version.h)
 unset(WASMEDGE_VERSION_STRING)
 unset(WASMEDGE_VERSION_LIST)

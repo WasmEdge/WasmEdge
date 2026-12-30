@@ -73,17 +73,7 @@ target_link_libraries(wasmedgePluginWasmEdgeFFmpeg
   PkgConfig::LIBAV
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeFFmpeg
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeFFmpeg
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeFFmpeg)
 
 install(
   TARGETS wasmedgePluginWasmEdgeFFmpeg

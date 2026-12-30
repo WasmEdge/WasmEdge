@@ -13,7 +13,6 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
-#include "ast/component/component.h"
 #include "ast/module.h"
 #include "common/errcode.h"
 #include "runtime/hostfunc.h"

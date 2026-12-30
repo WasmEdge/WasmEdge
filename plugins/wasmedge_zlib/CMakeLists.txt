@@ -23,19 +23,11 @@ target_include_directories(wasmedgePluginWasmEdgeZlib
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmEdgeZlib
-    PRIVATE
-    wasmedgeCAPI
-    z
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmEdgeZlib
-    PRIVATE
-    wasmedge_shared
-    z
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmEdgeZlib)
+target_link_libraries(wasmedgePluginWasmEdgeZlib
+  PRIVATE
+  z
+)
 
 install(
   TARGETS wasmedgePluginWasmEdgeZlib

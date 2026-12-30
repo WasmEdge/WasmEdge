@@ -178,14 +178,4 @@ target_include_directories(wasmedgePluginWasmBpf
   ${LIBBPF_INCLUDE_DIRS}
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgePluginWasmBpf
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgePluginWasmBpf
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(wasmedgePluginWasmBpf)

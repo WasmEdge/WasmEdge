@@ -1,18 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
+# The release configurations use LTO. A generator with several configurations
+# decides it for each of them, and the variable is for the one of the others.
+set(WASMEDGE_LTO_CONFIGS)
+if(NOT WASMEDGE_FORCE_DISABLE_LTO)
+  set(WASMEDGE_LTO_CONFIGS RELEASE RELWITHDEBINFO)
+endif()
+get_property(WASMEDGE_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" WASMEDGE_BUILD_TYPE_UPPER)
 set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION OFF)
+if(NOT WASMEDGE_MULTI_CONFIG AND WASMEDGE_BUILD_TYPE_UPPER IN_LIST WASMEDGE_LTO_CONFIGS)
+  set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL Release OR CMAKE_BUILD_TYPE STREQUAL RelWithDebInfo)
-  if(NOT WASMEDGE_FORCE_DISABLE_LTO)
-    set(WASMEDGE_INTERPROCEDURAL_OPTIMIZATION ON)
-  endif()
   if(CMAKE_GENERATOR STREQUAL Ninja)
     if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
       list(TRANSFORM CMAKE_C_COMPILE_OPTIONS_IPO REPLACE "^-flto$" "-flto=auto")
       list(TRANSFORM CMAKE_CXX_COMPILE_OPTIONS_IPO REPLACE "^-flto$" "-flto=auto")
     endif()
-    set(CMAKE_JOB_POOLS "link=2")
-    set(CMAKE_JOB_POOL_LINK link)
+    if(NOT DEFINED CMAKE_JOB_POOLS)
+      set(CMAKE_JOB_POOLS "link=2")
+      set(CMAKE_JOB_POOL_LINK link)
+    endif()
   endif()
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
@@ -181,8 +191,12 @@ function(wasmedge_setup_target target)
     VISIBILITY_INLINES_HIDDEN ON
     BUILD_RPATH_USE_ORIGIN ON
     MACOSX_RPATH ON
-    INTERPROCEDURAL_OPTIMIZATION ${WASMEDGE_INTERPROCEDURAL_OPTIMIZATION}
   )
+  foreach(config IN LISTS WASMEDGE_LTO_CONFIGS)
+    set_target_properties(${target} PROPERTIES
+      INTERPROCEDURAL_OPTIMIZATION_${config} ON
+    )
+  endforeach()
   # At install time, install_name_tool renews the signature of the linker, but
   # breaks the one of Xcode.
   if(CMAKE_GENERATOR STREQUAL "Xcode" AND CMAKE_SYSTEM_NAME MATCHES "Darwin"
@@ -224,6 +238,130 @@ function(wasmedge_setup_target target)
   endif()
 endfunction()
 
+# Collect the targets that a target links, directly or through others.
+function(wasmedge_collect_link_closure target result)
+  set(seen)
+  set(queue ${target})
+  while(queue)
+    list(POP_FRONT queue item)
+    string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" item "${item}")
+    if(NOT TARGET ${item})
+      continue()
+    endif()
+    get_target_property(aliased ${item} ALIASED_TARGET)
+    if(aliased)
+      set(item ${aliased})
+    endif()
+    if(item IN_LIST seen)
+      continue()
+    endif()
+    list(APPEND seen ${item})
+    get_target_property(type ${item} TYPE)
+    if(NOT type STREQUAL "INTERFACE_LIBRARY")
+      get_target_property(libs ${item} LINK_LIBRARIES)
+      if(libs)
+        list(APPEND queue ${libs})
+      endif()
+    endif()
+    get_target_property(libs ${item} INTERFACE_LINK_LIBRARIES)
+    if(libs)
+      list(APPEND queue ${libs})
+    endif()
+  endwhile()
+  set(${result} ${seen} PARENT_SCOPE)
+endfunction()
+
+# Collect the static library targets that a target links.
+function(wasmedge_collect_static_libraries target result)
+  wasmedge_collect_link_closure(${target} closure)
+  set(libs)
+  foreach(lib IN LISTS closure)
+    get_target_property(type ${lib} TYPE)
+    if(type STREQUAL "STATIC_LIBRARY")
+      list(APPEND libs ${lib})
+    endif()
+  endforeach()
+  set(${result} ${libs} PARENT_SCOPE)
+endfunction()
+
+# With LTO, every executable that links the static libraries generates their
+# code again. Link the libraries of the root once into one object, and give it
+# to the target when the target links the root statically.
+function(wasmedge_link_prelinked target root)
+  if(NOT WASMEDGE_INTERPROCEDURAL_OPTIMIZATION OR WIN32
+      OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    return()
+  endif()
+  wasmedge_collect_link_closure(${target} closure)
+  if(NOT root IN_LIST closure OR wasmedge_shared IN_LIST closure)
+    return()
+  endif()
+  set(object "${CMAKE_BINARY_DIR}/lib/${root}Prelink.o")
+  if(NOT TARGET ${root}Prelink)
+    wasmedge_collect_static_libraries(${root} found)
+    set(libs)
+    set(files)
+    foreach(lib IN LISTS found)
+      get_target_property(imported ${lib} IMPORTED)
+      if(NOT imported)
+        list(APPEND libs ${lib})
+        list(APPEND files "$<TARGET_FILE:${lib}>")
+      endif()
+    endforeach()
+
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
+    separate_arguments(flags NATIVE_COMMAND
+      "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type}}")
+    list(APPEND flags ${CMAKE_CXX_COMPILE_OPTIONS_IPO})
+    # Use the linker that links the executables. ld64.lld cannot write a
+    # relocatable object, so Apple keeps ld64 for this step.
+    separate_arguments(link_flags NATIVE_COMMAND
+      "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${build_type}}")
+    if(CMAKE_LINKER_TYPE)
+      list(APPEND link_flags ${CMAKE_CXX_USING_LINKER_${CMAKE_LINKER_TYPE}})
+    endif()
+    list(FILTER link_flags INCLUDE REGEX "^(-fuse-ld=|--ld-path=)")
+    list(APPEND flags ${link_flags})
+    if(APPLE)
+      list(FILTER flags EXCLUDE REGEX "^(-fuse-ld=|--ld-path=)")
+      if(CMAKE_OSX_SYSROOT)
+        list(APPEND flags -isysroot "${CMAKE_OSX_SYSROOT}")
+      endif()
+      foreach(arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+        list(APPEND flags -arch ${arch})
+      endforeach()
+      set(inputs
+        -Wl,-keep_private_externs
+        -Wl,-all_load
+        -Wl,-mllvm,-enable-lto-internalization=false
+        -Wl,-mllvm,-compute-dead=false
+        ${files}
+      )
+    else()
+      set(inputs -Wl,--whole-archive ${files} -Wl,--no-whole-archive)
+    endif()
+    set(pool)
+    if(CMAKE_JOB_POOL_LINK)
+      set(pool JOB_POOL ${CMAKE_JOB_POOL_LINK})
+    endif()
+    add_custom_command(
+      OUTPUT "${object}"
+      COMMAND ${CMAKE_CXX_COMPILER} ${flags} -r -nostdlib ${inputs} -o "${object}"
+      DEPENDS ${libs}
+      ${pool}
+      COMMENT "Prelinking ${root}Prelink.o"
+      VERBATIM
+    )
+    add_custom_target(${root}Prelink DEPENDS "${object}")
+  endif()
+  add_dependencies(${target} ${root}Prelink)
+  target_link_options(${target} PRIVATE "${object}")
+  if(APPLE)
+    target_link_options(${target} PRIVATE "SHELL:-framework Foundation")
+  endif()
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${object}")
+endfunction()
+
 # Third-party targets built with WASMEDGE_CFLAGS are not ours to fix; undo the
 # shadow warning enables on them.
 function(wasmedge_suppress_shadow_warnings)
@@ -263,6 +401,29 @@ function(wasmedge_add_executable target)
     set_target_properties(${target} PROPERTIES
       INSTALL_RPATH "@executable_path/${rel}"
     )
+  endif()
+endfunction()
+
+# Link a tool to the WasmEdge library.
+function(wasmedge_link_tool target)
+  if(WASMEDGE_LINK_TOOLS_STATIC)
+    target_link_libraries(${target} PRIVATE wasmedgeCAPI)
+  else()
+    target_link_libraries(${target} PRIVATE wasmedge_shared)
+  endif()
+endfunction()
+
+# Link a plug-in or its test to the WasmEdge library. The scope is PRIVATE
+# unless it is given after the target.
+function(wasmedge_link_plugin target)
+  set(scope PRIVATE)
+  if(ARGN)
+    set(scope ${ARGN})
+  endif()
+  if(WASMEDGE_LINK_PLUGINS_STATIC)
+    target_link_libraries(${target} ${scope} wasmedgeCAPI)
+  else()
+    target_link_libraries(${target} ${scope} wasmedge_shared)
   endif()
 endfunction()
 
@@ -330,10 +491,13 @@ function(wasmedge_download URL OUTPUT HASH)
   message(FATAL_ERROR "Failed to download ${URL} after 3 attempts")
 endfunction()
 
+if(WASMEDGE_USE_LLVM)
+  find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
+endif()
+
 # Generate the list of static libs to statically link LLVM.
 if((WASMEDGE_LINK_LLVM_STATIC OR WASMEDGE_BUILD_STATIC_LIB) AND WASMEDGE_USE_LLVM)
   # Pack the LLVM and lld static libraries.
-  find_package(LLVM REQUIRED HINTS "${LLVM_DIR}")
   set(WASMEDGE_LLVM_STATIC_COMPONENTS
     binaryformat core debuginfodwarf native nativecodegen object passes support orcjit transformutils all-targets
   )

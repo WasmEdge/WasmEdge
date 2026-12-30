@@ -13,7 +13,6 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
-#include "common/filesystem.h"
 #include "common/fmt.h"
 #include "common/int128.h"
 #define SPDLOG_NO_EXCEPTIONS 1
@@ -46,27 +45,3 @@ void setLoggingCallback(
 
 } // namespace Log
 } // namespace WasmEdge
-
-template <>
-struct fmt::formatter<std::filesystem::path>
-    : fmt::formatter<std::string_view> {
-  template <typename FmtCtx>
-  auto format(const std::filesystem::path &Path, FmtCtx &Ctx) WASMEDGE_FMT_CONST
-      -> decltype(Ctx.out()) {
-    // mimic std::quoted
-    constexpr const char Delimiter = '"';
-    constexpr const char Escape = '\\';
-    auto Quoted = fmt::memory_buffer();
-    auto Iter = std::back_inserter(Quoted);
-    *Iter++ = Delimiter;
-    for (const auto C : WasmEdge::u8string(Path)) {
-      if (C == Delimiter || C == Escape) {
-        *Iter++ = Escape;
-      }
-      *Iter++ = C;
-    }
-    *Iter++ = Delimiter;
-    return fmt::formatter<std::string_view>::format(
-        std::string_view(Quoted.data(), Quoted.size()), Ctx);
-  }
-};

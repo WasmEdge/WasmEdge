@@ -54,14 +54,14 @@ Loader::loadFile(const std::filesystem::path &FilePath) {
   size_t FileSize = std::filesystem::file_size(FilePath, EC);
   if (EC) {
     spdlog::error(ErrCode::Value::IllegalPath);
-    spdlog::error(ErrInfo::InfoFile(FilePath));
+    spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
   std::ifstream Fin(FilePath, std::ios::in | std::ios::binary);
   if (!Fin) {
     spdlog::error(ErrCode::Value::IllegalPath);
-    spdlog::error(ErrInfo::InfoFile(FilePath));
+    spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
     return Unexpect(ErrCode::Value::IllegalPath);
   }
 
@@ -76,12 +76,12 @@ Loader::loadFile(const std::filesystem::path &FilePath) {
       if (Fin.eof()) {
         spdlog::error(ErrCode::Value::UnexpectedEnd);
         spdlog::error(ErrInfo::InfoLoading(ReadCount));
-        spdlog::error(ErrInfo::InfoFile(FilePath));
+        spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
         return Unexpect(ErrCode::Value::UnexpectedEnd);
       } else {
         spdlog::error(ErrCode::Value::ReadError);
         spdlog::error(ErrInfo::InfoLoading(ReadCount));
-        spdlog::error(ErrInfo::InfoFile(FilePath));
+        spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
         return Unexpect(ErrCode::Value::ReadError);
       }
     }
@@ -100,12 +100,12 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
   // Set path and check the header.
   EXPECTED_TRY(FMgr.setPath(FilePath).map_error([&FilePath](auto E) {
     spdlog::error(E);
-    spdlog::error(ErrInfo::InfoFile(FilePath));
+    spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
     return E;
   }));
 
   auto ReportError = [&FilePath](auto E) {
-    spdlog::error(ErrInfo::InfoFile(FilePath));
+    spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
     return E;
   };
 
@@ -136,7 +136,7 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
           "    The AOT compiled WASM shared library is only loadable in the "
           "AOT run mode. Please use a normal WASM file, or set the run mode "
           "to AOT."sv);
-      spdlog::error(ErrInfo::InfoFile(FilePath));
+      spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
       return Unexpect(ErrCode::Value::MalformedMagic);
     }
 
@@ -147,13 +147,13 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
     EXPECTED_TRY(auto Version, Library->getVersion().map_error(ReportError));
     if (!AOT::isBinaryVersion(Version)) {
       spdlog::error(ErrInfo::InfoMismatch(AOT::kBinaryVersion, Version));
-      spdlog::error(ErrInfo::InfoFile(FilePath));
+      spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
       return Unexpect(ErrCode::Value::MalformedVersion);
     }
     EXPECTED_TRY(const bool ModeMatches,
                  checkHeapMode(Version).map_error(ReportError));
     if (!ModeMatches) {
-      spdlog::error(ErrInfo::InfoFile(FilePath));
+      spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
       return Unexpect(ErrCode::Value::MalformedVersion);
     }
 
@@ -167,7 +167,7 @@ Loader::parseWasmUnit(const std::filesystem::path &FilePath) {
       EXPECTED_TRY(loadExecutable(**Ptr, Library).map_error(ReportError));
     } else {
       spdlog::error("Component Module is not supported in AOT."sv);
-      spdlog::error(ErrInfo::InfoFile(FilePath));
+      spdlog::error(ErrInfo::InfoFile(u8string(FilePath)));
       return Unexpect(ErrCode::Value::IllegalGrammar);
     }
     return Unit;

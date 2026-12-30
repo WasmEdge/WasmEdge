@@ -1,16 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeAOTTests
+wasmedge_add_test(wasmedgeAOTTests
+  SOURCES
   AOTBlake3Test.cpp
   AOTCacheTest.cpp
-)
-
-add_test(wasmedgeAOTTests wasmedgeAOTTests)
-
-target_link_libraries(wasmedgeAOTTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
+  LIBRARIES
   wasmedgeAOT
 )
 
@@ -20,7 +15,8 @@ file(COPY
   ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-wasmedge_add_executable(wasmedgeLLVMTests
+wasmedge_add_test(wasmedgeLLVMTests
+  SOURCES
   AOTVersionTest.cpp
   CodeGenTest.cpp
   DebugInfoReaderTest.cpp
@@ -31,6 +27,7 @@ wasmedge_add_executable(wasmedgeLLVMTests
   LinkerObjectReaderTest.cpp
   LinkerRelocationTest.cpp
   LinkerTest.cpp
+  LinkerTestHelpers.cpp
   LinkerUnwindTest.cpp
   LLVMInterruptTest.cpp
   LLVMReferenceTest.cpp
@@ -42,6 +39,9 @@ wasmedge_add_executable(wasmedgeLLVMTests
   NativeWriterTest.cpp
   NativeWriterUniversalWasmTest.cpp
   RuntimeLibcallsTest.cpp
+  LIBRARIES
+  std::filesystem
+  wasmedgeVM
 )
 
 if(WASMEDGE_USE_LLD)
@@ -49,23 +49,12 @@ if(WASMEDGE_USE_LLD)
   target_sources(wasmedgeLLVMTests PRIVATE DebugInfoAOTTest.cpp)
 endif()
 
-add_test(wasmedgeLLVMTests wasmedgeLLVMTests)
-
 add_test(NAME wasmedgeLLVMStaticZstdTarget
   COMMAND ${CMAKE_COMMAND}
     -DWASMEDGE_SOURCE_DIR=${PROJECT_SOURCE_DIR}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/StaticZstdTargetTest.cmake)
 
-target_link_libraries(wasmedgeLLVMTests
-  PRIVATE
-  std::filesystem
-  ${GTEST_BOTH_LIBRARIES}
-  wasmedgeVM
-)
-
 if(NOT WASMEDGE_LINK_LLVM_STATIC)
-  find_package(LLVM REQUIRED HINTS "${LLVM_DIR}")
-
   if(LLVM_LINK_LLVM_DYLIB AND TARGET LLVM)
     set(WASMEDGE_LLVM_TEST_TARGET_LIBS LLVM)
   else()
@@ -133,7 +122,6 @@ target_compile_definitions(wasmedgeLLVMTests
   WASMEDGE_DEBUGINFO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/debuginfo"
 )
 
-find_package(LLVM REQUIRED HINTS "${LLVM_CMAKE_PATH}" "${LLVM_DIR}")
 if(NOT LLVM_ENABLE_RTTI AND NOT MSVC)
   set_source_files_properties(
     DebugInfoReaderTest.cpp

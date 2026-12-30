@@ -97,39 +97,27 @@ if(WASMEDGE_BUILD_WAT)
   list(APPEND WASMEDGE_SPEC_INTERPRETER_SOURCES SpecWastTest.cpp)
 endif()
 
-wasmedge_add_executable(wasmedgeSpecInterpreterTests
+wasmedge_add_test(wasmedgeSpecInterpreterTests
+  SOURCES
   ${WASMEDGE_SPEC_INTERPRETER_SOURCES}
-)
-
-add_test(wasmedgeSpecInterpreterTests wasmedgeSpecInterpreterTests)
-
-target_link_libraries(wasmedgeSpecInterpreterTests
-  PRIVATE
+  LIBRARIES
   wasmedgeTestSpecVM
   wasmedgeVM
 )
 
 if(WASMEDGE_USE_LLVM)
-  wasmedge_add_executable(wasmedgeSpecAOTTests
+  wasmedge_add_test(wasmedgeSpecAOTTests
+    SOURCES
     SpecAOTTest.cpp
-  )
-
-  add_test(wasmedgeSpecAOTTests wasmedgeSpecAOTTests)
-
-  target_link_libraries(wasmedgeSpecAOTTests
-    PRIVATE
+    LIBRARIES
     wasmedgeTestSpecVM
     wasmedgeVM
   )
 
-  wasmedge_add_executable(wasmedgeSpecJITTests
+  wasmedge_add_test(wasmedgeSpecJITTests
+    SOURCES
     SpecJITTest.cpp
-  )
-
-  add_test(wasmedgeSpecJITTests wasmedgeSpecJITTests)
-
-  target_link_libraries(wasmedgeSpecJITTests
-    PRIVATE
+    LIBRARIES
     wasmedgeTestSpecVM
     wasmedgeVM
   )
@@ -163,37 +151,25 @@ if(WASMEDGE_BUILD_SHARED_LIB)
     wasmedgeTestSpec
   )
 
-  wasmedge_add_executable(wasmedgeSpecAPIVMTests
+  wasmedge_add_test(wasmedgeSpecAPIVMTests
+    SOURCES
     SpecAPIVMTest.cpp
-  )
-
-  add_test(wasmedgeSpecAPIVMTests wasmedgeSpecAPIVMTests)
-
-  target_link_libraries(wasmedgeSpecAPIVMTests
-    PRIVATE
+    LIBRARIES
     wasmedgeTestSpecAPI
   )
 
-  wasmedge_add_executable(wasmedgeSpecAPIStepsTests
+  wasmedge_add_test(wasmedgeSpecAPIStepsTests
+    SOURCES
     SpecAPIStepsTest.cpp
-  )
-
-  add_test(wasmedgeSpecAPIStepsTests wasmedgeSpecAPIStepsTests)
-
-  target_link_libraries(wasmedgeSpecAPIStepsTests
-    PRIVATE
+    LIBRARIES
     wasmedgeTestSpecAPI
   )
 
   if(WASMEDGE_USE_LLVM)
-    wasmedge_add_executable(wasmedgeSpecAPIAOTTests
+    wasmedge_add_test(wasmedgeSpecAPIAOTTests
+      SOURCES
       SpecAPIAOTTest.cpp
-    )
-
-    add_test(wasmedgeSpecAPIAOTTests wasmedgeSpecAPIAOTTests)
-
-    target_link_libraries(wasmedgeSpecAPIAOTTests
-      PRIVATE
+      LIBRARIES
       wasmedgeTestSpecAPI
     )
 

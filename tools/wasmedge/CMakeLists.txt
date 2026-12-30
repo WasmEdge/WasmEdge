@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-function(wasmedge_link_tool target)
-  if(WASMEDGE_LINK_TOOLS_STATIC)
-    target_link_libraries(${target}
-      PRIVATE
-      wasmedgeCAPI
-    )
-  else()
-    target_link_libraries(${target}
-      PRIVATE
-      wasmedge_shared
-    )
-  endif()
-endfunction()
-
 if(WASMEDGE_USE_LLVM)
   wasmedge_add_executable(wasmedgec
     wasmedgec.cpp

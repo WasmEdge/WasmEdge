@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
-wasmedge_add_executable(wasmedgeFFmpegTests
+wasmedge_add_test(wasmedgeFFmpegTests
+  SOURCES
   main.cpp
 
   avcodec/FFmpegAVCodecCtxTest.cpp
@@ -35,6 +36,8 @@ wasmedge_add_executable(wasmedgeFFmpegTests
 
   FFmpegEnvTest.cpp
   utils.cpp
+  LIBRARIES
+  PkgConfig::LIBAVUTIL
 )
 
 # The tests inspect buffer reference counts with libavutil directly.
@@ -63,23 +66,5 @@ target_include_directories(wasmedgeFFmpegTests
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_link_libraries(wasmedgeFFmpegTests
-  PRIVATE
-  ${GTEST_BOTH_LIBRARIES}
-  PkgConfig::LIBAVUTIL
-)
-
 # Link to the WasmEdge library
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(wasmedgeFFmpegTests
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(wasmedgeFFmpegTests
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
-
-add_test(wasmedgeFFmpegTests wasmedgeFFmpegTests)
+wasmedge_link_plugin(wasmedgeFFmpegTests)

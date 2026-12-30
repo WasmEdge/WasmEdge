@@ -16,14 +16,4 @@ target_include_directories(GetString
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
 )
 
-if(WASMEDGE_LINK_PLUGINS_STATIC)
-  target_link_libraries(GetString
-    PRIVATE
-    wasmedgeCAPI
-  )
-else()
-  target_link_libraries(GetString
-    PRIVATE
-    wasmedge_shared
-  )
-endif()
+wasmedge_link_plugin(GetString)

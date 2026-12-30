@@ -37,6 +37,27 @@ else()
   set(GTEST_BOTH_LIBRARIES "gtest_main")
 endif()
 
+# Add a test executable that links GoogleTest and the libraries, and register
+# it as a test.
+function(wasmedge_add_test target)
+  cmake_parse_arguments(ARG "" "WORKING_DIRECTORY" "SOURCES;LIBRARIES" ${ARGN})
+  wasmedge_add_executable(${target} ${ARG_SOURCES})
+  target_link_libraries(${target}
+    PRIVATE
+    ${GTEST_BOTH_LIBRARIES}
+    ${ARG_LIBRARIES}
+  )
+  wasmedge_link_prelinked(${target} wasmedgeVM)
+  if(ARG_WORKING_DIRECTORY)
+    add_test(NAME ${target}
+      COMMAND ${target}
+      WORKING_DIRECTORY ${ARG_WORKING_DIRECTORY}
+    )
+  else()
+    add_test(${target} ${target})
+  endif()
+endfunction()
+
 set(WASMEDGE_UNIT_TEST_DIRS
   common
   component

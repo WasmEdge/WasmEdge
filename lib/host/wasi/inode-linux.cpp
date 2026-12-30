@@ -652,6 +652,16 @@ INode::pathFilestatSetTimes(std::string Path, __wasi_timestamp_t ATim,
     SysTimespec[1].tv_nsec = UTIME_OMIT;
   }
 
+  if (SysTimespec[0].tv_nsec == UTIME_OMIT &&
+      SysTimespec[1].tv_nsec == UTIME_OMIT) {
+    struct stat SysFStat;
+    if (int Res = ::fstatat(Fd, Path.c_str(), &SysFStat, AT_SYMLINK_NOFOLLOW);
+        unlikely(Res != 0)) {
+      return WasiUnexpect(fromErrNo(errno));
+    }
+    return {};
+  }
+
   if (auto Res =
           ::utimensat(Fd, Path.c_str(), SysTimespec, AT_SYMLINK_NOFOLLOW);
       unlikely(Res != 0)) {

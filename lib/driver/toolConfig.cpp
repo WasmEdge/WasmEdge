@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/configure.h"
+#include "common/errcode.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
 #include "driver/options.h"
@@ -206,28 +207,30 @@ void setTableSizeLimit(const struct DriverToolOptions &Opt,
   }
 }
 
-bool registerLinkedModules(const struct DriverToolOptions &Opt,
-                           VM::VM &VM) noexcept {
+Expect<void> registerLinkedModules(const struct DriverToolOptions &Opt,
+                                   VM::VM &VM) noexcept {
   for (const auto &ModEntry : Opt.LinkedModules.value()) {
     const auto Pos = ModEntry.find(':');
     if (Pos == std::string::npos || Pos == 0 || Pos + 1 == ModEntry.size()) {
       spdlog::error("Invalid --module format: \"{}\". Expected name:path."sv,
                     ModEntry);
-      return false;
+      return Unexpect(ErrCode::Value::IllegalPath);
     }
     const auto Name = ModEntry.substr(0, Pos);
     const auto Path =
         getAbsolutePath(ModEntry.substr(Pos + 1), "module file"sv);
     if (!Path) {
-      return false;
+      return Unexpect(ErrCode::Value::IllegalPath);
     }
     if (auto Result = VM.registerModule(Name, *Path); !Result) {
-      spdlog::error("Failed to register module \"{}\" from: {}"sv, Name,
-                    u8string(*Path));
-      return false;
+      if (Result.error() != ErrCode::Value::Terminated) {
+        spdlog::error("Failed to register module \"{}\" from: {}"sv, Name,
+                      u8string(*Path));
+      }
+      return Unexpect(Result.error());
     }
   }
-  return true;
+  return {};
 }
 
 bool registerLinkedModules(const struct DriverToolOptions &Opt,

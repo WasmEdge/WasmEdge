@@ -700,10 +700,16 @@ int Tool(struct DriverToolOptions &Opt) noexcept {
   WasiMod->init(Opt.Dir.value(), ProgramName, Opt.Args.value(),
                 Opt.Env.value());
 
-  if (!registerLinkedModules(Opt, VM)) {
+  if (auto Result = registerLinkedModules(Opt, VM); !Result) {
+    if (Result.error() == ErrCode::Value::Terminated) {
+      return getFailedExitCode(VM, Result.error());
+    }
     return EXIT_FAILURE;
   }
   if (auto Result = VM.instantiate(); !Result) {
+    if (Result.error() == ErrCode::Value::Terminated) {
+      return getFailedExitCode(VM, Result.error());
+    }
     return EXIT_FAILURE;
   }
 

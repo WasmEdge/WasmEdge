@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 #include "common/configure.h"
+#include "common/errcode.h"
 #include "driver/options.h"
 #include "plugin/plugin.h"
 #include "po/argument_parser.h"
@@ -220,8 +221,8 @@ void setMemoryPageLimit(const struct DriverToolOptions &Opt,
                         Configure &Conf) noexcept;
 void setTableSizeLimit(const struct DriverToolOptions &Opt,
                        Configure &Conf) noexcept;
-bool registerLinkedModules(const struct DriverToolOptions &Opt,
-                           VM::VM &VM) noexcept;
+Expect<void> registerLinkedModules(const struct DriverToolOptions &Opt,
+                                   VM::VM &VM) noexcept;
 bool registerLinkedModules(const struct DriverToolOptions &Opt,
                            VM::ComponentVM &VM) noexcept;
 

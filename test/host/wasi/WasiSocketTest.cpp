@@ -435,6 +435,7 @@ TEST(WasiSocketTest, SocketUDP4V2) {
   WasmEdge::Host::WasiSockBindV2 WasiSockBind(Env);
   WasmEdge::Host::WasiSockSendToV2 WasiSockSendTo(Env);
   WasmEdge::Host::WasiSockRecvFromV2 WasiSockRecvFrom(Env);
+  WasmEdge::Host::WasiSockGetLocalAddrV2 WasiSockGetLocalAddr(Env);
 
   std::array<WasmEdge::ValVariant, 1> Errno;
 
@@ -449,6 +450,7 @@ TEST(WasiSocketTest, SocketUDP4V2) {
     uint32_t RecvfromRetPtr = 12;
     uint32_t FlagPtr = 16;
     uint32_t PortPtr = 20;
+    uint32_t ClientPortPtr = 24;
     uint32_t AddrPtr = 100;
     uint32_t AddrBufPtr = 200;
     uint32_t AddrBuflen = 128;
@@ -558,6 +560,18 @@ TEST(WasiSocketTest, SocketUDP4V2) {
     std::string_view MsgRecv{MsgBuf.data(), Msg1.size()};
     EXPECT_EQ(MsgRecv, Msg1);
 
+    WasiSockGetLocalAddr.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 3>{FdClient, AddrPtr, ClientPortPtr},
+        Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(
+        WasmEdge::EndianValue(*MemInst.getPointer<const uint16_t *>(PortPtr))
+            .le(),
+        WasmEdge::EndianValue(
+            *MemInst.getPointer<const uint32_t *>(ClientPortPtr))
+            .le());
+
     WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{FdServer},
                     Errno);
     EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
@@ -652,6 +666,7 @@ TEST(WasiSocketTest, SocketUDP6) {
   WasmEdge::Host::WasiSockBindV2 WasiSockBind(Env);
   WasmEdge::Host::WasiSockSendToV2 WasiSockSendTo(Env);
   WasmEdge::Host::WasiSockRecvFromV2 WasiSockRecvFrom(Env);
+  WasmEdge::Host::WasiSockGetLocalAddrV2 WasiSockGetLocalAddr(Env);
 
   std::array<WasmEdge::ValVariant, 1> Errno;
 
@@ -666,6 +681,7 @@ TEST(WasiSocketTest, SocketUDP6) {
     uint32_t RecvfromRetPtr = 12;
     uint32_t FlagPtr = 16;
     uint32_t PortPtr = 20;
+    uint32_t ClientPortPtr = 24;
     uint32_t AddrPtr = 100;
     uint32_t AddrBuflen = 128;
     uint32_t AddrBufPtr = 200;
@@ -773,6 +789,18 @@ TEST(WasiSocketTest, SocketUDP6) {
 
     std::string_view MsgRecv{MsgBuf.data(), Msg1.size()};
     EXPECT_EQ(MsgRecv, Msg1);
+
+    WasiSockGetLocalAddr.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 3>{FdClient, AddrPtr, ClientPortPtr},
+        Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+    EXPECT_EQ(
+        WasmEdge::EndianValue(*MemInst.getPointer<const uint16_t *>(PortPtr))
+            .le(),
+        WasmEdge::EndianValue(
+            *MemInst.getPointer<const uint32_t *>(ClientPortPtr))
+            .le());
 
     WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{FdServer},
                     Errno);

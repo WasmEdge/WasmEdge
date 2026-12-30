@@ -24,6 +24,7 @@ from os import (
     getpid,
     symlink,
 )
+import hashlib
 import tempfile
 import tarfile
 import zipfile
@@ -94,6 +95,46 @@ def url_exists(url):
         return True
     except Exception:
         return False
+
+
+def read_url(url):
+    if sys.version_info[0] == 3:
+        res = urllib.request.urlopen(url, timeout=10)
+    else:
+        res = urllib2.urlopen(url, timeout=10)
+    try:
+        return res.read().decode("utf8")
+    finally:
+        res.close()
+
+
+def verify_checksum(url, path):
+    """Compare a downloaded package with the SHA256SUM file of the same release"""
+    release_url, name = url.rsplit("/", 1)
+    sums_url = release_url + "/SHA256SUM"
+    if not url_exists(sums_url):
+        logging.warning(
+            "No checksums are published for %s: Skip the verification.", name
+        )
+        return
+
+    expected = None
+    for line in read_url(sums_url).splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == name:
+            expected = fields[0]
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+
+    if expected != digest.hexdigest():
+        logging.critical("The checksum of %s is wrong", name)
+        logging.critical("Expected: %s", expected or "not listed in " + sums_url)
+        logging.critical("Actual:   %s", digest.hexdigest())
+        exit(1)
+    logging.info("The checksum of %s is correct", name)
 
 
 def show_progress(block_num, block_size, total_size):
@@ -798,6 +839,7 @@ def install_tensorflow_extension(
         download_url(
             CONST_urls[TENSORFLOW_DEPS], join(TEMP_PATH, tf_deps_pkg), show_progress
         )
+        verify_checksum(CONST_urls[TENSORFLOW_DEPS], join(TEMP_PATH, tf_deps_pkg))
 
         # Extract archive
         extract_archive(
@@ -822,6 +864,9 @@ def install_tensorflow_extension(
             CONST_urls[TENSORFLOW_LITE_DEPS],
             join(TEMP_PATH, tf_deps_lite_pkg),
             show_progress,
+        )
+        verify_checksum(
+            CONST_urls[TENSORFLOW_LITE_DEPS], join(TEMP_PATH, tf_deps_lite_pkg)
         )
 
         # Extract archive
@@ -1098,6 +1143,9 @@ def install_plugins(args, compat):
                     plugin_url,
                     join(TEMP_PATH, "Plugin" + plugin_name) + ".tar.gz",
                     show_progress,
+                )
+                verify_checksum(
+                    plugin_url, join(TEMP_PATH, "Plugin" + plugin_name + ".tar.gz")
                 )
                 extract_archive(
                     join(TEMP_PATH, "Plugin" + plugin_name + ".tar.gz"),
@@ -1451,6 +1499,7 @@ def main(args):
         download_url(
             CONST_urls[WASMEDGE], join(TEMP_PATH, CONST_release_pkg), show_progress
         )
+        verify_checksum(CONST_urls[WASMEDGE], join(TEMP_PATH, CONST_release_pkg))
 
         # Extract archive
         extract_archive(

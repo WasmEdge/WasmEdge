@@ -4,6 +4,9 @@
 wasmedge_add_executable(wasmedgeWasiNNTests
   helper.cpp
   WasiNNTest.cpp
+  # SDK-independent helper tests: built in every configuration, with or
+  # without the SigmaStar IPU backend enabled.
+  WasiNNSigmaStarIPUTest.cpp
 )
 
 foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
@@ -229,6 +232,8 @@ target_include_directories(wasmedgeWasiNNTests
   PUBLIC
   $<TARGET_PROPERTY:wasmedgePlugin,INCLUDE_DIRECTORIES>
   $<TARGET_PROPERTY:wasmedgePluginWasiNN,INCLUDE_DIRECTORIES>
+  PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../plugins/wasi_nn"
 )
 
 target_link_libraries(wasmedgeWasiNNTests

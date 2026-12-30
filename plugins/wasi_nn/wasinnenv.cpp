@@ -40,7 +40,8 @@ std::map<std::string_view, Backend> BackendMap = {
     {"piper"sv, Backend::Piper},
     {"chattts"sv, Backend::ChatTTS},
     {"openvinogenai"sv, Backend::OpenVINOGenAI},
-    {"bitnet"sv, Backend::BitNet}};
+    {"bitnet"sv, Backend::BitNet},
+    {"sigmastar_ipu"sv, Backend::SigmaStarIPU}};
 
 std::map<std::string_view, Device> DeviceMap = {{"cpu"sv, Device::CPU},
                                                 {"gpu"sv, Device::GPU},
@@ -118,6 +119,7 @@ WasiNNEnvironment::WasiNNEnvironment() noexcept {
     if (Backend != BackendMap.end() && Device != DeviceMap.end()) {
       if (Backend->second == Backend::GGML ||
           Backend->second == Backend::BitNet ||
+          Backend->second == Backend::SigmaStarIPU ||
           (Backend->second == Backend::PyTorch && Encode == "pytorchaoti"sv)) {
         // In GGML, we only support loading one model from nn-preload
         // config. To handle paths on Windows that contains `:` in the

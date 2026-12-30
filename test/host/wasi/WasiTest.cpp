@@ -5547,6 +5547,42 @@ TEST(WasiTest, PathOpenTruncate) {
   Env.fini();
 }
 
+TEST(WasiTest, FdFilestatSetTimesDir) {
+  // Test fd_filestat_set_times on a directory opened without readdir rights.
+  //
+  //   1.  Opening a directory with only filestat get and set times succeeds.
+  //   2.  fd_filestat_set_times succeeds and stores the requested timestamps.
+  SymlinkTestRoot Root("wasmedge-wasi-dir-set-times");
+  std::error_code Error;
+  ASSERT_TRUE(std::filesystem::create_directory(Root.Path / "dir", Error));
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+  constexpr __wasi_rights_t Rights =
+      __WASI_RIGHTS_FD_FILESTAT_GET | __WASI_RIGHTS_FD_FILESTAT_SET_TIMES;
+  constexpr __wasi_timestamp_t ATim = UINT64_C(1609459200000000000);
+  constexpr __wasi_timestamp_t MTim = UINT64_C(1640995200000000000);
+
+  // Opening a directory with only filestat get and set times succeeds.
+  auto DirResult = Env.pathOpen(
+      RootFd, "dir"sv, static_cast<__wasi_lookupflags_t>(0),
+      __WASI_OFLAGS_DIRECTORY, Rights, static_cast<__wasi_rights_t>(0),
+      static_cast<__wasi_fdflags_t>(0));
+  ASSERT_TRUE(DirResult);
+  const __wasi_fd_t DirFd = *DirResult;
+
+  // fd_filestat_set_times succeeds and stores the requested timestamps.
+  ASSERT_TRUE(Env.fdFilestatSetTimes(
+      DirFd, ATim, MTim, __WASI_FSTFLAGS_ATIM | __WASI_FSTFLAGS_MTIM));
+  __wasi_filestat_t Filestat{};
+  ASSERT_TRUE(Env.fdFilestatGet(DirFd, Filestat));
+  EXPECT_EQ(WasmEdge::EndianValue(Filestat.atim).le(), ATim);
+  EXPECT_EQ(WasmEdge::EndianValue(Filestat.mtim).le(), MTim);
+
+  EXPECT_TRUE(Env.fdClose(DirFd));
+  Env.fini();
+}
+
 TEST(WasiTest, PathNoFollowSymlink) {
   // Test the path functions that must not follow symlinks.
   //

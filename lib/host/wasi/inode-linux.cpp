@@ -325,6 +325,17 @@ INode::fdFilestatSetTimes(__wasi_timestamp_t ATim, __wasi_timestamp_t MTim,
     SysTimespec[1].tv_nsec = UTIME_OMIT;
   }
 
+#ifdef O_PATH
+  if (int FdFlags = ::fcntl(Fd, F_GETFL); unlikely(FdFlags < 0)) {
+    return WasiUnexpect(fromErrNo(errno));
+  } else if ((FdFlags & O_PATH) != 0) {
+    if (auto Res = ::utimensat(Fd, ".", SysTimespec, 0); unlikely(Res != 0)) {
+      return WasiUnexpect(fromErrNo(errno));
+    }
+    return {};
+  }
+#endif
+
   if (auto Res = ::futimens(Fd, SysTimespec); unlikely(Res != 0)) {
     return WasiUnexpect(fromErrNo(errno));
   }

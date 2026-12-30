@@ -299,14 +299,14 @@ Expect<void> FormChecker::checkInstr(const AST::Instruction &Instr) {
       // 2 ^ align must be <= N / 8.
       spdlog::error(ErrCode::Value::AlignmentTooLarge);
       spdlog::error(ErrInfo::InfoMismatch(static_cast<uint8_t>(N >> 3),
-                                          Instr.getMemoryAlign()));
+                                          Instr.getMemoryAlign(), IsAtomic));
       return Unexpect(ErrCode::Value::AlignmentTooLarge);
     }
     if (IsAtomic && (1UL << Instr.getMemoryAlign()) != (N >> 3UL)) {
       // 2 ^ align must be == N / 8.
       spdlog::error(ErrCode::Value::InvalidAlignment);
       spdlog::error(ErrInfo::InfoMismatch(static_cast<uint8_t>(N >> 3),
-                                          Instr.getMemoryAlign()));
+                                          Instr.getMemoryAlign(), IsAtomic));
       return Unexpect(ErrCode::Value::InvalidAlignment);
     }
     // Check the memory offset validation.

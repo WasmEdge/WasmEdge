@@ -82,8 +82,14 @@ TEST(ErrInfoTest, InfoExecuting) {
 }
 
 TEST(ErrInfoTest, InfoMismatch) {
-  WasmEdge::ErrInfo::InfoMismatch Info1(static_cast<uint8_t>(16), 8888);
-  fmt::print("{}\n"sv, Info1);
+  WasmEdge::ErrInfo::InfoMismatch Info1(static_cast<uint8_t>(4), 4);
+  EXPECT_EQ(
+      fmt::format("{}"sv, Info1),
+      "    Mismatched memory alignment. Expected: <= 4 bytes , Got: 2^4 bytes"sv);
+  WasmEdge::ErrInfo::InfoMismatch Atomic(static_cast<uint8_t>(4), 3, true);
+  EXPECT_EQ(
+      fmt::format("{}"sv, Atomic),
+      "    Mismatched memory alignment. Expected: == 4 bytes , Got: 2^3 bytes"sv);
   WasmEdge::ErrInfo::InfoMismatch Info2(WasmEdge::TypeCode::ExternRef,
                                         WasmEdge::TypeCode::FuncRef);
   fmt::print("{}\n"sv, Info2);

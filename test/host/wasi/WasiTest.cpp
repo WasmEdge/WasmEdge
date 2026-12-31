@@ -5478,6 +5478,64 @@ TEST(WasiTest, FdWriteAppendMovesOffsetToEnd) {
   Env.fini();
 }
 
+TEST(WasiTest, FdSeekTellRights) {
+  // Test the rights required by fd_seek.
+  //
+  //   1.  FD_TELL permits a zero-offset seek relative to the current position.
+  //   2.  Other seeks still require FD_SEEK, which also implies FD_TELL.
+  //   3.  Neither operation is allowed after both rights are removed.
+  SymlinkTestRoot Root("wasmedge-wasi-seek-rights");
+  writeFile(Root.Path / "data.txt", "hello");
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.Path.string()}, "test"s, {}, {});
+
+  for (const auto Rights : {__WASI_RIGHTS_FD_TELL, __WASI_RIGHTS_FD_SEEK,
+                            __WASI_RIGHTS_FD_TELL | __WASI_RIGHTS_FD_SEEK,
+                            static_cast<__wasi_rights_t>(0)}) {
+    SCOPED_TRACE(Rights);
+    auto Fd = Env.pathOpen(
+        3, "data.txt"sv, static_cast<__wasi_lookupflags_t>(0),
+        static_cast<__wasi_oflags_t>(0), __WASI_RIGHTS_FD_SEEK,
+        static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+    ASSERT_TRUE(Fd);
+    __wasi_filesize_t Position = 0;
+    ASSERT_TRUE(Env.fdSeek(*Fd, 2, __WASI_WHENCE_SET, Position));
+    ASSERT_TRUE(
+        Env.fdFdstatSetRights(*Fd, Rights, static_cast<__wasi_rights_t>(0)));
+
+    // Querying the current position is equivalent to fd_tell.
+    const auto Tell = Env.fdTell(*Fd, Position);
+    const auto Seek = Env.fdSeek(*Fd, 0, __WASI_WHENCE_CUR, Position);
+    EXPECT_EQ(static_cast<bool>(Tell), Rights != 0);
+    EXPECT_EQ(static_cast<bool>(Seek), Rights != 0);
+    if (Rights == 0) {
+      ASSERT_FALSE(Tell);
+      ASSERT_FALSE(Seek);
+      EXPECT_EQ(Tell.error(), __WASI_ERRNO_NOTCAPABLE);
+      EXPECT_EQ(Seek.error(), __WASI_ERRNO_NOTCAPABLE);
+    }
+    EXPECT_EQ(Position, UINT64_C(2));
+
+    // Zero offsets with SET or END still require permission to move.
+    for (const auto &[Offset, Whence] :
+         std::array<std::pair<__wasi_filedelta_t, __wasi_whence_t>, 4>{
+             {{1, __WASI_WHENCE_CUR},
+              {-1, __WASI_WHENCE_CUR},
+              {0, __WASI_WHENCE_SET},
+              {0, __WASI_WHENCE_END}}}) {
+      const auto Result = Env.fdSeek(*Fd, Offset, Whence, Position);
+      if (Rights & __WASI_RIGHTS_FD_SEEK) {
+        EXPECT_TRUE(Result);
+      } else {
+        ASSERT_FALSE(Result);
+        EXPECT_EQ(Result.error(), __WASI_ERRNO_NOTCAPABLE);
+        EXPECT_EQ(Position, UINT64_C(2));
+      }
+    }
+    EXPECT_TRUE(Env.fdClose(*Fd));
+  }
+}
+
 TEST(WasiTest, FdReadEndOfFile) {
   SymlinkTestRoot Root("wasmedge-wasi-read-end");
   std::ofstream(Root.Path / "data.txt", std::ios::binary) << "hello";

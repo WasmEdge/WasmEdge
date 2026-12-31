@@ -8,9 +8,8 @@
 # writes the artifacts and their manifest.json to <out-dir>. The arguments after
 # the directory go to each configure.
 #
-# Four of the commits are on the branch origin/feat/ref-heap, which is rewritten
-# from time to time. The script finds each of them by its subject at each run,
-# so the repository needs a fetch of that branch.
+# Four of the commits are from the history of the merged pull request #5815. No
+# branch has all of them, so the script fetches a missing commit by its hash.
 #
 # The old sources and the build trees are in <out-dir>.build. A later run uses
 # them again and replaces the artifacts. They are safe to delete after a run.
@@ -31,36 +30,17 @@ shift
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel)
 TARGET="$(uname -m)-$(uname -s | tr '[:upper:]' '[:lower:]')"
 
-BRANCH=origin/feat/ref-heap
+REMOTE=https://github.com/WasmEdge/WasmEdge.git
 
-# The name of each variant, then the subject of its commit on $BRANCH or its
-# full commit hash.
+# The name of each variant, then the hash of its commit.
 VARIANTS=(
-  "baseline|perf(runtime): keep heap lookups off the cache lines of the heap locks"
-  "wide-reference|ci: test the reference heap in chunk mode and on armv7"
-  "old-proxy|perf(common): shrink a reference to one 32-bit word"
-  "narrow-reference|fix(executor): check the object type on struct and array access"
+  "baseline|e4284a28a5842e7fb36952f53b11c4290297f345"
+  "wide-reference|ee0d934ac3728f31d40b8212a4aa1b6025128337"
+  "old-proxy|b30ccb2061327b405aee91ab8ba752f3b1f9481f"
+  "narrow-reference|c7b162b78a1dd6001e7990d3a467017495f18cda"
   # The tag 0.19.0-alpha.2.
   "pointer-reference|07d475955d504f07c5da9549c08684588dfe5e73"
 )
-
-# Print the hash of the one commit of $BRANCH whose subject is $1.
-resolve() {
-  local Found
-  if ! git -C "$REPO" rev-parse --verify --quiet "$BRANCH^{commit}" > /dev/null; then
-    echo "$BRANCH is missing: run git fetch origin feat/ref-heap" >&2
-    return 1
-  fi
-  Found=$(git -C "$REPO" log --format='%H %s' --fixed-strings --grep="$1" \
-    "$BRANCH" | Subject="$1" awk 'substr($0, 42) == ENVIRON["Subject"] {
-      print substr($0, 1, 40)
-    }')
-  if [[ -z "$Found" || $(wc -l <<< "$Found") -ne 1 ]]; then
-    echo "$BRANCH needs exactly one commit with the subject: $1" >&2
-    return 1
-  fi
-  echo "$Found"
-}
 
 # The module `LegacyWasm` of test/llvm/legacyloops.h, which has its text.
 MODULE_HEX="
@@ -93,14 +73,13 @@ heap_mode() {
 printf '%b' "$(tr -d ' \n' <<< "$MODULE_HEX" | sed 's/../\\x&/g')" \
   > "$WORK/module.wasm"
 
-# Find all commits before the first build, so that a missing one fails early.
-for I in "${!VARIANTS[@]}"; do
-  IFS='|' read -r Name Commit <<< "${VARIANTS[$I]}"
-  if [[ ! "$Commit" =~ ^[0-9a-f]{40}$ ]]; then
-    Commit=$(resolve "$Commit")
+# Get all commits before the first build, so that a missing one fails early.
+for Variant in "${VARIANTS[@]}"; do
+  IFS='|' read -r Name Commit <<< "$Variant"
+  if ! git -C "$REPO" cat-file -e "$Commit^{commit}" 2> /dev/null; then
+    git -C "$REPO" fetch --quiet "$REMOTE" "$Commit"
   fi
   echo "$Name: $Commit"
-  VARIANTS[I]="$Name|$Commit"
 done
 
 ENTRIES=()

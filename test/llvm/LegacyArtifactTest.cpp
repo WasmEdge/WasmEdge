@@ -232,19 +232,6 @@ std::array<Artifact, 2> getArtifacts(const std::string &Variant) {
   return {{{Variant + ".aot.wasm", "wasm"}, {Variant + ".so", "native"}}};
 }
 
-/// The producer of `File` in the manifest. The script finds most of the commits
-/// by their subject, so this test does not know their hashes.
-std::string getProducer(const FixtureDir &Dir, const std::string &File) {
-  const auto *const Entry = Dir.find(File);
-  if (Entry == nullptr || Entry->count("producer") == 0) {
-    return "";
-  }
-  const std::string Commit = Entry->at("producer");
-  EXPECT_EQ(Commit.size(), 40U);
-  EXPECT_EQ(Commit.find_first_not_of("0123456789abcdef"), std::string::npos);
-  return Commit;
-}
-
 /// Set `Dir` to the directory of WASMEDGE_LEGACY_FIXTURES. Skips the test if
 /// there is none, or if its compilers had another heap mode.
 void openFixtures(std::unique_ptr<FixtureDir> &Dir) {
@@ -270,23 +257,23 @@ TEST(LegacyArtifactTest, OldVariantsAreRefused) {
   if (!Dir) {
     return;
   }
-  // An empty producer is a commit that the script finds by its subject.
+  // The hashes are those of make-fixtures.sh.
   struct Variant {
     std::string Name, Producer, HeapMode;
   };
   const std::array<Variant, 5> Variants{
-      {{"baseline", "", getHeapMode()},
-       {"wide-reference", "", getHeapMode()},
-       {"old-proxy", "", getHeapMode()},
-       {"narrow-reference", "", getHeapMode()},
+      {{"baseline", "e4284a28a5842e7fb36952f53b11c4290297f345", getHeapMode()},
+       {"wide-reference", "ee0d934ac3728f31d40b8212a4aa1b6025128337",
+        getHeapMode()},
+       {"old-proxy", "b30ccb2061327b405aee91ab8ba752f3b1f9481f", getHeapMode()},
+       {"narrow-reference", "c7b162b78a1dd6001e7990d3a467017495f18cda",
+        getHeapMode()},
        {"pointer-reference", "07d475955d504f07c5da9549c08684588dfe5e73",
         "none"}}};
   for (const auto &[Name, Producer, HeapMode] : Variants) {
     for (const auto &[File, Format] : getArtifacts(Name)) {
       SCOPED_TRACE(File);
-      const Origin Expected{Producer.empty() ? getProducer(*Dir, File)
-                                             : Producer,
-                            getTarget(), HeapMode, Format};
+      const Origin Expected{Producer, getTarget(), HeapMode, Format};
       EXPECT_EQ(Dir->refuse(File, Expected), "");
       const auto Mod = Dir->load(File, Expected);
       if (Format == "native") {

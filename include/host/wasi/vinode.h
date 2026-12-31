@@ -333,7 +333,10 @@ public:
   /// @return Nothing or WASI error
   WasiExpect<void> fdSeek(__wasi_filedelta_t Offset, __wasi_whence_t Whence,
                           __wasi_filesize_t &Size) const noexcept {
-    if (!can(__WASI_RIGHTS_FD_SEEK)) {
+    const auto RequiredRights = Offset == 0 && Whence == __WASI_WHENCE_CUR
+                                    ? __WASI_RIGHTS_FD_TELL
+                                    : __WASI_RIGHTS_FD_SEEK;
+    if (!can(RequiredRights)) {
       return WasiUnexpect(__WASI_ERRNO_NOTCAPABLE);
     }
     return Node.fdSeek(Offset, Whence, Size);

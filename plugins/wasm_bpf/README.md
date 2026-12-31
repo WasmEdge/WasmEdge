@@ -32,7 +32,7 @@ i32 wasm_bpf_map_operate(u64 fd, i32 cmd, u32 key, u32 value,
 
 ### Install dependencies
 
-See the <https://wasmedge.org/book/en/contribute/build_from_src/linux.html> for how to build `WasmEdge` from source.
+See the <https://wasmedge.org/docs/contribute/source/os/linux> for how to build `WasmEdge` from source.
 
 #### libbpf
 

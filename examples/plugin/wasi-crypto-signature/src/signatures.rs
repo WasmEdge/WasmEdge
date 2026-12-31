@@ -90,7 +90,12 @@ pub fn array_output_len(output_handle: u32) -> Result<u32, Error> {
 pub fn array_output_pull(output_handle: u32, buf: &mut Vec<u8>) -> Result<u32, Error> {
     let mut length: u32 = 0;
     unsafe {
-        let res = ffi::array_output_pull(output_handle, buf.as_mut_ptr(), 64, &mut length);
+        let res = ffi::array_output_pull(
+            output_handle,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut length,
+        );
         if res == 0 {
             Ok(length)
         } else {

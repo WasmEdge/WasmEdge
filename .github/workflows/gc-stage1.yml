@@ -38,6 +38,7 @@ jobs:
           for A in "-DCMAKE_BUILD_TYPE=Debug" "-DCMAKE_BUILD_TYPE=Release" "-G;Ninja Multi-Config"; do
             IFS=';' read -ra ARGS <<< "$A"
             rm -rf build/guard
+            mkdir -p build
             if cmake -S . -B build/guard "${ARGS[@]}" > build/guard.log 2>&1; then
               echo "FAIL: configured without the option"; exit 1
             fi
@@ -299,24 +300,52 @@ jobs:
           fetch-depth: 0
       - name: Install the cross toolchain and the armhf libraries
         run: |
+          # The same setup as in build_for_armv7.yml, for one container.
+          bash .github/scripts/armv7-apt-sources.sh
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates
           git config --global --add safe.directory $(pwd)
-          ./.github/scripts/setup-armhf.sh build
-          ./.github/scripts/setup-armhf.sh runtime
+          dpkg --add-architecture armhf
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates\nComponents: main universe\nArchitectures: armhf\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            > /etc/apt/sources.list.d/armhf-ports.sources
+          printf 'Package: *\nPin: release o=Ubuntu\nPin-Priority: 1001\n' \
+            > /etc/apt/preferences.d/armv7-downgrade
+          apt-get update
+          apt-get dist-upgrade -y --allow-downgrades
+          apt-get install -y --no-install-recommends \
+            cmake g++ dpkg-dev make ninja-build qemu-user-static \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
+            libatomic1-armhf-cross \
+            zlib1g-dev:armhf libzstd-dev:armhf \
+            libffi-dev:armhf libxml2-dev:armhf
+          mkdir -p build/armhf-debs
+          cd build/armhf-debs
+          apt-get download \
+            libedit-dev:armhf libedit2:armhf libbsd0:armhf libmd0:armhf \
+            libncurses-dev:armhf libncurses6:armhf libncursesw6:armhf \
+            libtinfo6:armhf libicu74:armhf liblzma5:armhf \
+            llvm-20-dev:armhf llvm-20:armhf llvm-20-runtime:armhf \
+            llvm-20-linker-tools:armhf libllvm20:armhf libclang-cpp20:armhf \
+            liblld-20-dev:armhf liblld-20:armhf lld-20:armhf
+          for deb in *.deb; do
+            dpkg-deb -x "$deb" /
+          done
+          mkdir -p /usr/arm-linux-gnueabihf/usr/lib /usr/arm-linux-gnueabihf/lib
+          ln -sf /usr/lib/arm-linux-gnueabihf /usr/arm-linux-gnueabihf/usr/lib/arm-linux-gnueabihf
+          ln -sf /lib/arm-linux-gnueabihf /usr/arm-linux-gnueabihf/lib/arm-linux-gnueabihf
       - name: Build
         run: |
-          cmake -Bbuild \
+          cmake -Bbuild -GNinja \
             -DCMAKE_TOOLCHAIN_FILE=$(pwd)/cmake/arm-linux-gnueabihf.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DWASMEDGE_BUILD_TESTS=ON \
             -DWASMEDGE_BUILD_TOOLS=ON \
             -DWASMEDGE_BUILD_SHARED_LIB=ON \
             -DWASMEDGE_USE_LLVM=ON \
-            -DLLVM_DIR=/usr/lib/arm-linux-gnueabihf/cmake/llvm-20 \
+            -DLLVM_DIR=/usr/lib/llvm-20/lib/cmake/llvm \
             -DWASMEDGE_GC_STAGE1_UNRELEASABLE=ON \
             .
-          cmake --build build -j $(nproc)
+          cmake --build build
       - name: Test
         run: |
           ./.github/scripts/run-armv7-tests.sh .
@@ -374,6 +403,9 @@ jobs:
         run: |
           # ThreadSanitizer needs fewer random bits in the address space layout.
           sudo sysctl -w vm.mmap_rnd_bits=28
+          # A core handler ignores the zero core limit of ThreadSanitizer, and the
+          # dump of an aborted child process takes longer than the test waits.
+          sudo sysctl -w kernel.core_pattern=core
           cd build
           LD_LIBRARY_PATH=$(pwd)/lib/api ctest --no-tests=error --output-on-failure -R '^wasmedge(GC|Runtime|Executor|Component|VM)Tests$'
   legacy-fixtures:

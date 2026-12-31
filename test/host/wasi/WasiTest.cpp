@@ -249,14 +249,6 @@ convertFiletime(WasmEdge::winapi::FILETIME_ FileTime) noexcept {
 }
 #endif
 
-// PollOneoff may miss a read event right after the server sends data on macOS
-// and Windows, so give the data time to arrive.
-void sleepForMacWin() noexcept {
-#if WASMEDGE_OS_MACOS || WASMEDGE_OS_WINDOWS
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-#endif
-}
-
 enum class ServerAction {
   None,
   Stop,
@@ -297,35 +289,168 @@ void requestAction(std::atomic<ServerAction> &Action, ServerAction Act,
   }
 }
 
-template <typename SockSendT>
-void writeUntilFull(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+void setSockBufSize(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
                     WasmEdge::Runtime::CallingFrame &CallFrame,
-                    SockSendT &WasiSockSend, int32_t Fd) {
-  using namespace std::literals;
+                    WasmEdge::Host::WasiSockSetOpt &WasiSockSetOpt, int32_t Fd,
+                    __wasi_sock_opt_so_t OptName, int32_t BufSize) {
   std::array<WasmEdge::ValVariant, 1> Errno;
-  while (true) {
-    const uint32_t IOVecSize = 1;
-    const uint32_t NWrittenPtr = 0;
-    const uint32_t RoFlagsPtr = NWrittenPtr + sizeof(__wasi_size_t);
-    const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-    const uint32_t DataPtr = IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-    const uint32_t SiFlags = 0;
-    const auto Data = "somedata"sv;
-    writeString(MemInst, Data, DataPtr);
-    auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-    IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-    IOVec[0].buf_len =
-        WasmEdge::EndianValue(static_cast<__wasi_size_t>(Data.size())).le();
-    EXPECT_TRUE(
-        WasiSockSend.run(CallFrame,
-                         std::initializer_list<WasmEdge::ValVariant>{
-                             Fd, IOVecPtr, IOVecSize, SiFlags, NWrittenPtr},
-                         Errno));
-    if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-      EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-      break;
+  const uint32_t SockOptionsPtr = 0;
+  MemInst.storeValue(static_cast<uint32_t>(BufSize), SockOptionsPtr);
+  EXPECT_TRUE(WasiSockSetOpt.run(
+      CallFrame,
+      std::initializer_list<WasmEdge::ValVariant>{
+          Fd, static_cast<uint32_t>(__WASI_SOCK_OPT_LEVEL_SOL_SOCKET),
+          static_cast<uint32_t>(OptName), SockOptionsPtr,
+          static_cast<uint32_t>(sizeof(BufSize))},
+      Errno));
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+}
+
+// Saturate both send and peer receive buffers across loopback delayed ACKs.
+template <typename SockSendT>
+size_t writeUntilFull(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+                      WasmEdge::Runtime::CallingFrame &CallFrame,
+                      SockSendT &WasiSockSend, int32_t Fd) {
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  const uint32_t IOVecSize = 1;
+  const uint32_t NWrittenPtr = 0;
+  const uint32_t IOVecPtr = NWrittenPtr + sizeof(__wasi_size_t);
+  const uint32_t DataPtr = IOVecPtr + sizeof(__wasi_ciovec_t) * IOVecSize;
+  const uint32_t SiFlags = 0;
+  const std::string Data(256, 'a');
+  writeString(MemInst, Data, DataPtr);
+  auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
+  IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
+  IOVec[0].buf_len =
+      WasmEdge::EndianValue(static_cast<__wasi_size_t>(Data.size())).le();
+
+  constexpr uint32_t MaxRounds = 100;
+  constexpr uint32_t RequiredQuietRounds = 3;
+  size_t TotalWritten = 0;
+  uint32_t QuietRounds = 0;
+  for (uint32_t Round = 0; Round < MaxRounds; ++Round) {
+    size_t RoundWritten = 0;
+    while (true) {
+      EXPECT_TRUE(WasiSockSend.run(
+          CallFrame,
+          std::initializer_list<WasmEdge::ValVariant>{
+              Fd, IOVecPtr, IOVecSize, SiFlags, NWrittenPtr},
+          Errno));
+      if (Errno[0].get<int32_t>() == __WASI_ERRNO_SUCCESS) {
+        __wasi_size_t NWritten = 0;
+        EXPECT_TRUE((MemInst.loadValue(NWritten, NWrittenPtr)));
+        if (NWritten == 0) {
+          break;
+        }
+        RoundWritten += NWritten;
+        TotalWritten += NWritten;
+      } else {
+        EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
+        break;
+      }
+    }
+    if (RoundWritten == 0) {
+      if (++QuietRounds >= RequiredQuietRounds) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    } else {
+      QuietRounds = 0;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
   }
+  EXPECT_GT(TotalWritten, 0U);
+  EXPECT_GE(QuietRounds, RequiredQuietRounds);
+  return TotalWritten;
+}
+
+template <typename SockRecvT>
+void recvUntilDrained(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+                      WasmEdge::Runtime::CallingFrame &CallFrame,
+                      SockRecvT &WasiSockRecv, int32_t Fd,
+                      size_t ExpectedBytes) {
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  const uint32_t IOVecSize = 1;
+  const uint32_t NReadPtr = 0;
+  const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
+  const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
+  const uint32_t DataPtr = IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
+  const uint32_t RiFlags = 0;
+  auto IOVec = MemInst.getSpan<__wasi_iovec_t>(IOVecPtr, IOVecSize);
+  IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
+  IOVec[0].buf_len =
+      WasmEdge::EndianValue(static_cast<__wasi_size_t>(32768)).le();
+
+  const auto Deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  size_t TotalReceived = 0;
+  while (true) {
+    EXPECT_TRUE(WasiSockRecv.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{Fd, IOVecPtr, IOVecSize,
+                                                    RiFlags, NReadPtr,
+                                                    RoFlagsPtr},
+        Errno));
+    if (Errno[0].get<int32_t>() == __WASI_ERRNO_SUCCESS) {
+      __wasi_size_t NRead = 0;
+      EXPECT_TRUE((MemInst.loadValue(NRead, NReadPtr)));
+      if (NRead == 0) {
+        break;
+      }
+      TotalReceived += NRead;
+    } else {
+      EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
+      if (TotalReceived >= ExpectedBytes ||
+          std::chrono::steady_clock::now() >= Deadline) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  EXPECT_GE(TotalReceived, ExpectedBytes);
+}
+
+template <typename SockRecvT>
+void waitUntilReadable(WasmEdge::Runtime::Instance::MemoryInstance &MemInst,
+                       WasmEdge::Runtime::CallingFrame &CallFrame,
+                       SockRecvT &WasiSockRecv, int32_t Fd,
+                       size_t ExpectedBytes) {
+  std::array<WasmEdge::ValVariant, 1> Errno;
+  const uint32_t IOVecSize = 1;
+  const uint32_t NReadPtr = 0;
+  const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
+  const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
+  const uint32_t DataPtr = IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
+  const uint32_t RiFlags = static_cast<uint32_t>(__WASI_RIFLAGS_RECV_PEEK);
+  auto IOVec = MemInst.getSpan<__wasi_iovec_t>(IOVecPtr, IOVecSize);
+  IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
+  IOVec[0].buf_len =
+      WasmEdge::EndianValue(static_cast<__wasi_size_t>(ExpectedBytes)).le();
+
+  const auto Deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  __wasi_size_t Peeked = 0;
+  while (true) {
+    EXPECT_TRUE(WasiSockRecv.run(
+        CallFrame,
+        std::initializer_list<WasmEdge::ValVariant>{Fd, IOVecPtr, IOVecSize,
+                                                    RiFlags, NReadPtr,
+                                                    RoFlagsPtr},
+        Errno));
+    if (Errno[0].get<int32_t>() == __WASI_ERRNO_SUCCESS) {
+      EXPECT_TRUE((MemInst.loadValue(Peeked, NReadPtr)));
+      if (Peeked >= ExpectedBytes) {
+        return;
+      }
+    } else {
+      EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
+    }
+    if (std::chrono::steady_clock::now() >= Deadline) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_GE(Peeked, ExpectedBytes);
 }
 
 } // namespace
@@ -656,6 +781,7 @@ TEST(WasiTest, PollOneoffSocket) {
   // Sockets of the V1 API.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -740,6 +866,8 @@ TEST(WasiTest, PollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -812,28 +940,8 @@ TEST(WasiTest, PollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -860,6 +968,7 @@ TEST(WasiTest, PollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV1 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV1 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV1 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -878,6 +987,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -1101,7 +1212,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll write and 100 milliseconds, expect timeout
       PollWriteTimeout();
@@ -1126,6 +1238,7 @@ TEST(WasiTest, PollOneoffSocket) {
   // Sockets of the V1 API, polled for read and write.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -1210,6 +1323,8 @@ TEST(WasiTest, PollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -1282,28 +1397,8 @@ TEST(WasiTest, PollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -1330,6 +1425,7 @@ TEST(WasiTest, PollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV1 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV1 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV1 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -1348,6 +1444,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -1562,7 +1660,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll read, write and 100 milliseconds, expect timeout
       PollReadWriteTimeout();
@@ -1581,7 +1680,7 @@ TEST(WasiTest, PollOneoffSocket) {
       requestAction(Action, ServerAction::Send, ActionRequested, Mutex,
                     ActionProcessed, ActionDone);
 
-      sleepForMacWin();
+      waitUntilReadable(MemInst, CallFrame, WasiSockRecv, Fd, "server"sv.size());
 
       // poll read, write and 100 milliseconds, expect read and write
       PollReadWriteReadWrite();
@@ -1599,6 +1698,7 @@ TEST(WasiTest, PollOneoffSocket) {
   // Sockets of the V2 API.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -1683,6 +1783,8 @@ TEST(WasiTest, PollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -1756,28 +1858,8 @@ TEST(WasiTest, PollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -1804,6 +1886,7 @@ TEST(WasiTest, PollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV2 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV2 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -1822,6 +1905,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -2049,7 +2134,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll write and 100 milliseconds, expect timeout
       PollWriteTimeout();
@@ -2074,6 +2160,7 @@ TEST(WasiTest, PollOneoffSocket) {
   // Sockets of the V2 API, polled for read and write.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -2158,6 +2245,8 @@ TEST(WasiTest, PollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -2231,28 +2320,8 @@ TEST(WasiTest, PollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -2279,6 +2348,7 @@ TEST(WasiTest, PollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV2 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV2 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -2297,6 +2367,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -2511,7 +2583,8 @@ TEST(WasiTest, PollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll read, write and 100 milliseconds, expect timeout
       PollReadWriteTimeout();
@@ -2530,7 +2603,7 @@ TEST(WasiTest, PollOneoffSocket) {
       requestAction(Action, ServerAction::Send, ActionRequested, Mutex,
                     ActionProcessed, ActionDone);
 
-      sleepForMacWin();
+      waitUntilReadable(MemInst, CallFrame, WasiSockRecv, Fd, "server"sv.size());
 
       // poll read, write and 100 milliseconds, expect read and write
       PollReadWriteReadWrite();
@@ -2556,6 +2629,7 @@ TEST(WasiTest, EpollOneoffSocket) {
   // Sockets of the V1 API.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -2640,6 +2714,8 @@ TEST(WasiTest, EpollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -2712,28 +2788,8 @@ TEST(WasiTest, EpollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -2760,6 +2816,7 @@ TEST(WasiTest, EpollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV1 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV1 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV1 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -2778,6 +2835,8 @@ TEST(WasiTest, EpollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -3005,7 +3064,8 @@ TEST(WasiTest, EpollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll write and 100 milliseconds, expect timeout
       PollWriteTimeout();
@@ -3030,6 +3090,7 @@ TEST(WasiTest, EpollOneoffSocket) {
   // Sockets of the V1 API, polled for read and write.
   {
     std::atomic<ServerAction> Action(ServerAction::Start);
+    std::atomic<size_t> ExpectedRecvBytes(0);
     std::atomic_bool ActionDone(false);
     std::mutex Mutex;
     std::condition_variable ActionRequested;
@@ -3114,6 +3175,8 @@ TEST(WasiTest, EpollOneoffSocket) {
                   static_cast<uint32_t>(sizeof(One))},
               Errno));
           EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+          setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, ServerFd,
+                         __WASI_SOCK_OPT_SO_RCVBUF, 4096);
 
           // bind port
           writeAddress(MemInst, Address, AddressPtr);
@@ -3186,28 +3249,8 @@ TEST(WasiTest, EpollOneoffSocket) {
         }
         case ServerAction::Recv: {
           // read data until buffer empty
-          while (true) {
-            const uint32_t IOVecSize = 1;
-            const uint32_t NReadPtr = 0;
-            const uint32_t RoFlagsPtr = NReadPtr + sizeof(__wasi_size_t);
-            const uint32_t IOVecPtr = RoFlagsPtr + sizeof(__wasi_size_t);
-            const uint32_t DataPtr =
-                IOVecPtr + sizeof(__wasi_iovec_t) * IOVecSize;
-            const uint32_t RiFlags = 0;
-            auto IOVec = MemInst.getSpan<__wasi_ciovec_t>(IOVecPtr, IOVecSize);
-            IOVec[0].buf = WasmEdge::EndianValue(DataPtr).le();
-            IOVec[0].buf_len = WasmEdge::EndianValue(32768).le();
-            EXPECT_TRUE(
-                WasiSockRecv.run(CallFrame,
-                                 std::initializer_list<WasmEdge::ValVariant>{
-                                     ConnectionFd, IOVecPtr, IOVecSize, RiFlags,
-                                     NReadPtr, RoFlagsPtr},
-                                 Errno));
-            if (Errno[0].get<int32_t>() != __WASI_ERRNO_SUCCESS) {
-              EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_AGAIN);
-              break;
-            }
-          }
+          recvUntilDrained(MemInst, CallFrame, WasiSockRecv, ConnectionFd,
+                           ExpectedRecvBytes.load());
 
           postDone(Mutex, ActionProcessed, ActionDone);
           continue;
@@ -3234,6 +3277,7 @@ TEST(WasiTest, EpollOneoffSocket) {
     WasmEdge::Host::WasiSockOpenV1 WasiSockOpen(Env);
     WasmEdge::Host::WasiSockRecvV1 WasiSockRecv(Env);
     WasmEdge::Host::WasiSockSendV1 WasiSockSend(Env);
+    WasmEdge::Host::WasiSockSetOpt WasiSockSetOpt(Env);
 
     std::array<WasmEdge::ValVariant, 1> Errno;
     const uint32_t FdPtr = 0;
@@ -3252,6 +3296,8 @@ TEST(WasiTest, EpollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
       int32_t Fd;
       EXPECT_TRUE((MemInst.loadValue(Fd, FdPtr)));
+      setSockBufSize(MemInst, CallFrame, WasiSockSetOpt, Fd,
+                     __WASI_SOCK_OPT_SO_SNDBUF, 4096);
 
       {
         std::unique_lock<std::mutex> Lock(Mutex);
@@ -3466,7 +3512,8 @@ TEST(WasiTest, EpollOneoffSocket) {
       EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
 
       // write data until buffer full
-      writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd);
+      ExpectedRecvBytes.store(
+          writeUntilFull(MemInst, CallFrame, WasiSockSend, Fd));
 
       // poll read, write and 100 milliseconds, expect timeout
       PollReadWriteTimeout();
@@ -3485,7 +3532,7 @@ TEST(WasiTest, EpollOneoffSocket) {
       requestAction(Action, ServerAction::Send, ActionRequested, Mutex,
                     ActionProcessed, ActionDone);
 
-      sleepForMacWin();
+      waitUntilReadable(MemInst, CallFrame, WasiSockRecv, Fd, "server"sv.size());
 
       // poll read, write and 100 milliseconds, expect read and write
       PollReadWriteReadWrite();

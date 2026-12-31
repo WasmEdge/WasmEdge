@@ -208,8 +208,8 @@ if(NOT WIN32)
 endif()
 
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-  # A library with its own static copy of the runtime. Its static libraries
-  # export nothing, so its symbols bind to this copy.
+  # A library with its own static copy of the runtime. It exports no symbol of
+  # the runtime, so those bind to this copy.
   wasmedge_add_library(wasmedgeLLVMFaultCopy
     SHARED
     faultcopy.cpp
@@ -219,9 +219,12 @@ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
     wasmedgeExecutor
     wasmedgeValidator
   )
+  set_target_properties(wasmedgeLLVMFaultCopy PROPERTIES
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/faultcopy.lds"
+  )
   target_link_options(wasmedgeLLVMFaultCopy
     PRIVATE
-    "LINKER:--exclude-libs,ALL"
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/faultcopy.lds"
   )
   add_dependencies(wasmedgeLLVMTests wasmedgeLLVMFaultCopy)
   target_compile_definitions(wasmedgeLLVMTests

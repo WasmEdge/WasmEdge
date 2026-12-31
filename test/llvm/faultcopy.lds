@@ -1,0 +1,7 @@
+{
+  global:
+    runFaultCopy;
+    getRecords;
+  local:
+    *;
+};

@@ -9,8 +9,8 @@
 ///
 /// \file
 /// This file is a shared library with its own static copy of the runtime. The
-/// library exports only `runFaultCopy`, so no symbol of its runtime binds to
-/// the runtime of the program that loads it.
+/// library exports only the functions of this file, so no symbol of its runtime
+/// binds to the runtime of the program that loads it.
 ///
 //===----------------------------------------------------------------------===//
 

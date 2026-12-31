@@ -15,6 +15,7 @@
 #include "../common/allocfail.h"
 #include "../common/gcaccess.h"
 #include "../common/irdump.h"
+#include "../common/subprocess.h"
 #include "../executor/segmenthelpers.h"
 
 #include "executor/executor.h"
@@ -842,10 +843,14 @@ TEST(LLVMReferenceTest, I31Encoding) {
 }
 
 TEST(LLVMReferenceTest, StaleTableElement) {
-  // Test a table element whose function is gone, in both run modes.
+  // Test a table element whose module is released, in both run modes. The table
+  // is in another module, so the module of the function escaped.
   //
-  //   1.  It traps after another module takes the slot of the function.
-  //   2.  It traps after a second late failure frees the first failed module.
+  //   1.  It keeps its function after the VM replaces the module.
+  //   2.  It keeps its function after a second late failure releases the first
+  //       failed module.
+  //   3.  It traps after a plain delete of the module, also after another
+  //       module takes the slot of the function.
 
   // (module
   //   (type $t (func (result i32)))
@@ -901,52 +906,80 @@ TEST(LLVMReferenceTest, StaleTableElement) {
       0x02, 0x00, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x0a, 0x02, 0x04,
       0x00, 0x41, 0x07, 0x0b, 0x03, 0x00, 0x00, 0x0b};
 
-  for (const auto Mode : {RunMode::Interpreter, RunMode::JIT}) {
-    SCOPED_TRACE(static_cast<uint32_t>(Mode));
-    Configure Conf;
-    Conf.getRuntimeConfigure().setRunMode(Mode);
-    auto Instantiate = [](VM::VM &VM, Span<const Byte> Wasm) {
-      EXPECT_TRUE(VM.loadWasm(Wasm));
-      EXPECT_TRUE(VM.validate());
-      return static_cast<bool>(VM.instantiate());
-    };
-    auto ExpectRead = [](VM::VM &VM, uint32_t Value) {
-      auto R = VM.execute("shared"sv, "read"sv);
-      ASSERT_TRUE(R);
-      EXPECT_EQ((*R)[0].first.get<uint32_t>(), Value);
-    };
-    auto ExpectTrap = [](VM::VM &VM) {
-      auto R = VM.execute("shared"sv, "read"sv);
-      ASSERT_FALSE(R);
-      EXPECT_EQ(R.error(), ErrCode::Value::UninitializedElement);
-    };
+  Subprocess::runWithPendingModules([&] {
+    for (const auto Mode : {RunMode::Interpreter, RunMode::JIT}) {
+      SCOPED_TRACE(static_cast<uint32_t>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      auto Instantiate = [](VM::VM &VM, Span<const Byte> Wasm) {
+        EXPECT_TRUE(VM.loadWasm(Wasm));
+        EXPECT_TRUE(VM.validate());
+        return static_cast<bool>(VM.instantiate());
+      };
+      auto ExpectRead = [](VM::VM &VM, uint32_t Value) {
+        auto R = VM.execute("shared"sv, "read"sv);
+        ASSERT_TRUE(R);
+        EXPECT_EQ((*R)[0].first.get<uint32_t>(), Value);
+      };
+      auto ExpectTrap = [](VM::VM &VM) {
+        auto R = VM.execute("shared"sv, "read"sv);
+        ASSERT_FALSE(R);
+        EXPECT_EQ(R.error(), ErrCode::Value::UninitializedElement);
+      };
 
-    // It traps after another module takes the slot of the function.
-    {
-      VM::VM VM(Conf);
-      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
-      ASSERT_TRUE(Instantiate(VM, WriterWasm));
-      ExpectRead(VM, 42U);
-      for (int I = 0; I < 3; ++I) {
-        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+      // It keeps its function after the VM replaces the module.
+      {
+        VM::VM VM(Conf);
+        ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+        ASSERT_TRUE(Instantiate(VM, WriterWasm));
+        ExpectRead(VM, 42U);
+        for (int I = 0; I < 3; ++I) {
+          ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+          ExpectRead(VM, 42U);
+        }
+      }
+
+      // It keeps its function after a second late failure.
+      {
+        VM::VM VM(Conf);
+        ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+        ASSERT_FALSE(Instantiate(VM, LateFailWasm));
+        ExpectRead(VM, 42U);
+        ASSERT_FALSE(Instantiate(VM, PrivateFailWasm));
+        ExpectRead(VM, 42U);
+        for (int I = 0; I < 3; ++I) {
+          ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+          ExpectRead(VM, 42U);
+        }
+      }
+
+      // It traps after a plain delete of the module.
+      {
+        std::shared_ptr<AST::Module> Mod;
+        if (Mode == RunMode::JIT) {
+          Mod = compileToJIT(Conf, WriterWasm);
+        } else {
+          auto Parsed = Loader::Loader(Conf).parseModule(WriterWasm);
+          ASSERT_TRUE(Parsed);
+          ASSERT_TRUE(Validator::Validator(Conf).validate(**Parsed));
+          Mod = std::move(*Parsed);
+        }
+        ASSERT_NE(Mod, nullptr);
+        VM::VM VM(Conf);
+        ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+        auto Writer =
+            VM.getExecutor().instantiateModule(VM.getStoreManager(), *Mod);
+        ASSERT_TRUE(Writer);
+        ExpectRead(VM, 42U);
+        Writer->reset();
         ExpectTrap(VM);
+        for (int I = 0; I < 3; ++I) {
+          ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+          ExpectTrap(VM);
+        }
       }
     }
-
-    // It traps after a second late failure frees the first failed module.
-    {
-      VM::VM VM(Conf);
-      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
-      ASSERT_FALSE(Instantiate(VM, LateFailWasm));
-      ExpectRead(VM, 42U);
-      ASSERT_FALSE(Instantiate(VM, PrivateFailWasm));
-      ExpectTrap(VM);
-      for (int I = 0; I < 3; ++I) {
-        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
-        ExpectTrap(VM);
-      }
-    }
-  }
+  });
 }
 
 TEST(LLVMReferenceTest, DroppedSegmentZeroLength) {

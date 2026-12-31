@@ -113,15 +113,17 @@ inline void fill(Slot *Dst, uint64_t New, uint64_t Count, bool Marking,
 }
 
 /// Copy `Count` slots from `Src` to `Dst`, each with one acquire load and
-/// one exchange, in the order of `copiesBackward`. If `Marking`, pass each
-/// replaced word to `Shade`. The caller reads the phase once, after its last
-/// safepoint, and reaches no safepoint here.
-template <typename DstSlot, typename SrcSlot, typename Fn>
+/// one exchange, in the order of `copiesBackward`. Pass each loaded word to
+/// `OnNew` before its exchange. If `Marking`, pass each replaced word to
+/// `Shade`. The caller reads the phase once, after its last safepoint, and
+/// reaches no safepoint here.
+template <typename DstSlot, typename SrcSlot, typename ShadeFn, typename NewFn>
 inline void copy(DstSlot *Dst, const SrcSlot *Src, uint64_t Count, bool Marking,
-                 Fn &&Shade) noexcept {
+                 ShadeFn &&Shade, NewFn &&OnNew) noexcept {
   const auto Step = [&](uint64_t I) noexcept {
-    const uint64_t Old =
-        exchange(slotWord(Dst + I), loadAcquire(slotWord(Src + I)));
+    const uint64_t New = loadAcquire(slotWord(Src + I));
+    OnNew(New);
+    const uint64_t Old = exchange(slotWord(Dst + I), New);
     if (Marking) {
       Shade(Old);
     }

@@ -94,8 +94,8 @@ void setCallbacks(SpecTest &S, const Configure &Conf) {
 // Always create VM with own Store to avoid module name conflicts
 // from built-in host modules being re-registered in a shared Store.
 SpecTestVMContext::SpecTestVMContext(const Configure &Conf)
-    : VM(Conf), CompVM(Conf) {
-  VM.registerModule(SpecTestMod);
+    : SpecTestMod(new WasmEdge::SpecTestModule), VM(Conf), CompVM(Conf) {
+  VM.registerModule(*SpecTestMod);
 }
 
 // A thread imports each shared module of the parent VM by its alias name.

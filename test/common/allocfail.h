@@ -9,7 +9,9 @@
 ///
 /// \file
 /// This file replaces the global `operator new` of a test binary by one that a
-/// test can make fail. Only one source file of a binary can include it.
+/// test can make fail. Only one source file of a binary can include it with the
+/// operators. Each other one defines `WASMEDGE_TEST_ALLOC_FAIL_NO_OPERATORS`
+/// before it includes the file.
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
@@ -43,7 +45,8 @@ inline std::atomic<std::size_t> Size{0};
 
 } // namespace WasmEdge::AllocFail
 
-#if WASMEDGE_TEST_HAS_ALLOC_FAIL
+#if WASMEDGE_TEST_HAS_ALLOC_FAIL &&                                            \
+    !defined(WASMEDGE_TEST_ALLOC_FAIL_NO_OPERATORS)
 #if defined(__GNUC__) && !defined(__clang__)
 #define WASMEDGE_TEST_NOINLINE __attribute__((noinline))
 #else

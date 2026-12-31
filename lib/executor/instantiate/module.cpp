@@ -140,7 +140,8 @@ Executor::instantiateModule(const CoreModuleFinder &ModuleFinder,
 // Instantiate module instance. See "include/executor/executor.h".
 Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
 Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
-                      std::optional<std::string_view> Name, StopState *Stop) {
+                      std::optional<std::string_view> Name, StopState *Stop,
+                      Runtime::RegistrationId *Id) {
   // Check that the module is validated.
   if (unlikely(!Mod.getIsValidated())) {
     spdlog::error(ErrCode::Value::NotValidated);
@@ -172,17 +173,35 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
   } else {
     ModInst = std::make_unique<Runtime::Instance::ModuleInstance>("");
   }
+  if (unlikely(ModInst->getNode() == nullptr)) {
+    spdlog::error(ErrCode::Value::AllocationFailed);
+    spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+    return Unexpect(ErrCode::Value::AllocationFailed);
+  }
+
+  // Each import adds at most one dependency. Reserve the room now, because the
+  // finder adds them under the lock of the store.
+  EXPECTED_TRY(ModInst
+                   ->reserveDependencies(static_cast<uint32_t>(
+                       Mod.getImportSection().getContent().size()))
+                   .map_error([](auto E) {
+                     spdlog::error(E);
+                     spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
+                     return E;
+                   }));
 
   // A provider found in the store becomes a dependency of this instance.
-  CoreModuleFinder ModuleFinder = [&StoreMgr,
-                                   &ModInst](std::string_view ModName)
-      -> const WasmEdge::Runtime::Instance::ModuleInstance * {
-    using WasmEdge::Runtime::Instance::ModuleInstance;
+  using Runtime::Instance::ModuleInstance;
+  CoreModuleFinder ModuleFinder =
+      [&StoreMgr,
+       &ModInst](std::string_view ModName) -> Expect<const ModuleInstance *> {
     return StoreMgr.withModuleLocked(
         ModName,
-        [&ModInst](const ModuleInstance *Found) -> const ModuleInstance * {
+        [&ModInst](
+            const ModuleInstance *Found) -> Expect<const ModuleInstance *> {
           if (Found) {
-            ModInst->addDependency(*const_cast<ModuleInstance *>(Found));
+            EXPECTED_TRY(
+                ModInst->addDependency(*const_cast<ModuleInstance *>(Found)));
           }
           return Found;
         });
@@ -200,13 +219,17 @@ Executor::instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
 
   // For a named module, register it in the store.
   if (Name.has_value()) {
-    EXPECTED_TRY(StoreMgr.registerModule(ModInst.get())
+    EXPECTED_TRY(const auto NewId,
+                 StoreMgr.addRegistration(ModInst.get(), Name.value())
                      .map_error([&StoreMgr, &ModInst](auto E) {
                        spdlog::error(E);
                        spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Module));
                        StoreMgr.recycleModule(std::move(ModInst));
                        return E;
                      }));
+    if (Id != nullptr) {
+      *Id = NewId;
+    }
   }
 
   return ModInst;

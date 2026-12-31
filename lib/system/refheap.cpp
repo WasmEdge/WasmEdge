@@ -295,14 +295,17 @@ void RefHeap::initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off,
   Header->SelfOffset = Off;
   Header->TypeId = TypeId;
   Header->RefCount.store(1, std::memory_order_relaxed);
-  Header->AllNext = 0;
-  Header->GrayNext = 0;
+  Header->AllNext.store(0, std::memory_order_relaxed);
+  Header->GrayNext.store(0, std::memory_order_relaxed);
 }
 
 void RefHeap::endLive(uint64_t Off) noexcept {
-  auto *Header =
-      reinterpret_cast<HeapHeader *>(getObjectAddr(getSlotOffset(Off)));
-  Header->Generation.store(0, std::memory_order_release);
+  if (isCollectorFreed(Off)) {
+    Ctrl->getAllocator().beginFunctionFree(Off);
+    return;
+  }
+  getObjectHeaderAt(getSlotOffset(Off))
+      .Generation.store(0, std::memory_order_release);
 }
 
 Expect<uint64_t> RefHeap::allocate(HeapKind Kind, uint64_t Size) noexcept {
@@ -914,6 +917,31 @@ HeapHeader *RefHeap::getHeader(uint64_t Off) const noexcept {
   return Slot ? reinterpret_cast<HeapHeader *>(Slot->Addr) : nullptr;
 }
 
+HeapHeader *RefHeap::findReadableFunction(uint64_t Off) const noexcept {
+  const uint32_t SlotOff = getSlotOffset(Off);
+  const uint32_t Generation = getGeneration(Off);
+  if (Generation == 0 ||
+      findSlot(SlotOff) != &Parts[getPartIndex(HeapKind::Function)]) {
+    return nullptr;
+  }
+  auto &Header = getObjectHeaderAt(SlotOff);
+  const uint32_t Current = Header.Generation.load(std::memory_order_acquire);
+  if (Current == Generation) {
+    return &Header;
+  }
+  if (Current != 0) {
+    return nullptr;
+  }
+  // Only a deferred slot has a stable `Length` here. A reservation can write
+  // the one of a free slot at the same time.
+  const uint16_t State = Header.State.load(std::memory_order_acquire);
+  if ((State & (kDeferredFlag | kRetiringFlag)) != kDeferredFlag ||
+      Header.Length != Generation) {
+    return nullptr;
+  }
+  return &Header;
+}
+
 void *RefHeap::decodeObject(HeapKind Kind, uint64_t Off) const noexcept {
   if (!isObjectKind(Kind)) {
     return nullptr;
@@ -980,7 +1008,9 @@ Expect<RefHeap::DataView> RefHeap::getDataView(uint64_t Off,
 }
 
 void RefHeap::free(uint64_t Off) noexcept {
-  if (isObjectOffset(Off)) {
+  if (isCollectorFreed(Off)) {
+    Ctrl->getAllocator().endFunctionFree(Off);
+  } else if (isObjectOffset(Off)) {
     freeObject(Off);
   } else if (isDataOffset(Off)) {
     std::unique_lock Lock(DataMutex);

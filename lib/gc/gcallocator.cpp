@@ -4,6 +4,7 @@
 #include "gc/allocator.h"
 
 #include "gc/controller.h"
+#include "runtime/escape.h"
 #include "runtime/instance/elem.h"
 #include "runtime/instance/exception.h"
 #include "runtime/instance/global.h"
@@ -56,10 +57,11 @@ void forEachReference(const HeapHeader &Header, Fn &&F) noexcept {
   }
 }
 
-/// Call `F` with the word of each reference of a container. No other thread
-/// changes the storage or the size of the container meanwhile: its entry lock
-/// is held, or for a table and a global, the mutators are stopped or this
-/// thread is the only user. A table grows only while it stops the mutators.
+/// Call `F` with the word of each reference of a container. Another thread can
+/// store in a slot meanwhile, but none changes the storage or the size of the
+/// container. For an element segment, the caller holds the entry lock. A table
+/// changes its size only for the owner of the exclusive token. So the caller is
+/// a part of a cycle, which has the token, or the only user of the table.
 template <typename Fn>
 void forEachEdge(ContainerRecord::Kind Kind, const void *Container,
                  Fn &&F) noexcept {
@@ -121,7 +123,8 @@ template <typename T> void Allocator::unlinkNode(T *&Head, T &Node) noexcept {
 }
 
 Allocator::~Allocator() noexcept {
-  assuming(Exceptions == nullptr && Containers == nullptr);
+  assuming(Exceptions == nullptr && Containers[0] == nullptr &&
+           Containers[1] == nullptr);
   assuming(std::all_of(Roots.begin(), Roots.end(), [](const RootRegistry &Reg) {
     return Reg.Head == nullptr;
   }));
@@ -309,7 +312,8 @@ RefVariant Allocator::publish(RefHeap::DataReservation &&Slot) noexcept {
   }
   {
     std::unique_lock Lock(AllMtx);
-    Header.AllNext = std::exchange(AllHead, SlotOff);
+    Header.AllNext.store(std::exchange(AllHead, SlotOff),
+                         std::memory_order_relaxed);
   }
   Heap.commitData(std::move(Slot));
   return Header.Kind == HeapKind::Struct ? RefVariant::makeStruct(Off)
@@ -320,8 +324,23 @@ void Allocator::storeRef(uint64_t *Slot, RefVariant New) noexcept {
   shade(Runtime::RefSlot::exchange(Slot, New.getOffset()));
 }
 
+bool Allocator::needsShade(uint64_t Off, CycleKind Kind) noexcept {
+  if (RefHeap::isDataOffset(Off)) {
+    return true;
+  }
+  if (Kind != CycleKind::Module) {
+    return false;
+  }
+  const auto Object = RefHeap::getObjectKind(Off);
+  return Object == HeapKind::Function || Object == HeapKind::Exception;
+}
+
 void Allocator::shade(uint64_t Off) noexcept {
-  if (RefHeap::isDataOffset(Off) && getPhase().Current == Phase::Marking) {
+  if (!isHeapWord(Off)) {
+    return;
+  }
+  const auto Now = getPhase();
+  if (Now.Current == Phase::Marking && needsShade(Off, Now.Kind)) {
     const GateLock Gate(*this);
     shadeLocked(Off);
   }
@@ -329,13 +348,55 @@ void Allocator::shade(uint64_t Off) noexcept {
 
 void Allocator::shadeLocked(uint64_t Off) noexcept {
   assuming(ownsGate());
-  if (!RefHeap::isDataOffset(Off) || getPhase().Current != Phase::Marking ||
-      Aborted) {
+  if (!isHeapWord(Off)) {
+    return;
+  }
+  const auto Now = getPhase();
+  if (Now.Current != Phase::Marking || Aborted || !needsShade(Off, Now.Kind)) {
+    return;
+  }
+  if (!RefHeap::isDataOffset(Off)) {
+    if (auto *const Node = findModuleLocked(Off)) {
+      shadeNodeLocked(*Node);
+    }
     return;
   }
   if (auto *Header = Heap.getHeader(Off);
       Header != nullptr && getColor(*Header) == getOther(MarkColor)) {
     pushGrayLocked(RefHeap::getSlotOffset(Off), *Header);
+  }
+}
+
+ModuleNode *Allocator::findModuleLocked(uint64_t Off) const noexcept {
+  assuming(ownsGate());
+  if (RefHeap::getObjectKind(Off) == HeapKind::Function) {
+    const auto *Header = Heap.findReadableFunction(Off);
+    const uint32_t Index =
+        Header != nullptr ? Header->GrayNext.load(std::memory_order_acquire)
+                          : 0;
+    return Index != 0 ? Modules.get(Index) : nullptr;
+  }
+  const auto *Header = Heap.getHeader(Off);
+  if (Header == nullptr) {
+    return nullptr;
+  }
+  // The exception can end meanwhile, so the check follows the loads.
+  const auto Id = Runtime::Instance::ExceptionInstance::getTagModule(*Header);
+  if (Header->Generation.load(std::memory_order_acquire) !=
+      RefHeap::getGeneration(Off)) {
+    return nullptr;
+  }
+  return Modules.find(Id);
+}
+
+void Allocator::shadeNodeLocked(ModuleNode &N) noexcept {
+  assuming(ownsGate());
+  if (getPhase().Current != Phase::Marking || Aborted || !Modules.tryMark(N)) {
+    return;
+  }
+  N.NextGray = std::exchange(GrayNodes, &N);
+  if (N.NextGray == nullptr) {
+    WorkCV.notify_one();
   }
 }
 
@@ -555,7 +616,7 @@ void Allocator::registerContainer(
     return;
   }
   if (Owner != nullptr) {
-    R.Owner = Owner;
+    R.setOwner(Owner);
   }
   insertContainer(R);
 }
@@ -564,20 +625,22 @@ void Allocator::adoptContainer(
     ContainerRecord &R,
     const Runtime::Instance::ModuleInstance &Owner) noexcept {
   {
-    const std::unique_lock Lock(ContainerMtx);
-    R.Owner = &Owner;
+    std::unique_lock Lock(ContainerMtx);
     if (!R.isRegistered()) {
+      R.setOwner(&Owner);
       insertContainer(R);
       return;
     }
+    // The visit can be a part of a walk through the list of the old owner.
+    ClaimCV.wait(Lock, [&R]() noexcept { return R.Claims == 0; });
+    unlinkOwned(R);
+    R.setOwner(&Owner);
+    linkOwned(R);
     if (!deferSweep(R)) {
       return;
     }
   }
-  std::shared_lock<std::shared_mutex> Entries;
-  if (R.ThisKind == ContainerRecord::Kind::Element) {
-    Entries = R.lockShared();
-  }
+  const auto Entries = lockEntries(R);
   finishEdges(R);
 }
 
@@ -600,23 +663,88 @@ void Allocator::unregisterContainer(ContainerRecord &R) noexcept {
     }
     Lock.lock();
   }
-  unlinkNode(Containers, R);
+  unlinkOwned(R);
+  unlinkNode(Containers[R.Scans], R);
+}
+
+void Allocator::detachContainers(ModuleNode &N) noexcept {
+  std::unique_lock Lock(ContainerMtx);
+  while (N.Containers != nullptr) {
+    // A container that unregisters meanwhile can be gone after the wait.
+    ClaimCV.wait(Lock, [&N]() noexcept {
+      return N.Containers == nullptr || N.Containers->Claims == 0;
+    });
+    if (auto *const R = N.Containers) {
+      unlinkOwned(*R);
+      R->setOwner(nullptr);
+      // An object cycle visits each container whatever its owner is. A cycle
+      // that starts after this load sees the container with no owner.
+      const auto Now = getPhase();
+      if (Now.Current != Phase::Marking || Now.Kind != CycleKind::Module) {
+        continue;
+      }
+      // The registry mutex keeps the container, whose user can end it.
+      if (deferSweep(*R)) {
+        const auto Entries = lockEntries(*R);
+        finishEdges(*R);
+      }
+    }
+  }
+}
+
+void Allocator::linkOwned(ContainerRecord &R) noexcept {
+  if (R.OwnerNode == nullptr) {
+    return;
+  }
+  assuming(!R.OwnerNode->Dead.load(std::memory_order_acquire));
+  R.OwnerPrev = nullptr;
+  R.OwnerNext = std::exchange(R.OwnerNode->Containers, &R);
+  if (R.OwnerNext != nullptr) {
+    R.OwnerNext->OwnerPrev = &R;
+  }
+}
+
+void Allocator::unlinkOwned(ContainerRecord &R) noexcept {
+  if (R.OwnerNode == nullptr) {
+    return;
+  }
+  (R.OwnerPrev != nullptr ? R.OwnerPrev->OwnerNext : R.OwnerNode->Containers) =
+      R.OwnerNext;
+  if (R.OwnerNext != nullptr) {
+    R.OwnerNext->OwnerPrev = R.OwnerPrev;
+  }
 }
 
 void Allocator::insertContainer(ContainerRecord &R) noexcept {
-  assuming(R.Scans);
-  linkNode(Containers, R);
+  assuming(R.HoldsRefs);
+  linkNode(Containers[R.Scans], R);
+  linkOwned(R);
   R.VisitSeq = 0;
-  shadeEach([&R](auto &&Shade) noexcept {
-    forEachEdge(R.ThisKind, R.ThisContainer, Shade);
-  });
+  if (isVisitedBy(R, getPhase().Kind)) {
+    shadeEach([&R](auto &&Shade) noexcept {
+      forEachEdge(R.ThisKind, R.ThisContainer, Shade);
+    });
+  }
   R.Alloc.store(this, std::memory_order_release);
 }
 
+std::shared_lock<std::shared_mutex>
+Allocator::lockEntries(const ContainerRecord &R) {
+  if (R.ThisKind == ContainerRecord::Kind::Element) {
+    return R.lockShared();
+  }
+  return {};
+}
+
 bool Allocator::deferSweep(const ContainerRecord &R) noexcept {
+  // A cycle that starts after this load sees the change of the container.
+  if (!isVisitedBy(R, getPhase().Kind)) {
+    return false;
+  }
   const GateLock Gate(*this);
   const auto Now = getPhase();
-  if (Now.Current != Phase::Marking || R.VisitSeq == Now.Seq || Aborted) {
+  if (Now.Current != Phase::Marking || !isVisitedBy(R, Now.Kind) ||
+      R.VisitSeq == Now.Seq || Aborted) {
     return false;
   }
   ++PendingEdges;
@@ -636,21 +764,100 @@ void Allocator::finishEdges(const ContainerRecord &R) noexcept {
 void Allocator::pushGrayLocked(uint32_t SlotOff, HeapHeader &Header) noexcept {
   assuming(ownsGate());
   setColor(Header, Color::Gray);
-  Header.GrayNext = std::exchange(GrayHead, SlotOff);
-  if (Header.GrayNext == 0) {
+  const uint32_t Next = std::exchange(GrayHead, SlotOff);
+  Header.GrayNext.store(Next, std::memory_order_relaxed);
+  if (Next == 0) {
     WorkCV.notify_one();
   }
 }
 
-void Allocator::setPhaseLocked(Phase P) noexcept {
+void Allocator::setPhaseLocked(Phase P, CycleKind Kind) noexcept {
   assuming(ownsGate());
   auto Next = getPhase();
   Next.Current = P;
   if (P == Phase::Marking) {
     ++Next.Seq;
-    Next.Kind = CycleKind::Object;
+    Next.Kind = Kind;
   }
   Word.store(packPhase(Next), std::memory_order_seq_cst);
+}
+
+bool Allocator::isModuleCycleLocked() const noexcept {
+  assuming(ownsGate());
+  const auto Now = getPhase();
+  return Now.Kind == CycleKind::Module &&
+         (Now.Current == Phase::Marking || Now.Current == Phase::Sweeping);
+}
+
+void Allocator::beginFunctionFree(uint64_t Off) noexcept {
+  const uint32_t SlotOff = RefHeap::getSlotOffset(Off);
+  auto &Header = Heap.getObjectHeaderAt(SlotOff);
+  const GateLock Gate(*this);
+  Header.Generation.store(0, std::memory_order_release);
+  if (isModuleCycleLocked()) {
+    Header.AllNext.store(std::exchange(DeferredHead, SlotOff),
+                         std::memory_order_relaxed);
+    Header.State.fetch_or(RefHeap::kDeferredFlag, std::memory_order_release);
+  }
+}
+
+void Allocator::endFunctionFree(uint64_t Off) noexcept {
+  const uint32_t SlotOff = RefHeap::getSlotOffset(Off);
+  if (Heap.findSlot(SlotOff) == nullptr) {
+    return;
+  }
+  auto &Header = Heap.getObjectHeaderAt(SlotOff);
+  const GateLock Gate(*this);
+  const uint16_t State = Header.State.load(std::memory_order_acquire);
+  if ((State & RefHeap::kDeferredFlag) != 0) {
+    if (Header.Length != RefHeap::getGeneration(Off)) {
+      return;
+    }
+    if ((State & RefHeap::kRetiringFlag) == 0) {
+      Header.State.fetch_or(RefHeap::kDestroyedFlag, std::memory_order_release);
+      return;
+    }
+    unlinkRetiringLocked(Header);
+  }
+  Heap.freeObject(Off);
+}
+
+void Allocator::endDeferredSlotsLocked() noexcept {
+  assuming(ownsGate());
+  uint32_t Next = std::exchange(DeferredHead, 0);
+  while (Next != 0) {
+    const uint32_t SlotOff = Next;
+    auto &Header = Heap.getObjectHeaderAt(SlotOff);
+    Next = Header.AllNext.load(std::memory_order_relaxed);
+    if ((Header.State.load(std::memory_order_acquire) &
+         RefHeap::kDestroyedFlag) != 0) {
+      Heap.freeObject(RefHeap::makeWord(SlotOff, Header.Length));
+      continue;
+    }
+    if (RetiringHead != 0) {
+      Heap.getObjectHeaderAt(RetiringHead)
+          .GrayNext.store(SlotOff, std::memory_order_release);
+    }
+    Header.AllNext.store(std::exchange(RetiringHead, SlotOff),
+                         std::memory_order_relaxed);
+    Header.GrayNext.store(0, std::memory_order_release);
+    Header.State.fetch_or(RefHeap::kRetiringFlag, std::memory_order_release);
+  }
+}
+
+void Allocator::unlinkRetiringLocked(const HeapHeader &Header) noexcept {
+  assuming(ownsGate());
+  const uint32_t Prev = Header.GrayNext.load(std::memory_order_relaxed);
+  const uint32_t Next = Header.AllNext.load(std::memory_order_relaxed);
+  if (Prev != 0) {
+    Heap.getObjectHeaderAt(Prev).AllNext.store(Next, std::memory_order_relaxed);
+  } else {
+    RetiringHead = Next;
+  }
+  if (Next != 0) {
+    Heap.getObjectHeaderAt(Next).GrayNext.store(Prev,
+                                                std::memory_order_release);
+  }
 }
 
 void Allocator::releaseWorkers(WorkerSignals &S) noexcept {
@@ -677,7 +884,7 @@ void Allocator::wakeCoordinator() noexcept {
 }
 
 bool Allocator::canTraceLocked() const noexcept {
-  return GrayHead != 0 && !Ctrl.isShutDown();
+  return hasGrayLocked() && !Ctrl.isShutDown();
 }
 
 bool Allocator::serveCycles(const WorkerSignals &S) noexcept {
@@ -698,27 +905,58 @@ bool Allocator::serveCycles(const WorkerSignals &S) noexcept {
 }
 
 void Allocator::traceOne(GateLock &Lock) noexcept {
-  auto &Header = Heap.getHeaderAt(GrayHead);
-  GrayHead = std::exchange(Header.GrayNext, 0);
-  setColor(Header, MarkColor);
-  ++ActiveTracers;
+  HeapHeader *Header = nullptr;
+  ModuleNode *Node = nullptr;
   if (GrayHead != 0) {
+    Header = &Heap.getHeaderAt(GrayHead);
+    GrayHead = Header->GrayNext.load(std::memory_order_relaxed);
+    Header->GrayNext.store(0, std::memory_order_relaxed);
+    setColor(*Header, MarkColor);
+  } else {
+    Node = GrayNodes;
+    GrayNodes = std::exchange(Node->NextGray, nullptr);
+  }
+  ++ActiveTracers;
+  if (hasGrayLocked()) {
     WorkCV.notify_one();
   }
   Lock.unlock();
   if (TestHooks.TracerPause) {
     TestHooks.TracerPause();
   }
-  shadeInBatches(Lock, [&Header](auto &&Shade) noexcept {
-    forEachReference(Header, Shade);
-  });
+  if (Header != nullptr) {
+    shadeInBatches(Lock, [Header](auto &&Shade) noexcept {
+      forEachReference(*Header, Shade);
+    });
+  } else {
+    traceNode(*Node);
+    Lock.lock();
+  }
   if (--ActiveTracers == 0) {
     QuietCV.notify_one();
   }
 }
 
+void Allocator::traceNode(ModuleNode &N) noexcept {
+  {
+    std::unique_lock Lock(ContainerMtx);
+    for (auto *R = N.Containers; R != nullptr; R = R->OwnerNext) {
+      // An unregistration shades the references of a closed container.
+      if (R->isRegistered()) {
+        visitContainer(Lock, *R);
+      }
+    }
+  }
+  // The end of the module shades each provider before it drops the edge.
+  Modules.forEachProvider(N, [this](ModuleNode &Provider) noexcept {
+    const GateLock Gate(*this);
+    shadeNodeLocked(Provider);
+  });
+}
+
 template <typename Fn>
 void Allocator::shadeInBatches(GateLock &Lock, Fn &&ForEach) noexcept {
+  const auto Kind = getPhase().Kind;
   std::array<uint64_t, 64> Batch;
   size_t Count = 0;
   const auto ShadeBatchLocked = [&]() noexcept {
@@ -728,7 +966,7 @@ void Allocator::shadeInBatches(GateLock &Lock, Fn &&ForEach) noexcept {
     Count = 0;
   };
   ForEach([&](uint64_t Ref) noexcept {
-    if (!RefHeap::isDataOffset(Ref)) {
+    if (!needsShade(Ref, Kind)) {
       return;
     }
     if (Count == Batch.size()) {
@@ -742,16 +980,13 @@ void Allocator::shadeInBatches(GateLock &Lock, Fn &&ForEach) noexcept {
   ShadeBatchLocked();
 }
 
-bool Allocator::runCycle() noexcept {
+bool Allocator::runCycle(CycleKind Kind) noexcept {
   if (TestHooks.PreCycle) {
     TestHooks.PreCycle();
   }
   const bool Stopped = Ctrl.stopMutators(ExclusiveState::Collect);
   if (Stopped) {
-    {
-      const GateLock Gate(*this);
-      setPhaseLocked(Phase::Marking);
-    }
+    startMarking(Kind);
     scanRoots();
   }
   Ctrl.resumeMutators();
@@ -761,6 +996,29 @@ bool Allocator::runCycle() noexcept {
   }
   endCycle();
   return true;
+}
+
+void Allocator::startMarking(CycleKind Kind) noexcept {
+  GateLock Gate(*this, std::defer_lock);
+  if (Kind == CycleKind::Object) {
+    Gate.lock();
+    setPhaseLocked(Phase::Marking);
+    return;
+  }
+  // The gate stays held after the release lock, until the frames are done.
+  Modules.beginCycle(
+      [this, &Gate]() noexcept {
+        Gate.lock();
+        setPhaseLocked(Phase::Marking, CycleKind::Module);
+      },
+      [this](ModuleNode &N) noexcept { shadeNodeLocked(N); });
+  Ctrl.forEachFrameModule(
+      [this](const Runtime::Instance::ModuleInstance &Mod) noexcept {
+        // The registry of another collector marks its own nodes.
+        if (Mod.NodeOwner.getRegistry() == &Modules) {
+          shadeNodeLocked(*Mod.NodeOwner.getNode());
+        }
+      });
 }
 
 void Allocator::scanRoots() noexcept {
@@ -801,52 +1059,59 @@ void Allocator::scanRoots() noexcept {
   scanContainers();
 }
 
+void Allocator::visitContainer(std::unique_lock<std::mutex> &Lock,
+                               ContainerRecord &R) noexcept {
+  assuming(Lock.owns_lock() && R.isRegistered());
+  ++R.Claims;
+  GateLock Gate(*this);
+  R.VisitSeq = getPhase().Seq;
+  ++ActiveTracers;
+  Gate.unlock();
+  Lock.unlock();
+  {
+    const auto Entries = lockEntries(R);
+    shadeInBatches(Gate, [&R](auto &&Shade) noexcept {
+      forEachEdge(R.ThisKind, R.ThisContainer, Shade);
+    });
+    if (--ActiveTracers == 0) {
+      QuietCV.notify_one();
+    }
+    Gate.unlock();
+  }
+  Lock.lock();
+  if (--R.Claims == 0) {
+    ClaimCV.notify_all();
+  }
+}
+
 void Allocator::scanContainers() noexcept {
+  const bool IsModuleCycle = getPhase().Kind == CycleKind::Module;
   std::unique_lock Lock(ContainerMtx);
-  for (auto *R = Containers; R != nullptr;) {
-    // An unregistration shades the references of a closed container.
-    if (R->isRegistered()) {
-      assuming(R->Scans);
-      ++R->Claims;
-      GateLock Gate(*this);
-      R->VisitSeq = getPhase().Seq;
-      ++ActiveTracers;
-      Gate.unlock();
-      Lock.unlock();
-      {
-        std::shared_lock<std::shared_mutex> Entries;
-        if (R->ThisKind == ContainerRecord::Kind::Element) {
-          Entries = R->lockShared();
-        }
-        shadeInBatches(Gate, [R](auto &&Shade) noexcept {
-          forEachEdge(R->ThisKind, R->ThisContainer, Shade);
-        });
-        if (--ActiveTracers == 0) {
-          QuietCV.notify_one();
-        }
-        Gate.unlock();
-      }
-      Lock.lock();
-      if (--R->Claims == 0) {
-        ClaimCV.notify_all();
+  for (const bool Scans : {true, false}) {
+    if (!Scans && !IsModuleCycle) {
+      break;
+    }
+    for (auto *R = Containers[Scans]; R != nullptr; R = R->Next) {
+      // An unregistration shades the references of a closed container.
+      if ((!IsModuleCycle || R->OwnerNode == nullptr) && R->isRegistered()) {
+        visitContainer(Lock, *R);
       }
     }
-    R = R->Next;
   }
 }
 
 bool Allocator::mark() noexcept {
   GateLock Gate(*this);
   while (true) {
-    while (GrayHead != 0 || ActiveTracers != 0 || PendingEdges != 0) {
+    while (hasGrayLocked() || ActiveTracers != 0 || PendingEdges != 0) {
       if (Ctrl.isShutDown()) {
         return false;
       }
-      if (GrayHead != 0) {
+      if (hasGrayLocked()) {
         traceOne(Gate);
       } else {
         Gate.wait(QuietCV, [this]() noexcept {
-          return GrayHead != 0 || Ctrl.isShutDown() ||
+          return hasGrayLocked() || Ctrl.isShutDown() ||
                  (ActiveTracers == 0 && PendingEdges == 0);
         });
       }
@@ -860,7 +1125,8 @@ bool Allocator::mark() noexcept {
       return false;
     }
     Gate.lock();
-    const bool Done = GrayHead == 0 && ActiveTracers == 0 && PendingEdges == 0;
+    const bool Done =
+        !hasGrayLocked() && ActiveTracers == 0 && PendingEdges == 0;
     if (Done) {
       setPhaseLocked(Phase::Sweeping);
     }
@@ -891,21 +1157,23 @@ bool Allocator::sweep() noexcept {
   while (Next != 0) {
     const uint32_t SlotOff = Next;
     auto &Header = Heap.getHeaderAt(SlotOff);
-    Next = Header.AllNext;
+    Next = Header.AllNext.load(std::memory_order_relaxed);
     const Color C = getColor(Header);
     assuming(C == MarkColor || C == getOther(MarkColor));
     if (C != MarkColor) {
       Heap.sweepFree(SlotOff);
       continue;
     }
-    Header.AllNext = std::exchange(First, SlotOff);
+    Header.AllNext.store(std::exchange(First, SlotOff),
+                         std::memory_order_relaxed);
     if (Last == nullptr) {
       Last = &Header;
     }
   }
   if (Last != nullptr) {
     const std::unique_lock Lock(AllMtx);
-    Last->AllNext = std::exchange(AllHead, First);
+    Last->AllNext.store(std::exchange(AllHead, First),
+                        std::memory_order_relaxed);
   }
   Heap.finishSweep();
   return true;
@@ -917,15 +1185,47 @@ void Allocator::abortCycle() noexcept {
   Gate.wait(QuietCV, [this]() noexcept {
     return ActiveTracers == 0 && PendingEdges == 0;
   });
+  while (GrayNodes != nullptr) {
+    GrayNodes = std::exchange(GrayNodes->NextGray, nullptr);
+  }
+  if (isModuleCycleLocked()) {
+    Gate.unlock();
+    completeModuleCycle(false);
+    Gate.lock();
+  }
   GrayHead = 0;
   setPhaseLocked(Phase::Idle);
 }
 
 void Allocator::endCycle() noexcept {
-  const GateLock Gate(*this);
-  MarkColor = getOther(MarkColor);
-  setPhaseLocked(Phase::Completing);
+  GateLock Gate(*this);
+  if (isModuleCycleLocked()) {
+    Gate.unlock();
+    completeModuleCycle(true);
+    Gate.lock();
+  } else {
+    MarkColor = getOther(MarkColor);
+    setPhaseLocked(Phase::Completing);
+  }
   setPhaseLocked(Phase::Idle);
+}
+
+void Allocator::completeModuleCycle(bool FlipsColors) noexcept {
+  // The release lock comes before the gate, which stays held until that lock
+  // drops.
+  GateLock Gate(*this, std::defer_lock);
+  Modules.endCycle([this, &Gate, FlipsColors]() noexcept {
+    Gate.lock();
+    assuming(GrayNodes == nullptr && ActiveTracers == 0);
+    endDeferredSlotsLocked();
+    if (FlipsColors) {
+      MarkColor = getOther(MarkColor);
+    }
+    setPhaseLocked(Phase::Completing);
+  });
+  Gate.unlock();
+  // A member that lost its last async pin in the cycle counts from now on.
+  Modules.requestIfTriggered();
 }
 
 Expect<RootReservation> RootReservation::make(Allocator &A, RootKind Kind,
@@ -1027,12 +1327,13 @@ bool canHoldObject(const ValType &Type, const CanonicalTypeTable &Types,
 void ContainerRecord::publish(const ValType &Type,
                               const Instance::ModuleInstance *Mod) noexcept {
   const bool Typed = Type.isRefType() && !Type.isAbsHeapType();
-  Owner = Mod;
+  HoldsRefs = Type.isRefType();
+  setOwner(Mod);
   Scans =
       (Typed && Mod == nullptr) ||
       canHoldObject(Type, CanonicalTypeTable::getGlobal(),
                     Typed ? Mod->getCanonicalTypeId(Type.getTypeIndex()) : 0);
-  if (!Scans) {
+  if (!HoldsRefs) {
     return;
   }
   if (auto *A = GC::getGlobalAllocator()) {
@@ -1054,14 +1355,19 @@ void ContainerRecord::retire() noexcept {
 
 void ContainerRecord::adopt(const Instance::ModuleInstance &Mod) noexcept {
   auto *A = Alloc.load(std::memory_order_acquire);
-  if (A == nullptr && Scans) {
+  if (A == nullptr && HoldsRefs) {
     A = GC::getGlobalAllocator();
   }
   if (A != nullptr) {
     A->adoptContainer(*this, Mod);
   } else {
-    Owner = &Mod;
+    setOwner(&Mod);
   }
+}
+
+void ContainerRecord::setOwner(const Instance::ModuleInstance *Mod) noexcept {
+  Owner = Mod;
+  OwnerNode = HoldsRefs && Mod != nullptr ? Mod->NodeOwner.getNode() : nullptr;
 }
 
 Expect<GC::Controller *> ContainerRecord::getController() const noexcept {
@@ -1081,11 +1387,24 @@ void ContainerRecord::storeRef(uint64_t *Slot, RefVariant New) noexcept {
 }
 
 void ContainerRecord::copyRefs(RefVariant *Dst, const RefVariant *Src,
-                               const uint64_t Count) noexcept {
+                               const uint64_t Count,
+                               const Instance::ModuleInstance *From) noexcept {
   auto *A = Alloc.load(std::memory_order_acquire);
-  RefSlot::copy(Dst, Src, Count,
-                A != nullptr && A->getPhase().Current == GC::Phase::Marking,
-                [A](uint64_t Old) noexcept { A->shade(Old); });
+  const auto Copy = [&](auto &&OnNew) noexcept {
+    RefSlot::copy(
+        Dst, Src, Count,
+        A != nullptr && A->getPhase().Current == GC::Phase::Marking,
+        [A](uint64_t Old) noexcept { A->shade(Old); }, OnNew);
+  };
+  if (From != nullptr && From == Owner) {
+    Copy([](uint64_t) noexcept {});
+    return;
+  }
+  Copy([this](uint64_t New) noexcept {
+    RefVariant Ref;
+    *RefSlot::word(Ref) = New;
+    markEscaped(Ref, Owner);
+  });
 }
 
 void ContainerRecord::fillRefs(RefVariant *Dst, const RefVariant New,

@@ -4,6 +4,7 @@
 #include "executor/executor.h"
 
 #include "common/spdlog.h"
+#include "runtime/escape.h"
 #include "system/fault.h"
 #include "system/stacktrace.h"
 
@@ -57,6 +58,7 @@ public:
     if (Index >= Types.size() || !Types[Index].isRefType()) {
       return Unexpect(ErrCode::Value::FuncSigMismatch);
     }
+    markEscaped(Ref, nullptr);
     Roots->set(Index, Ref);
     Written[Index] = true;
     return {};
@@ -67,7 +69,9 @@ public:
   void publish(Span<const ValVariant> Rets) noexcept {
     for (uint32_t I = 0; I < Written.size(); ++I) {
       if (Types[I].isRefType() && !Written[I]) {
-        Roots->set(I, Rets[I].get<RefVariant>());
+        const auto Ref = Rets[I].get<RefVariant>();
+        markEscaped(Ref, nullptr);
+        Roots->set(I, Ref);
       }
     }
   }
@@ -825,11 +829,27 @@ ModuleInstance::newException(TagInstance *Tag, Span<const ValVariant> Payload) {
   } catch (const std::bad_alloc &) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
+  if (!Values.empty()) {
+    const auto ParamTypes = Tag->getTagType().getAssocValTypes();
+    assuming(ParamTypes.size() == Values.size());
+    for (size_t I = 0; I < Values.size(); ++I) {
+      if (ParamTypes[I].isRefType()) {
+        markEscaped(Values[I].get<RefVariant>(), nullptr);
+      }
+    }
+  }
   std::unique_lock Lock(Mutex);
   if (!reserveMore(OwnedExceptionInsts, 1)) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
-  EXPECTED_TRY(auto Inst, ExceptionInstance::create(Tag, std::move(Values)));
+  GC::ModuleId TagModule;
+  if (const auto *Mod = Tag->getModule();
+      Mod != nullptr && Mod->getNode() != nullptr) {
+    const auto *Node = Mod->getNode();
+    TagModule = {Node->Index, Node->Generation.load(std::memory_order_acquire)};
+  }
+  EXPECTED_TRY(auto Inst,
+               ExceptionInstance::create(Tag, std::move(Values), TagModule));
   OwnedExceptionInsts.push_back(std::move(Inst));
   return OwnedExceptionInsts.back().get();
 }

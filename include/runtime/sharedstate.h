@@ -48,10 +48,10 @@ struct ThreadRecord;
 } // namespace GC
 
 /// Stage of the layout of the shared state.
-inline constexpr uint32_t SharedStateStage = 1;
+inline constexpr uint32_t SharedStateStage = 2;
 /// Version of what the shared classes mean. It rises with a change that the
 /// layout digest cannot see.
-inline constexpr uint32_t SharedABIVersion = 1;
+inline constexpr uint32_t SharedABIVersion = 2;
 
 /// Addresses of the functions that allocate and free memory. Two copies that
 /// resolve the same addresses can free the memory of each other. With the

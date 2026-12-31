@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "gc/controller.h"
+#include "runtime/escape.h"
 #include "runtime/instance/table.h"
 #include "runtime/refslot.h"
 
@@ -71,6 +72,7 @@ Expect<uint64_t> TableInstance::growTable(const uint64_t Count,
     if (!canGrow(Count) || OldSize + Count > std::max(Capacity, SpareCap)) {
       continue;
     }
+    markEscaped(Val, Record.getOwner());
     if (OldSize + Count <= Capacity) {
       std::uninitialized_fill_n(DataPtr + OldSize, Count, Val);
     } else {
@@ -121,6 +123,7 @@ Expect<void> TableInstance::setRefAddr(const uint64_t Addr,
     return Unexpect(ErrCode::Value::TableOutOfBounds);
   }
   Record.prepareStore(Span<const RefVariant>(&Val, 1));
+  markEscaped(Val, Record.getOwner());
   Record.storeRef(RefSlot::word(DataPtr[Addr]), Val);
   return {};
 }

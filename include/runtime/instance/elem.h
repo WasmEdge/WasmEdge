@@ -16,6 +16,7 @@
 #include "common/span.h"
 #include "common/types.h"
 #include "runtime/containerrecord.h"
+#include "runtime/escape.h"
 #include "runtime/refslot.h"
 
 #include <cstdint>
@@ -38,6 +39,9 @@ public:
                   const ValType &EType, Span<const RefVariant> Init) noexcept
       : Off(Offset), Type(EType), Refs(Init.begin(), Init.end()) {
     assuming(Type.isRefType());
+    for (const auto &Ref : Refs) {
+      markEscaped(Ref, Mod);
+    }
     Record.publish(Type, Mod);
   }
   ElementInstance(const ElementInstance &) = delete;

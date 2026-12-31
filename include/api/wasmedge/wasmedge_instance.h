@@ -36,10 +36,11 @@ extern "C" {
 /// to destroy it.
 ///
 /// The created module instance is mutable: host instances can be added through
-/// the `WasmEdge_ModuleInstanceAdd*` APIs until it is first used during
-/// execution (e.g. one of its host functions is invoked). After that it becomes
-/// finalized (immutable), and subsequent `WasmEdge_ModuleInstanceAdd*` calls
-/// fail with `WrongVMWorkflow`.
+/// the `WasmEdge_ModuleInstanceAdd*` APIs until its first registration in a
+/// store or a VM, or its first use in an execution (e.g. one of its host
+/// functions is invoked). After that it becomes finalized (immutable), and
+/// subsequent `WasmEdge_ModuleInstanceAdd*` calls fail with
+/// `WrongVMWorkflow`. A failed registration does not finalize it.
 ///
 /// The creation also fails if the runtime cannot start its reference heap. A
 /// later call tries again.
@@ -62,10 +63,11 @@ WasmEdge_ModuleInstanceCreate(const WasmEdge_String ModuleName)
 /// `WasmEdge_ModuleInstanceDelete` to destroy it.
 ///
 /// The created module instance is mutable: host instances can be added through
-/// the `WasmEdge_ModuleInstanceAdd*` APIs until it is first used during
-/// execution (e.g. one of its host functions is invoked). After that it becomes
-/// finalized (immutable), and subsequent `WasmEdge_ModuleInstanceAdd*` calls
-/// fail with `WrongVMWorkflow`.
+/// the `WasmEdge_ModuleInstanceAdd*` APIs until its first registration in a
+/// store or a VM, or its first use in an execution (e.g. one of its host
+/// functions is invoked). After that it becomes finalized (immutable), and
+/// subsequent `WasmEdge_ModuleInstanceAdd*` calls fail with
+/// `WrongVMWorkflow`. A failed registration does not finalize it.
 ///
 /// The creation also fails if the runtime cannot start its reference heap. A
 /// later call tries again.
@@ -76,10 +78,12 @@ WasmEdge_ModuleInstanceCreate(const WasmEdge_String ModuleName)
 /// the finalizer, this pointer will be passed as the argument to the finalizer
 /// function.
 /// \param Finalizer the function to finalize the host data. It can run on any
-/// thread that releases the instance. It can start executions, but it cannot
+/// thread that drops the last thing that keeps the instance, for example the
+/// thread that ends the last importer. It can start executions, but it cannot
 /// wait for an asynchronous one, and it cannot reset or delete a VM or delete
 /// an executor. It must not wait for work of the host that needs the finalizer
-/// to return first.
+/// to return first. In this version, a delete during a call by name of a VM
+/// can leave the instance in memory, and then the finalizer does not run.
 ///
 /// \returns pointer to context, NULL if failed.
 WASMEDGE_CAPI_EXPORT extern WasmEdge_ModuleInstanceContext *
@@ -462,8 +466,8 @@ WasmEdge_ModuleInstanceListGlobal(const WasmEdge_ModuleInstanceContext *Cxt,
 /// destroying it.
 ///
 /// This function will fail with `WrongVMWorkflow` if the module instance has
-/// already been finalized, i.e. it has been used during execution and become
-/// immutable.
+/// already been finalized and become immutable. Its first registration in a
+/// store or a VM finalizes it, and so does its first use in an execution.
 ///
 /// If `FuncCxt` is NULL, for example because the function instance could not
 /// be created, this function returns `WrongVMWorkflow`. If a module instance
@@ -471,6 +475,17 @@ WasmEdge_ModuleInstanceListGlobal(const WasmEdge_ModuleInstanceContext *Cxt,
 /// failure, or `WrongInstanceAddress` for a NULL `FuncCxt`. A finalized module
 /// instance records nothing. A plugin module with a recorded failure is not
 /// used.
+///
+/// The function has two more refusals. In both, the caller still owns the
+/// function instance context. The first refusal is for a misuse: the caller
+/// must not use the module instance context after
+/// `WasmEdge_ModuleInstanceDelete`. The runtime detects this only while the
+/// instance still exists. Then, for an instance that is not finalized, this
+/// function returns `ModuleReleased` and records nothing. If the type of the
+/// function does not match its type in the module instance, this function
+/// returns `TypeMismatch`, and the module instance records the failure. This
+/// happens if a type index in the type of the function names another type in
+/// the module instance.
 ///
 /// This function is thread-safe.
 ///
@@ -492,8 +507,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddFunction(
 /// destroying it.
 ///
 /// This function will fail with `WrongVMWorkflow` if the module instance has
-/// already been finalized, i.e. it has been used during execution and become
-/// immutable.
+/// already been finalized and become immutable. Its first registration in a
+/// store or a VM finalizes it, and so does its first use in an execution.
 ///
 /// This function is thread-safe.
 ///
@@ -518,8 +533,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddTable(
 /// destroying it.
 ///
 /// This function will fail with `WrongVMWorkflow` if the module instance has
-/// already been finalized, i.e. it has been used during execution and become
-/// immutable.
+/// already been finalized and become immutable. Its first registration in a
+/// store or a VM finalizes it, and so does its first use in an execution.
 ///
 /// This function is thread-safe.
 ///
@@ -541,8 +556,8 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddMemory(
 /// destroying it.
 ///
 /// This function will fail with `WrongVMWorkflow` if the module instance has
-/// already been finalized, i.e. it has been used during execution and become
-/// immutable.
+/// already been finalized and become immutable. Its first registration in a
+/// store or a VM finalizes it, and so does its first use in an execution.
 ///
 /// This function is thread-safe.
 ///
@@ -564,6 +579,22 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_ModuleInstanceAddGlobal(
 /// __NOT__ be used.
 /// If the module instance has been registered in one or more store contexts,
 /// it will be automatically unregistered.
+/// The instance can live on after this call. An importer of the instance, or an
+/// execution of one of its functions that `WasmEdge_ExecutorAsyncInvoke`
+/// started, keeps it until the importer or the execution ends. The finalizer
+/// runs only then.
+///
+/// The runtime can also still reference the instance if a reference to one of
+/// its functions or tags left it, for example to the host or to a table of
+/// another module instance. In this version, such an instance stays in memory
+/// until the process exits, and its finalizer does not run. The same applies to
+/// each instance that it imports from, also if no reference left that instance.
+/// A later version frees these instances when it collects modules, and their
+/// finalizers run only then.
+///
+/// In this version, if you delete the instance during a call by name of a VM
+/// that runs it, the instance can stay in memory. Its finalizer then does not
+/// run.
 ///
 /// \param Cxt the WasmEdge_ModuleInstanceContext to destroy.
 WASMEDGE_CAPI_EXPORT extern void WasmEdge_ModuleInstanceDelete(
@@ -615,6 +646,10 @@ typedef WasmEdge_Result (*WasmEdge_HostFunc_t)(
 /// WasmEdge_FunctionTypeDelete(FuncType);
 /// ...
 /// ```
+///
+/// A function instance that no module instance owns is standalone. Add it to a
+/// module instance before any other thread uses it, or a reference to it. A
+/// retained function reference does not keep a standalone function instance.
 ///
 /// The creation also fails if the runtime cannot start its reference heap. A
 /// later call tries again.
@@ -693,6 +728,10 @@ typedef WasmEdge_Result (*WasmEdge_WrapFunc_t)(
 /// WasmEdge_FunctionTypeDelete(FuncType);
 /// ...
 /// ```
+///
+/// A function instance that no module instance owns is standalone. Add it to a
+/// module instance before any other thread uses it, or a reference to it. A
+/// retained function reference does not keep a standalone function instance.
 ///
 /// The creation also fails if the runtime cannot start its reference heap. A
 /// later call tries again.
@@ -891,10 +930,11 @@ WasmEdge_TableInstanceGetTableType(const WasmEdge_TableInstanceContext *Cxt)
 
 /// Get the reference value in a table instance.
 ///
-/// This function retains nothing. For a struct or an array, it gives a null
-/// reference of the nullable form of the reference type of the table. Use
-/// `WasmEdge_TableInstanceGetDataRetained` to get the object. Another reference
-/// is borrowed: a function reference is valid while its module instance is.
+/// This function retains nothing. For a struct, an array, or an exception, it
+/// gives a null reference of the nullable form of the reference type of the
+/// table. Use `WasmEdge_TableInstanceGetDataRetained` to get the value. Another
+/// reference is borrowed: a function reference is valid only while the owner of
+/// its module instance has not released it.
 ///
 /// \param Cxt the WasmEdge_TableInstanceContext.
 /// \param [out] Data the result reference value.
@@ -909,9 +949,9 @@ WasmEdge_TableInstanceGetData(const WasmEdge_TableInstanceContext *Cxt,
 
 /// Get the reference value in a table instance, and retain it.
 ///
-/// This function gives the real value. If it is a struct or an array, the
-/// executor retains it until the caller releases it. See
-/// `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
+/// This function gives the real value. If it is a struct, an array, an
+/// exception, or a function, the executor retains it until the caller releases
+/// it. See `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
 ///
 /// This function returns an error if a context or the `Data` is NULL, or if the
 /// offset is not in the table. Then it retains nothing.
@@ -1177,11 +1217,11 @@ WasmEdge_GlobalInstanceGetGlobalType(const WasmEdge_GlobalInstanceContext *Cxt)
 
 /// Get the value from a global instance.
 ///
-/// This function retains nothing. For a struct or an array, it gives a null
-/// reference of the nullable form of the value type of the global. Use
-/// `WasmEdge_GlobalInstanceGetValueRetained` to get the object. Another
-/// reference is borrowed: a function reference is valid while its module
-/// instance is.
+/// This function retains nothing. For a struct, an array, or an exception, it
+/// gives a null reference of the nullable form of the value type of the global.
+/// Use `WasmEdge_GlobalInstanceGetValueRetained` to get the value. Another
+/// reference is borrowed: a function reference is valid only while the owner of
+/// its module instance has not released it.
 ///
 /// \param Cxt the WasmEdge_GlobalInstanceContext.
 ///
@@ -1191,9 +1231,9 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Value WasmEdge_GlobalInstanceGetValue(
 
 /// Get the value from a global instance, and retain it.
 ///
-/// This function gives the real value. If it is a struct or an array, the
-/// executor retains it until the caller releases it. See
-/// `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
+/// This function gives the real value. If it is a struct, an array, an
+/// exception, or a function, the executor retains it until the caller releases
+/// it. See `WasmEdge_ExecutorReleaseRef`. Each call adds one retention.
 ///
 /// This function returns an error if a context or the `Value` is NULL. Then it
 /// retains nothing.

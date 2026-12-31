@@ -194,11 +194,15 @@ ComponentExecutor::instantiateModule(
     return Unexpect(Heap);
   }
   auto ModInst = std::make_unique<Runtime::Instance::ModuleInstance>("");
+  if (unlikely(ModInst->getNode() == nullptr)) {
+    spdlog::error(ErrCode::Value::AllocationFailed);
+    return Unexpect(ErrCode::Value::AllocationFailed);
+  }
   // A two-level import name resolves through the argument of the module
   // name, a core instance.
   Executor::CoreModuleFinder ModuleFinder = [&CompInst,
                                              Args](std::string_view ModName)
-      -> const Runtime::Instance::ModuleInstance * {
+      -> Expect<const Runtime::Instance::ModuleInstance *> {
     for (const auto &Arg : Args) {
       if (Arg.getName() == ModName) {
         auto Found = CompInst.getCoreModuleInstance(Arg.getIndex());
@@ -237,6 +241,10 @@ ComponentExecutor::instantiateInlineExports(
     return Unexpect(Heap);
   }
   auto ModInst = std::make_unique<Runtime::Instance::ModuleInstance>("");
+  if (unlikely(ModInst->getNode() == nullptr)) {
+    spdlog::error(ErrCode::Value::AllocationFailed);
+    return Unexpect(ErrCode::Value::AllocationFailed);
+  }
   uint32_t NumFuncs = 0, NumTables = 0, NumMems = 0, NumGlobs = 0, NumTags = 0;
   for (const auto &Exp : Exports) {
     const auto &SortIdx = Exp.getSortIdx();

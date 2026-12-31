@@ -11,6 +11,7 @@
 #include "gc/controller.h"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
+#include "runtime/escape.h"
 #include "runtime/refheap.h"
 #include "runtime/sharedstate.h"
 #include "system/winapi.h"
@@ -364,12 +365,18 @@ inline constexpr uint32_t getTakenCount(const WasmEdge_Value *Val,
 }
 
 // Helper function for the value of a getter that retains nothing. The host
-// would not know when an object goes, so it gets a null reference instead.
+// would not know when an object or an exception goes, so it gets a null
+// reference instead. The module of a function escapes.
 inline WasmEdge_Value genBorrowedValue(const ValVariant &Val,
                                        const ValType &T) noexcept {
-  if (T.isRefType() &&
-      Runtime::RefHeap::isDataOffset(Val.get<RefVariant>().getOffset())) {
-    return genWasmEdge_Value(RefVariant(), T.getNullableRef());
+  if (T.isRefType()) {
+    const auto Ref = Val.get<RefVariant>();
+    const uint64_t Off = Ref.getOffset();
+    if (Runtime::RefHeap::isDataOffset(Off) ||
+        Runtime::RefHeap::getObjectKind(Off) == Runtime::HeapKind::Exception) {
+      return genWasmEdge_Value(RefVariant(), T.getNullableRef());
+    }
+    Runtime::markEscaped(Ref, nullptr);
   }
   return genWasmEdge_Value(Val, T);
 }
@@ -474,7 +481,7 @@ template <typename T> inline WasmEdge_Async *genAsync(T &&Launch) noexcept {
 
 // Helper function for retrieving exported maps.
 template <typename T>
-inline uint32_t fillMap(const std::map<std::string, T *, std::less<>> &Map,
+inline uint32_t fillMap(const std::map<std::string, T, std::less<>> &Map,
                         WasmEdge_String *Names, const uint32_t Len) noexcept {
   uint32_t I = 0;
   for (auto &&Pair : Map) {
@@ -4014,14 +4021,19 @@ WasmEdge_VMGetFunctionTypeRegistered(const WasmEdge_VMContext *Cxt,
                                      const WasmEdge_String ModuleName,
                                      const WasmEdge_String FuncName) noexcept {
   if (Cxt) {
-    const auto *ModInst =
-        Cxt->VM.getStoreManager().findModule(genStrView(ModuleName));
-    if (ModInst != nullptr) {
-      const auto *FuncInst = ModInst->findFuncExports(genStrView(FuncName));
-      if (FuncInst != nullptr) {
-        return toFuncTypeCxt(&FuncInst->getFuncType());
-      }
-    }
+    // Another VM can delete the module when the lock of the store drops.
+    return Cxt->VM.getStoreManager().withModuleLocked(
+        genStrView(ModuleName),
+        [&](const auto *ModInst) -> const WasmEdge_FunctionTypeContext * {
+          if (ModInst != nullptr) {
+            const auto *FuncInst =
+                ModInst->findFuncExports(genStrView(FuncName));
+            if (FuncInst != nullptr) {
+              return toFuncTypeCxt(&FuncInst->getFuncType());
+            }
+          }
+          return nullptr;
+        });
   }
   return nullptr;
 }
@@ -4039,17 +4051,8 @@ WasmEdge_VMDeleteRegisteredModule(const WasmEdge_VMContext *Cxt,
     return; // Invalid input
   }
 
-  auto &VM = const_cast<WasmEdge_VMContext *>(Cxt)->VM;
-  auto &StoreMgr = VM.getStoreManager();
-  auto NameStr = genStrView(ModuleName);
-
-  // Unregister from VM
-  VM.unregisterModule(NameStr);
-
-  if (StoreMgr.findModule(NameStr)) {
-    // Unregister from StoreManager
-    StoreMgr.unregisterModule(NameStr);
-  }
+  const_cast<WasmEdge_VMContext *>(Cxt)->VM.unregisterModule(
+      genStrView(ModuleName));
 }
 
 WASMEDGE_CAPI_EXPORT void WasmEdge_VMForceDeleteRegisteredModule(

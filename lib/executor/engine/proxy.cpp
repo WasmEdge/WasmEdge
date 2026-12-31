@@ -508,7 +508,8 @@ Expect<void> Executor::proxyTableCopy(
   assuming(TabInstSrc);
 
   EXPECTED_TRY(auto Refs, TabInstSrc->getRefs(0, SrcOff + Len));
-  return TabInstDst->setRefs(Refs, DstOff, SrcOff, Len);
+  return TabInstDst->setRefs(Refs, DstOff, SrcOff, Len,
+                             TabInstSrc->getModule());
 }
 
 Expect<uint64_t>

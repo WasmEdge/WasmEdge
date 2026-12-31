@@ -48,6 +48,13 @@ constexpr PhaseWord unpackPhase(uint64_t Bits) noexcept {
           static_cast<CycleKind>((Bits >> 2) & 1)};
 }
 
+/// Gate of the module collections. While it is false, no release of a module
+/// requests a cycle, and no production code runs a module cycle.
+inline constexpr bool kModuleCollections = false;
+
+/// Number of pending modules from which on a release requests a cycle.
+inline constexpr uint64_t kPendingThreshold = 64;
+
 static_assert(std::atomic<uint64_t>::is_always_lock_free,
               "the phase word needs lock-free 64-bit atomic operations");
 

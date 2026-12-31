@@ -13,6 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "runtime/typetable.h"
+#include "../common/subprocess.h"
 #include "runtime/matcher.h"
 #include "runtime/refheap.h"
 #include "vm/vm.h"
@@ -348,33 +349,36 @@ TEST(TypeTableTest, FunctionReference) {
         0x02, 0x01, 0x02, 0x07, 0x08, 0x01, 0x04, 0x74, 0x65, 0x73, 0x74, 0x00,
         0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0xfb, 0x14, 0x01, 0x0b};
 
-    WasmEdge::Configure Conf;
-    Conf.addProposal(Proposal::GC);
-    WasmEdge::VM::VM VM(Conf);
-    ASSERT_TRUE(VM.registerModule("a"sv, Span<const Byte>(RefTestAWasm)));
-    ASSERT_TRUE(VM.loadWasm(RefTestBWasm));
-    ASSERT_TRUE(VM.validate());
-    ASSERT_TRUE(VM.instantiate());
-    const auto *ModA = VM.getStoreManager().findModule("a"sv);
-    ASSERT_NE(ModA, nullptr);
-    const auto *Func = ModA->findFuncExports("f"sv);
-    ASSERT_NE(Func, nullptr);
+    Subprocess::runWithPendingModules([&] {
+      WasmEdge::Configure Conf;
+      Conf.addProposal(Proposal::GC);
+      WasmEdge::VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("a"sv, Span<const Byte>(RefTestAWasm)));
+      ASSERT_TRUE(VM.loadWasm(RefTestBWasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
+      const auto *ModA = VM.getStoreManager().findModule("a"sv);
+      ASSERT_NE(ModA, nullptr);
+      const auto *Func = ModA->findFuncExports("f"sv);
+      ASSERT_NE(Func, nullptr);
 
-    auto Test = [&](const Runtime::Instance::FunctionInstance *F) -> uint32_t {
-      std::vector<ValVariant> Params = {RefVariant::makeFunc(F)};
-      auto R = VM.execute("test"sv, Params,
-                          std::vector<ValType>{ValType(TypeCode::FuncRef)});
-      EXPECT_TRUE(R);
-      if (!R) {
-        return 0U;
-      }
-      return (*R)[0].first.get<uint32_t>();
-    };
-    EXPECT_EQ(Test(Func), 1U);
-    auto Standalone = Runtime::Instance::FunctionInstance::create(
-        std::make_unique<I32Echo>());
-    ASSERT_TRUE(Standalone);
-    EXPECT_EQ(Test(Standalone->get()), 1U);
+      auto Test =
+          [&](const Runtime::Instance::FunctionInstance *F) -> uint32_t {
+        std::vector<ValVariant> Params = {RefVariant::makeFunc(F)};
+        auto R = VM.execute("test"sv, Params,
+                            std::vector<ValType>{ValType(TypeCode::FuncRef)});
+        EXPECT_TRUE(R);
+        if (!R) {
+          return 0U;
+        }
+        return (*R)[0].first.get<uint32_t>();
+      };
+      EXPECT_EQ(Test(Func), 1U);
+      auto Standalone = Runtime::Instance::FunctionInstance::create(
+          std::make_unique<I32Echo>());
+      ASSERT_TRUE(Standalone);
+      EXPECT_EQ(Test(Standalone->get()), 1U);
+    });
   }
 
   // A function matches only the type of the function.

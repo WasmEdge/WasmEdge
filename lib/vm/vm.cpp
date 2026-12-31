@@ -9,6 +9,7 @@
 #include "common/types.h"
 #include "executor/coredump.h"
 #include "executor/launch.h"
+#include "experimental/scope.hpp"
 #include "host/wasi/wasimodule.h"
 #include "plugin/plugin.h"
 #include "llvm/compiler.h"
@@ -16,6 +17,7 @@
 
 #include "validator/validator.h"
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <shared_mutex>
@@ -84,8 +86,8 @@ std::vector<Runtime::Instance::ModuleInstance *> VM::collectModuleInstances() {
     }
   };
   Add(ActiveModInst.get());
-  for (auto &Module : RegModInsts) {
-    Add(Module.get());
+  for (auto &Record : Registrations) {
+    Add(Record.Owned.get());
   }
   std::vector<HostRegistration> Hosts;
   for (const auto &Entry : BuiltInModInsts) {
@@ -192,17 +194,36 @@ void VM::unsafeLoadPlugInHosts(ModuleList &PlugIn) const {
   }
 }
 
+template <typename FuncT>
+Expect<void> VM::unsafeAddRegistration(std::string_view Name, FuncT &&Func) {
+  // The record comes first, so nothing can fail after the store has the entry.
+  Registrations.push_back({std::string(Name), 0, nullptr});
+  cxx20::scope_exit Drop([this]() noexcept { Registrations.pop_back(); });
+  EXPECTED_TRY(Func(Registrations.back()));
+  Drop.release();
+  // The name was free, so the entry of each older record of it is gone. Such a
+  // record is only of use if it owns a module.
+  const auto Newest = std::prev(Registrations.end());
+  Registrations.erase(std::remove_if(Registrations.begin(), Newest,
+                                     [&Newest](const Registration &Old) {
+                                       return !Old.Owned &&
+                                              Old.Name == Newest->Name;
+                                     }),
+                      Newest);
+  return {};
+}
+
 void VM::unsafeRegisterBuiltInHosts() {
   // Register all created WASI host modules.
   for (auto &It : BuiltInModInsts) {
-    ExecutorEngine.registerModule(StoreRef, *(It.second.get()));
+    unsafeRegisterInstance(It.second->getModuleName(), *It.second);
   }
 }
 
 void VM::unsafeRegisterPlugInHosts() {
   // Register all created module instances from plugins.
   for (auto &It : PlugInModInsts) {
-    ExecutorEngine.registerModule(StoreRef, *(It.get()));
+    unsafeRegisterInstance(It->getModuleName(), *It);
   }
 }
 
@@ -236,10 +257,11 @@ Expect<void> VM::unsafeRegisterModule(std::string_view Name,
   // Validate module.
   EXPECTED_TRY(ValidatorEngine.validate(Module));
   // Instantiate and register module.
-  EXPECTED_TRY(auto ModInst,
-               ExecutorEngine.registerModule(StoreRef, Module, Name));
-  RegModInsts.push_back(std::move(ModInst));
-  return {};
+  return unsafeAddRegistration(Name, [&](Registration &Record) -> Expect<void> {
+    EXPECTED_TRY(Record.Owned, ExecutorEngine.registerModule(StoreRef, Module,
+                                                             Name, &Record.Id));
+    return {};
+  });
 }
 
 Expect<void> VM::unsafeRegisterModule(std::string_view Name,
@@ -250,68 +272,51 @@ Expect<void> VM::unsafeRegisterModule(std::string_view Name,
   EXPECTED_TRY(unsafeLoadJITExecutable(Module));
 
   // Instantiate and register module.
-  EXPECTED_TRY(auto ModInst,
-               ExecutorEngine.registerModule(StoreRef, *Module, Name));
-
+  return unsafeAddRegistration(Name, [&](Registration &Record) -> Expect<void> {
+    EXPECTED_TRY(Record.Owned, ExecutorEngine.registerModule(StoreRef, *Module,
+                                                             Name, &Record.Id));
 #ifdef WASMEDGE_USE_LLVM
-  if (LazyEngine) {
-    LazyEngine->registerInstance(*ModInst, std::move(Module));
-  }
+    if (LazyEngine) {
+      LazyEngine->registerInstance(*Record.Owned, std::move(Module));
+    }
 #endif
-
-  RegModInsts.push_back(std::move(ModInst));
-  return {};
+    return {};
+  });
 }
 
 Expect<void>
 VM::unsafeRegisterModule(std::string_view Name,
                          const Runtime::Instance::ModuleInstance &ModInst) {
   unsafeRevertStageToValidated();
-  return ExecutorEngine.registerModule(StoreRef, ModInst, Name);
+  return unsafeRegisterInstance(Name, ModInst);
+}
+
+Expect<void>
+VM::unsafeRegisterInstance(std::string_view Name,
+                           const Runtime::Instance::ModuleInstance &ModInst) {
+  return unsafeAddRegistration(Name, [&](Registration &Record) {
+    return ExecutorEngine.registerModule(StoreRef, ModInst, Name, &Record.Id);
+  });
 }
 
 Expect<void> VM::unsafeUnregisterModule(std::string_view Name) {
-  auto InstIt = std::find_if(
-      RegModInsts.begin(), RegModInsts.end(),
-      [&Name](const std::unique_ptr<Runtime::Instance::ModuleInstance> &Inst) {
-        return Inst && Inst->getModuleName() == Name;
-      });
-  if (InstIt != RegModInsts.end()) {
-    auto *ModInst = (*InstIt).release();
-
-    if (ModInst) {
+  const auto Newest =
+      std::find_if(Registrations.rbegin(), Registrations.rend(),
+                   [Name](const Registration &R) { return R.Name == Name; });
+  if (Newest == Registrations.rend()) {
+    return Unexpect(ErrCode::Value::WrongVMWorkflow);
+  }
+  Registration Record = std::move(*Newest);
+  Registrations.erase(std::prev(Newest.base()));
+  StoreRef.removeRegistration(Record.Name, Record.Id);
+  if (auto *const ModInst = Record.Owned.release()) {
 #ifdef WASMEDGE_USE_LLVM
-      if (LazyEngine) {
-        LazyEngine->unregisterInstance(*ModInst);
-      }
+    if (LazyEngine) {
+      LazyEngine->unregisterInstance(*ModInst);
+    }
 #endif
-      ModInst->terminate();
-    }
-    return {};
+    ModInst->terminate();
   }
-  for (auto It = BuiltInModInsts.begin(); It != BuiltInModInsts.end(); ++It) {
-    if (It->second && It->second->getModuleName() == Name) {
-      auto *ModInst = It->second.release();
-      BuiltInModInsts.erase(It);
-
-      if (ModInst) {
-        ModInst->terminate();
-      }
-      return {};
-    }
-  }
-  for (auto It = PlugInModInsts.begin(); It != PlugInModInsts.end(); ++It) {
-    if (*It && (*It)->getModuleName() == Name) {
-      auto *ModInst = It->release();
-      PlugInModInsts.erase(It);
-
-      if (ModInst) {
-        ModInst->terminate();
-      }
-      return {};
-    }
-  }
-
   return {};
 }
 
@@ -628,13 +633,30 @@ Expect<std::vector<std::pair<ValVariant, ValType>>>
 VM::unsafeExecute(std::string_view ModName, std::string_view Func,
                   Span<const ValVariant> Params, Span<const ValType> ParamTypes,
                   Executor::AsyncCall *Call, uint32_t MaxResults) {
-  // Find module instance by name.
-  const auto *FindModInst = StoreRef.findModule(ModName);
+  // Find the module instance by name. The pin keeps it until the end of the
+  // call, also if another VM releases it.
+  using Runtime::Instance::ModuleInstance;
+  const auto Found = StoreRef.withModuleLocked(
+      ModName,
+      [](const ModuleInstance *ModInst) -> Expect<const ModuleInstance *> {
+        if (likely(ModInst != nullptr)) {
+          EXPECTED_TRY(ModInst->addAsyncPin());
+        }
+        return ModInst;
+      });
+  if (unlikely(!Found)) {
+    spdlog::error(Found.error());
+    spdlog::error(ErrInfo::InfoExecuting(ModName, Func));
+    return Unexpect(Found);
+  }
+  const auto *const FindModInst = *Found;
   if (unlikely(!FindModInst)) {
     spdlog::error(ErrCode::Value::WrongInstanceAddress);
     spdlog::error(ErrInfo::InfoExecuting(ModName, Func));
     return Unexpect(ErrCode::Value::WrongInstanceAddress);
   }
+  const cxx20::scope_exit Unpin(
+      [FindModInst]() noexcept { FindModInst->releaseAsyncPin(); });
   // Execute function and return values using the module instance.
   return unsafeExecute(FindModInst, Func, Params, ParamTypes, Call, MaxResults);
 }
@@ -721,12 +743,18 @@ void VM::unsafeCleanup(RetiredModules &Retired) {
 
   // No step up to the registrations can fail.
   std::swap(ActiveModInst, Retired.Active);
-  std::swap(RegModInsts, Retired.Registered);
+  std::swap(Registrations, Retired.Registered);
   std::swap(BuiltInModInsts, Retired.BuiltIn);
   std::swap(PlugInModInsts, Retired.PlugIn);
   Mod.reset();
   Stage = VMStage::Inited;
-  StoreRef.reset();
+  if (Store) {
+    StoreRef.reset();
+  } else {
+    for (const auto &Record : Retired.Registered) {
+      StoreRef.removeRegistration(Record.Name, Record.Id);
+    }
+  }
   Stat.clear();
   LoaderEngine.reset();
 #ifdef WASMEDGE_USE_LLVM

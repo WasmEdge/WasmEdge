@@ -120,7 +120,8 @@ public:
   /// collector until it ends, as by `GC::Controller::registerStack`.
   StackManager(GC::Controller &Ctrl, GC::PendingExnRecord **Current) noexcept
       : StackManager() {
-    Reg.emplace(Ctrl, ValueStack, Current);
+    Reg.emplace(Ctrl, ValueStack, Current,
+                GC::FrameSource{&FrameStack, forEachFrameModule});
   }
   ~StackManager() = default;
 
@@ -447,6 +448,16 @@ private:
     Widths.resize(ValueStack.size());
     recordWrite(To, Widths[From]);
 #endif
+  }
+
+  /// The visitor of the `GC::FrameSource` of `FrameStack`.
+  static void forEachFrameModule(const void *List, GC::FrameSource::VisitFn F,
+                                 void *Data) {
+    for (const auto &Entry : *static_cast<const std::vector<Frame> *>(List)) {
+      if (Entry.Module != nullptr) {
+        F(Data, *Entry.Module);
+      }
+    }
   }
 
   /// Erase the entries from `Begin` to `End`, and move the later ones down.

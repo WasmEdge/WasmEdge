@@ -56,8 +56,8 @@ void PendingExnRecord::clear() noexcept {
 }
 
 Registration::Registration(Controller &C, std::vector<ValVariant> &S,
-                           PendingExnRecord **Current) noexcept
-    : Ctrl(C), Stack(S), CurrentExn(Current) {
+                           PendingExnRecord **Current, FrameSource F) noexcept
+    : Ctrl(C), Stack(S), Frames(F), CurrentExn(Current) {
   if (CurrentExn != nullptr) {
     SavedExn = std::exchange(*CurrentExn, &PendingExn);
   }
@@ -224,8 +224,9 @@ Controller::~Controller() noexcept {
 }
 
 Registration Controller::registerStack(std::vector<ValVariant> &Stack,
-                                       PendingExnRecord **Current) noexcept {
-  return Registration(*this, Stack, Current);
+                                       PendingExnRecord **Current,
+                                       FrameSource Frames) noexcept {
+  return Registration(*this, Stack, Current, Frames);
 }
 
 std::optional<MutatorState> Controller::currentMutatorState() noexcept {
@@ -452,12 +453,12 @@ bool Controller::driveCycle() noexcept {
   }
   const uint32_t Before =
       PollWord.fetch_and(~kRequestBit, std::memory_order_relaxed);
-  return (Before & kRequestBit) == 0 || runCycle();
+  return (Before & kRequestBit) == 0 || runCycle(CycleKind::Object);
 }
 
-bool Controller::runCycle() noexcept {
+bool Controller::runCycle(CycleKind Kind) noexcept {
   NextAutoCycle.store(getNextAutoCycle(), std::memory_order_relaxed);
-  return Alloc.runCycle();
+  return Alloc.runCycle(Kind);
 }
 
 bool Controller::commitCycle() noexcept {
@@ -473,7 +474,7 @@ void Controller::runAutoCycle() noexcept {
   // Another thread can run a cycle before this one has the token.
   if (isAutoCycleDue()) {
     PollWord.fetch_and(~kRequestBit, std::memory_order_relaxed);
-    runCycle();
+    runCycle(CycleKind::Object);
   }
 }
 
@@ -495,7 +496,7 @@ void Controller::handleRequest(bool Here) noexcept {
   }
 }
 
-bool Controller::collect() noexcept {
+bool Controller::collect(CycleKind Kind) noexcept {
   if (ownsToken()) {
     return false;
   }
@@ -503,7 +504,7 @@ bool Controller::collect() noexcept {
   if (!Window) {
     return false;
   }
-  return runCycle();
+  return runCycle(Kind);
 }
 
 bool Controller::makeRoom() noexcept { return collect(); }

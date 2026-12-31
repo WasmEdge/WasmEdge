@@ -323,7 +323,8 @@ public:
   ~HeldCycle() { finish(); }
 
   void start(std::function<void()> GC::Allocator::Hooks::*Hook =
-                 &GC::Allocator::Hooks::PreTerminationCAS) {
+                 &GC::Allocator::Hooks::PreTerminationCAS,
+             GC::CycleKind Kind = GC::CycleKind::Object) {
     GC::Allocator::Hooks H;
     H.*Hook = [this] {
       if (!Used.exchange(true)) {
@@ -332,7 +333,8 @@ public:
       }
     };
     getProcessController().getAllocator().setHooks(std::move(H));
-    Driver = std::thread([] { EXPECT_TRUE(getProcessController().collect()); });
+    Driver = std::thread(
+        [Kind] { EXPECT_TRUE(getProcessController().collect(Kind)); });
     waitFor([this] { return Paused.load(); });
   }
   void finish() {

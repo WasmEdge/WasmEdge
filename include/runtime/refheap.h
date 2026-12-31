@@ -85,10 +85,18 @@ struct alignas(16) HeapHeader {
   uint32_t Length;
   /// Owner count of a SharedHeapPtr.
   std::atomic<uint32_t> RefCount{0};
-  /// Reserved for the garbage collector. The fields keep their place because
-  /// compiled code reads the header at fixed positions.
-  uint32_t AllNext;
-  uint32_t GrayNext;
+  /// Slot offset of the next object of the all-object list of the collector. In
+  /// a function slot, the forward link of the deferred or the retiring list. In
+  /// an exception slot, the node generation of the module of the tag, which a
+  /// reader with no lock loads in the same way as `GrayNext`.
+  std::atomic<uint32_t> AllNext{0};
+  /// In a struct or array slot, the link of the gray list of the collector. In
+  /// a function slot, the node index of the module that owns the function, or 0
+  /// if no module owns it. In a retiring function slot, the backward link of
+  /// the retiring list. So a reader with no lock loads `Generation` after this
+  /// field, and ignores the field if the generation is not the expected one. In
+  /// an exception slot, the node index of the module of the tag, or 0.
+  std::atomic<uint32_t> GrayNext{0};
   /// Generation of the live object, or 0 while the slot is not live.
   std::atomic<uint32_t> Generation{0};
 };
@@ -180,6 +188,20 @@ public:
   /// Bit of the state word of an object slot between its reservation and its
   /// commit.
   static constexpr uint16_t kReservedFlag = 0x0004;
+  /// Bit of the state word of a function slot whose reference passed the escape
+  /// check while no module owned the function. It stays set until the slot is
+  /// free. The adoption of the function reads it.
+  static constexpr uint16_t kHandedOutFlag = 0x0008;
+  /// Bit of the state word of a function slot whose free began during a module
+  /// cycle. The slot is not free before that cycle and the destructor of the
+  /// function end. The phase gate guards this bit and the two below.
+  static constexpr uint16_t kDeferredFlag = 0x0010;
+  /// Bit of the state word of a deferred slot whose cycle ended before the
+  /// destructor returned.
+  static constexpr uint16_t kRetiringFlag = 0x0020;
+  /// Bit of the state word of a deferred slot whose destructor returned before
+  /// the cycle ended.
+  static constexpr uint16_t kDestroyedFlag = 0x0040;
 
   /// Address mode that `getGlobal` tries first.
   static HeapMode getDefaultMode() noexcept;
@@ -443,8 +465,10 @@ public:
   Expect<uint64_t> allocate(HeapKind Kind, uint64_t Size) noexcept;
 
   /// Free the slot at `Off`. The caller already destroyed the object. The free
-  /// of a data slot also does the work of finishSweep. A slot that is free or
-  /// reserved does not change.
+  /// of a data slot also does the work of finishSweep. In a heap with a
+  /// controller, the free of a function slot takes the phase gate, and the
+  /// caller first ends its `Generation`, as destroy does, or the marker cannot
+  /// read the slot. A slot that is free or reserved does not change.
   WASMEDGE_EXPORT void free(uint64_t Off) noexcept;
 
   /// Header of the live slot at `Off`, or null.
@@ -459,6 +483,12 @@ public:
   /// wrap of the generations of a data block. A table, a global, or a field
   /// stores the word and does not keep the object alive.
   WASMEDGE_EXPORT HeapHeader *getHeader(uint64_t Off) const noexcept;
+
+  /// Header of the function slot at `Off` that a marker of the present module
+  /// cycle can read, or null: the slot is live, or its free began in this
+  /// cycle. The caller holds the phase gate, so no reservation takes a slot
+  /// whose free began.
+  HeapHeader *findReadableFunction(uint64_t Off) const noexcept;
 
   /// Object of the live slot of `Kind` at `Off`, or null.
   void *decodeObject(HeapKind Kind, uint64_t Off) const noexcept;
@@ -729,6 +759,11 @@ private:
   WASMEDGE_EXPORT void rollbackData(const DataView &View) noexcept;
 
   WASMEDGE_EXPORT void rollbackObject(const DataView &View) noexcept;
+  /// Whether the collector frees the slot at `Off`: a function slot of a heap
+  /// with a controller.
+  bool isCollectorFreed(uint64_t Off) const noexcept {
+    return Ctrl != nullptr && getObjectKind(Off) == HeapKind::Function;
+  }
   void freeObject(uint64_t Off) noexcept;
   /// Clear the object slot `Slot` and put it on the free list, unless its
   /// generations ran out. Call it with the mutex of `P` held.
@@ -762,6 +797,10 @@ private:
   /// object lists of the collector, because it checks nothing.
   HeapHeader &getHeaderAt(uint32_t SlotOff) const noexcept {
     return *reinterpret_cast<HeapHeader *>(getDataAddr(SlotOff));
+  }
+  /// Same for an object slot, live or not.
+  HeapHeader &getObjectHeaderAt(uint32_t SlotOff) const noexcept {
+    return *reinterpret_cast<HeapHeader *>(getObjectAddr(SlotOff));
   }
 
   /// Members that lookups read and that do not change after the creation.

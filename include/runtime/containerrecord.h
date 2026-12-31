@@ -19,6 +19,7 @@
 #include "common/errcode.h"
 #include "common/span.h"
 #include "common/types.h"
+#include "gc/moduleregistry.h"
 
 #include <atomic>
 #include <cstdint>
@@ -51,11 +52,16 @@ WASMEDGE_EXPORT bool canHoldObject(const ValType &Type,
 /// segment. The container embeds its record, so a registration allocates
 /// nothing and cannot fail.
 ///
-/// The references of a registered container are roots. Only a container that
-/// can hold a struct or an array registers. It does so at the end of its
+/// Each container of a reference type registers. It does so at the end of its
 /// constructor, or at its first heap reference, import, or adoption if the
 /// reference heap could not start before. So a container that is not registered
 /// holds only null, i31, and numeric values.
+///
+/// The references of a registered container are roots of an object cycle, which
+/// visits only the containers that can hold a struct or an array. A registered
+/// container is also on the list of the node of its owner. A module cycle
+/// visits it when it traces that node, and a container with no such node as a
+/// root.
 class ContainerRecord {
 public:
   enum class Kind : uint8_t { Table, Global, Element };
@@ -71,9 +77,14 @@ public:
   bool isRegistered() const noexcept {
     return Alloc.load(std::memory_order_acquire) != nullptr;
   }
-  /// Whether the container can hold a struct or an array.
+  /// Whether the container has a reference type, so that it registers.
+  bool holdsRefs() const noexcept { return HoldsRefs; }
+  /// Whether the container can hold a struct or an array, so that an object
+  /// cycle visits it.
   bool scansObjects() const noexcept { return Scans; }
-  /// The module that owns the container, or null.
+  /// The module that owns the container, or null. A registered container loses
+  /// its owner when the module ends first. No thread uses the container while
+  /// its module ends.
   const Instance::ModuleInstance *getOwner() const noexcept { return Owner; }
 
   /// Entry lock: keeps the storage and the size of the container stable. A
@@ -115,7 +126,7 @@ public:
 
   /// End of the constructor of the container, which has its initial values.
   /// Sets the owner, resolves the value type `Type` through it, and registers
-  /// the container if it can hold an object and the reference heap can start.
+  /// the container if it has a reference type and the reference heap can start.
   /// With no owner, a typed reference counts as one that can hold an object.
   WASMEDGE_EXPORT void publish(const ValType &Type,
                                const Instance::ModuleInstance *Mod) noexcept;
@@ -126,7 +137,7 @@ public:
   /// Before a store of `Refs` in the container: register it if this is its
   /// first heap reference.
   void prepareStore(Span<const RefVariant> Refs) noexcept {
-    if (unlikely(Scans && !isRegistered())) {
+    if (unlikely(HoldsRefs && !isRegistered())) {
       registerForStore(Refs);
     }
   }
@@ -139,8 +150,14 @@ public:
   /// from the last one to the first if `Dst` is above `Src`, so the two ranges
   /// can overlap. The calling thread is a running mutator, after
   /// `prepareImport` or `prepareStore`.
+  ///
+  /// `From` is the owner of the container of `Src`, or null. Each reference
+  /// passes `markEscaped` before its store, except if `From` also owns this
+  /// container: a reference of another module passed the check when it entered
+  /// the module.
   WASMEDGE_EXPORT void copyRefs(RefVariant *Dst, const RefVariant *Src,
-                                uint64_t Count) noexcept;
+                                uint64_t Count,
+                                const Instance::ModuleInstance *From) noexcept;
   /// Store `New` in `Count` slots of the container from `Dst` on, each as by
   /// `storeRef`. The calling thread is a running mutator, after
   /// `prepareStore`.
@@ -157,12 +174,13 @@ public:
   /// Before another module uses the container, or before a store under the
   /// entry lock of another container: register it. The owner stays.
   void prepareImport() noexcept {
-    if (unlikely(Scans && !isRegistered())) {
+    if (unlikely(HoldsRefs && !isRegistered())) {
       registerLate();
     }
   }
   /// Make `Mod` the owner. No other thread uses the container before. If the
-  /// collector can run a cycle, the thread is a running mutator.
+  /// collector can run a cycle, the thread is a running mutator. Can wait for a
+  /// visit of the container.
   WASMEDGE_EXPORT void adopt(const Instance::ModuleInstance &Mod) noexcept;
 
 private:
@@ -171,14 +189,23 @@ private:
 
   WASMEDGE_EXPORT void registerForStore(Span<const RefVariant> Refs) noexcept;
   WASMEDGE_EXPORT void registerLate() noexcept;
+  /// Set the owner and its node. The container is on no list of a node.
+  void setOwner(const Instance::ModuleInstance *Mod) noexcept;
 
   const void *const ThisContainer;
   const Kind ThisKind;
+  bool HoldsRefs = false;
   bool Scans = false;
   const Instance::ModuleInstance *Owner = nullptr;
   mutable std::shared_mutex EntryMtx;
 
-  // The mutex of the container registry guards the fields below.
+  // The mutex of the container registry guards the fields below. No other
+  // thread knows the container before its first registration.
+
+  /// Node of the owner, or null for a container with no owner, with an owner
+  /// that has no node, or with no reference type. The node is valid while the
+  /// module lives. The end of the module resets the field.
+  GC::ModuleNode *OwnerNode = nullptr;
 
   /// The registry, or null if the container is not registered or is closed.
   std::atomic<GC::Allocator *> Alloc{nullptr};
@@ -188,6 +215,9 @@ private:
   uint64_t VisitSeq = 0;
   ContainerRecord *Prev = nullptr;
   ContainerRecord *Next = nullptr;
+  /// Links of the list of `OwnerNode`.
+  ContainerRecord *OwnerPrev = nullptr;
+  ContainerRecord *OwnerNext = nullptr;
 };
 
 } // namespace Runtime

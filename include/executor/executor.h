@@ -197,9 +197,11 @@ public:
   /// Getter for configuration.
   const Configure &getConfigure() const { return Conf; }
 
-  /// Resolve the imports of a core module by module name.
+  /// Resolve the imports of a core module by module name. A null value means
+  /// that no module has the name. An error means that the module exists but
+  /// cannot be imported.
   using CoreModuleFinder =
-      std::function<const Runtime::Instance::ModuleInstance *(
+      std::function<Expect<const Runtime::Instance::ModuleInstance *>(
           std::string_view)>;
 
   /// Instantiate a WASM Module as an anonymous module instance. `Stop` is the
@@ -216,19 +218,23 @@ public:
                                  const AST::Module &Mod,
                                  StopState *Stop = nullptr);
 
-  /// Instantiate and register a WASM module as a named module instance.
+  /// Instantiate and register a WASM module as a named module instance. A
+  /// success writes the id of the registration to `Id` if it is not null, also
+  /// in the two functions below.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
   registerModule(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
-                 std::string_view Name);
+                 std::string_view Name, Runtime::RegistrationId *Id = nullptr);
 
   /// Register an instantiated module as a named module instance.
   Expect<void> registerModule(Runtime::StoreManager &StoreMgr,
-                              const Runtime::Instance::ModuleInstance &ModInst);
+                              const Runtime::Instance::ModuleInstance &ModInst,
+                              Runtime::RegistrationId *Id = nullptr);
 
   /// Register an instantiated module under the given alias name.
   Expect<void> registerModule(Runtime::StoreManager &StoreMgr,
                               const Runtime::Instance::ModuleInstance &ModInst,
-                              std::string_view Name);
+                              std::string_view Name,
+                              Runtime::RegistrationId *Id = nullptr);
 
   /// Register a host function which will be invoked before calling a
   /// host function. Each call runs its own copy of `HostFunc`. The last copy
@@ -252,12 +258,13 @@ public:
 
   /// Invoke a WASM function by function instance. `Call` is the async call that
   /// invokes the function, or null. It reserved the roots of the results. With
-  /// no async call, the executor retains each struct and each array in the
-  /// returned vector, also one of the type externref, until the caller releases
-  /// it. The vector has only the first `MaxResults` results. The call discards
-  /// the others and never retains them, so the caller gets no struct or array
-  /// without a root. If `Task` is not null, the call runs on this component
-  /// thread and stops with the stop state that the thread has at the time.
+  /// no async call, the executor retains each struct, array, exception, and
+  /// function in the returned vector, also one of the type externref, until the
+  /// caller releases it. The vector has only the first `MaxResults` results.
+  /// The call discards the others and never retains them, so the caller gets no
+  /// such reference without a root. If `Task` is not null, the call runs on
+  /// this component thread and stops with the stop state that the thread has at
+  /// the time.
   Expect<std::vector<std::pair<ValVariant, ValType>>>
   invoke(const Runtime::Instance::FunctionInstance *FuncInst,
          Span<const ValVariant> Params, Span<const ValType> ParamTypes,
@@ -265,10 +272,13 @@ public:
          const Runtime::Component::Thread *Task = nullptr,
          uint32_t MaxResults = UINT32_MAX);
 
-  // The executor retains a struct or an array with a host root, which it owns
-  // until a release. Each retention makes one root. A null reference, an i31, a
-  // function, and the box of a host pointer get no root. The callers of the
-  // functions below hold no leaf lock and no lock of the collector.
+  // The executor retains a struct, an array, an exception, or a function with a
+  // host root, which it owns until a release. Each retention makes one root. A
+  // null reference, an i31, and the box of a host pointer get no root. The
+  // callers of the functions below hold no leaf lock and no lock of the
+  // collector. In this version, an exception reference is valid only while the
+  // module instance that first caught the exception exists. If that instance is
+  // not the one of the tag, a retention does not keep it.
 
   /// End one root of this executor on the object of `Ref`. Returns false and
   /// does nothing if there is none, so a second release or a value that this
@@ -351,11 +361,12 @@ private:
 
   /// \name Functions for instantiation.
   /// @{
-  /// Instantiation of Module Instance.
+  /// Instantiation of Module Instance. With a name, it also registers the
+  /// module, and writes the id of the registration to `Id` if it is not null.
   Expect<std::unique_ptr<Runtime::Instance::ModuleInstance>>
   instantiate(Runtime::StoreManager &StoreMgr, const AST::Module &Mod,
               std::optional<std::string_view> Name = std::nullopt,
-              StopState *Stop = nullptr);
+              StopState *Stop = nullptr, Runtime::RegistrationId *Id = nullptr);
 
   /// Instantiation of Imports.
   Expect<void> instantiate(const CoreModuleFinder &ModuleFinder,

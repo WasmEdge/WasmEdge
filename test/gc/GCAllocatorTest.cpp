@@ -27,7 +27,10 @@
 #include "gc/controller.h"
 #include "gc/phase.h"
 #include "runtime/containerrecord.h"
+#include "runtime/escape.h"
 #include "runtime/instance/elem.h"
+#include "runtime/instance/exception.h"
+#include "runtime/instance/function.h"
 #include "runtime/instance/global.h"
 #include "runtime/instance/module.h"
 #include "runtime/instance/table.h"
@@ -45,6 +48,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -88,12 +92,12 @@ private:
 /// holds that cycle.
 template <typename Fn>
 void collectWithPause(Env &E, std::function<void()> GC::Allocator::Hooks::*Hook,
-                      Fn &&F) {
+                      Fn &&F, GC::CycleKind Kind = GC::CycleKind::Object) {
   Latch Pause;
   GC::Allocator::Hooks H;
   H.*Hook = [&] { Pause.pause(); };
   E.alloc().setHooks(std::move(H));
-  std::thread Driver([&] { EXPECT_TRUE(E.Ctrl->collect()); });
+  std::thread Driver([&] { EXPECT_TRUE(E.Ctrl->collect(Kind)); });
   Pause.waitForPause();
   F();
   Pause.resume();
@@ -125,6 +129,7 @@ void moveTo(Env &E, ContainerRecord &R) {
 }
 
 const AST::TableType kAnyTable(kAnyRef, 1);
+const AST::TableType kFuncTable(TypeCode::FuncRef, 1);
 const AST::GlobalType kAnyGlobal(kAnyRef, ValMut::Var);
 
 TEST(GCAllocatorTest, UnreachedStructIsFreed) {
@@ -1347,18 +1352,190 @@ TEST(GCAllocatorTest, ContainerPredicate) {
     Check(ValType(Null, 0U), FuncId, false);
   }
 
-  // The record keeps the result, and only a container that can hold an object
-  // registers.
+  // The record keeps the result. Each container of a reference type registers,
+  // and an object cycle reads the list of those that can hold an object.
+  const auto &Alloc = getProcessController().getAllocator();
   TableInstance Objects(kAnyTable);
+  EXPECT_TRUE(Objects.getContainerRecord().holdsRefs());
   EXPECT_TRUE(Objects.getContainerRecord().scansObjects());
   EXPECT_TRUE(Objects.getContainerRecord().isRegistered());
-  TableInstance Funcs(AST::TableType(TypeCode::FuncRef, 1));
-  EXPECT_FALSE(Funcs.getContainerRecord().scansObjects());
-  EXPECT_FALSE(Funcs.getContainerRecord().isRegistered());
+  EXPECT_TRUE(GCAccess::isOnObjectList(Alloc, Objects.getContainerRecord()));
+  for (const auto Heap : {TypeCode::FuncRef, TypeCode::ExnRef}) {
+    TableInstance Others(AST::TableType(ValType(TypeCode::RefNull, Heap), 1));
+    EXPECT_TRUE(Others.getContainerRecord().holdsRefs());
+    EXPECT_FALSE(Others.getContainerRecord().scansObjects());
+    EXPECT_TRUE(Others.getContainerRecord().isRegistered());
+    EXPECT_FALSE(GCAccess::isOnObjectList(Alloc, Others.getContainerRecord()));
+  }
   GlobalInstance Number(AST::GlobalType(ValType(TypeCode::I32), ValMut::Const),
                         uint32_t(1));
+  EXPECT_FALSE(Number.getContainerRecord().holdsRefs());
   EXPECT_FALSE(Number.getContainerRecord().scansObjects());
   EXPECT_FALSE(Number.getContainerRecord().isRegistered());
+}
+
+TEST(GCAllocatorTest, ContainersListByOwner) {
+  // Test the list of the containers on the node of their module.
+  //
+  //   1.  Each container of a reference type is on it. A numeric global is not.
+  //   2.  A table with no module has no owner node.
+  //   3.  A container leaves the list when it ends, from any position.
+  //   4.  A late registration uses the owner of the record.
+  //   5.  An adoption moves a table and keeps its one registration.
+  //   6.  A table that outlives its module loses its owner, and the next module
+  //       of the node starts with an empty list.
+  using List = std::vector<const ContainerRecord *>;
+  auto &A = getProcessController().getAllocator();
+  auto Mod = std::make_unique<ModuleInstance>("m");
+  const auto *const Node = Mod->getNode();
+  ASSERT_NE(Node, nullptr);
+  EXPECT_EQ(Node->Containers, nullptr);
+
+  // 1. Each container of a reference type is on it.
+  std::optional<TableInstance> Funcs, Objects;
+  std::optional<GlobalInstance> Glob;
+  std::optional<ElementInstance> Elem;
+  Funcs.emplace(Mod.get(), kFuncTable, RefVariant());
+  Objects.emplace(Mod.get(), kAnyTable, RefVariant());
+  Glob.emplace(Mod.get(), kAnyGlobal, makeCleanVal(RefVariant()));
+  Elem.emplace(Mod.get(), 0, ValType(TypeCode::FuncRef),
+               Span<const RefVariant>());
+  const GlobalInstance Number(
+      Mod.get(), AST::GlobalType(ValType(TypeCode::I32), ValMut::Const),
+      uint32_t(1));
+  auto &FuncsRec = Funcs->getContainerRecord();
+  const auto &ObjectsRec = Objects->getContainerRecord();
+  const auto &GlobRec = Glob->getContainerRecord();
+  const auto &ElemRec = Elem->getContainerRecord();
+  EXPECT_EQ(GCAccess::getContainers(*Node),
+            (List{&ElemRec, &GlobRec, &ObjectsRec, &FuncsRec}));
+  for (const auto *R : List{&ElemRec, &GlobRec, &ObjectsRec, &FuncsRec}) {
+    EXPECT_EQ(GCAccess::getOwnerNode(*R), Node);
+  }
+  EXPECT_EQ(GCAccess::getOwnerNode(Number.getContainerRecord()), nullptr);
+
+  // 2. A table with no module has no owner node.
+  auto Host = std::make_unique<TableInstance>(kFuncTable);
+  auto &HostRec = Host->getContainerRecord();
+  EXPECT_TRUE(HostRec.isRegistered());
+  EXPECT_EQ(GCAccess::getOwnerNode(HostRec), nullptr);
+
+  // 3. A container leaves the list when it ends, from any position.
+  Glob.reset();
+  EXPECT_EQ(GCAccess::getContainers(*Node),
+            (List{&ElemRec, &ObjectsRec, &FuncsRec}));
+  Elem.reset();
+  EXPECT_EQ(GCAccess::getContainers(*Node), (List{&ObjectsRec, &FuncsRec}));
+
+  // 4. A late registration uses the owner of the record.
+  A.unregisterContainer(FuncsRec);
+  EXPECT_EQ(GCAccess::getContainers(*Node), List{&ObjectsRec});
+  FuncsRec.prepareImport();
+  EXPECT_EQ(GCAccess::getContainers(*Node), (List{&FuncsRec, &ObjectsRec}));
+
+  // 5. An adoption moves a table and keeps its one registration.
+  {
+    ModuleInstance User("user");
+    auto Owned =
+        std::make_unique<TableInstance>(Mod.get(), kAnyTable, RefVariant());
+    const auto &OwnedRec = Owned->getContainerRecord();
+    EXPECT_EQ(GCAccess::getContainers(*Node).size(), 3U);
+    ASSERT_TRUE(User.addHostTable("owned", std::move(Owned)));
+    ASSERT_TRUE(User.addHostTable("host", std::move(Host)));
+    EXPECT_EQ(GCAccess::getContainers(*Node), (List{&FuncsRec, &ObjectsRec}));
+    EXPECT_EQ(GCAccess::getContainers(*User.getNode()),
+              (List{&HostRec, &OwnedRec}));
+    for (const auto *R : List{&HostRec, &OwnedRec}) {
+      EXPECT_EQ(GCAccess::getOwnerNode(*R), User.getNode());
+      EXPECT_EQ(R->getOwner(), &User);
+      EXPECT_EQ(GCAccess::countRegistrations(A, *R), 1U);
+    }
+  }
+
+  // 6. A table that outlives its module loses its owner.
+  Mod.reset();
+  for (const auto *R : List{&FuncsRec, &ObjectsRec}) {
+    EXPECT_TRUE(R->isRegistered());
+    EXPECT_EQ(R->getOwner(), nullptr);
+    EXPECT_EQ(GCAccess::getOwnerNode(*R), nullptr);
+  }
+  const ModuleInstance Next("next");
+  ASSERT_EQ(Next.getNode(), Node);
+  EXPECT_EQ(Node->Containers, nullptr);
+}
+
+TEST(GCAllocatorTest, ObjectCycleSkipsFuncTables) {
+  // Test that an object cycle visits a table of objects, and no table of
+  // functions. A table of functions that ends while the cycle marks defers
+  // nothing: its end does not read the entries, so it does not wait for the
+  // entry lock.
+  GC_TEST_ENV(E);
+  TableInstance Funcs(kFuncTable);
+  TableInstance Objects(kAnyTable);
+  auto &FuncsRec = Funcs.getContainerRecord();
+  auto &ObjectsRec = Objects.getContainerRecord();
+  moveTo(E, FuncsRec);
+  moveTo(E, ObjectsRec);
+  collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, [&] {
+    TableInstance Late(kFuncTable);
+    auto &LateRec = Late.getContainerRecord();
+    moveTo(E, LateRec);
+    std::atomic<bool> Done{false};
+    auto Entries = LateRec.lockExclusive();
+    std::thread Ender([&] {
+      E.alloc().unregisterContainer(LateRec);
+      Done.store(true);
+    });
+    const auto Limit =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    waitFor([&] {
+      return Done.load() || std::chrono::steady_clock::now() > Limit;
+    });
+    EXPECT_TRUE(Done.load());
+    EXPECT_EQ(E.alloc().getPhase().Current, GC::Phase::Marking);
+    Entries.unlock();
+    Ender.join();
+  });
+  EXPECT_EQ(GCAccess::getVisitSeq(ObjectsRec), E.alloc().getPhase().Seq);
+  EXPECT_NE(GCAccess::getVisitSeq(ObjectsRec), 0U);
+  EXPECT_EQ(GCAccess::getVisitSeq(FuncsRec), 0U);
+}
+
+TEST(GCAllocatorTest, OwnerListRacesCycles) {
+  // Test threads that make tables of one module, let another module adopt some
+  // of them, and end them, while cycles run. Best-effort race.
+  auto &C = getProcessController();
+  constexpr uint32_t kThreads = 4;
+  constexpr uint32_t kRounds = 200;
+  const ModuleInstance Shared("shared");
+  std::atomic<uint32_t> Active{kThreads};
+  std::vector<std::thread> Threads;
+  for (uint32_t T = 0; T < kThreads; ++T) {
+    Threads.emplace_back([&] {
+      const cxx20::scope_exit Leave([&Active]() noexcept { --Active; });
+      std::vector<ValVariant> Stack;
+      const auto Reg = C.registerStack(Stack);
+      for (uint32_t I = 0; I < kRounds; ++I) {
+        const AST::TableType Type(
+            I % 2 == 0 ? ValType(TypeCode::FuncRef) : kAnyRef, 1);
+        std::optional<TableInstance> Outliving;
+        ModuleInstance User("user");
+        Outliving.emplace(&User, Type, RefVariant());
+        const TableInstance Kept(&Shared, Type, RefVariant());
+        EXPECT_TRUE(User.addHostTable(
+            "t", std::make_unique<TableInstance>(&Shared, Type, RefVariant())));
+        EXPECT_EQ(GCAccess::getContainers(*User.getNode()).size(), 2U);
+        C.gcSafepoint();
+      }
+    });
+  }
+  while (Active.load() != 0) {
+    EXPECT_TRUE(C.collect());
+  }
+  for (auto &Thread : Threads) {
+    Thread.join();
+  }
+  EXPECT_EQ(Shared.getNode()->Containers, nullptr);
 }
 
 TEST(GCAllocatorTest, ContainersAreRoots) {
@@ -1590,6 +1767,40 @@ TEST(GCAllocatorTest, UnregisterWaitsForVisit) {
   EXPECT_TRUE(E.isLive(Node));
   EXPECT_TRUE(E.Ctrl->collect());
   EXPECT_EQ(E.alloc().getLiveBytes(), 0U);
+}
+
+TEST(GCAllocatorTest, OwnerChangeWaitsForVisit) {
+  // Test that a container leaves the list of its owner only after the cycle
+  // left the container, so that a walk through the list can go on from it. The
+  // entry lock holds the cycle inside of it.
+  //
+  //   1.  An adoption.
+  //   2.  The end of the owner.
+  auto &C = getProcessController();
+  ModuleInstance User("user");
+  for (const bool Adopts : {true, false}) {
+    auto Mod = std::make_unique<ModuleInstance>("m");
+    ElementInstance Elem(Mod.get(), 0, kAnyRef, Span<const RefVariant>());
+    auto &R = Elem.getContainerRecord();
+    auto Entries = R.lockExclusive();
+    std::thread Driver([&] { EXPECT_TRUE(C.collect()); });
+    waitFor([&] { return GCAccess::isVisited(C.getAllocator(), R); });
+    std::atomic<bool> Done{false};
+    std::thread Changer([&] {
+      if (Adopts) {
+        R.adopt(User);
+      } else {
+        Mod.reset();
+      }
+      Done.store(true);
+    });
+    letOthersRun();
+    EXPECT_FALSE(Done.load());
+    Entries.unlock();
+    Changer.join();
+    Driver.join();
+    EXPECT_EQ(R.getOwner(), Adopts ? &User : nullptr);
+  }
 }
 
 TEST(GCAllocatorTest, UnregisterRacesSweepSwitch) {
@@ -1983,7 +2194,7 @@ TEST(GCAllocatorTest, BulkStoresShadeOldEntries) {
           Runtime::RefSlot::word((*Tab.getDataAddr())[I]), Olds[I].getOffset());
     }
     EXPECT_TRUE(Tab.fillRefs({}, 0, 2));
-    EXPECT_TRUE(Tab.setRefs(Nulls, 2, 0, 2));
+    EXPECT_TRUE(Tab.setRefs(Nulls, 2, 0, 2, nullptr));
   });
   for (const auto &Old : Olds) {
     EXPECT_TRUE(E.isLive(Old));
@@ -2326,6 +2537,8 @@ TEST(GCAllocatorTest, UnmanagedModuleKeepsStruct) {
         const auto Struct = A.publish(std::move(*Slot));
         EXPECT_TRUE(Tab->setRefAddr(0, Struct));
         EXPECT_TRUE(Tab->getContainerRecord().isRegistered());
+        EXPECT_EQ(First->getNode(), nullptr);
+        EXPECT_EQ(GCAccess::getOwnerNode(Tab->getContainerRecord()), nullptr);
         EXPECT_EQ(Tab->getModule(), First.get());
         EXPECT_TRUE(C.collect());
         EXPECT_TRUE(isLiveInProcess(Struct.getOffset()));
@@ -2499,6 +2712,803 @@ TEST(GCAllocatorTest, FirstStoreThenAdoption) {
   EXPECT_TRUE(isLiveInProcess(Second.getOffset()));
   Mod.reset();
   EXPECT_EQ(getSettledBytes(), Start);
+}
+
+TEST(GCAllocatorTest, FunctionSlotStates) {
+  // Test the free of a function slot.
+  //
+  //   1.  With no cycle, the end of the free gives the slot back, and the next
+  //       reservation gets it with a new generation.
+  //   2.  After the begin of the free, no lookup finds the slot, but no
+  //       reservation gets it.
+  //   3.  If the destructor returns during a module cycle, the marker can read
+  //       the slot until the cycle ends, and the slot is then free.
+  //   4.  If the cycle ends first, the marker cannot read the slot, and the end
+  //       of the destructor frees it.
+  //   5.  Three slots of case 4 whose destructors return out of order. Each one
+  //       is freed once.
+  //   6.  The word of an earlier function of a slot of case 3 is never
+  //       readable.
+  forEachHeapMode([](HeapMode Mode) {
+    Env E(Mode);
+    ASSERT_TRUE(E.Ctrl);
+    const auto Allocate = [&E]() {
+      return E.Heap->allocate(HeapKind::Function, sizeof(HeapHeader));
+    };
+    const auto First = Allocate();
+    ASSERT_TRUE(First);
+    const auto *const Header = E.Heap->getHeader(*First);
+    ASSERT_NE(Header, nullptr);
+    EXPECT_EQ(E.Heap->findReadableFunction(*First), Header);
+
+    // After the begin of the free, no lookup finds the slot.
+    E.alloc().beginFunctionFree(*First);
+    EXPECT_EQ(E.Heap->getHeader(*First), nullptr);
+    EXPECT_EQ(E.Heap->findReadableFunction(*First), nullptr);
+    EXPECT_EQ(Header->Kind, HeapKind::Function);
+    const auto Other = Allocate();
+    ASSERT_TRUE(Other);
+    EXPECT_NE(RefHeap::getSlotOffset(*Other), RefHeap::getSlotOffset(*First));
+
+    // The end of the free gives the slot back.
+    E.alloc().endFunctionFree(*First);
+    EXPECT_EQ(Header->Kind, HeapKind::Free);
+    EXPECT_EQ(E.Heap->findReadableFunction(*First), nullptr);
+    const auto Next = Allocate();
+    ASSERT_TRUE(Next);
+    EXPECT_EQ(RefHeap::getSlotOffset(*Next), RefHeap::getSlotOffset(*First));
+    EXPECT_NE(RefHeap::getGeneration(*Next), RefHeap::getGeneration(*First));
+    EXPECT_EQ(E.Heap->findReadableFunction(*Next), Header);
+    EXPECT_EQ(E.Heap->findReadableFunction(*First), nullptr);
+
+    // 3. The destructor returns during the cycle. 6. An earlier word.
+    const auto DuringCycle = [&E](auto &&F) {
+      collectWithPause(E, &GC::Allocator::Hooks::PreTerminationCAS, F,
+                       GC::CycleKind::Module);
+    };
+    DuringCycle([&] {
+      E.alloc().beginFunctionFree(*Next);
+      EXPECT_EQ(E.Heap->getHeader(*Next), nullptr);
+      EXPECT_EQ(E.Heap->findReadableFunction(*Next), Header);
+      EXPECT_EQ(E.Heap->findReadableFunction(*First), nullptr);
+      E.alloc().endFunctionFree(*Next);
+      EXPECT_EQ(E.Heap->findReadableFunction(*Next), Header);
+      EXPECT_EQ(E.Heap->findReadableFunction(*First), nullptr);
+      EXPECT_EQ(Header->Kind, HeapKind::Function);
+    });
+    EXPECT_EQ(Header->Kind, HeapKind::Free);
+    EXPECT_EQ(E.Heap->findReadableFunction(*Next), nullptr);
+    EXPECT_FALSE(GCAccess::hasDeferredSlots(E.alloc()));
+
+    // 4. The cycle ends before the destructor returns.
+    const auto Late = Allocate();
+    ASSERT_TRUE(Late);
+    ASSERT_EQ(E.Heap->getHeader(*Late), Header);
+    DuringCycle([&] { E.alloc().beginFunctionFree(*Late); });
+    EXPECT_EQ(Header->Kind, HeapKind::Function);
+    EXPECT_EQ(E.Heap->findReadableFunction(*Late), nullptr);
+    E.alloc().endFunctionFree(*Late);
+    EXPECT_EQ(Header->Kind, HeapKind::Free);
+
+    // 5. Three destructors that return out of order.
+    std::array<uint64_t, 3> Words;
+    std::array<const HeapHeader *, 3> Headers;
+    std::set<uint32_t> Slots;
+    for (size_t I = 0; I < Words.size(); ++I) {
+      const auto Word = Allocate();
+      ASSERT_TRUE(Word);
+      Words[I] = *Word;
+      Headers[I] = E.Heap->getHeader(*Word);
+      Slots.insert(RefHeap::getSlotOffset(*Word));
+    }
+    DuringCycle([&] {
+      for (const uint64_t Word : Words) {
+        E.alloc().beginFunctionFree(Word);
+      }
+    });
+    std::array<bool, 3> Freed{};
+    for (const size_t I : {1U, 0U, 2U}) {
+      E.alloc().endFunctionFree(Words[I]);
+      Freed[I] = true;
+      for (size_t J = 0; J < Words.size(); ++J) {
+        EXPECT_EQ(Headers[J]->Kind == HeapKind::Free, Freed[J]);
+      }
+    }
+    EXPECT_FALSE(GCAccess::hasDeferredSlots(E.alloc()));
+    std::set<uint32_t> Reused;
+    for (size_t I = 0; I < Words.size(); ++I) {
+      const auto Word = Allocate();
+      ASSERT_TRUE(Word);
+      Reused.insert(RefHeap::getSlotOffset(*Word));
+    }
+    EXPECT_EQ(Reused, Slots);
+  });
+}
+
+using CycleHooks = GC::Allocator::Hooks;
+constexpr auto kModule = GC::CycleKind::Module;
+
+/// The type of a tag with no parameter.
+const AST::SubType kPlainTag{AST::FunctionType()};
+
+/// A module whose tags, exceptions, and providers the test can make.
+class TestModule final : public ModuleInstance {
+public:
+  using ModuleInstance::addDependency;
+  using ModuleInstance::ModuleInstance;
+  using ModuleInstance::newException;
+
+  RefVariant addFunc() {
+    EXPECT_TRUE(addHostFunc(
+        "f", std::make_unique<HostCall>(
+                 std::vector<ValType>{}, std::vector<ValType>{},
+                 [](auto &, auto, auto) -> Expect<void> { return {}; })));
+    return RefVariant::makeFunc(findFuncExports("f"));
+  }
+  Runtime::Instance::TagInstance *makeTag(const AST::SubType &Type) {
+    addTag(AST::TagType(0, &Type), &Type);
+    exportTag("t", 0);
+    return findTagExports("t");
+  }
+  TableInstance *makeTable(const RefVariant &Entry = {}) {
+    EXPECT_TRUE(
+        addHostTable("t", std::make_unique<TableInstance>(kFuncTable, Entry)));
+    return findTableExports("t");
+  }
+};
+
+GC::ModuleRegistry &getModules() {
+  return getProcessController().getAllocator().getModules();
+}
+bool isMarked(const ModuleInstance &Mod) {
+  return getModules().isMarked(*Mod.getNode());
+}
+
+/// No worker of the process may trace, so that the driver is the first tracer.
+/// Only Windows runs the body in the process of the test, so only it skips.
+#if WASMEDGE_OS_WINDOWS
+#define GC_TEST_NO_PROCESS_WORKERS()                                           \
+  if (getProcessController().getWorkerState() == GC::WorkerState::Running) {   \
+    GTEST_SKIP() << "an earlier test started the workers of the process";      \
+  }                                                                            \
+  static_assert(true)
+#else
+#define GC_TEST_NO_PROCESS_WORKERS()                                           \
+  ASSERT_NE(getProcessController().getWorkerState(), GC::WorkerState::Running)
+#endif
+
+/// A module that escaped and its provider, both released. Only the test knows
+/// the reference `Func` to a function of the module. No code deletes the two,
+/// so the test runs in `runWithPendingModules`.
+struct ReleasedPair {
+  ReleasedPair() {
+    EXPECT_TRUE(Mod->addDependency(*Provider));
+    Tag = Mod->makeTag(kPlainTag);
+    Func = Mod->addFunc();
+    Runtime::markEscaped(Func, nullptr);
+    Provider->terminate();
+    Mod->terminate();
+  }
+  void expectMarked(bool Marked) const {
+    EXPECT_EQ(isMarked(*Mod), Marked);
+    EXPECT_EQ(isMarked(*Provider), Marked);
+  }
+
+  TestModule *const Provider = new TestModule("provider");
+  TestModule *const Mod = new TestModule("mod");
+  Runtime::Instance::TagInstance *Tag = nullptr;
+  RefVariant Func;
+};
+
+/// A new struct or array in the heap of the process whose only field or element
+/// is `Ref`. No root holds it.
+RefVariant newFuncHolder(HeapKind Kind, uint32_t TypeId, RefVariant Ref) {
+  auto &A = getProcessController().getAllocator();
+  auto Slot = A.reserve(Kind, TypeId, Kind == HeapKind::Array ? 1 : 0,
+                        sizeof(uint64_t));
+  EXPECT_TRUE(Slot);
+  if (!Slot) {
+    return {};
+  }
+  new (Slot->getDataView().Slot + sizeof(HeapHeader)) uint64_t(Ref.getOffset());
+  return A.publish(std::move(*Slot));
+}
+
+TEST(GCAllocatorTest, ModuleMarksFollowReferences) {
+  // Test that a module cycle marks a released module and its provider if a
+  // reference to a function of the module is in one of these places. With no
+  // reference, before and after, it marks neither.
+  //
+  //   1.  A table with no module.
+  //   2.  A table and a global of a live module.
+  //   3.  A struct field and an array element.
+  //   4.  The payload of an exception.
+  //   5.  A host root and a value stack.
+  //   6.  Instead of the function, an exnref of a tag of the module. The
+  //       exception alone marks nothing.
+  Subprocess::runWithPendingModules([] {
+    auto &C = getProcessController();
+    auto &A = C.getAllocator();
+    std::vector<ValVariant> Stack;
+    const auto Reg = C.registerStack(Stack);
+    const auto Check = [&C](const char *Place, auto &&Put, auto &&Remove) {
+      SCOPED_TRACE(Place);
+      const ReleasedPair Pair;
+      EXPECT_TRUE(C.collect(kModule));
+      Pair.expectMarked(false);
+      Put(Pair);
+      EXPECT_TRUE(C.collect(kModule));
+      Pair.expectMarked(true);
+      Remove();
+      EXPECT_TRUE(C.collect(kModule));
+      Pair.expectMarked(false);
+    };
+    const auto CheckTable = [&Check](const char *Place, TableInstance &Tab) {
+      Check(
+          Place,
+          [&](const ReleasedPair &Pair) {
+            EXPECT_TRUE(Tab.setRefAddr(0, Pair.Func));
+          },
+          [&] { EXPECT_TRUE(Tab.setRefAddr(0, {})); });
+    };
+
+    // 1. A table with no module.
+    TableInstance HostTab(kFuncTable);
+    CheckTable("host table", HostTab);
+
+    // 2. A table and a global of a live module.
+    TestModule Live("live");
+    CheckTable("table", *Live.makeTable());
+    ASSERT_TRUE(Live.addHostGlobal(
+        "g", std::make_unique<GlobalInstance>(
+                 AST::GlobalType(ValType(TypeCode::FuncRef), ValMut::Var),
+                 makeCleanVal(RefVariant()))));
+    auto *const Glob = Live.findGlobalExports("g");
+    ASSERT_NE(Glob, nullptr);
+    Check(
+        "global",
+        [&](const ReleasedPair &Pair) {
+          Glob->setValue(makeCleanVal(Pair.Func));
+        },
+        [&] { Glob->setValue(makeCleanVal(RefVariant())); });
+
+    // 3. A struct field and an array element.
+    const auto PopStack = [&Stack] { Stack.clear(); };
+    AST::SubType StructType;
+    StructType.getCompositeType().setStructType(
+        {{ValType(TypeCode::FuncRef), ValMut::Var}});
+    const uint32_t StructId = registerType(StructType);
+    const uint32_t ArrayId = getArrayType(ValType(TypeCode::FuncRef));
+    for (const auto Kind : {HeapKind::Struct, HeapKind::Array}) {
+      const bool IsStruct = Kind == HeapKind::Struct;
+      Check(
+          IsStruct ? "struct" : "array",
+          [&](const ReleasedPair &Pair) {
+            Stack.push_back(makeCleanVal(
+                newFuncHolder(Kind, IsStruct ? StructId : ArrayId, Pair.Func)));
+          },
+          PopStack);
+    }
+
+    // 4. The payload of an exception, which lives until its module ends.
+    const AST::SubType FuncTag{
+        AST::FunctionType({ValType(TypeCode::FuncRef)}, {})};
+    auto Thrower = std::make_unique<TestModule>("thrower");
+    auto *const Tag = Thrower->makeTag(FuncTag);
+    Check(
+        "payload",
+        [&](const ReleasedPair &Pair) {
+          const ValVariant Val = makeCleanVal(Pair.Func);
+          EXPECT_TRUE(
+              Thrower->newException(Tag, Span<const ValVariant>(&Val, 1)));
+        },
+        [&] { Thrower.reset(); });
+
+    // 5. A host root and a value stack.
+    RefVariant Released;
+    Check(
+        "host root",
+        [&](const ReleasedPair &Pair) {
+          auto Root =
+              GC::RootReservation::make(A, GC::RootKind::Host, &Stack, 1);
+          ASSERT_TRUE(Root);
+          Released = Pair.Func;
+          Root->set(0, Pair.Func);
+          Root->commit();
+        },
+        [&] { EXPECT_TRUE(A.releaseRef(&Stack, Released)); });
+    Check(
+        "value stack",
+        [&](const ReleasedPair &Pair) {
+          Stack.push_back(makeCleanVal(Pair.Func));
+        },
+        PopStack);
+
+    // 6. An exnref of a tag of the module.
+    TestModule Maker("maker");
+    TableInstance Exns(
+        AST::TableType(ValType(TypeCode::RefNull, TypeCode::ExnRef), 1));
+    Check(
+        "exnref",
+        [&](const ReleasedPair &Pair) {
+          const auto Exn = Maker.newException(Pair.Tag, {});
+          ASSERT_TRUE(Exn);
+          EXPECT_TRUE(C.collect(kModule));
+          Pair.expectMarked(false);
+          EXPECT_TRUE(Exns.setRefAddr(0, RefVariant::makeException(*Exn)));
+        },
+        [&] { EXPECT_TRUE(Exns.setRefAddr(0, {})); });
+  });
+}
+
+TEST(GCAllocatorTest, FrameKeepsModuleMarked) {
+  // Test a module cycle that a host function of a running guest starts. The
+  // guest is released and nothing refers to it, but its frame marks it. After
+  // the call, a cycle does not mark it.
+  // (module
+  //   (import "host" "f" (func))
+  //   (func (export "run") (call 0)))
+  const std::array<Byte, 47> FrameWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x02, 0x0a, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x01, 0x66,
+      0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75,
+      0x6e, 0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b};
+  Subprocess::runWithPendingModules([&FrameWasm] {
+    auto &C = getProcessController();
+    const auto Mod = loadModule(FrameWasm, Engine::Interpreter);
+    ASSERT_TRUE(Mod);
+    Executor::Executor Ex(getEngineConfigure(Engine::Interpreter));
+    Runtime::StoreManager Store;
+    // The guest pins the host module and never ends.
+    auto *const Host = new ModuleInstance("host");
+    ModuleInstance *Guest = nullptr;
+    bool Ran = false;
+    ASSERT_TRUE(Host->addHostFunc(
+        "f", std::make_unique<HostCall>(
+                 std::vector<ValType>{}, std::vector<ValType>{},
+                 [&](auto &, auto, auto) -> Expect<void> {
+                   Guest->terminate();
+                   EXPECT_EQ(Guest->getNode()->State.load(),
+                             GC::NodeState::Pending);
+                   EXPECT_TRUE(C.collect(kModule));
+                   EXPECT_TRUE(isMarked(*Guest));
+                   Ran = true;
+                   return {};
+                 })));
+    ASSERT_TRUE(Ex.registerModule(Store, *Host));
+    auto Inst = Ex.instantiateModule(Store, *Mod);
+    ASSERT_TRUE(Inst);
+    Guest = Inst->release();
+    const auto *const Func = Guest->findFuncExports("run");
+    ASSERT_NE(Func, nullptr);
+    Runtime::markEscaped(RefVariant::makeFunc(Func), nullptr);
+    EXPECT_TRUE(Ex.invoke(Func, {}, {}));
+    EXPECT_TRUE(Ran);
+    EXPECT_TRUE(C.collect(kModule));
+    EXPECT_FALSE(isMarked(*Guest));
+  });
+}
+
+TEST(GCAllocatorTest, ForeignFrameModuleIsSkipped) {
+  // Test a module cycle of another collector than that of the process, on a
+  // stack with a frame of a module of the process. The cycle ends and does not
+  // mark the module.
+  GC_TEST_ENV(E);
+  const TestModule Mod("mod");
+  const uint64_t Mark = Mod.getNode()->Mark.load();
+  const GC::FrameSource Frames{
+      &Mod, [](const void *List, GC::FrameSource::VisitFn F, void *Data) {
+        F(Data, *static_cast<const TestModule *>(List));
+      }};
+  std::vector<ValVariant> Stack;
+  const auto Reg = E.Ctrl->registerStack(Stack, nullptr, Frames);
+  EXPECT_TRUE(E.Ctrl->collect(kModule));
+  EXPECT_EQ(Mod.getNode()->Mark.load(), Mark);
+  EXPECT_EQ(Mod.getNode()->NextGray, nullptr);
+}
+
+TEST(GCAllocatorTest, BarriersShadeModules) {
+  // Test changes while a module cycle marks. The first tracer waits, so the
+  // cycle visited the containers with no module, and traced no module.
+  //
+  //   1.  The only reference to a function moves from a table of a live module
+  //       to a visited global. The barrier of the table marks the module.
+  //   2.  A plain delete drops the only edge to a provider, and marks it.
+  //   3.  A new module imports a live one, whose provider is pending, and the
+  //       owner of the live one releases it. The cycle marks all three. A
+  //       pending module itself takes no importer.
+  Subprocess::runWithPendingModules([] {
+    GC_TEST_NO_PROCESS_WORKERS();
+    auto &A = getProcessController().getAllocator();
+
+    // 1. The reference moves to a visited global.
+    {
+      const ReleasedPair Pair;
+      TestModule Live("live");
+      auto *const Source = Live.makeTable();
+      GlobalInstance Target(
+          AST::GlobalType(ValType(TypeCode::FuncRef), ValMut::Var),
+          makeCleanVal(RefVariant()));
+      ASSERT_NE(Source, nullptr);
+      EXPECT_TRUE(Source->setRefAddr(0, Pair.Func));
+      HeldCycle Held;
+      Held.start(&CycleHooks::TracerPause, kModule);
+      const uint64_t Seq = A.getPhase().Seq;
+      EXPECT_EQ(GCAccess::getVisitSeq(Target.getContainerRecord()), Seq);
+      EXPECT_NE(GCAccess::getVisitSeq(Source->getContainerRecord()), Seq);
+      Target.setValue(makeCleanVal(Pair.Func));
+      EXPECT_TRUE(Source->setRefAddr(0, {}));
+      Held.finish();
+      Pair.expectMarked(true);
+    }
+
+    // 2. A plain delete drops the only edge to a provider.
+    {
+      auto *const Provider = new TestModule("provider");
+      auto Importer = std::make_unique<TestModule>("importer");
+      ASSERT_TRUE(Importer->addDependency(*Provider));
+      Provider->terminate();
+      HeldCycle Held;
+      Held.start(&CycleHooks::TracerPause, kModule);
+      EXPECT_FALSE(isMarked(*Provider));
+      Importer.reset();
+      Held.finish();
+      EXPECT_TRUE(isMarked(*Provider));
+      EXPECT_EQ(Provider->getNode()->State.load(), GC::NodeState::Pending);
+    }
+
+    // 3. A new module imports a pending one through a live importer.
+    {
+      const uint64_t Nodes = getModules().getNodeCount();
+      auto *const Pending = new TestModule("pending");
+      auto *const Live = new TestModule("live");
+      ASSERT_TRUE(Live->addDependency(*Pending));
+      Pending->terminate();
+      std::optional<TestModule> New;
+      HeldCycle Held;
+      Held.start(&CycleHooks::TracerPause, kModule);
+      EXPECT_FALSE(isMarked(*Pending));
+      New.emplace("new");
+      EXPECT_FALSE(New->addDependency(*Pending));
+      EXPECT_TRUE(New->addDependency(*Live));
+      Live->terminate();
+      Held.finish();
+      EXPECT_TRUE(isMarked(*New));
+      EXPECT_TRUE(isMarked(*Live));
+      EXPECT_TRUE(isMarked(*Pending));
+      New.reset();
+      EXPECT_EQ(getModules().getNodeCount(), Nodes);
+    }
+  });
+}
+
+TEST(GCAllocatorTest, ContainerChangesShadeModules) {
+  // Test containers of function references that change while a module cycle
+  // marks, so that no visit reaches the container. Each change marks the module
+  // of the only reference. In an object cycle, it does nothing.
+  //
+  //   1.  A new container.
+  //   2.  The end of a container that got its reference after its registration.
+  //   3.  An adoption from a module with no mark by one that the cycle traced.
+  //   4.  The end of the module of a table and a segment that outlive it,
+  //       before the cycle traced it.
+  Subprocess::runWithPendingModules([] {
+    auto &A = getProcessController().getAllocator();
+    // A new module has a mark until the next module cycle.
+    const auto ExpectUnmarked = [](const ReleasedPair &Pair) {
+      EXPECT_TRUE(getProcessController().collect(kModule));
+      Pair.expectMarked(false);
+    };
+    for (const auto Kind : {GC::CycleKind::Object, kModule}) {
+      SCOPED_TRACE(Kind == kModule ? "module cycle" : "object cycle");
+      const bool Marks = Kind == kModule;
+
+      // 1. A new container.
+      {
+        const ReleasedPair Pair;
+        ExpectUnmarked(Pair);
+        HeldCycle Held;
+        Held.start(&CycleHooks::PreTerminationCAS, Kind);
+        const TableInstance Born(kFuncTable, Pair.Func);
+        Held.finish();
+        Pair.expectMarked(Marks);
+      }
+
+      // 2. The end of a container.
+      {
+        const ReleasedPair Pair;
+        ExpectUnmarked(Pair);
+        HeldCycle Held;
+        Held.start(&CycleHooks::PreTerminationCAS, Kind);
+        {
+          TableInstance Ended(kFuncTable);
+          EXPECT_TRUE(Ended.setRefAddr(0, Pair.Func));
+        }
+        Held.finish();
+        Pair.expectMarked(Marks);
+      }
+
+      // 3. An adoption by a traced module.
+      {
+        const ReleasedPair Pair;
+        const ReleasedPair Old;
+        TestModule User("user");
+        auto Tab =
+            std::make_unique<TableInstance>(Old.Mod, kFuncTable, Pair.Func);
+        const auto &Rec = Tab->getContainerRecord();
+        ExpectUnmarked(Pair);
+        HeldCycle Held;
+        Held.start(&CycleHooks::PreTerminationCAS, Kind);
+        EXPECT_NE(GCAccess::getVisitSeq(Rec), A.getPhase().Seq);
+        EXPECT_TRUE(User.addHostTable("t", std::move(Tab)));
+        Held.finish();
+        Pair.expectMarked(Marks);
+        Old.expectMarked(false);
+      }
+    }
+
+    // 4. The end of the module of a table and a segment.
+    GC_TEST_NO_PROCESS_WORKERS();
+    const ReleasedPair InTable;
+    const ReleasedPair InElem;
+    auto Owner = std::make_unique<TestModule>("owner");
+    const TableInstance Tab(Owner.get(), kFuncTable, InTable.Func);
+    const ElementInstance Elem(Owner.get(), 0, ValType(TypeCode::FuncRef),
+                               Span<const RefVariant>(&InElem.Func, 1));
+    HeldCycle Held;
+    Held.start(&CycleHooks::TracerPause, kModule);
+    Owner.reset();
+    EXPECT_EQ(Tab.getModule(), nullptr);
+    Held.finish();
+    InTable.expectMarked(true);
+    InElem.expectMarked(true);
+  });
+}
+
+TEST(GCAllocatorTest, DeletedModuleDuringMarking) {
+  // Test a module that a plain delete destroys while a module cycle marks. One
+  // table with a reference to its function was visited before, and one is
+  // visited after. The node and the function slot stay until the cycle ends,
+  // and only then another module gets them.
+  Subprocess::runWithPendingModules([] {
+    GC_TEST_NO_PROCESS_WORKERS();
+    auto &Heap = *RefHeap::getGlobal();
+    auto &Modules = getModules();
+    TestModule Live("live");
+    auto *const Later = Live.makeTable();
+    ASSERT_NE(Later, nullptr);
+    TableInstance Scanned(kFuncTable);
+    auto Mod = std::make_unique<TestModule>("m");
+    const auto Func = Mod->addFunc();
+    EXPECT_TRUE(Scanned.setRefAddr(0, Func));
+    EXPECT_TRUE(Later->setRefAddr(0, Func));
+    const auto *const Node = Mod->getNode();
+    const GC::ModuleId Id{Node->Index, Node->Generation.load()};
+    const uint64_t Nodes = Modules.getNodeCount();
+
+    HeldCycle Held;
+    Held.start(&CycleHooks::TracerPause, kModule);
+    const uint64_t Seq = getProcessController().getAllocator().getPhase().Seq;
+    EXPECT_EQ(GCAccess::getVisitSeq(Scanned.getContainerRecord()), Seq);
+    EXPECT_NE(GCAccess::getVisitSeq(Later->getContainerRecord()), Seq);
+    Mod.reset();
+    EXPECT_TRUE(Node->Dead.load());
+    EXPECT_EQ(Modules.getNodeCount(), Nodes);
+    EXPECT_EQ(Modules.find(Id), Node);
+    EXPECT_EQ(Heap.getHeader(Func.getOffset()), nullptr);
+    {
+      TestModule Other("other");
+      EXPECT_NE(Other.getNode(), Node);
+      EXPECT_NE(getSlot(Other.addFunc()), getSlot(Func));
+    }
+    Held.finish();
+    EXPECT_EQ(GCAccess::getVisitSeq(Later->getContainerRecord()), Seq);
+    EXPECT_EQ(Modules.getNodeCount(), Nodes - 1);
+    EXPECT_EQ(Modules.find(Id), nullptr);
+    TestModule Next("next");
+    EXPECT_EQ(Next.getNode(), Node);
+    EXPECT_EQ(getSlot(Next.addFunc()), getSlot(Func));
+  });
+}
+
+TEST(GCAllocatorTest, KindsAlternate) {
+  // Test object and module cycles in turn. Only the module cycles visit a table
+  // of functions and change the marks. Each cycle keeps a struct of a value
+  // stack, and frees a garbage struct and the one that the last cycle kept.
+  Subprocess::runWithPendingModules([] {
+    auto &C = getProcessController();
+    const ReleasedPair Pair;
+    TestModule Live("live");
+    auto *const Funcs = Live.makeTable();
+    ASSERT_NE(Funcs, nullptr);
+    EXPECT_TRUE(Funcs->setRefAddr(0, Pair.Func));
+    const auto &Rec = Funcs->getContainerRecord();
+    const auto &Mark = Pair.Mod->getNode()->Mark;
+    std::vector<ValVariant> Stack;
+    const auto Reg = C.registerStack(Stack);
+    uint64_t Kept = 0;
+    for (const auto Kind :
+         {GC::CycleKind::Object, kModule, GC::CycleKind::Object, kModule}) {
+      const uint64_t OldMark = Mark.load();
+      const uint64_t OldSeq = GCAccess::getVisitSeq(Rec);
+      const auto Garbage = newProcessNode(1);
+      EXPECT_TRUE(isLiveInProcess(Garbage.getOffset()));
+      const uint64_t Last = Kept;
+      const auto Next = newProcessNode(2);
+      Kept = Next.getOffset();
+      Stack.assign(1, makeCleanVal(Next));
+      EXPECT_TRUE(C.collect(Kind));
+      EXPECT_FALSE(isLiveInProcess(Garbage.getOffset()));
+      EXPECT_FALSE(Last != 0 && isLiveInProcess(Last));
+      EXPECT_TRUE(isLiveInProcess(Kept));
+      const auto Now = C.getAllocator().getPhase();
+      EXPECT_EQ(Now.Current, GC::Phase::Idle);
+      EXPECT_EQ(Now.Kind, Kind);
+      if (Kind == kModule) {
+        EXPECT_EQ(Mark.load(), OldMark + 1);
+        EXPECT_EQ(GCAccess::getVisitSeq(Rec), Now.Seq);
+        Pair.expectMarked(true);
+      } else {
+        EXPECT_EQ(Mark.load(), OldMark);
+        EXPECT_EQ(GCAccess::getVisitSeq(Rec), OldSeq);
+      }
+    }
+  });
+}
+
+TEST(GCAllocatorTest, FunctionNamesStaleNode) {
+  // Test a function slot with the node index of an ended module, as in a module
+  // that borrowed the function from a component.
+  //
+  //   1.  No module uses the entry of the node, and the cycle marks nothing.
+  //   2.  A later module uses the entry. The cycle marks it and no other one.
+  Subprocess::runWithPendingModules([] {
+    auto &C = getProcessController();
+    auto Func =
+        Runtime::Instance::FunctionInstance::create(std::make_unique<HostCall>(
+            std::vector<ValType>{}, std::vector<ValType>{},
+            [](auto &, auto, auto) -> Expect<void> { return {}; }));
+    ASSERT_TRUE(Func);
+    TableInstance Tab(kFuncTable, RefVariant::makeFunc(Func->get()));
+    const ReleasedPair Other;
+
+    // 1. No module uses the entry.
+    auto Ended = std::make_unique<ModuleInstance>("ended");
+    const auto *const Node = Ended->getNode();
+    RefHeap::getGlobal()
+        ->getHeader((*Func)->getHeapOffset())
+        ->GrayNext.store(Node->Index);
+    Ended.reset();
+    const uint64_t Mark = Node->Mark.load();
+    EXPECT_TRUE(C.collect(kModule));
+    EXPECT_EQ(Node->Mark.load(), Mark);
+    Other.expectMarked(false);
+
+    // 2. A later module uses the entry.
+    auto *const Later = new TestModule("later");
+    ASSERT_EQ(Later->getNode(), Node);
+    Runtime::markEscaped(Later->addFunc(), nullptr);
+    Later->terminate();
+    EXPECT_TRUE(C.collect(kModule));
+    EXPECT_TRUE(isMarked(*Later));
+    Other.expectMarked(false);
+  });
+}
+
+TEST(GCAllocatorTest, ShutdownAbortsModuleCycle) {
+  // Test a shutdown while a module cycle marks. The cohort is pending again.
+  // The node of a module that ended and a function slot whose destructor
+  // returned are free. A slot with a running destructor is free after it. No
+  // node stays in the gray list.
+  GC_TEST_ENV(E);
+  auto &A = E.alloc();
+  auto &Modules = A.getModules();
+  std::array<GC::ModuleNode *, 4> Nodes;
+  for (auto &Node : Nodes) {
+    const auto Created = Modules.createNode(nullptr);
+    ASSERT_TRUE(Created);
+    Node = *Created;
+  }
+  auto &Pending = *Nodes[0];
+  auto &Ended = *Nodes[1];
+  Modules.markEscaped(Pending.Index);
+  EXPECT_FALSE(Modules.releaseOwner(Pending));
+  EXPECT_EQ(Modules.getPendingCount(), 1U);
+  const auto Returned =
+      E.Heap->allocate(HeapKind::Function, sizeof(HeapHeader));
+  const auto Running = E.Heap->allocate(HeapKind::Function, sizeof(HeapHeader));
+  ASSERT_TRUE(Returned && Running);
+  const auto *const ReturnedHeader = E.Heap->getHeader(*Returned);
+  const auto *const RunningHeader = E.Heap->getHeader(*Running);
+
+  Latch Pause;
+  CycleHooks H;
+  H.TracerPause = [&] { Pause.pause(); };
+  A.setHooks(std::move(H));
+  std::thread Driver([&] { EXPECT_FALSE(E.Ctrl->collect(kModule)); });
+  Pause.waitForPause();
+  EXPECT_TRUE(Pending.InCohort);
+  EXPECT_EQ(Modules.getPendingCount(), 0U);
+  A.beginFunctionFree(*Returned);
+  A.endFunctionFree(*Returned);
+  A.beginFunctionFree(*Running);
+  GC::ModuleNode *Providers = nullptr;
+  Modules.beginDelete(Ended);
+  Modules.endModule(Ended, Providers);
+  Modules.endDelete(Ended);
+  EXPECT_EQ(Modules.getNodeCount(), Nodes.size());
+  EXPECT_EQ(ReturnedHeader->Kind, HeapKind::Function);
+  std::thread Stopper([&] { E.Ctrl->shutdown(); });
+  waitFor([&] { return E.Ctrl->isShutDown(); });
+  Pause.resume();
+  Driver.join();
+  Stopper.join();
+
+  EXPECT_EQ(A.getPhase().Current, GC::Phase::Idle);
+  EXPECT_FALSE(Pending.InCohort);
+  EXPECT_EQ(Modules.getPendingCount(), 1U);
+  EXPECT_EQ(Modules.getNodeCount(), Nodes.size() - 1);
+  for (const auto *Node : Nodes) {
+    EXPECT_EQ(Node->NextGray, nullptr);
+  }
+  EXPECT_EQ(ReturnedHeader->Kind, HeapKind::Free);
+  EXPECT_EQ(RunningHeader->Kind, HeapKind::Function);
+  A.endFunctionFree(*Running);
+  EXPECT_EQ(RunningHeader->Kind, HeapKind::Free);
+}
+
+TEST(GCAllocatorTest, ModuleEndsRaceModuleCycles) {
+  // Test threads that release modules, delete modules, and end functions, while
+  // module cycles and object cycles begin and end. At the end, each node that
+  // is left is pending, and no function slot waits. Best-effort race.
+  Subprocess::runWithPendingModules([] {
+    forEachWorkerMode([](bool Workers) {
+      auto &C = getProcessController();
+      auto &Modules = getModules();
+      ASSERT_TRUE(!Workers || C.tryStartWorkers(true));
+      constexpr uint32_t kThreads = 4;
+      constexpr uint32_t kRounds = 200;
+      TestModule Shared("shared");
+      const uint64_t Kept = Modules.getNodeCount() - Modules.getPendingCount();
+      std::atomic<uint32_t> Active{kThreads};
+      std::vector<std::thread> Threads;
+      for (uint32_t T = 0; T < kThreads; ++T) {
+        Threads.emplace_back([&] {
+          const cxx20::scope_exit Leave([&Active]() noexcept { --Active; });
+          std::vector<ValVariant> Stack;
+          const auto Reg = C.registerStack(Stack);
+          TableInstance Tab(kFuncTable);
+          for (uint32_t I = 0; I < kRounds; ++I) {
+            auto *const Provider = new TestModule("provider");
+            auto *const Importer = new TestModule("importer");
+            EXPECT_TRUE(Importer->addDependency(*Provider));
+            const auto Func = Importer->addFunc();
+            if (I % 4 == 0) {
+              EXPECT_TRUE(Tab.setRefAddr(0, Func));
+            }
+            Provider->terminate();
+            Importer->terminate();
+            C.gcSafepoint();
+            {
+              TestModule Plain("plain");
+              EXPECT_TRUE(Plain.addDependency(Shared));
+              EXPECT_TRUE(Tab.setRefAddr(0, Plain.addFunc()));
+              Plain.makeTable(RefVariant::makeFunc(Plain.findFuncExports("f")));
+            }
+            C.gcSafepoint();
+          }
+        });
+      }
+      for (uint32_t I = 0; Active.load() != 0; ++I) {
+        EXPECT_TRUE(C.collect(I % 4 == 3 ? GC::CycleKind::Object : kModule));
+      }
+      for (auto &Thread : Threads) {
+        Thread.join();
+      }
+      EXPECT_EQ(Modules.getNodeCount() - Modules.getPendingCount(), Kept);
+      EXPECT_FALSE(GCAccess::hasDeferredSlots(C.getAllocator()));
+    });
+  });
 }
 
 } // namespace

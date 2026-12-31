@@ -3,6 +3,7 @@
 
 #include "executor/executor.h"
 #include "gc/controller.h"
+#include "runtime/escape.h"
 #include "runtime/refslot.h"
 
 #include <algorithm>
@@ -99,21 +100,37 @@ void writeNumber(uint8_t *Dst, const ValType &Type,
   }
 }
 
+/// Run the escape check on a reference that goes into an object. An object has
+/// no owner module.
+void markStored(const RefVariant &Ref) noexcept {
+  Runtime::markEscaped(Ref, nullptr);
+}
+
 /// Write a field of an object that other threads can read.
 void writeField(uint8_t *Dst, const ValType &Type,
                 const ValVariant &Val) noexcept {
   if (Type.isRefType()) {
-    getAllocator().storeRef(getRefSlot(Dst), Val.get<RefVariant>());
+    const auto Ref = Val.get<RefVariant>();
+    markStored(Ref);
+    getAllocator().storeRef(getRefSlot(Dst), Ref);
   } else {
     writeNumber(Dst, Type, Val);
   }
+}
+
+/// Write the first value of a reference field of an object that is not
+/// published yet. The caller ran the escape check.
+void initRef(uint8_t *Dst, const RefVariant &Ref) noexcept {
+  new (Dst) uint64_t(Ref.getOffset());
 }
 
 /// Write the first value of a field of an object that is not published yet.
 void initField(uint8_t *Dst, const ValType &Type,
                const ValVariant &Val) noexcept {
   if (Type.isRefType()) {
-    new (Dst) uint64_t(Val.get<RefVariant>().getOffset());
+    const auto Ref = Val.get<RefVariant>();
+    markStored(Ref);
+    initRef(Dst, Ref);
   } else {
     writeNumber(Dst, Type, Val);
   }
@@ -739,8 +756,10 @@ Executor::arrayNew(const Runtime::Instance::ModuleInstance *ModInst,
   case ArrayInit::Repeat:
     assuming(Args.size() == 1);
     if (VType.isRefType()) {
+      const auto Ref = Args[0].get<RefVariant>();
+      markStored(Ref);
       for (uint32_t I = 0; I < Length; I++) {
-        initField(Elems + static_cast<size_t>(I) * ElemSize, VType, Args[0]);
+        initRef(Elems + static_cast<size_t>(I) * ElemSize, Ref);
       }
     } else {
       fillNumbers(Elems, VType, ElemSize, Length, Args[0]);
@@ -794,8 +813,9 @@ Executor::arrayNewElem(const Runtime::Instance::ModuleInstance *ModInst,
   EXPECTED_TRY(readSegment(
       *ElemInst, Start, Length, [&](const RefVariant *Src) noexcept {
         for (size_t I = 0; I < Length; I++) {
-          new (Elems + I * ElemSize) uint64_t(
-              Runtime::RefSlot::loadAcquire(Runtime::RefSlot::word(Src[I])));
+          const auto Ref = Runtime::RefSlot::loadRef(Src[I]);
+          markStored(Ref);
+          initRef(Elems + I * ElemSize, Ref);
         }
       }));
   return getAllocator().publish(std::move(Slot));
@@ -861,10 +881,11 @@ Executor::arrayFill(const Runtime::Instance::ModuleInstance *ModInst,
   const uint32_t ElemSize = Runtime::CanonicalTypeTable::getFieldSize(VType);
   EXPECTED_TRY(uint8_t *Elems, getElemSpan(View, Idx, Cnt, ElemSize));
   if (VType.isRefType()) {
+    const auto Value = Val.get<RefVariant>();
+    markStored(Value);
     auto &Alloc = getAllocator();
     Runtime::RefSlot::fill(
-        getRefSlot(Elems), Val.get<RefVariant>().getOffset(), Cnt,
-        isMarking(Alloc),
+        getRefSlot(Elems), Value.getOffset(), Cnt, isMarking(Alloc),
         [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
   } else {
     fillNumbers(Elems, VType, ElemSize, Cnt, Val);
@@ -905,7 +926,12 @@ Expect<void> Executor::arrayInitElem(
         auto &Alloc = getAllocator();
         Runtime::RefSlot::copy(
             getRefSlot(Elems), Src, Cnt, isMarking(Alloc),
-            [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
+            [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); },
+            [](uint64_t New) noexcept {
+              RefVariant Stored;
+              *Runtime::RefSlot::word(Stored) = New;
+              markStored(Stored);
+            });
       });
 }
 
@@ -932,9 +958,10 @@ Executor::arrayCopy(const Runtime::Instance::ModuleInstance *ModInst,
     return {};
   }
   auto &Alloc = getAllocator();
-  Runtime::RefSlot::copy(getRefSlot(Dst), getRefSlot(Src), Cnt,
-                         isMarking(Alloc),
-                         [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); });
+  Runtime::RefSlot::copy(
+      getRefSlot(Dst), getRefSlot(Src), Cnt, isMarking(Alloc),
+      [&Alloc](uint64_t Old) noexcept { Alloc.shade(Old); },
+      [](uint64_t) noexcept {});
   return {};
 }
 

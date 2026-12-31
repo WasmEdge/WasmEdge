@@ -3,17 +3,32 @@
 //
 // Regression tests for WasmEdge's wasm-c-api implementation.
 
+#include "../common/subprocess.h"
+
+// The import of the C++ classes from a DLL instantiates implicit operators.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-copy-with-dtor"
+#endif
+
 #include "wasm.h"
+#include "wasm.hh"
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include "gtest/gtest.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1218,6 +1233,80 @@ TEST(APIWasmCRegressionTest, FailedStartCallbackKeepsModule) {
   wasm_engine_delete(engine);
 }
 
+// Regression test: a C++ callback gives away the last view of a function of a
+// failed module as its result. The function works in the caller, although the
+// end of the callback deletes the view.
+//
+// (module
+//   (type $r (func (result i32)))
+//   (import "" "get" (func $get (result funcref)))
+//   (table 1 funcref)
+//   (func (export "run") (result i32)
+//     (table.set 0 (i32.const 0) (call $get))
+//     (call_indirect (type $r) (i32.const 0))))
+TEST(APIWasmCRegressionTest, CallbackResultEscapes) {
+  const std::array<uint8_t, 65> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x70, 0x02, 0x08, 0x01,
+      0x00, 0x03, 0x67, 0x65, 0x74, 0x00, 0x01, 0x03, 0x02, 0x01, 0x00,
+      0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x07, 0x07, 0x01, 0x03, 0x72,
+      0x75, 0x6e, 0x00, 0x01, 0x0a, 0x0f, 0x01, 0x0d, 0x00, 0x41, 0x00,
+      0x10, 0x00, 0x26, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+  using Imports = wasm::vec<wasm::Extern *>;
+  using Vals = wasm::vec<wasm::Val>;
+  using Types = wasm::ownvec<wasm::ValType>;
+  using RefT = wasm::own<wasm::Ref>;
+  WasmEdge::Subprocess::runWithPendingModules([&] {
+    const auto engine = wasm::Engine::make();
+    const auto store = wasm::Store::make(engine.get());
+    const auto instantiate = [&store](const auto &bytes, wasm::Func *import) {
+      auto binary = wasm::vec<byte_t>::make_uninitialized(bytes.size());
+      std::memcpy(binary.get(), bytes.data(), bytes.size());
+      const auto module = wasm::Module::make(store.get(), binary);
+      auto imports = Imports::make_uninitialized(1);
+      imports[0] = import;
+      return wasm::Instance::make(store.get(), module.get(), imports);
+    };
+    const auto funcref = [] {
+      return Types::make(wasm::ValType::make(wasm::ValKind::FUNCREF));
+    };
+
+    // The start function gives the view to the host and traps.
+    RefT last;
+    const auto keep = wasm::Func::make(
+        store.get(), wasm::FuncType::make(funcref()).get(),
+        [](void *env, const Vals &args, Vals &) -> wasm::own<wasm::Trap> {
+          *static_cast<RefT *>(env) = args[0].ref()->copy();
+          return nullptr;
+        },
+        &last);
+    ASSERT_EQ(nullptr, instantiate(failingStartWasm(42), keep.get()));
+    ASSERT_NE(nullptr, last);
+    // Only the view holds the first module after a second failure.
+    const auto drop = wasm::Func::make(
+        store.get(), wasm::FuncType::make(funcref()).get(),
+        [](const Vals &, Vals &) -> wasm::own<wasm::Trap> { return nullptr; });
+    ASSERT_EQ(nullptr, instantiate(failingStartWasm(7), drop.get()));
+
+    const auto get = wasm::Func::make(
+        store.get(), wasm::FuncType::make(Types::make(), funcref()).get(),
+        [](void *env, const Vals &, Vals &results) -> wasm::own<wasm::Trap> {
+          results[0] = wasm::Val::ref(std::move(*static_cast<RefT *>(env)));
+          return nullptr;
+        },
+        &last);
+    const auto guest = instantiate(Wasm, get.get());
+    ASSERT_NE(nullptr, guest);
+    const auto exports = guest->exports();
+    ASSERT_EQ(1U, exports.size());
+    auto results = Vals::make_uninitialized(1);
+    ASSERT_EQ(nullptr,
+              exports[0]->func()->call(Vals::make_uninitialized(), results));
+    EXPECT_EQ(nullptr, last);
+    EXPECT_EQ(42, results[0].i32());
+  });
+}
+
 // (module
 //   (import "" "cb" (func $cb (param funcref)))
 //   (import "" "g" (func $g (result i32)))
@@ -1447,56 +1536,58 @@ const std::array<uint8_t, 62> FailedStartSelfRefWasm{
 // the reference from the start function is deleted and a later failure
 // replaces the module that the store keeps.
 TEST(APIWasmCRegressionTest, FailedModuleViewFromCallKeepsModule) {
-  wasm_engine_t *engine = wasm_engine_new();
-  wasm_store_t *store = wasm_store_new(engine);
+  WasmEdge::Subprocess::runWithPendingModules([] {
+    wasm_engine_t *engine = wasm_engine_new();
+    wasm_store_t *store = wasm_store_new(engine);
 
-  wasm_functype_t *ftype =
-      wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
-  wasm_ref_t *kept = nullptr;
-  wasm_func_t *copy =
-      wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
-  wasm_func_t *drop = wasm_func_new(store, ftype, dropCallback);
-  wasm_functype_delete(ftype);
-  ASSERT_NE(nullptr, copy);
-  ASSERT_NE(nullptr, drop);
+    wasm_functype_t *ftype =
+        wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
+    wasm_ref_t *kept = nullptr;
+    wasm_func_t *copy =
+        wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
+    wasm_func_t *drop = wasm_func_new(store, ftype, dropCallback);
+    wasm_functype_delete(ftype);
+    ASSERT_NE(nullptr, copy);
+    ASSERT_NE(nullptr, drop);
 
-  wasm_byte_vec_t binary;
-  wasm_byte_vec_new_uninitialized(&binary, FailedStartSelfRefWasm.size());
-  std::copy(FailedStartSelfRefWasm.begin(), FailedStartSelfRefWasm.end(),
-            binary.data);
-  wasm_module_t *module = wasm_module_new(store, &binary);
-  wasm_byte_vec_delete(&binary);
-  ASSERT_NE(nullptr, module);
-  wasm_extern_t *externs[] = {wasm_func_as_extern(copy)};
-  wasm_extern_vec_t imports = WASM_ARRAY_VEC(externs);
-  wasm_trap_t *trap = nullptr;
-  EXPECT_EQ(nullptr, wasm_instance_new(store, module, &imports, &trap));
-  EXPECT_NE(nullptr, trap);
-  wasm_trap_delete(trap);
-  wasm_module_delete(module);
-  ASSERT_NE(nullptr, kept);
+    wasm_byte_vec_t binary;
+    wasm_byte_vec_new_uninitialized(&binary, FailedStartSelfRefWasm.size());
+    std::copy(FailedStartSelfRefWasm.begin(), FailedStartSelfRefWasm.end(),
+              binary.data);
+    wasm_module_t *module = wasm_module_new(store, &binary);
+    wasm_byte_vec_delete(&binary);
+    ASSERT_NE(nullptr, module);
+    wasm_extern_t *externs[] = {wasm_func_as_extern(copy)};
+    wasm_extern_vec_t imports = WASM_ARRAY_VEC(externs);
+    wasm_trap_t *trap = nullptr;
+    EXPECT_EQ(nullptr, wasm_instance_new(store, module, &imports, &trap));
+    EXPECT_NE(nullptr, trap);
+    wasm_trap_delete(trap);
+    wasm_module_delete(module);
+    ASSERT_NE(nullptr, kept);
 
-  wasm_val_t result;
-  result.kind = WASM_FUNCREF;
-  result.of.ref = nullptr;
-  wasm_val_vec_t args = {0, nullptr};
-  wasm_val_vec_t results = {1, &result};
-  EXPECT_EQ(nullptr, wasm_func_call(wasm_ref_as_func(kept), &args, &results));
-  wasm_ref_t *got = result.of.ref;
-  ASSERT_NE(nullptr, got);
-  wasm_ref_delete(kept);
-  ASSERT_TRUE(instantiateFailingStart(store, drop, 7));
+    wasm_val_t result;
+    result.kind = WASM_FUNCREF;
+    result.of.ref = nullptr;
+    wasm_val_vec_t args = {0, nullptr};
+    wasm_val_vec_t results = {1, &result};
+    EXPECT_EQ(nullptr, wasm_func_call(wasm_ref_as_func(kept), &args, &results));
+    wasm_ref_t *got = result.of.ref;
+    ASSERT_NE(nullptr, got);
+    wasm_ref_delete(kept);
+    ASSERT_TRUE(instantiateFailingStart(store, drop, 7));
 
-  result.of.ref = nullptr;
-  EXPECT_EQ(nullptr, wasm_func_call(wasm_ref_as_func(got), &args, &results));
-  EXPECT_NE(nullptr, result.of.ref);
+    result.of.ref = nullptr;
+    EXPECT_EQ(nullptr, wasm_func_call(wasm_ref_as_func(got), &args, &results));
+    EXPECT_NE(nullptr, result.of.ref);
 
-  wasm_ref_delete(result.of.ref);
-  wasm_ref_delete(got);
-  wasm_func_delete(drop);
-  wasm_func_delete(copy);
-  wasm_store_delete(store);
-  wasm_engine_delete(engine);
+    wasm_ref_delete(result.of.ref);
+    wasm_ref_delete(got);
+    wasm_func_delete(drop);
+    wasm_func_delete(copy);
+    wasm_store_delete(store);
+    wasm_engine_delete(engine);
+  });
 }
 
 struct ReenterEnv {

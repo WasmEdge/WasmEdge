@@ -9,20 +9,22 @@
 ///
 /// \file
 /// This file contains a helper that runs a part of a test in a new process.
-/// Only a POSIX host has it. On Windows the tests that use it skip.
+/// Only a POSIX host has it. On Windows the tests that use it skip. The helper
+/// for the tests that leave pending modules is on each host.
 ///
 //===----------------------------------------------------------------------===//
 #pragma once
 
 #include "common/defines.h"
 
-#if !WASMEDGE_OS_WINDOWS
-
 #include <gtest/gtest.h>
+
+#include <chrono>
+
+#if !WASMEDGE_OS_WINDOWS
 
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -334,3 +336,36 @@ inline ChildResult runChild(const std::function<int()> &Body,
 } // namespace WasmEdge::Subprocess
 
 #endif
+
+namespace WasmEdge::Subprocess {
+
+/// Run the part `Body` of a test, which leaves modules pending. No collection
+/// frees them yet, so they are a leak. The body runs in a child that ends with
+/// no leak check. Windows has no such check, so there it runs in this process.
+/// A child that still runs after `Limit` is killed.
+///
+/// The child ends with `_exit`, which also skips the coverage data. So the body
+/// does not count in the coverage job until module collections run.
+template <typename Fn>
+void runWithPendingModules(
+    Fn &&Body,
+    [[maybe_unused]] std::chrono::seconds Limit = std::chrono::seconds(300)) {
+#if WASMEDGE_OS_WINDOWS
+  Body();
+#else
+  const auto Res = runChild(
+      [&Body]() -> int {
+        Body();
+        std::fflush(nullptr);
+        _exit(testing::Test::HasFailure() ? 1 : 0);
+      },
+      Limit);
+  EXPECT_FALSE(Res.TimedOut);
+  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
+  // The early end skips the exit code of ThreadSanitizer.
+  EXPECT_EQ(Res.Output.find("WARNING: ThreadSanitizer"), std::string::npos)
+      << Res.Output;
+#endif
+}
+
+} // namespace WasmEdge::Subprocess

@@ -14,6 +14,7 @@
 #include "loader/loader.h"
 #include "plugin/plugin.h"
 #include "runtime/component/storemgr.h"
+#include "runtime/escape.h"
 #include "runtime/instance/component/component.h"
 #include "validator/validator.h"
 
@@ -975,6 +976,48 @@ TEST(ComponentRegressionTest, InstanceOutlivesItsComponent) {
                          {ComponentValType(ComponentTypeCode::S64)});
   ASSERT_TRUE(Res);
   EXPECT_EQ(std::get<int64_t>((*Res)[0].first), 200);
+}
+
+TEST(ComponentRegressionTest, CanonicalFunctionHasNoNode) {
+  // Test a canonical function that an inline core instance exports.
+  //
+  //   1.  It has the inline module and no node index.
+  //   2.  A reference to it does not make the inline module escape.
+  Configure Conf;
+  Conf.addProposal(Proposal::Component);
+
+  // (component
+  //   (core func $get (canon context.get i32 0))
+  //   (core instance (export "get" (func $get))))
+  std::array<WasmEdge::Byte, 25> Wasm{0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01,
+                                      0x00, 0x08, 0x04, 0x01, 0x0a, 0x7f, 0x00,
+                                      0x02, 0x09, 0x01, 0x01, 0x01, 0x03, 0x67,
+                                      0x65, 0x74, 0x00, 0x00};
+  Loader::Loader Load(Conf);
+  Validator::Validator Valid(Conf);
+  Executor::Executor Core(Conf);
+  Executor::ComponentExecutor Exec(Core);
+  Runtime::Component::StoreManager Store;
+  auto CompAST = Load.parseComponent(Wasm);
+  ASSERT_TRUE(CompAST);
+  ASSERT_TRUE(Valid.validate(**CompAST));
+  auto CompInst = Exec.instantiateComponent(Store, **CompAST);
+  ASSERT_TRUE(CompInst);
+
+  // It has the inline module and no node index.
+  const auto Func = (*CompInst)->getCoreFunction(0);
+  ASSERT_TRUE(Func);
+  const auto Inline = (*CompInst)->getCoreModuleInstance(0);
+  ASSERT_TRUE(Inline);
+  EXPECT_EQ((*Func)->getModule(), *Inline);
+  const auto *Header =
+      Runtime::RefHeap::getGlobal()->getHeader((*Func)->getHeapOffset());
+  ASSERT_NE(Header, nullptr);
+  EXPECT_EQ(Header->GrayNext.load(), 0U);
+
+  // A reference to it does not make the inline module escape.
+  Runtime::markEscaped(RefVariant::makeFunc(*Func), nullptr);
+  EXPECT_FALSE((*Inline)->getNode()->Word.load().Escaped);
 }
 
 TEST(ComponentRegressionTest, AliasIndexSpace) {

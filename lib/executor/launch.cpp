@@ -4,6 +4,7 @@
 #include "executor/launch.h"
 
 #include "gc/controller.h"
+#include "runtime/escape.h"
 #include "runtime/refheap.h"
 
 #include <algorithm>
@@ -60,7 +61,9 @@ Expect<LaunchArgs> LaunchArgs::make(const void *Owner,
   if (Args.Roots) {
     for (uint32_t I = 0; I < Used.size(); ++I) {
       if (Used[I].isRefType()) {
-        Args.Roots->set(I, Vals[I].get<RefVariant>());
+        const auto Ref = Args.Params[I].get<RefVariant>();
+        Runtime::markEscaped(Ref, nullptr);
+        Args.Roots->set(I, Ref);
       }
     }
     Args.Roots->commit();

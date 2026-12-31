@@ -12,6 +12,8 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "../common/subprocess.h"
+#include "escapehelpers.h"
 #include "segmenthelpers.h"
 
 #include "common/filesystem.h"
@@ -38,6 +40,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <memory>
@@ -112,6 +115,50 @@ private:
 class Nop : public Runtime::HostFunction<Nop> {
 public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
+};
+
+// Host function with the parameters `Params` and the results `Returns` that
+// runs `Body`.
+class RunBody : public Runtime::HostFunctionBase {
+public:
+  using BodyT = std::function<void(const Runtime::CallingFrame &,
+                                   Span<const ValVariant>, Span<ValVariant>)>;
+  RunBody(std::vector<ValType> Params, std::vector<ValType> Returns, BodyT F)
+      : HostFunctionBase(0), Body(std::move(F)) {
+    auto &Type = DefType.getCompositeType().getFuncType();
+    Type.getParamTypes() = std::move(Params);
+    Type.getReturnTypes() = std::move(Returns);
+  }
+  Expect<void> run(const Runtime::CallingFrame &Frame,
+                   Span<const ValVariant> Args,
+                   Span<ValVariant> Rets) override {
+    Body(Frame, Args, Rets);
+    return {};
+  }
+
+private:
+  BodyT Body;
+};
+
+// Owner of a module that can have a pending importer at its end.
+struct Terminate {
+  void operator()(Runtime::Instance::ModuleInstance *Mod) const noexcept {
+    Mod->terminate();
+  }
+};
+using ModulePtr = std::unique_ptr<Runtime::Instance::ModuleInstance, Terminate>;
+
+// Module that has a tag "t" and can make exceptions.
+class TagModule : public Runtime::Instance::ModuleInstance {
+public:
+  TagModule() : ModuleInstance("tag") {
+    addTag(AST::TagType(0, &Type), &Type);
+    exportTag("t", 0);
+  }
+  using ModuleInstance::newException;
+
+private:
+  const AST::SubType Type{AST::FunctionType()};
 };
 
 // Host function that runs "trap" of a module of its own and fails after that
@@ -336,6 +383,158 @@ TEST(ExecutorRegressionTest, Import) {
   }
 }
 
+TEST(ExecutorRegressionTest, ImportsPinProviderOnce) {
+  // Test the import pins of a provider of two functions.
+  //
+  //   1.  A module that imports both functions adds one pin.
+  //   2.  The end of that importer removes the pin.
+  //
+  // (module
+  //   (import "p" "f" (func))
+  //   (import "p" "g" (func)))
+  std::array<WasmEdge::Byte, 29> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+      0x01, 0x60, 0x00, 0x00, 0x02, 0x0d, 0x02, 0x01, 0x70, 0x01,
+      0x66, 0x00, 0x00, 0x01, 0x70, 0x01, 0x67, 0x00, 0x00};
+  Configure Conf;
+  Loader::Loader Loader(Conf);
+  Validator::Validator Validator(Conf);
+  Executor::Executor Executor(Conf);
+  Runtime::Instance::ModuleInstance Provider("p");
+  ASSERT_TRUE(Provider.addHostFunc("f", std::make_unique<Nop>()));
+  ASSERT_TRUE(Provider.addHostFunc("g", std::make_unique<Nop>()));
+  Runtime::StoreManager Store;
+  ASSERT_TRUE(Executor.registerModule(Store, Provider));
+  auto Mod = Loader.parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator.validate(**Mod));
+
+  const auto &Word = Provider.getNode()->Word;
+  const uint32_t Pins = Word.load().ImportPins;
+  auto Importer = Executor.instantiateModule(Store, **Mod);
+  ASSERT_TRUE(Importer);
+  EXPECT_EQ(Word.load().ImportPins, Pins + 1);
+  Importer->reset();
+  EXPECT_EQ(Word.load().ImportPins, Pins);
+}
+
+TEST(ExecutorRegressionTest, ReleasedProviderIsRefused) {
+  // Test imports from a provider that its owner terminated while a holder keeps
+  // it. A second store refuses it, so no import finds it and the provider gets
+  // no pin. The release of the holder then deletes the provider once.
+  //
+  //   1.  With a plain name, the instantiation fails with UnknownImport.
+  //   2.  With the name of an official plugin, a stand-in serves the import.
+  //
+  // (module
+  //   (import "p" "f" (func)))
+  std::array<WasmEdge::Byte, 23> PlainWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x02, 0x07, 0x01, 0x01, 0x70, 0x01, 0x66, 0x00, 0x00};
+  // (module
+  //   (import "wasmedge_zlib" "f" (func)))
+  std::array<WasmEdge::Byte, 35> PluginWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+      0x00, 0x00, 0x02, 0x13, 0x01, 0x0d, 0x77, 0x61, 0x73, 0x6d, 0x65, 0x64,
+      0x67, 0x65, 0x5f, 0x7a, 0x6c, 0x69, 0x62, 0x01, 0x66, 0x00, 0x00};
+  Configure Conf;
+  Loader::Loader Loader(Conf);
+  Validator::Validator Validator(Conf);
+  Executor::Executor Executor(Conf);
+  Runtime::StoreManager First, Second;
+  uint32_t Ends = 0;
+  auto Owner = std::make_unique<Runtime::Instance::ModuleInstance>(
+      "p", &Ends, [](void *Data) { ++*static_cast<uint32_t *>(Data); });
+  ASSERT_TRUE(Owner->addHostFunc("f", std::make_unique<Nop>()));
+  ASSERT_TRUE(Executor.registerModule(First, *Owner));
+  ASSERT_TRUE(Owner->addHolder());
+  auto *const Provider = Owner.release();
+  Provider->terminate();
+  ASSERT_EQ(Ends, 0U);
+  EXPECT_EQ(First.getModuleListSize(), 0U);
+  for (const auto Name : {"p"sv, "wasmedge_zlib"sv}) {
+    auto Res = Second.registerModule(Provider, Name);
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::ModuleReleased);
+  }
+  EXPECT_EQ(Second.getModuleListSize(), 0U);
+
+  const auto &Modules = Runtime::RefHeap::getGlobal()
+                            ->getController()
+                            ->getAllocator()
+                            .getModules();
+  const uint64_t Nodes = Modules.getNodeCount();
+  // 1. With a plain name, the instantiation fails with UnknownImport.
+  {
+    auto Mod = Loader.parseModule(PlainWasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(Validator.validate(**Mod));
+    auto Res = Executor.registerModule(Second, **Mod, "user");
+    ASSERT_FALSE(Res);
+    EXPECT_EQ(Res.error(), ErrCode::Value::UnknownImport);
+    EXPECT_EQ(Provider->getNode()->Word.load().ImportPins, 1U);
+    EXPECT_EQ(Second.getModuleListSize(), 0U);
+    EXPECT_EQ(Modules.getNodeCount(), Nodes);
+  }
+  // 2. With the name of an official plugin, a stand-in serves the import.
+  {
+    auto Mod = Loader.parseModule(PluginWasm);
+    ASSERT_TRUE(Mod);
+    ASSERT_TRUE(Validator.validate(**Mod));
+    auto Res = Executor.registerModule(Second, **Mod, "user");
+    ASSERT_TRUE(Res);
+    EXPECT_EQ(Provider->getNode()->Word.load().ImportPins, 1U);
+  }
+
+  EXPECT_EQ(Ends, 0U);
+  Provider->releaseHolder();
+  EXPECT_EQ(Ends, 1U);
+}
+
+TEST(ExecutorRegressionTest, FailedImportReleasesPins) {
+  // Test a module that imports from a live provider first, and then from a
+  // released one that a holder keeps, which left the store.
+  //
+  //   1.  The instantiation fails with UnknownImport.
+  //   2.  The pin count of the live provider is as before.
+  //
+  // (module
+  //   (import "a" "f" (func))
+  //   (import "p" "f" (func)))
+  std::array<WasmEdge::Byte, 29> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
+      0x01, 0x60, 0x00, 0x00, 0x02, 0x0d, 0x02, 0x01, 0x61, 0x01,
+      0x66, 0x00, 0x00, 0x01, 0x70, 0x01, 0x66, 0x00, 0x00};
+  Configure Conf;
+  Loader::Loader Loader(Conf);
+  Validator::Validator Validator(Conf);
+  Executor::Executor Executor(Conf);
+  Runtime::Instance::ModuleInstance Live("a");
+  ASSERT_TRUE(Live.addHostFunc("f", std::make_unique<Nop>()));
+  Runtime::StoreManager Store;
+  ASSERT_TRUE(Executor.registerModule(Store, Live));
+  auto Owner = std::make_unique<Runtime::Instance::ModuleInstance>("p");
+  ASSERT_TRUE(Owner->addHostFunc("f", std::make_unique<Nop>()));
+  ASSERT_TRUE(Owner->addHolder());
+  auto *const Released = Owner.release();
+  ASSERT_TRUE(Store.registerModule(Released));
+  Released->terminate();
+  auto Mod = Loader.parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator.validate(**Mod));
+
+  // 1. The instantiation fails with UnknownImport.
+  const auto &Word = Live.getNode()->Word;
+  const uint32_t Pins = Word.load().ImportPins;
+  auto Res = Executor.instantiateModule(Store, **Mod);
+  ASSERT_FALSE(Res);
+  EXPECT_EQ(Res.error(), ErrCode::Value::UnknownImport);
+  // 2. The pin count of the live provider is as before.
+  EXPECT_EQ(Word.load().ImportPins, Pins);
+
+  Released->releaseHolder();
+}
+
 TEST(ExecutorRegressionTest, Function) {
   // Test functions at the host boundary.
   //
@@ -451,105 +650,109 @@ TEST(ExecutorRegressionTest, Function) {
 #ifdef WASMEDGE_USE_LLVM
     Modes.push_back(RunMode::JIT);
 #endif
-    for (const auto Mode : Modes) {
-      SCOPED_TRACE(static_cast<unsigned>(Mode));
-      Configure Conf;
-      Conf.getRuntimeConfigure().setRunMode(Mode);
-      VM::VM VM(Conf);
-      ASSERT_TRUE(VM.loadWasm(Wasm));
-      ASSERT_TRUE(VM.validate());
-      ASSERT_TRUE(VM.instantiate());
-      EXPECT_EQ(VM.getActiveModule()
-                    ->findFuncExports("test_struct")
-                    ->isCompiledFunction(),
-                Mode == RunMode::JIT);
+    Subprocess::runWithPendingModules([&] {
+      for (const auto Mode : Modes) {
+        SCOPED_TRACE(static_cast<unsigned>(Mode));
+        Configure Conf;
+        Conf.getRuntimeConfigure().setRunMode(Mode);
+        VM::VM VM(Conf);
+        ASSERT_TRUE(VM.loadWasm(Wasm));
+        ASSERT_TRUE(VM.validate());
+        ASSERT_TRUE(VM.instantiate());
+        EXPECT_EQ(VM.getActiveModule()
+                      ->findFuncExports("test_struct")
+                      ->isCompiledFunction(),
+                  Mode == RunMode::JIT);
 
-      int Object = 0;
-      auto *TabInst = VM.getActiveModule()->findTableExports("tab");
-      ASSERT_NE(TabInst, nullptr);
-      ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
+        int Object = 0;
+        auto *TabInst = VM.getActiveModule()->findTableExports("tab");
+        ASSERT_NE(TabInst, nullptr);
+        ASSERT_TRUE(TabInst->setRefAddr(0, RefVariant::makeExtern(&Object)));
 
-      // A result goes back as it was returned, and keeps its own type.
-      auto Made = VM.execute("new_struct");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      auto Res =
-          VM.execute("test_struct", {Made->at(0).first}, {Made->at(0).second});
-      ASSERT_TRUE(Res);
-      ASSERT_EQ(Res->size(), 1U);
-      EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 1U);
+        // A result goes back as it was returned, and keeps its own type.
+        auto Made = VM.execute("new_struct");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        auto Res = VM.execute("test_struct", {Made->at(0).first},
+                              {Made->at(0).second});
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 1U);
 
-      Made = VM.execute("get_tab");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res =
-          VM.execute("take_extern", {Made->at(0).first}, {Made->at(0).second});
-      ASSERT_TRUE(Res);
-      ASSERT_EQ(Res->size(), 1U);
-      EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
+        Made = VM.execute("get_tab");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res = VM.execute("take_extern", {Made->at(0).first},
+                         {Made->at(0).second});
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
-      Made = VM.execute("get_one");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res = VM.execute("take_func", {Made->at(0).first}, {Made->at(0).second});
-      ASSERT_TRUE(Res);
-      ASSERT_EQ(Res->size(), 1U);
-      EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
+        Made = VM.execute("get_one");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res =
+            VM.execute("take_func", {Made->at(0).first}, {Made->at(0).second});
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
-      // A null reference fails for a non-null parameter type.
-      Res = VM.execute("take_non_null", {ValVariant(RefVariant())},
-                       {ValType(TypeCode::ExternRef)});
-      ASSERT_FALSE(Res);
-      EXPECT_EQ(Res.error(), ErrCode::Value::NonNullRequired);
+        // A null reference fails for a non-null parameter type.
+        Res = VM.execute("take_non_null", {ValVariant(RefVariant())},
+                         {ValType(TypeCode::ExternRef)});
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error(), ErrCode::Value::NonNullRequired);
 
-      // A value out of the parameter type fails under a type that contains it.
-      Made = VM.execute("new_struct");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res = VM.execute("take_array", {Made->at(0).first},
-                       {ValType(TypeCode::AnyRef)});
-      ASSERT_FALSE(Res);
-      EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
+        // A value out of the parameter type fails under a type that contains
+        // it.
+        Made = VM.execute("new_struct");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res = VM.execute("take_array", {Made->at(0).first},
+                         {ValType(TypeCode::AnyRef)});
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
 
-      Made = VM.execute("get_new");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res = VM.execute("take_func", {Made->at(0).first},
-                       {ValType(TypeCode::FuncRef)});
-      ASSERT_FALSE(Res);
-      EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
+        Made = VM.execute("get_new");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res = VM.execute("take_func", {Made->at(0).first},
+                         {ValType(TypeCode::FuncRef)});
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
 
-      // A reference is seen as the type passed with it: an extern reference
-      // does not fit an internal parameter, and the same value passed as an any
-      // does.
-      Made = VM.execute("get_tab");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res =
-          VM.execute("test_struct", {Made->at(0).first}, {Made->at(0).second});
-      ASSERT_FALSE(Res);
-      EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
-      Res = VM.execute("test_struct", {Made->at(0).first},
-                       {ValType(TypeCode::AnyRef)});
-      ASSERT_TRUE(Res);
-      ASSERT_EQ(Res->size(), 1U);
-      EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
+        // A reference is seen as the type passed with it: an extern reference
+        // does not fit an internal parameter, and the same value passed as an
+        // any does.
+        Made = VM.execute("get_tab");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res = VM.execute("test_struct", {Made->at(0).first},
+                         {Made->at(0).second});
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
+        Res = VM.execute("test_struct", {Made->at(0).first},
+                         {ValType(TypeCode::AnyRef)});
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
 
-      // An internal reference does not fit an extern parameter, and the same
-      // value passed as an extern reference does.
-      Made = VM.execute("new_struct");
-      ASSERT_TRUE(Made);
-      ASSERT_EQ(Made->size(), 1U);
-      Res =
-          VM.execute("take_extern", {Made->at(0).first}, {Made->at(0).second});
-      ASSERT_FALSE(Res);
-      EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
-      Res = VM.execute("take_extern", {Made->at(0).first},
-                       {ValType(TypeCode::ExternRef)});
-      ASSERT_TRUE(Res);
-      ASSERT_EQ(Res->size(), 1U);
-      EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
-    }
+        // An internal reference does not fit an extern parameter, and the same
+        // value passed as an extern reference does.
+        Made = VM.execute("new_struct");
+        ASSERT_TRUE(Made);
+        ASSERT_EQ(Made->size(), 1U);
+        Res = VM.execute("take_extern", {Made->at(0).first},
+                         {Made->at(0).second});
+        ASSERT_FALSE(Res);
+        EXPECT_EQ(Res.error(), ErrCode::Value::FuncSigMismatch);
+        Res = VM.execute("take_extern", {Made->at(0).first},
+                         {ValType(TypeCode::ExternRef)});
+        ASSERT_TRUE(Res);
+        ASSERT_EQ(Res->size(), 1U);
+        EXPECT_EQ(Res->at(0).first.get<uint32_t>(), 0U);
+      }
+    });
   }
 
   // A host function that fails keeps no stack trace of an invocation of its
@@ -1268,48 +1471,52 @@ TEST(ExecutorRegressionTest, CallRefTypeCheck) {
       0x03, 0x00, 0x01, 0x74, 0x01, 0x01, 0x73, 0x02, 0x01, 0x75, 0x07, 0x04,
       0x01, 0x00, 0x01, 0x67};
 
-  std::vector<RunMode> Modes{RunMode::Interpreter};
+  Subprocess::runWithPendingModules([&] {
+    std::vector<RunMode> Modes{RunMode::Interpreter};
 #ifdef WASMEDGE_USE_LLVM
-  Modes.push_back(RunMode::JIT);
-  Modes.push_back(RunMode::LazyJIT);
+    Modes.push_back(RunMode::JIT);
+    Modes.push_back(RunMode::LazyJIT);
 #endif
-  for (const auto Mode : Modes) {
-    SCOPED_TRACE(static_cast<unsigned>(Mode));
-    Configure Conf;
-    Conf.getRuntimeConfigure().setRunMode(Mode);
-    VM::VM VM(Conf);
-    ASSERT_TRUE(VM.registerModule("A"sv, CalleeWasm));
-    ASSERT_TRUE(VM.loadWasm(CallerWasm));
-    ASSERT_TRUE(VM.validate());
-    ASSERT_TRUE(VM.instantiate());
+    for (const auto Mode : Modes) {
+      SCOPED_TRACE(static_cast<unsigned>(Mode));
+      Configure Conf;
+      Conf.getRuntimeConfigure().setRunMode(Mode);
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("A"sv, CalleeWasm));
+      ASSERT_TRUE(VM.loadWasm(CallerWasm));
+      ASSERT_TRUE(VM.validate());
+      ASSERT_TRUE(VM.instantiate());
 
-    auto Call = [&](std::string_view Name, uint32_t Arg) {
-      return VM.execute(Name, {ValVariant(Arg)}, {ValType(TypeCode::I32)});
-    };
-    for (const auto &[Setter, Arg] : {std::pair{"set_local"sv, UINT32_C(5)},
-                                      std::pair{"set_import"sv, UINT32_C(6)}}) {
-      ASSERT_TRUE(VM.execute(Setter)) << Setter;
+      auto Call = [&](std::string_view Name, uint32_t Arg) {
+        return VM.execute(Name, {ValVariant(Arg)}, {ValType(TypeCode::I32)});
+      };
+      for (const auto &[Setter, Arg] :
+           {std::pair{"set_local"sv, UINT32_C(5)},
+            std::pair{"set_import"sv, UINT32_C(6)}}) {
+        ASSERT_TRUE(VM.execute(Setter)) << Setter;
+        for (const auto Name : {"call"sv, "tail"sv}) {
+          auto Res = Call(Name, Arg);
+          ASSERT_TRUE(Res) << Setter << " " << Name;
+          ASSERT_EQ(Res->size(), 1U);
+          EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Arg)
+              << Setter << " " << Name;
+        }
+      }
+
+      auto Wrong = VM.execute("get_wrong"sv);
+      ASSERT_TRUE(Wrong);
+      ASSERT_EQ(Wrong->size(), 1U);
+      auto *Global = VM.getActiveModule()->findGlobalExports("g"sv);
+      ASSERT_NE(Global, nullptr);
+      Global->setValue((*Wrong)[0].first);
       for (const auto Name : {"call"sv, "tail"sv}) {
-        auto Res = Call(Name, Arg);
-        ASSERT_TRUE(Res) << Setter << " " << Name;
-        ASSERT_EQ(Res->size(), 1U);
-        EXPECT_EQ((*Res)[0].first.get<uint32_t>(), Arg)
-            << Setter << " " << Name;
+        auto Res = Call(Name, 8);
+        ASSERT_FALSE(Res) << Name;
+        EXPECT_EQ(Res.error(), ErrCode::Value::IndirectCallTypeMismatch)
+            << Name;
       }
     }
-
-    auto Wrong = VM.execute("get_wrong"sv);
-    ASSERT_TRUE(Wrong);
-    ASSERT_EQ(Wrong->size(), 1U);
-    auto *Global = VM.getActiveModule()->findGlobalExports("g"sv);
-    ASSERT_NE(Global, nullptr);
-    Global->setValue((*Wrong)[0].first);
-    for (const auto Name : {"call"sv, "tail"sv}) {
-      auto Res = Call(Name, 8);
-      ASSERT_FALSE(Res) << Name;
-      EXPECT_EQ(Res.error(), ErrCode::Value::IndirectCallTypeMismatch) << Name;
-    }
-  }
+  });
 }
 
 TEST(ExecutorRegressionTest, ReferenceInstruction) {
@@ -2934,6 +3141,461 @@ TEST(ExecutorRegressionTest, SegmentDropDuringAllocation) {
   const auto Mod = loadSegmentModule();
   ASSERT_NE(Mod, nullptr);
   SegmentTest::testSegmentDropDuringAllocation(*Mod);
+}
+
+TEST(ExecutorRegressionTest, ContainerStoresEscape) {
+  const Configure Conf;
+  auto Mod = Loader::Loader(Conf).parseModule(EscapeTest::kWasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+  EscapeTest::testContainerStoresEscape(**Mod, false);
+}
+
+TEST(ExecutorRegressionTest, ObjectWritesEscape) {
+  const Configure Conf;
+  auto Mod = Loader::Loader(Conf).parseModule(EscapeTest::kObjectWasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+  EscapeTest::testObjectWritesEscape(**Mod, false);
+}
+
+TEST(ExecutorRegressionTest, HostEntryEscapes) {
+  // Test the flag of a module when the host passes a reference of it to a
+  // function of another module.
+  //
+  //   1.  An argument of invoke sets it before the function runs. A refused
+  //       argument does not.
+  //   2.  An argument of asyncInvoke sets it before the launch returns.
+  //   3.  A result by writeResultRoot sets it before the function returns.
+  //   4.  A result in the result span sets it before the post-host hook.
+  //   5.  An exnref argument sets the flag of the module of its tag.
+  using EscapeTest::isEscaped;
+  using Runtime::Instance::ModuleInstance;
+  const Configure Conf;
+  Executor::Executor Exec(Conf);
+  const ValType Func(TypeCode::FuncRef);
+  const ValType Exn(TypeCode::ExnRef);
+  const auto AddFunc = [](ModuleInstance &Mod) {
+    EXPECT_TRUE(Mod.addHostFunc("f", std::make_unique<Nop>()));
+    return RefVariant::makeFunc(Mod.findFuncExports("f"));
+  };
+
+  // 1. An argument of invoke, and a refused argument.
+  {
+    ModuleInstance A("a");
+    ModuleInstance B("b");
+    const ValVariant Arg = AddFunc(A);
+    bool InBody = false;
+    ASSERT_TRUE(B.addHostFunc(
+        "take", std::make_unique<RunBody>(
+                    std::vector{Func}, std::vector<ValType>{},
+                    [&](const auto &, auto, auto) { InBody = isEscaped(A); })));
+    ASSERT_TRUE(B.addHostFunc("nop", std::make_unique<Nop>()));
+    EXPECT_FALSE(Exec.invoke(B.findFuncExports("nop"), {&Arg, 1}, {&Func, 1}));
+    EXPECT_FALSE(isEscaped(A));
+    ASSERT_TRUE(Exec.invoke(B.findFuncExports("take"), {&Arg, 1}, {&Func, 1}));
+    EXPECT_TRUE(InBody);
+    EXPECT_FALSE(isEscaped(B));
+  }
+
+  // 2. An argument of asyncInvoke. The worker refuses the call of "nop", so
+  // only the launch can set the flag. The end of the executor waits for it.
+  {
+    ModuleInstance A("a");
+    ModuleInstance B("b");
+    Executor::Executor Launcher(Conf);
+    const ValVariant Arg = AddFunc(A);
+    ASSERT_TRUE(B.addHostFunc("nop", std::make_unique<Nop>()));
+    const auto Call =
+        Launcher.asyncInvoke(B.findFuncExports("nop"), {&Arg, 1}, {&Func, 1});
+    EXPECT_TRUE(isEscaped(A));
+    EXPECT_FALSE(Call.get());
+    EXPECT_FALSE(isEscaped(B));
+  }
+
+  // 3. A result by writeResultRoot.
+  {
+    ModuleInstance A("a");
+    ModuleInstance B("b");
+    const auto Ref = AddFunc(A);
+    bool InBody = false;
+    ASSERT_TRUE(B.addHostFunc(
+        "give", std::make_unique<RunBody>(
+                    std::vector<ValType>{}, std::vector{Func},
+                    [&](const Runtime::CallingFrame &Frame, auto, auto) {
+                      EXPECT_FALSE(isEscaped(A));
+                      EXPECT_TRUE(Frame.writeResultRoot(0, Ref));
+                      InBody = isEscaped(A);
+                    })));
+    ASSERT_TRUE(Exec.invoke(B.findFuncExports("give"), {}, {}));
+    EXPECT_TRUE(InBody);
+  }
+
+  // 4. A result in the result span.
+  {
+    ModuleInstance A("a");
+    ModuleInstance B("b");
+    const auto Ref = AddFunc(A);
+    ASSERT_TRUE(B.addHostFunc(
+        "give", std::make_unique<RunBody>(
+                    std::vector<ValType>{}, std::vector{Func},
+                    [&](const auto &, auto, Span<ValVariant> Rets) {
+                      Rets[0] = Ref;
+                      EXPECT_FALSE(isEscaped(A));
+                    })));
+    bool InHook = false;
+    ASSERT_TRUE(Exec.registerPostHostFunction(
+        nullptr, [&](void *) { InHook = isEscaped(A); }));
+    ASSERT_TRUE(Exec.invoke(B.findFuncExports("give"), {}, {}));
+    ASSERT_TRUE(Exec.registerPostHostFunction(nullptr, nullptr));
+    EXPECT_TRUE(InHook);
+  }
+
+  // 5. An exnref argument.
+  {
+    TagModule A;
+    TagModule Maker;
+    ModuleInstance B("b");
+    const auto Made = Maker.newException(A.findTagExports("t"), {});
+    ASSERT_TRUE(Made);
+    const ValVariant Arg = RefVariant::makeException(*Made);
+    bool InBody = false;
+    ASSERT_TRUE(B.addHostFunc(
+        "take", std::make_unique<RunBody>(
+                    std::vector{Exn}, std::vector<ValType>{},
+                    [&](const auto &, auto, auto) { InBody = isEscaped(A); })));
+    ASSERT_TRUE(Exec.invoke(B.findFuncExports("take"), {&Arg, 1}, {&Exn, 1}));
+    EXPECT_TRUE(InBody);
+    EXPECT_FALSE(isEscaped(Maker));
+  }
+}
+
+TEST(ExecutorRegressionTest, HostResultEscapes) {
+  // Test the flag of a module when the host gets a reference of its own
+  // function. Each case has an instance of its own.
+  //
+  //   1.  A result of invoke, of a synchronous and an async call, sets it. A
+  //       result that MaxResults cuts off does not.
+  //   2.  getRefRetained, getValueRetained, and retainRefs set it. The C++
+  //       accessors of the containers do not.
+  //
+  // (module
+  //   (table (export "t") 1 funcref)
+  //   (global (export "g") funcref (ref.func $f))
+  //   (elem (i32.const 0) func $f)
+  //   (func $f (export "f") (result i32 funcref)
+  //     (i32.const 7) (ref.func $f)))
+  const std::array<Byte, 68> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+      0x00, 0x02, 0x7f, 0x70, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70,
+      0x00, 0x01, 0x06, 0x06, 0x01, 0x70, 0x00, 0xd2, 0x00, 0x0b, 0x07, 0x0d,
+      0x03, 0x01, 0x74, 0x01, 0x00, 0x01, 0x67, 0x03, 0x00, 0x01, 0x66, 0x00,
+      0x00, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x08,
+      0x01, 0x06, 0x00, 0x41, 0x07, 0xd2, 0x00, 0x0b};
+  using Runtime::Instance::ModuleInstance;
+  using CallT = std::function<void(Executor::Executor &, ModuleInstance &)>;
+  const auto Invoke = [](uint32_t MaxResults) -> CallT {
+    return [MaxResults](Executor::Executor &Exec, ModuleInstance &Inst) {
+      const auto Res = Exec.invoke(Inst.findFuncExports("f"), {}, {}, nullptr,
+                                   nullptr, MaxResults);
+      ASSERT_TRUE(Res);
+      EXPECT_EQ(Res->size(), MaxResults);
+    };
+  };
+  struct Case {
+    const char *Name;
+    bool Escaped;
+    CallT Call;
+  };
+  const std::array<Case, 8> Cases{
+      {{"invoke", true, Invoke(2)},
+       {"invoke with the reference cut off", false, Invoke(1)},
+       {"invoke with no result", false, Invoke(0)},
+       {"asyncInvoke", true,
+        [](Executor::Executor &Exec, ModuleInstance &Inst) {
+          EXPECT_TRUE(
+              Exec.asyncInvoke(Inst.findFuncExports("f"), {}, {}).get());
+        }},
+       {"getRefRetained", true,
+        [](Executor::Executor &Exec, ModuleInstance &Inst) {
+          EXPECT_TRUE(Exec.getRefRetained(*Inst.findTableExports("t"), 0));
+        }},
+       {"getValueRetained", true,
+        [](Executor::Executor &Exec, ModuleInstance &Inst) {
+          EXPECT_TRUE(Exec.getValueRetained(*Inst.findGlobalExports("g")));
+        }},
+       {"retainRefs", true,
+        [](Executor::Executor &Exec, ModuleInstance &Inst) {
+          const auto Ref = RefVariant::makeFunc(Inst.findFuncExports("f"));
+          EXPECT_TRUE(Exec.retainRefs({&Ref, 1}));
+        }},
+       {"accessors", false, [](Executor::Executor &, ModuleInstance &Inst) {
+          EXPECT_TRUE(Inst.findTableExports("t")->loadRef(0));
+          EXPECT_FALSE(Inst.findGlobalExports("g")
+                           ->getValue()
+                           .get<RefVariant>()
+                           .isNull());
+        }}}};
+
+  const Configure Conf;
+  const auto Mod = Loader::Loader(Conf).parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+  Executor::Executor Exec(Conf);
+  for (const auto &C : Cases) {
+    SCOPED_TRACE(C.Name);
+    Runtime::StoreManager Store;
+    const auto Inst = Exec.instantiateModule(Store, **Mod);
+    ASSERT_TRUE(Inst);
+    ASSERT_FALSE(EscapeTest::isEscaped(**Inst));
+    {
+      // The end of the executor waits for the worker of an async call.
+      Executor::Executor Caller(Conf);
+      C.Call(Caller, **Inst);
+    }
+    EXPECT_EQ(EscapeTest::isEscaped(**Inst), C.Escaped);
+  }
+}
+
+TEST(ExecutorRegressionTest, ReleasedModuleStaysCallable) {
+  // Test a function of module A that module B calls after the release of A. A
+  // stays pending. In each case the reference goes to B in another way.
+  //
+  //   1.  A stores it in a table of B.
+  //   2.  A stores it in a struct that B holds.
+  //   3.  A stores it in a global of B.
+  //   4.  The host passes it as an argument of invoke.
+  //   5.  The host passes it as an argument of asyncInvoke.
+  //   6.  A host function returns it to B.
+  //
+  // In cases 4 to 6, the release comes while B runs.
+  // (module
+  //   (type $f (func (result i32)))
+  //   (type $s (struct (field funcref)))
+  //   (import "h" "give" (func $give (result funcref)))
+  //   (import "h" "release" (func $release))
+  //   (table (export "t") 1 funcref)
+  //   (global $g (export "g") (mut funcref) (ref.null func))
+  //   (global $s (export "s") (mut anyref) (ref.null none))
+  //   (func $call (param funcref) (result i32)
+  //     (call_ref $f (ref.cast (ref $f) (local.get 0))))
+  //   (func (export "table") (result i32)
+  //     (call_indirect (type $f) (i32.const 0)))
+  //   (func (export "struct") (result i32)
+  //     (call $call
+  //       (struct.get $s 0 (ref.cast (ref $s) (global.get $s)))))
+  //   (func (export "global") (result i32)
+  //     (call $call (global.get $g)))
+  //   (func (export "argument") (param funcref) (result i32)
+  //     (call $release)
+  //     (call $call (local.get 0)))
+  //   (func (export "result") (result i32) (local funcref)
+  //     (local.set 0 (call $give))
+  //     (call $release)
+  //     (call $call (local.get 0))))
+  const std::array<WasmEdge::Byte, 210> CallerWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x05, 0x60,
+      0x00, 0x01, 0x7f, 0x5f, 0x01, 0x70, 0x00, 0x60, 0x00, 0x01, 0x70, 0x60,
+      0x00, 0x00, 0x60, 0x01, 0x70, 0x01, 0x7f, 0x02, 0x16, 0x02, 0x01, 0x68,
+      0x04, 0x67, 0x69, 0x76, 0x65, 0x00, 0x02, 0x01, 0x68, 0x07, 0x72, 0x65,
+      0x6c, 0x65, 0x61, 0x73, 0x65, 0x00, 0x03, 0x03, 0x07, 0x06, 0x04, 0x00,
+      0x00, 0x00, 0x04, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x06, 0x0b,
+      0x02, 0x70, 0x01, 0xd0, 0x70, 0x0b, 0x6e, 0x01, 0xd0, 0x71, 0x0b, 0x07,
+      0x3b, 0x08, 0x01, 0x74, 0x01, 0x00, 0x01, 0x67, 0x03, 0x00, 0x01, 0x73,
+      0x03, 0x01, 0x05, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x00, 0x03, 0x06, 0x73,
+      0x74, 0x72, 0x75, 0x63, 0x74, 0x00, 0x04, 0x06, 0x67, 0x6c, 0x6f, 0x62,
+      0x61, 0x6c, 0x00, 0x05, 0x08, 0x61, 0x72, 0x67, 0x75, 0x6d, 0x65, 0x6e,
+      0x74, 0x00, 0x06, 0x06, 0x72, 0x65, 0x73, 0x75, 0x6c, 0x74, 0x00, 0x07,
+      0x0a, 0x40, 0x06, 0x09, 0x00, 0x20, 0x00, 0xfb, 0x16, 0x00, 0x14, 0x00,
+      0x0b, 0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b, 0x0d, 0x00, 0x23,
+      0x01, 0xfb, 0x16, 0x01, 0xfb, 0x02, 0x01, 0x00, 0x10, 0x02, 0x0b, 0x06,
+      0x00, 0x23, 0x00, 0x10, 0x02, 0x0b, 0x08, 0x00, 0x10, 0x01, 0x20, 0x00,
+      0x10, 0x02, 0x0b, 0x0e, 0x01, 0x01, 0x70, 0x10, 0x00, 0x21, 0x00, 0x10,
+      0x01, 0x20, 0x00, 0x10, 0x02, 0x0b};
+  // (module
+  //   (type $s (struct (field funcref)))
+  //   (import "b" "t" (table 1 funcref))
+  //   (import "b" "g" (global $g (mut funcref)))
+  //   (import "b" "s" (global $s (mut anyref)))
+  //   (global $v (mut i32) (i32.const 42))
+  //   (func $f (export "f") (result i32) (global.get $v))
+  //   (func (export "table")
+  //     (table.set 0 (i32.const 0) (ref.func $f)))
+  //   (func (export "struct")
+  //     (global.set $s (struct.new $s (ref.func $f))))
+  //   (func (export "global")
+  //     (global.set $g (ref.func $f))))
+  const std::array<WasmEdge::Byte, 129> ReleasedWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03, 0x5f,
+      0x01, 0x70, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x17,
+      0x03, 0x01, 0x62, 0x01, 0x74, 0x01, 0x70, 0x00, 0x01, 0x01, 0x62, 0x01,
+      0x67, 0x03, 0x70, 0x01, 0x01, 0x62, 0x01, 0x73, 0x03, 0x6e, 0x01, 0x03,
+      0x05, 0x04, 0x01, 0x02, 0x02, 0x02, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41,
+      0x2a, 0x0b, 0x07, 0x1f, 0x04, 0x01, 0x66, 0x00, 0x00, 0x05, 0x74, 0x61,
+      0x62, 0x6c, 0x65, 0x00, 0x01, 0x06, 0x73, 0x74, 0x72, 0x75, 0x63, 0x74,
+      0x00, 0x02, 0x06, 0x67, 0x6c, 0x6f, 0x62, 0x61, 0x6c, 0x00, 0x03, 0x0a,
+      0x20, 0x04, 0x04, 0x00, 0x23, 0x02, 0x0b, 0x08, 0x00, 0x41, 0x00, 0xd2,
+      0x00, 0x26, 0x00, 0x0b, 0x09, 0x00, 0xd2, 0x00, 0xfb, 0x00, 0x00, 0x24,
+      0x01, 0x0b, 0x06, 0x00, 0xd2, 0x00, 0x24, 0x00, 0x0b};
+  using Runtime::Instance::ModuleInstance;
+  struct Case {
+    const char *Name;
+    const char *Export;
+    bool FromHost;
+    bool Async;
+  };
+  constexpr std::array<Case, 6> Cases{
+      {{"table", "table", false, false},
+       {"struct", "struct", false, false},
+       {"global", "global", false, false},
+       {"invoke argument", "argument", true, false},
+       {"asyncInvoke argument", "argument", true, true},
+       {"host function result", "result", true, false}}};
+  const ValType FuncType(TypeCode::FuncRef);
+  for (const auto &C : Cases) {
+    SCOPED_TRACE(C.Name);
+    Subprocess::runWithPendingModules([&] {
+      const Configure Conf;
+      Loader::Loader Load(Conf);
+      Validator::Validator Valid(Conf);
+      const auto CallerMod = Load.parseModule(CallerWasm);
+      const auto ReleasedMod = Load.parseModule(ReleasedWasm);
+      ASSERT_TRUE(CallerMod);
+      ASSERT_TRUE(ReleasedMod);
+      ASSERT_TRUE(Valid.validate(**CallerMod));
+      ASSERT_TRUE(Valid.validate(**ReleasedMod));
+      const auto &Modules = Runtime::RefHeap::getGlobal()
+                                ->getController()
+                                ->getAllocator()
+                                .getModules();
+      const uint64_t Pending = Modules.getPendingCount();
+
+      Runtime::StoreManager Store;
+      Executor::Executor Exec(Conf);
+      RefVariant Ref;
+      std::function<void()> OnRelease;
+      const ModulePtr Host(new ModuleInstance("h"));
+      ASSERT_TRUE(Host->addHostFunc(
+          "give",
+          std::make_unique<RunBody>(
+              std::vector<ValType>{}, std::vector{FuncType},
+              [&Ref](const auto &, auto, auto Rets) { Rets[0] = Ref; })));
+      ASSERT_TRUE(Host->addHostFunc(
+          "release",
+          std::make_unique<RunBody>(
+              std::vector<ValType>{}, std::vector<ValType>{},
+              [&OnRelease](const auto &, auto, auto) { OnRelease(); })));
+      ASSERT_TRUE(Exec.registerModule(Store, *Host));
+      auto CallerInst = Exec.registerModule(Store, **CallerMod, "b");
+      ASSERT_TRUE(CallerInst);
+      const ModulePtr B(CallerInst->release());
+      auto ReleasedInst = Exec.instantiateModule(Store, **ReleasedMod);
+      ASSERT_TRUE(ReleasedInst);
+      ModulePtr A(ReleasedInst->release());
+      ASSERT_FALSE(EscapeTest::isEscaped(*A));
+
+      const auto *const Call = B->findFuncExports(C.Export);
+      ASSERT_NE(Call, nullptr);
+      const auto Expect42 = [](const auto &Res) {
+        ASSERT_TRUE(Res);
+        EXPECT_EQ((*Res)[0].first.template get<uint32_t>(), 42U);
+      };
+      if (!C.FromHost) {
+        ASSERT_TRUE(Exec.invoke(A->findFuncExports(C.Export), {}, {}));
+        A.reset();
+        Expect42(Exec.invoke(Call, {}, {}));
+      } else {
+        Ref = RefVariant::makeFunc(A->findFuncExports("f"));
+        const ValVariant Arg = Ref;
+        const size_t Count = Call->getFuncType().getParamTypes().size();
+        const Span<const ValVariant> Args(&Arg, Count);
+        const Span<const ValType> Types(&FuncType, Count);
+        if (C.Async) {
+          std::promise<void> Released;
+          OnRelease = [&Released] { Released.get_future().wait(); };
+          const auto Async = Exec.asyncInvoke(Call, Args, Types);
+          A.reset();
+          Released.set_value();
+          Expect42(Async.get());
+        } else {
+          OnRelease = [&A] { A.reset(); };
+          Expect42(Exec.invoke(Call, Args, Types));
+        }
+      }
+      EXPECT_EQ(A, nullptr);
+      EXPECT_EQ(Modules.getPendingCount(), Pending + 1);
+    });
+  }
+}
+
+TEST(ExecutorRegressionTest, UnescapedModuleEnds) {
+  // Test that a module ends at its release if no reference to it left it.
+  //
+  //   1.  It calls an import.
+  //   2.  It throws an exception and catches it with its reference.
+  //   3.  It stores its function in its own table and calls it.
+  // (module
+  //   (type $f (func (result i32)))
+  //   (import "h" "nop" (func $nop))
+  //   (tag $t (param i32))
+  //   (table $own 1 funcref)
+  //   (func $f (type $f) (i32.const 7))
+  //   (elem declare func $f)
+  //   (func (export "import") (call $nop))
+  //   (func (export "exception") (result i32) (local exnref)
+  //     (block $h (result i32 exnref)
+  //       (try_table (catch_ref $t $h)
+  //         (throw $t (i32.const 7)))
+  //       (unreachable))
+  //     (local.set 0))
+  //   (func (export "table") (result i32)
+  //     (table.set $own (i32.const 0) (ref.func $f))
+  //     (call_indirect $own (type $f) (i32.const 0))))
+  const std::array<WasmEdge::Byte, 144> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x11, 0x04, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00,
+      0x02, 0x7f, 0x69, 0x02, 0x09, 0x01, 0x01, 0x68, 0x03, 0x6e, 0x6f, 0x70,
+      0x00, 0x01, 0x03, 0x05, 0x04, 0x00, 0x01, 0x00, 0x00, 0x04, 0x04, 0x01,
+      0x70, 0x00, 0x01, 0x0d, 0x03, 0x01, 0x00, 0x02, 0x07, 0x1e, 0x03, 0x06,
+      0x69, 0x6d, 0x70, 0x6f, 0x72, 0x74, 0x00, 0x02, 0x09, 0x65, 0x78, 0x63,
+      0x65, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x00, 0x03, 0x05, 0x74, 0x61, 0x62,
+      0x6c, 0x65, 0x00, 0x04, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x01, 0x0a,
+      0x2f, 0x04, 0x04, 0x00, 0x41, 0x07, 0x0b, 0x04, 0x00, 0x10, 0x00, 0x0b,
+      0x15, 0x01, 0x01, 0x69, 0x02, 0x03, 0x1f, 0x40, 0x01, 0x01, 0x00, 0x00,
+      0x41, 0x07, 0x08, 0x00, 0x0b, 0x00, 0x0b, 0x21, 0x00, 0x0b, 0x0d, 0x00,
+      0x41, 0x00, 0xd2, 0x01, 0x26, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+  const Configure Conf;
+  const auto Mod = Loader::Loader(Conf).parseModule(Wasm);
+  ASSERT_TRUE(Mod);
+  ASSERT_TRUE(Validator::Validator(Conf).validate(**Mod));
+  Executor::Executor Exec(Conf);
+  Runtime::StoreManager Store;
+  const ModulePtr Host(new Runtime::Instance::ModuleInstance("h"));
+  ASSERT_TRUE(Host->addHostFunc("nop", std::make_unique<Nop>()));
+  ASSERT_TRUE(Exec.registerModule(Store, *Host));
+  const auto &Modules = Runtime::RefHeap::getGlobal()
+                            ->getController()
+                            ->getAllocator()
+                            .getModules();
+  const uint64_t Pending = Modules.getPendingCount();
+  const uint64_t Nodes = Modules.getNodeCount();
+  auto Inst = Exec.instantiateModule(Store, **Mod);
+  ASSERT_TRUE(Inst);
+  EXPECT_EQ(Modules.getNodeCount(), Nodes + 1);
+
+  // 1. to 3.
+  for (const char *Name : {"import", "exception", "table"}) {
+    SCOPED_TRACE(Name);
+    const auto Res = Exec.invoke((*Inst)->findFuncExports(Name), {}, {});
+    ASSERT_TRUE(Res);
+    if (!Res->empty()) {
+      EXPECT_EQ((*Res)[0].first.get<uint32_t>(), 7U);
+    }
+    EXPECT_FALSE(EscapeTest::isEscaped(**Inst));
+  }
+  Inst->release()->terminate();
+  EXPECT_EQ(Modules.getPendingCount(), Pending);
+  EXPECT_EQ(Modules.getNodeCount(), Nodes);
 }
 
 TEST(ExecutorRegressionTest, OverlappingCopies) {

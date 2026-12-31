@@ -20,6 +20,7 @@
 #include "vm/vm.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,7 +62,15 @@ private:
   // The name in the store of the component instance that an action calls.
   const std::string &getCompName(const std::string &ModName) const;
 
-  WasmEdge::SpecTestModule SpecTestMod;
+  struct Terminate {
+    void operator()(WasmEdge::SpecTestModule *Mod) const noexcept {
+      Mod->terminate();
+    }
+  };
+
+  // An escaped module of the VM can outlive the VM, and it still imports this
+  // module. So this module ends through `terminate`.
+  std::unique_ptr<WasmEdge::SpecTestModule, Terminate> SpecTestMod;
   WasmEdge::VM::VM VM;
   // A component runs on the component VM, over a core executor of its own.
   WasmEdge::VM::ComponentVM CompVM;

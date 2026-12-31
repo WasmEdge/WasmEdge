@@ -154,9 +154,9 @@ WasmEdge_VMRegisterModuleFromImportWithAlias(
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
 ///
-/// The VM retains each struct and each array that it writes to `Returns`, until
-/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
-/// value.
+/// The VM retains each struct, array, exception, and function that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_VMReleaseRef`. It
+/// retains no discarded value.
 ///
 /// This function is thread-safe.
 ///
@@ -186,9 +186,9 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Result WasmEdge_VMRunWasmFromFile(
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
 ///
-/// The VM retains each struct and each array that it writes to `Returns`, until
-/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
-/// value.
+/// The VM retains each struct, array, exception, and function that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_VMReleaseRef`. It
+/// retains no discarded value.
 ///
 /// This function is thread-safe.
 ///
@@ -220,9 +220,9 @@ WasmEdge_VMRunWasmFromBytes(WasmEdge_VMContext *Cxt, const WasmEdge_Bytes Bytes,
 /// After calling this function, a new anonymous module instance owned by the VM
 /// is instantiated, and the old one will be destroyed.
 ///
-/// The VM retains each struct and each array that it writes to `Returns`, until
-/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
-/// value.
+/// The VM retains each struct, array, exception, and function that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_VMReleaseRef`. It
+/// retains no discarded value.
 ///
 /// This function is thread-safe.
 ///
@@ -448,9 +448,9 @@ WasmEdge_VMInstantiate(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// buffer length is smaller than the arity of the function, the overflowed
 /// return values will be discarded.
 ///
-/// The VM retains each struct and each array that it writes to `Returns`, until
-/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
-/// value.
+/// The VM retains each struct, array, exception, and function that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_VMReleaseRef`. It
+/// retains no discarded value.
 ///
 /// This function is thread-safe.
 ///
@@ -477,9 +477,9 @@ WasmEdge_VMExecute(WasmEdge_VMContext *Cxt, const WasmEdge_String FuncName,
 /// is smaller than the arity of the function, the overflowed return values will
 /// be discarded.
 ///
-/// The VM retains each struct and each array that it writes to `Returns`, until
-/// the caller releases it. See `WasmEdge_VMReleaseRef`. It retains no discarded
-/// value.
+/// The VM retains each struct, array, exception, and function that it writes to
+/// `Returns`, until the caller releases it. See `WasmEdge_VMReleaseRef`. It
+/// retains no discarded value.
 ///
 /// This function is thread-safe.
 ///
@@ -575,9 +575,11 @@ WasmEdge_VMGetFunctionType(const WasmEdge_VMContext *Cxt,
 /// After registering a WASM module in the VM context, you can call this
 /// function to get the function type by the functions' exported module names
 /// and function names until the VM context is reset.
-/// The returned function type contexts are linked to the context owned by the
-/// VM context, and the caller should __NOT__ call the
-/// `WasmEdge_FunctionTypeDelete` to destroy it.
+/// The returned function type context belongs to the module, and the caller
+/// should __NOT__ call the `WasmEdge_FunctionTypeDelete` to destroy it. It is
+/// valid while the module is registered. If another VM context with the same
+/// store can delete the module, the caller must synchronize its use of the
+/// function type with that deletion.
 ///
 /// This function is thread-safe.
 ///
@@ -596,7 +598,8 @@ WasmEdge_VMGetFunctionTypeRegistered(
 /// After calling this function, the statistics, loaded module, the instantiated
 /// instances, and the registered instances except the WASI and plug-ins will
 /// all be cleared. The VM still retains the references that the host did not
-/// release.
+/// release. If the VM uses a store that the caller passed to
+/// `WasmEdge_VMCreate`, only the registrations of this VM are removed from it.
 ///
 /// This function waits for the end of each asynchronous execution of the VM,
 /// and does not stop them. So it does not return if one of them never ends. An
@@ -656,9 +659,23 @@ WasmEdge_VMGetFunctionList(const WasmEdge_VMContext *Cxt,
 
 /// Unregister and trigger the deletion of a registered module from the VM.
 ///
-/// This function unregisters the module with the given name from the VM.
-/// The module will be safely destroyed only when there are no remaining
-/// dependencies from other modules
+/// This function acts only on a module that this VM registered. It removes the
+/// newest registration that the VM made under the given name. A module that
+/// another VM or the host registered under this name in a shared store stays.
+/// If the VM registered no module under the name, this function does nothing.
+///
+/// Then the VM deletes the module if it instantiated the module itself. The
+/// module stays in memory while another module depends on it. This function
+/// waits for the running calls of this VM. But another VM with the same store
+/// can still run a call by name, such as `WasmEdge_VMExecuteRegistered`, on
+/// the module. Then the module stays in memory after the call, because the end
+/// of a call deletes nothing, and the finalizers that wait for the end of the
+/// module do not run then. A later version will collect such modules.
+///
+/// A module instance that the caller registered with
+/// `WasmEdge_VMRegisterModuleFromImport` still belongs to the caller. The WASI
+/// module and the plug-in modules lose only their names, and live until the
+/// reset or the deletion of the VM.
 ///
 /// \param Cxt the WasmEdge_VMContext to delete the module from.
 /// \param ModuleName the name of the module to delete.
@@ -832,7 +849,7 @@ WasmEdge_VMGetExecutorContext(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 WASMEDGE_CAPI_EXPORT extern WasmEdge_StatisticsContext *
 WasmEdge_VMGetStatisticsContext(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 
-/// Release one retention of a struct or an array.
+/// Release one retention of a reference.
 ///
 /// This function does the same as `WasmEdge_ExecutorReleaseRef` with the
 /// executor of the VM. See there for the rules.
@@ -842,8 +859,8 @@ WasmEdge_VMGetStatisticsContext(WasmEdge_VMContext *Cxt) WASMEDGE_CAPI_NOEXCEPT;
 /// \param Cxt the WasmEdge_VMContext.
 /// \param Ref the WasmEdge_Value with the reference to release.
 ///
-/// \returns true if the function released a retention. False if the VM retains
-/// no object with this value, or if the `Cxt` is NULL.
+/// \returns true if the function released a retention. False if the VM has no
+/// retention of this value, or if the `Cxt` is NULL.
 WASMEDGE_CAPI_EXPORT extern bool
 WasmEdge_VMReleaseRef(WasmEdge_VMContext *Cxt,
                       const WasmEdge_Value Ref) WASMEDGE_CAPI_NOEXCEPT;

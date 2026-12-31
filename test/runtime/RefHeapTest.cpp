@@ -34,6 +34,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -359,6 +360,8 @@ TEST(RefHeapTest, HeaderLayout) {
   EXPECT_EQ(offsetof(HeapHeader, RefCount), 16U);
   EXPECT_EQ(offsetof(HeapHeader, AllNext), 20U);
   EXPECT_EQ(offsetof(HeapHeader, GrayNext), 24U);
+  static_assert(
+      std::is_same_v<decltype(HeapHeader::GrayNext), std::atomic<uint32_t>>);
   EXPECT_EQ(offsetof(HeapHeader, Generation), 28U);
 }
 

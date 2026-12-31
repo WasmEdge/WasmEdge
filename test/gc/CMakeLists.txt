@@ -8,6 +8,7 @@ wasmedge_add_executable(wasmedgeGCTests
   GCControllerTest.cpp
   GCHostRootsTest.cpp
   GCMain.cpp
+  GCModuleNodeTest.cpp
   GCShadowTest.cpp
   GCTeardownTest.cpp
 )

@@ -1497,6 +1497,10 @@ E(DataSegDoesNotFit, 0x0303, "data segment does not fit")
 E(ElemSegDoesNotFit, 0x0304, "elements segment does not fit")
 // Canonical type table is full
 E(TypeTableFull, 0x0305, "type table full")
+// Import from a module whose owner released it
+E(ModuleReleased, 0x0306, "module already released")
+// The count of imports or calls that hold a module is full
+E(ModulePinLimit, 0x0307, "too many pins of a module")
 // @}
 
 // Component model instantiation phase

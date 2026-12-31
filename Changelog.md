@@ -1,3 +1,26 @@
+### Unreleased
+
+Breaking changes:
+
+* [Plugin]
+  * Bumped the plug-in `API_VERSION` to `9`. The plug-ins, including the C plug-ins, and the C++ programs which embed the runtime should be rebuilt.
+* [CAPI]
+  * The executor and the VM retain the function and exception references in the results of the synchronous calls. The hosts which count their releases should release them too.
+  * The plain getters of the tables and globals return a null reference for an exception reference. Use the getters with the suffix `Retained` instead.
+  * `WasmEdge_VMDeleteRegisteredModule()` deletes only the modules registered by the same VM.
+* [Runtime]
+  * The first registration of a host module in a store or a VM freezes its exports. The later additions fail with `WrongVMWorkflow`.
+
+Features:
+
+* [Runtime]
+  * Kept a module instance alive while its importers, its asynchronous executions, or its calls by name use it, and after its references left it.
+
+Known issues:
+
+* [Runtime]
+  * A released module instance whose function or tag references left it stays in memory until the process exits, and its finalizer does not run. A later version will collect it.
+
 ### 0.20.0-alpha.1 (2026-12-29)
 
 Breaking changes:

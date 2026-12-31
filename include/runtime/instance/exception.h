@@ -17,9 +17,11 @@
 #include "common/types.h"
 #include "gc/allocator.h"
 #include "gc/controller.h"
+#include "gc/moduleregistry.h"
 #include "runtime/instance/tag.h"
 #include "runtime/refheap.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -49,11 +51,31 @@ public:
   ExceptionInstance &operator=(ExceptionInstance &&) = delete;
 
   /// Create an exception instance in a slot of the global reference heap.
+  /// `TagModule` is the id of the node of the module of `Tag`, or has the index
+  /// 0 if there is no such node.
   static Expect<UniqueHeapPtr<ExceptionInstance>>
-  create(TagInstance *Tag, std::vector<ValVariant> &&Payload) noexcept {
+  create(TagInstance *Tag, std::vector<ValVariant> &&Payload,
+         GC::ModuleId TagModule) noexcept {
     EXPECTED_TRY(auto *Heap, RefHeap::tryGetGlobal());
-    return Heap->makeUnique<ExceptionInstance>(
-        Heap->getController()->getAllocator(), Tag, std::move(Payload));
+    EXPECTED_TRY(auto Inst, Heap->makeUnique<ExceptionInstance>(
+                                Heap->getController()->getAllocator(), Tag,
+                                std::move(Payload)));
+    auto *Header = Heap->getHeader(Inst.getOffset());
+    assuming(Header != nullptr);
+    setTagModule(*Header, TagModule);
+    return Inst;
+  }
+
+  /// The slot header of an exception keeps the id, because the module of the
+  /// tag can end before the exception. `GrayNext` holds the index, and
+  /// `AllNext` the generation.
+  static void setTagModule(HeapHeader &Header, GC::ModuleId Id) noexcept {
+    Header.AllNext.store(Id.Generation, std::memory_order_release);
+    Header.GrayNext.store(Id.Index, std::memory_order_release);
+  }
+  static GC::ModuleId getTagModule(const HeapHeader &Header) noexcept {
+    const uint32_t Index = Header.GrayNext.load(std::memory_order_acquire);
+    return {Index, Header.AllNext.load(std::memory_order_acquire)};
   }
 
 private:

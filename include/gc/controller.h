@@ -40,6 +40,7 @@
 namespace WasmEdge {
 
 namespace Runtime::Instance {
+class ModuleInstance;
 class TagInstance;
 } // namespace Runtime::Instance
 
@@ -172,6 +173,18 @@ struct PendingExnRecord {
   }
 };
 
+/// The frames that belong to a registered value stack. The thread of the stack
+/// changes them only in the running state.
+struct FrameSource {
+  using VisitFn = void (*)(void *Data,
+                           const Runtime::Instance::ModuleInstance &Mod);
+
+  /// The container of the frames, or null for a stack that has none.
+  const void *List = nullptr;
+  /// Call `F` with `Data` and the module of each frame of `List` that has one.
+  void (*ForEachModule)(const void *List, VisitFn F, void *Data) = nullptr;
+};
+
 /// Owner of the concurrency protocol of the collector. One controller serves
 /// each heap.
 ///
@@ -204,10 +217,11 @@ public:
   ///
   /// A `Current` that is not null points to a variable of the calling thread.
   /// The variable names the exception record of the registration until it ends,
-  /// and then the same record as before.
-  [[nodiscard]] Registration
-  registerStack(std::vector<ValVariant> &Stack,
-                PendingExnRecord **Current = nullptr) noexcept;
+  /// and then the same record as before. `Frames` stay in place until the
+  /// registration ends.
+  [[nodiscard]] Registration registerStack(std::vector<ValVariant> &Stack,
+                                           PendingExnRecord **Current = nullptr,
+                                           FrameSource Frames = {}) noexcept;
 
   /// State of the calling thread, or nothing if it has no registered stack.
   std::optional<MutatorState> currentMutatorState() noexcept;
@@ -266,6 +280,9 @@ public:
   template <typename Fn> void forEachAuxRoot(Fn &&F) const;
   /// Same for the word in each slot of each shadow frame.
   template <typename Fn> void forEachShadowRoot(Fn &&F) const;
+  /// Same for the module of each frame of each registered stack. A frame with
+  /// no module is skipped.
+  template <typename Fn> void forEachFrameModule(Fn &&F) const;
 
   /// Ask for a cycle. A thread runs it at its next safepoint or after its next
   /// release of the exclusive token, but not in a DriverScope. Takes no lock.
@@ -278,12 +295,14 @@ public:
   }
 
   /// Run one cycle on this thread. An object that no root reaches when the call
-  /// starts is free when it returns. The caller holds no lock that a running
-  /// thread can wait for. Returns false with no cycle after the shutdown, or if
-  /// the caller owns the exclusive token. Also
-  /// returns false if a shutdown aborts the cycle, which then frees nothing. A
-  /// request stays pending, also one from before the call.
-  bool collect() noexcept;
+  /// starts is free when it returns. A module cycle also marks the modules that
+  /// are in use, and frees no module yet. Each other cycle of the controller is
+  /// an object cycle. The caller holds no lock that a running thread can wait
+  /// for. Returns false with no cycle after the shutdown, or if the caller owns
+  /// the exclusive token. Also returns false if a shutdown aborts the cycle,
+  /// which then frees nothing. A request stays pending, also one from before
+  /// the call.
+  bool collect(CycleKind Kind = CycleKind::Object) noexcept;
 
   /// Time from the start of a cycle, or from the construction, to the next
   /// cycle of `autoCollect`.
@@ -432,7 +451,7 @@ private:
   bool driveCycle() noexcept;
   /// Run one cycle for the owner of the exclusive token. Returns false if a
   /// shutdown aborted it.
-  bool runCycle() noexcept;
+  bool runCycle(CycleKind Kind) noexcept;
   /// Let the present cycle free objects, unless the controller is shut down. A
   /// later shutdown waits for the end of the cycle. The caller holds the phase
   /// gate.
@@ -509,7 +528,7 @@ class Registration {
 public:
   /// See `Controller::registerStack`.
   Registration(Controller &C, std::vector<ValVariant> &S,
-               PendingExnRecord **Current) noexcept;
+               PendingExnRecord **Current, FrameSource F = {}) noexcept;
   ~Registration() noexcept;
   Registration(const Registration &) = delete;
   Registration &operator=(const Registration &) = delete;
@@ -539,6 +558,7 @@ private:
 
   Controller &Ctrl;
   const std::vector<ValVariant> &Stack;
+  const FrameSource Frames;
   PendingExnRecord PendingExn;
   std::vector<RefVariant> AuxRoots;
   PendingExnRecord **const CurrentExn;
@@ -781,6 +801,22 @@ template <typename Fn> void Controller::forEachShadowRoot(Fn &&F) const {
          Frame != nullptr; Frame = Frame->Prev) {
       for (uint32_t I = 0; I < Frame->Count; ++I) {
         F(Frame->Slots[I]);
+      }
+    }
+  }
+}
+
+template <typename Fn> void Controller::forEachFrameModule(Fn &&F) const {
+  assuming(Stopper == std::this_thread::get_id());
+  auto Call = [&F](const Runtime::Instance::ModuleInstance &Mod) { F(Mod); };
+  const auto Visit = [](void *Data,
+                        const Runtime::Instance::ModuleInstance &Mod) {
+    (*static_cast<decltype(Call) *>(Data))(Mod);
+  };
+  for (const auto *R = Records; R != nullptr; R = R->Next) {
+    for (const auto *Reg = R->Top; Reg != nullptr; Reg = Reg->Outer) {
+      if (Reg->Frames.List != nullptr) {
+        Reg->Frames.ForEachModule(Reg->Frames.List, Visit, &Call);
       }
     }
   }

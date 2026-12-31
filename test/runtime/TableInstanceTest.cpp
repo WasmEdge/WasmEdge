@@ -69,17 +69,17 @@ TEST(TableInstanceTest, OverlappingCopies) {
 
   // 1.
   Reset();
-  ASSERT_TRUE(Table.setRefs(Self(), 2, 0, 5));
+  ASSERT_TRUE(Table.setRefs(Self(), 2, 0, 5, nullptr));
   Expect({0, 1, 0, 1, 2, 3, 4, 7});
 
   // 2.
   Reset();
-  ASSERT_TRUE(Table.setRefs(Self(), 0, 3, 5));
+  ASSERT_TRUE(Table.setRefs(Self(), 0, 3, 5, nullptr));
   Expect({3, 4, 5, 6, 7, 5, 6, 7});
 
   // 3.
   Reset();
-  ASSERT_TRUE(Table.setRefs(Self(), 0, 0, 8));
+  ASSERT_TRUE(Table.setRefs(Self(), 0, 0, 8, nullptr));
   Expect({0, 1, 2, 3, 4, 5, 6, 7});
 }
 

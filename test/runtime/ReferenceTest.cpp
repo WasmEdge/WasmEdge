@@ -88,7 +88,7 @@ TEST(ReferenceTest, Factories) {
   EXPECT_FALSE(Heap->getDataView(Array.getOffset(), HeapKind::Struct));
 
   auto ExnObj = Inst::ExceptionInstance::create(
-      reinterpret_cast<Inst::TagInstance *>(Addr), {});
+      reinterpret_cast<Inst::TagInstance *>(Addr), {}, {});
   ASSERT_TRUE(ExnObj);
   const auto Exn = RefVariant::makeException(ExnObj->get());
   EXPECT_EQ(Word(Exn), ExnObj->getOffset());
@@ -221,7 +221,7 @@ TEST(ReferenceTest, StaleReference) {
     alignas(16) static std::array<std::byte, 64> TagStorage{};
     auto ExnObj = Runtime::Instance::ExceptionInstance::create(
         reinterpret_cast<Runtime::Instance::TagInstance *>(TagStorage.data()),
-        {});
+        {}, {});
     ASSERT_TRUE(ExnObj);
     std::vector<ValVariant> Params = {RefVariant::makeException(ExnObj->get())};
     ExnObj->reset();

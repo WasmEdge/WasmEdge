@@ -176,7 +176,13 @@ Expect<void> Executor::instantiate(const CoreModuleFinder &ModuleFinder,
     auto ExtType = ImpDesc.getExternalType();
     auto ModName = ImpDesc.getModuleName();
     auto ExtName = ImpDesc.getExternalName();
-    const auto *ImpModInst = ModuleFinder(ModName);
+    EXPECTED_TRY(
+        const auto *ImpModInst, ModuleFinder(ModName).map_error([&](auto E) {
+          spdlog::error(E);
+          spdlog::error(ErrInfo::InfoLinking(ModName, ExtName, ExtType));
+          spdlog::error(ErrInfo::InfoAST(ASTNodeAttr::Desc_Import));
+          return E;
+        }));
     if (unlikely(ImpModInst == nullptr)) {
       const auto PluginName = getOfficialPluginName(ModName);
       if (!PluginName.empty() && ExtType == ExternalType::Function) {

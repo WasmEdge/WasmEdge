@@ -1172,7 +1172,7 @@ TEST(CoredumpTest, Tables) {
   }
 
   // Shared table.
-  {
+  Subprocess::runWithPendingModules([] {
     CoredumpState State;
     // (module (table (export "table") 1 funcref))
     std::array<WasmEdge::Byte, 25> B{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
@@ -1232,7 +1232,7 @@ TEST(CoredumpTest, Tables) {
     }
     EXPECT_FALSE(Instances.isFailed());
     EXPECT_TRUE(Instances.isEnd());
-  }
+  });
 
   // Externref table.
   {
@@ -2714,6 +2714,43 @@ TEST(CoredumpTest, RestoreGrowsSmallerTable) {
   EXPECT_EQ(encode(capture({Target.get()})), encode(Dump));
 }
 
+TEST(CoredumpTest, RestoreMarksEscaped) {
+  // Test the escape check of the references that a restore writes.
+  //
+  //   1.  A module whose functions go only into its own table and global does
+  //       not escape.
+  //   2.  A module whose function goes into a table of another module escapes.
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    const auto IsEscaped = [](const ModuleInstance &Mod) {
+      return Mod.getNode()->Word.load().Escaped;
+    };
+
+    // The functions go only into the containers of their module.
+    {
+      Guest Source(State.Conf, CoredumpReadBackWasm);
+      ASSERT_TRUE(Source.VM.execute("setup"sv));
+      const auto Path = writeDump(State, capture({Source.get()}));
+      Guest Target(State.Conf, CoredumpReadBackWasm);
+      const std::array Targets{Target.get()};
+      ASSERT_TRUE(Coredump::restore({Targets, Path}));
+      EXPECT_FALSE(IsEscaped(*Target.get()));
+    }
+
+    // A function goes into a table of another module.
+    {
+      Bytes Content;
+      const auto Path = writeMixedDump(State, Content);
+      MixedModules Target(State.Conf);
+      EXPECT_FALSE(IsEscaped(*Target.Wasm.get()));
+      const auto Targets = Target.get();
+      ASSERT_TRUE(Coredump::restore({Targets, Path}));
+      EXPECT_TRUE(IsEscaped(*Target.Wasm.get()));
+      EXPECT_FALSE(IsEscaped(Target.Host));
+    }
+  });
+}
+
 TEST(CoredumpTest, RestoreUndoesEarlierGrows) {
   // Test a table grow that fails after two memories and a table grew. Each of
   // them returns to its old size, and the restore gives the error of the grow.
@@ -2759,47 +2796,49 @@ TEST(CoredumpTest, RestoreUndoesEarlierGrows) {
 TEST(CoredumpTest, RestoreGrowsAndShrinks) {
   // Test a restore that grows and shrinks tables and memories and drops
   // segments. If a grow fails, nothing changes.
-  CoredumpState State;
-  Bytes Content;
-  const auto Path = writeMixedDump(State, Content);
-  auto &Ctrl = getController();
-  MixedModules Target(State.Conf);
-  const auto Before = Target.getState();
-  ASSERT_NE(Before, Content);
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    Bytes Content;
+    const auto Path = writeMixedDump(State, Content);
+    auto &Ctrl = getController();
+    MixedModules Target(State.Conf);
+    const auto Before = Target.getState();
+    ASSERT_NE(Before, Content);
 
-  // The grow of the last table fails.
-  {
-    const auto Targets = Target.get();
-    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
-    ASSERT_TRUE(Plan);
-    Plan->Tables[1].Refs.resize(9);
-    const auto Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
-    ASSERT_FALSE(Res);
-    EXPECT_EQ(Res.error(), ErrCode::Value::CoredumpAllocationFailed);
-    EXPECT_EQ(Target.getState(), Before);
-  }
-  // Success.
-  {
-    const auto Targets = Target.get();
-    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
-    ASSERT_TRUE(Plan);
-    EXPECT_FALSE(Plan->ElemDrops.empty());
-    EXPECT_FALSE(Plan->DataDrops.empty());
-    EXPECT_TRUE(Coredump::Detail::applyPlan(*Plan, Ctrl));
-    EXPECT_TRUE(Plan->Committed);
-    EXPECT_EQ(Target.Grown->getPageSize(), 3U);
-    EXPECT_EQ(Target.Shrunk->getPageSize(), 1U);
-    EXPECT_EQ(Target.GrownTable->getSize(), 5U);
-    EXPECT_EQ(Target.ShrunkTable->getSize(), 2U);
-    EXPECT_TRUE(Target.Wasm.get()->getElemInstances()[2]->isDropped());
-    EXPECT_EQ(Target.getState(), Content);
-  }
-  // A second restore of the same dump changes nothing.
-  {
-    const auto Targets = Target.get();
-    EXPECT_TRUE(Coredump::restore({Targets, Path}));
-    EXPECT_EQ(Target.getState(), Content);
-  }
+    // The grow of the last table fails.
+    {
+      const auto Targets = Target.get();
+      auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
+      ASSERT_TRUE(Plan);
+      Plan->Tables[1].Refs.resize(9);
+      const auto Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
+      ASSERT_FALSE(Res);
+      EXPECT_EQ(Res.error(), ErrCode::Value::CoredumpAllocationFailed);
+      EXPECT_EQ(Target.getState(), Before);
+    }
+    // Success.
+    {
+      const auto Targets = Target.get();
+      auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
+      ASSERT_TRUE(Plan);
+      EXPECT_FALSE(Plan->ElemDrops.empty());
+      EXPECT_FALSE(Plan->DataDrops.empty());
+      EXPECT_TRUE(Coredump::Detail::applyPlan(*Plan, Ctrl));
+      EXPECT_TRUE(Plan->Committed);
+      EXPECT_EQ(Target.Grown->getPageSize(), 3U);
+      EXPECT_EQ(Target.Shrunk->getPageSize(), 1U);
+      EXPECT_EQ(Target.GrownTable->getSize(), 5U);
+      EXPECT_EQ(Target.ShrunkTable->getSize(), 2U);
+      EXPECT_TRUE(Target.Wasm.get()->getElemInstances()[2]->isDropped());
+      EXPECT_EQ(Target.getState(), Content);
+    }
+    // A second restore of the same dump changes nothing.
+    {
+      const auto Targets = Target.get();
+      EXPECT_TRUE(Coredump::restore({Targets, Path}));
+      EXPECT_EQ(Target.getState(), Content);
+    }
+  });
 }
 
 TEST(CoredumpTest, RestoreRefusesSharedShrink) {
@@ -2837,37 +2876,39 @@ TEST(CoredumpTest, PreflightAllocationFailures) {
   // Test a failure of each allocation of the preflight, alone and with each
   // later one. The last one is the reservation of the roots.
   COREDUMP_TEST_NEEDS_FAILING_NEW();
-  CoredumpState State;
-  Bytes Content;
-  const auto Path = writeMixedDump(State, Content);
-  auto &Ctrl = getController();
-  MixedModules Target(State.Conf);
-  const auto Targets = Target.get();
-  const Coredump::RestoreRequest Req{Targets, Path};
-  const auto Before = Target.getState();
-  for (const bool KeepFailing : {false, true}) {
-    SCOPED_TRACE(KeepFailing);
-    int64_t Allowed = 0;
-    for (bool Done = false; !Done; ++Allowed) {
-      SCOPED_TRACE(Allowed);
-      ErrCode Error = ErrCode::Value::Success;
-      {
-        NewState Failing;
-        Failing.Allowed = Allowed;
-        Failing.KeepFailing = KeepFailing;
-        const AllocationScope Scope(Failing);
-        const auto Plan = Coredump::Detail::preflight(Req, Ctrl);
-        Done = Plan.has_value();
-        if (!Plan) {
-          Error = Plan.error();
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    Bytes Content;
+    const auto Path = writeMixedDump(State, Content);
+    auto &Ctrl = getController();
+    MixedModules Target(State.Conf);
+    const auto Targets = Target.get();
+    const Coredump::RestoreRequest Req{Targets, Path};
+    const auto Before = Target.getState();
+    for (const bool KeepFailing : {false, true}) {
+      SCOPED_TRACE(KeepFailing);
+      int64_t Allowed = 0;
+      for (bool Done = false; !Done; ++Allowed) {
+        SCOPED_TRACE(Allowed);
+        ErrCode Error = ErrCode::Value::Success;
+        {
+          NewState Failing;
+          Failing.Allowed = Allowed;
+          Failing.KeepFailing = KeepFailing;
+          const AllocationScope Scope(Failing);
+          const auto Plan = Coredump::Detail::preflight(Req, Ctrl);
+          Done = Plan.has_value();
+          if (!Plan) {
+            Error = Plan.error();
+          }
         }
+        EXPECT_EQ(Error, Done ? ErrCode::Value::Success
+                              : ErrCode::Value::CoredumpAllocationFailed);
+        ASSERT_EQ(Target.getState(), Before);
       }
-      EXPECT_EQ(Error, Done ? ErrCode::Value::Success
-                            : ErrCode::Value::CoredumpAllocationFailed);
-      ASSERT_EQ(Target.getState(), Before);
+      EXPECT_GT(Allowed, 10);
     }
-    EXPECT_GT(Allowed, 10);
-  }
+  });
 }
 
 TEST(CoredumpTest, RestoreKeepsGrownSharedMemory) {
@@ -3161,70 +3202,72 @@ TEST(CoredumpTest, RestoreAllocationFailures) {
   //   1.  A whole restore.
   //   2.  The log of a partial one.
   COREDUMP_TEST_NEEDS_FAILING_NEW();
-  CoredumpState State;
-  Bytes Content;
-  const auto Path = writeMixedDump(State, Content);
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    Bytes Content;
+    const auto Path = writeMixedDump(State, Content);
 
-  // A whole restore.
-  for (const bool KeepFailing : {false, true}) {
-    SCOPED_TRACE(KeepFailing);
-    MixedModules Target(State.Conf);
-    const auto Targets = Target.get();
-    const auto Before = Target.getState();
-    const Coredump::RestoreRequest Req{Targets, Path};
-    int64_t Allowed = 0;
-    for (bool Done = false; !Done; ++Allowed) {
+    // A whole restore.
+    for (const bool KeepFailing : {false, true}) {
+      SCOPED_TRACE(KeepFailing);
+      MixedModules Target(State.Conf);
+      const auto Targets = Target.get();
+      const auto Before = Target.getState();
+      const Coredump::RestoreRequest Req{Targets, Path};
+      int64_t Allowed = 0;
+      for (bool Done = false; !Done; ++Allowed) {
+        SCOPED_TRACE(Allowed);
+        ErrCode Error = ErrCode::Value::Success;
+        {
+          NewState Failing;
+          Failing.Allowed = Allowed;
+          Failing.KeepFailing = KeepFailing;
+          const AllocationScope Scope(Failing);
+          const auto Res = Coredump::restore(Req);
+          Done = Res.has_value();
+          if (!Res) {
+            Error = Res.error();
+          }
+        }
+        EXPECT_EQ(Error, Done ? ErrCode::Value::Success
+                              : ErrCode::Value::CoredumpAllocationFailed);
+        ASSERT_EQ(Target.getState(), Done ? Content : Before);
+      }
+      EXPECT_GT(Allowed, 10);
+    }
+
+    // The log of a partial one.
+    ModuleInstance Source("source"), Target("target");
+    addMemory(Source, "m", 3, 4);
+    addTable(Source, "t", 2, 4);
+    auto &Shared = addMemory(Target, "m", 1, 4, true);
+    addTable(Target, "t", 1, 4);
+    const auto SharedPath = writeDump(State, capture({&Source}));
+    auto &Ctrl = getController();
+    const std::array Targets{&Target};
+    for (const int64_t Allowed : {0, 1, 2, 3}) {
       SCOPED_TRACE(Allowed);
+      auto Plan = Coredump::Detail::preflight({Targets, SharedPath}, Ctrl);
+      ASSERT_TRUE(Plan);
+      Plan->Tables[0].Refs.resize(5);
+      // Only the first run grows the memory, so the others start from a state
+      // that says so.
+      Plan->Memories[0].State = SizeState::Grown;
+      NewState Failing;
+      Failing.Allowed = Allowed;
+      Failing.KeepFailing = true;
       ErrCode Error = ErrCode::Value::Success;
       {
-        NewState Failing;
-        Failing.Allowed = Allowed;
-        Failing.KeepFailing = KeepFailing;
         const AllocationScope Scope(Failing);
-        const auto Res = Coredump::restore(Req);
-        Done = Res.has_value();
+        const auto Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
         if (!Res) {
           Error = Res.error();
         }
       }
-      EXPECT_EQ(Error, Done ? ErrCode::Value::Success
-                            : ErrCode::Value::CoredumpAllocationFailed);
-      ASSERT_EQ(Target.getState(), Done ? Content : Before);
+      EXPECT_EQ(Error, ErrCode::Value::RestorePartial);
+      EXPECT_EQ(Shared.getPageSize(), 3U);
     }
-    EXPECT_GT(Allowed, 10);
-  }
-
-  // The log of a partial one.
-  ModuleInstance Source("source"), Target("target");
-  addMemory(Source, "m", 3, 4);
-  addTable(Source, "t", 2, 4);
-  auto &Shared = addMemory(Target, "m", 1, 4, true);
-  addTable(Target, "t", 1, 4);
-  const auto SharedPath = writeDump(State, capture({&Source}));
-  auto &Ctrl = getController();
-  const std::array Targets{&Target};
-  for (const int64_t Allowed : {0, 1, 2, 3}) {
-    SCOPED_TRACE(Allowed);
-    auto Plan = Coredump::Detail::preflight({Targets, SharedPath}, Ctrl);
-    ASSERT_TRUE(Plan);
-    Plan->Tables[0].Refs.resize(5);
-    // Only the first run grows the memory, so the others start from a state
-    // that says so.
-    Plan->Memories[0].State = SizeState::Grown;
-    NewState Failing;
-    Failing.Allowed = Allowed;
-    Failing.KeepFailing = true;
-    ErrCode Error = ErrCode::Value::Success;
-    {
-      const AllocationScope Scope(Failing);
-      const auto Res = Coredump::Detail::applyPlan(*Plan, Ctrl);
-      if (!Res) {
-        Error = Res.error();
-      }
-    }
-    EXPECT_EQ(Error, ErrCode::Value::RestorePartial);
-    EXPECT_EQ(Shared.getPageSize(), 3U);
-  }
+  });
 }
 
 TEST(CoredumpTest, RestoreUnderAddressLimit) {
@@ -3447,85 +3490,89 @@ TEST(CoredumpTest, CaptureMatchesGenerate) {
   //   1.  Modules with references and shared instances.
   //   2.  Frames with locals.
   //   3.  Requests with no module.
-  CoredumpState State;
-  const auto Compare = [&State](Coredump::Request Req) {
-    for (const bool ForWasmgdb : {false, true}) {
-      SCOPED_TRACE(ForWasmgdb);
-      Req.ForWasmgdb = ForWasmgdb;
-      Req.Path =
-          State.Dir / ("state-"s + std::to_string(++State.Generated) + ".core");
-      ASSERT_TRUE(Coredump::generate(Req));
-      const auto Expected = Loader::Loader::loadFile(Req.Path);
-      ASSERT_TRUE(Expected);
-      for (const auto Window :
-           {GC::ExclusiveState::HostReader, GC::ExclusiveState::Stopping}) {
-        EXPECT_EQ(encode(Coredump::captureModule(Req, Window)), *Expected);
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    const auto Compare = [&State](Coredump::Request Req) {
+      for (const bool ForWasmgdb : {false, true}) {
+        SCOPED_TRACE(ForWasmgdb);
+        Req.ForWasmgdb = ForWasmgdb;
+        Req.Path = State.Dir /
+                   ("state-"s + std::to_string(++State.Generated) + ".core");
+        ASSERT_TRUE(Coredump::generate(Req));
+        const auto Expected = Loader::Loader::loadFile(Req.Path);
+        ASSERT_TRUE(Expected);
+        for (const auto Window :
+             {GC::ExclusiveState::HostReader, GC::ExclusiveState::Stopping}) {
+          EXPECT_EQ(encode(Coredump::captureModule(Req, Window)), *Expected);
+        }
+      }
+    };
+
+    // Modules with references and shared instances.
+    {
+      State.Conf.addProposal(Proposal::GC);
+      State.Conf.addProposal(Proposal::FunctionReferences);
+      State.VM = std::make_unique<WasmEdge::VM::VM>(State.Conf);
+      ASSERT_TRUE(State.VM->registerModule("owner", CoredumpTypeOwnerWasm));
+      ASSERT_TRUE(State.VM->loadWasm(CoredumpTypeImporterWasm));
+      ASSERT_TRUE(State.VM->validate());
+      ASSERT_TRUE(State.VM->instantiate());
+      ASSERT_TRUE(State.VM->execute("owner", "setup"));
+      MixedModules Mixed(State.Conf);
+      Mixed.change();
+      // A function of no module in the dump.
+      ASSERT_TRUE(Mixed.GrownTable->setRefAddr(
+          1, RefVariant::makeFunc(State.VM->getStoreManager()
+                                      .findModule("owner"sv)
+                                      ->getFunctionInstances()[0])));
+      const auto *const Importer = State.VM->getActiveModule();
+      const auto *const Owner =
+          State.VM->getStoreManager().findModule("owner"sv);
+      for (const auto &Modules :
+           {ConstModules{Mixed.Wasm.get()},
+            ConstModules{&Mixed.Host, Mixed.Wasm.get(), &Mixed.Host},
+            ConstModules{Importer}, ConstModules{Importer, nullptr, Owner},
+            ConstModules{Owner, Importer, &Mixed.Host, Mixed.Wasm.get()}}) {
+        Coredump::Request Req;
+        Req.Modules = Modules;
+        ASSERT_NO_FATAL_FAILURE(Compare(Req));
       }
     }
-  };
-
-  // Modules with references and shared instances.
-  {
-    State.Conf.addProposal(Proposal::GC);
-    State.Conf.addProposal(Proposal::FunctionReferences);
-    State.VM = std::make_unique<WasmEdge::VM::VM>(State.Conf);
-    ASSERT_TRUE(State.VM->registerModule("owner", CoredumpTypeOwnerWasm));
-    ASSERT_TRUE(State.VM->loadWasm(CoredumpTypeImporterWasm));
-    ASSERT_TRUE(State.VM->validate());
-    ASSERT_TRUE(State.VM->instantiate());
-    ASSERT_TRUE(State.VM->execute("owner", "setup"));
-    MixedModules Mixed(State.Conf);
-    Mixed.change();
-    // A function of no module in the dump.
-    ASSERT_TRUE(Mixed.GrownTable->setRefAddr(
-        1, RefVariant::makeFunc(State.VM->getStoreManager()
-                                    .findModule("owner"sv)
-                                    ->getFunctionInstances()[0])));
-    const auto *const Importer = State.VM->getActiveModule();
-    const auto *const Owner = State.VM->getStoreManager().findModule("owner"sv);
-    for (const auto &Modules :
-         {ConstModules{Mixed.Wasm.get()},
-          ConstModules{&Mixed.Host, Mixed.Wasm.get(), &Mixed.Host},
-          ConstModules{Importer}, ConstModules{Importer, nullptr, Owner},
-          ConstModules{Owner, Importer, &Mixed.Host, Mixed.Wasm.get()}}) {
-      Coredump::Request Req;
-      Req.Modules = Modules;
-      ASSERT_NO_FATAL_FAILURE(Compare(Req));
+    // Frames with locals.
+    {
+      Guest Wasm(State.Conf, CoredumpWasm), Other(State.Conf, CoredumpModuleB);
+      const auto Functions = Wasm.get()->getFunctionInstances();
+      const auto &Inner = Functions[0]->getInstrs();
+      const auto &Outer = Functions[1]->getInstrs();
+      Runtime::StackManager Stack;
+      Stack.pushFrame(nullptr, AST::Instruction());
+      Stack.pushFrame(Wasm.get(), AST::Instruction());
+      Stack.push(uint32_t(0x4522f0));
+      Stack.push(uint64_t(1));
+      Stack.push(2.5F);
+      Stack.push(3.5);
+      Stack.push(uint128_t(5U));
+      Stack.pushFrame(Wasm.get(), std::next(Outer.begin(), 5), 5, 1);
+      Stack.push(uint32_t(7));
+      const std::array Modules{
+          static_cast<const ModuleInstance *>(Other.get())};
+      const std::array<AST::Instruction, 3> Counters{
+          std::next(Inner.begin(), 3), Inner.begin(), AST::Instruction()};
+      for (const auto PC : Counters) {
+        Coredump::Request Req;
+        Req.Modules = Modules;
+        Req.Stack = &Stack;
+        Req.PC = PC;
+        ASSERT_NO_FATAL_FAILURE(Compare(Req));
+      }
     }
-  }
-  // Frames with locals.
-  {
-    Guest Wasm(State.Conf, CoredumpWasm), Other(State.Conf, CoredumpModuleB);
-    const auto Functions = Wasm.get()->getFunctionInstances();
-    const auto &Inner = Functions[0]->getInstrs();
-    const auto &Outer = Functions[1]->getInstrs();
-    Runtime::StackManager Stack;
-    Stack.pushFrame(nullptr, AST::Instruction());
-    Stack.pushFrame(Wasm.get(), AST::Instruction());
-    Stack.push(uint32_t(0x4522f0));
-    Stack.push(uint64_t(1));
-    Stack.push(2.5F);
-    Stack.push(3.5);
-    Stack.push(uint128_t(5U));
-    Stack.pushFrame(Wasm.get(), std::next(Outer.begin(), 5), 5, 1);
-    Stack.push(uint32_t(7));
-    const std::array Modules{static_cast<const ModuleInstance *>(Other.get())};
-    const std::array<AST::Instruction, 3> Counters{
-        std::next(Inner.begin(), 3), Inner.begin(), AST::Instruction()};
-    for (const auto PC : Counters) {
-      Coredump::Request Req;
-      Req.Modules = Modules;
-      Req.Stack = &Stack;
-      Req.PC = PC;
-      ASSERT_NO_FATAL_FAILURE(Compare(Req));
+    // Requests with no module.
+    for (const auto &Modules : {ConstModules{}, ConstModules{nullptr}}) {
+      const auto Dump = capture(Modules);
+      ASSERT_FALSE(Dump);
+      EXPECT_EQ(Dump.error(), ErrCode::Value::IllegalPath);
     }
-  }
-  // Requests with no module.
-  for (const auto &Modules : {ConstModules{}, ConstModules{nullptr}}) {
-    const auto Dump = capture(Modules);
-    ASSERT_FALSE(Dump);
-    EXPECT_EQ(Dump.error(), ErrCode::Value::IllegalPath);
-  }
+  });
 }
 
 TEST(CoredumpTest, StaleFunctionIsMissing) {
@@ -3578,56 +3625,59 @@ TEST(CoredumpTest, WindowsCallNoOperatorNew) {
   // through the operators, in a capture with a stack and in the phases of a
   // restore.
   COREDUMP_TEST_NEEDS_NEW();
-  CoredumpState State;
-  Bytes Content;
-  const auto Path = writeMixedDump(State, Content);
-  auto &Ctrl = getController();
-  NewState Watching;
-  Watching.Watched = &Ctrl;
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    Bytes Content;
+    const auto Path = writeMixedDump(State, Content);
+    auto &Ctrl = getController();
+    NewState Watching;
+    Watching.Watched = &Ctrl;
 
-  // The count works.
-  {
-    const AllocationScope Scope(Watching);
-    const auto Window =
-        GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::HostReader);
-    ASSERT_TRUE(Window);
-    ::operator delete(::operator new(1));
-    EXPECT_EQ(Scope.getCallsInWindow(), 2U);
-  }
-  // Capture, with the frames and the locals of a stack.
-  MixedModules Target(State.Conf);
-  Runtime::StackManager Stack;
-  Stack.push(uint32_t(1));
-  Stack.pushFrame(Target.Wasm.get(), AST::Instruction(), 1);
-  for (const auto Window :
-       {GC::ExclusiveState::HostReader, GC::ExclusiveState::Stopping}) {
-    const ConstModules Modules{Target.Wasm.get(), &Target.Host};
-    Coredump::Request Req;
-    Req.Modules = Modules;
-    Req.Stack = &Stack;
-    Req.PC = Target.Wasm.get()->getFunctionInstances()[3]->getInstrs().begin();
-    const AllocationScope Scope(Watching);
-    const auto Dump = Coredump::captureModule(Req, Window);
-    ASSERT_TRUE(Dump);
-    CoredumpReader Reader(
-        findCustomSection(*Dump, "corestack"sv)->getContent());
-    EXPECT_EQ(Reader.readByte(), 0U);
-    EXPECT_EQ(Reader.readName(), "main"s);
-    EXPECT_EQ(Reader.readU32(), 1U);
-    EXPECT_GT(Scope.getNews(), 0U);
-    EXPECT_EQ(Scope.getCallsInWindow(), 0U);
-  }
-  // Restore. The phases after the preflight call no operator at all.
-  const auto Targets = Target.get();
-  {
-    auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
-    ASSERT_TRUE(Plan);
-    const AllocationScope Scope(Watching);
-    EXPECT_TRUE(Coredump::Detail::applyPlan(*Plan, Ctrl));
-    EXPECT_EQ(Scope.getNews(), 0U);
-    EXPECT_EQ(Scope.getCallsInWindow(), 0U);
-  }
-  EXPECT_EQ(Target.getState(), Content);
+    // The count works.
+    {
+      const AllocationScope Scope(Watching);
+      const auto Window =
+          GC::ExclusiveWindow::enter(Ctrl, GC::ExclusiveState::HostReader);
+      ASSERT_TRUE(Window);
+      ::operator delete(::operator new(1));
+      EXPECT_EQ(Scope.getCallsInWindow(), 2U);
+    }
+    // Capture, with the frames and the locals of a stack.
+    MixedModules Target(State.Conf);
+    Runtime::StackManager Stack;
+    Stack.push(uint32_t(1));
+    Stack.pushFrame(Target.Wasm.get(), AST::Instruction(), 1);
+    for (const auto Window :
+         {GC::ExclusiveState::HostReader, GC::ExclusiveState::Stopping}) {
+      const ConstModules Modules{Target.Wasm.get(), &Target.Host};
+      Coredump::Request Req;
+      Req.Modules = Modules;
+      Req.Stack = &Stack;
+      Req.PC =
+          Target.Wasm.get()->getFunctionInstances()[3]->getInstrs().begin();
+      const AllocationScope Scope(Watching);
+      const auto Dump = Coredump::captureModule(Req, Window);
+      ASSERT_TRUE(Dump);
+      CoredumpReader Reader(
+          findCustomSection(*Dump, "corestack"sv)->getContent());
+      EXPECT_EQ(Reader.readByte(), 0U);
+      EXPECT_EQ(Reader.readName(), "main"s);
+      EXPECT_EQ(Reader.readU32(), 1U);
+      EXPECT_GT(Scope.getNews(), 0U);
+      EXPECT_EQ(Scope.getCallsInWindow(), 0U);
+    }
+    // Restore. The phases after the preflight call no operator at all.
+    const auto Targets = Target.get();
+    {
+      auto Plan = Coredump::Detail::preflight({Targets, Path}, Ctrl);
+      ASSERT_TRUE(Plan);
+      const AllocationScope Scope(Watching);
+      EXPECT_TRUE(Coredump::Detail::applyPlan(*Plan, Ctrl));
+      EXPECT_EQ(Scope.getNews(), 0U);
+      EXPECT_EQ(Scope.getCallsInWindow(), 0U);
+    }
+    EXPECT_EQ(Target.getState(), Content);
+  });
 }
 
 // The table that grows in an allocation of a capture, and the number of that
@@ -3733,49 +3783,53 @@ TEST(CoredumpTest, CaptureIgnoresLateInstances) {
 TEST(CoredumpTest, CaptureAllocationFailures) {
   // Test a failure of each allocation of a capture.
   COREDUMP_TEST_NEEDS_FAILING_NEW();
-  CoredumpState State;
-  MixedModules Source(State.Conf);
-  Source.change();
-  const auto Expected = Source.getState();
-  Runtime::StackManager Stack;
-  Stack.push(uint32_t(1));
-  Stack.pushFrame(Source.Wasm.get(), AST::Instruction(), 1);
-  const ConstModules Modules{Source.Wasm.get(), &Source.Host};
-  Coredump::Request Req;
-  Req.Modules = Modules;
-  Req.Stack = &Stack;
-  Req.PC = Source.Wasm.get()->getFunctionInstances()[3]->getInstrs().begin();
-  for (const bool KeepFailing : {false, true}) {
-    SCOPED_TRACE(KeepFailing);
-    int64_t Allowed = 0;
-    for (bool Done = false; !Done; ++Allowed) {
-      NewState Failing;
-      Failing.Allowed = Allowed;
-      Failing.KeepFailing = KeepFailing;
-      ErrCode Error = ErrCode::Value::Success;
-      {
-        const AllocationScope Scope(Failing);
-        const auto Dump =
-            Coredump::captureModule(Req, GC::ExclusiveState::HostReader);
-        Done = Dump.has_value();
-        if (!Dump) {
-          Error = Dump.error();
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    MixedModules Source(State.Conf);
+    Source.change();
+    const auto Expected = Source.getState();
+    Runtime::StackManager Stack;
+    Stack.push(uint32_t(1));
+    Stack.pushFrame(Source.Wasm.get(), AST::Instruction(), 1);
+    const ConstModules Modules{Source.Wasm.get(), &Source.Host};
+    Coredump::Request Req;
+    Req.Modules = Modules;
+    Req.Stack = &Stack;
+    Req.PC = Source.Wasm.get()->getFunctionInstances()[3]->getInstrs().begin();
+    for (const bool KeepFailing : {false, true}) {
+      SCOPED_TRACE(KeepFailing);
+      int64_t Allowed = 0;
+      for (bool Done = false; !Done; ++Allowed) {
+        NewState Failing;
+        Failing.Allowed = Allowed;
+        Failing.KeepFailing = KeepFailing;
+        ErrCode Error = ErrCode::Value::Success;
+        {
+          const AllocationScope Scope(Failing);
+          const auto Dump =
+              Coredump::captureModule(Req, GC::ExclusiveState::HostReader);
+          Done = Dump.has_value();
+          if (!Dump) {
+            Error = Dump.error();
+          }
         }
+        ASSERT_EQ(Error, Done ? ErrCode::Value::Success
+                              : ErrCode::Value::CoredumpAllocationFailed)
+            << Allowed;
       }
-      ASSERT_EQ(Error, Done ? ErrCode::Value::Success
-                            : ErrCode::Value::CoredumpAllocationFailed)
-          << Allowed;
+      EXPECT_GT(Allowed, 10);
     }
-    EXPECT_GT(Allowed, 10);
-  }
-  EXPECT_EQ(Source.getState(), Expected);
+    EXPECT_EQ(Source.getState(), Expected);
+  });
 }
 
 TEST(CoredumpTest, RefusedAfterShutdown) {
   // Test the calls after the shutdown of the collector. Each one gives the
   // error of a late call and changes nothing.
 #if !WASMEDGE_OS_WINDOWS
-  const auto Res = Subprocess::runChild(
+  // The functions of both guests are in tables of the hosts, or were checked
+  // for them, so the guests stay pending.
+  Subprocess::runWithPendingModules(
       [] {
         CoredumpState State;
         Bytes Content;
@@ -3806,11 +3860,8 @@ TEST(CoredumpTest, RefusedAfterShutdown) {
         EXPECT_EQ(Target.GrownTable->getSize(), 1U);
         EXPECT_EQ(Target.ShrunkTable->getSize(), 6U);
         EXPECT_TRUE(hasOnly(*Target.Shrunk, 65000, 66000, 0x22));
-        return 0;
       },
       60s);
-  EXPECT_FALSE(Res.TimedOut);
-  EXPECT_EQ(Res.ExitCode, 0) << Res.Output;
 #else
   GTEST_SKIP() << "the child process needs POSIX";
 #endif
@@ -3990,7 +4041,7 @@ const std::array<Byte, 74> KeepWasm{
 
 // The module "env" of the racer modules.
 struct RaceHost {
-  RaceHost() : Mod("env") {
+  RaceHost() : Mod(*new ModuleInstance("env")) {
     Table = &addTable(Mod, "table", 1, 100000);
     Memory = &addMemory(Mod, "memory", 1, 256);
     Shared = &addMemory(Mod, "shared", 1, 1, true);
@@ -4000,7 +4051,10 @@ struct RaceHost {
             AST::GlobalType(TypeCode::FuncRef, ValMut::Var), RefVariant())));
     Global = Mod.getGlobalInstances().back();
   }
-  ModuleInstance Mod;
+  ~RaceHost() { Mod.terminate(); }
+  RaceHost(const RaceHost &) = delete;
+  RaceHost &operator=(const RaceHost &) = delete;
+  ModuleInstance &Mod;
   TableInstance *Table;
   MemoryInstance *Memory, *Shared;
   GlobalInstance *Global;
@@ -4287,27 +4341,29 @@ TEST(CoredumpTest, DumpWriteStallsNobody) {
   // Test an automatic dump whose file write stalls. Another executor grows a
   // table, which stops each thread with guest code, and runs a cycle.
 #if WASMEDGE_OS_LINUX
-  CoredumpState State;
-  RaceHost Host;
-  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
-  Guest Other(Configure(), RacerWasm, &Host.Mod);
-  const ScopedWorkingDirectory Cwd(State.Dir);
-  const StalledDumps Stall;
-  std::atomic<pid_t> Tid{0};
-  auto Trap = std::async(std::launch::async, [&] {
-    Tid = getThreadId();
-    return traps(Trapper);
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    RaceHost Host;
+    Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+    Guest Other(Configure(), RacerWasm, &Host.Mod);
+    const ScopedWorkingDirectory Cwd(State.Dir);
+    const StalledDumps Stall;
+    std::atomic<pid_t> Tid{0};
+    auto Trap = std::async(std::launch::async, [&] {
+      Tid = getThreadId();
+      return traps(Trapper);
+    });
+    ASSERT_TRUE(waitInOpen(Tid));
+    auto Runs = std::async(std::launch::async, [&] {
+      return run(Other, "grow-table"sv, 100) && getController().collect();
+    });
+    EXPECT_EQ(Runs.wait_for(10s), std::future_status::ready);
+    const auto Content = Stall.drain([&] { return isReady(Trap); });
+    EXPECT_TRUE(Runs.get());
+    EXPECT_TRUE(Trap.get());
+    EXPECT_TRUE(parseDump(Content));
+    EXPECT_EQ(Host.Table->getSize(), 101U);
   });
-  ASSERT_TRUE(waitInOpen(Tid));
-  auto Runs = std::async(std::launch::async, [&] {
-    return run(Other, "grow-table"sv, 100) && getController().collect();
-  });
-  EXPECT_EQ(Runs.wait_for(10s), std::future_status::ready);
-  const auto Content = Stall.drain([&] { return isReady(Trap); });
-  EXPECT_TRUE(Runs.get());
-  EXPECT_TRUE(Trap.get());
-  EXPECT_TRUE(parseDump(Content));
-  EXPECT_EQ(Host.Table->getSize(), 101U);
 #else
   GTEST_SKIP() << "the test needs a FIFO and the syscall state of Linux";
 #endif
@@ -4345,35 +4401,37 @@ TEST(CoredumpTest, DumpRacesTableGrow) {
   // entry is null or a function that the dump cannot name. Best-effort race: no
   // seam holds the grow in a dump, and a dump that outgrows its reservations
   // writes no file, so only some dumps need a file.
-  CoredumpState State;
-  RaceHost Host;
-  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
-  Guest Grower(Configure(), RacerWasm, &Host.Mod);
-  const ScopedWorkingDirectory Cwd(State.Dir);
-  auto Grow = std::async(std::launch::async, [&] {
-    return bool(run(Grower, "grow-table"sv, 2000));
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    RaceHost Host;
+    Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+    Guest Grower(Configure(), RacerWasm, &Host.Mod);
+    const ScopedWorkingDirectory Cwd(State.Dir);
+    auto Grow = std::async(std::launch::async, [&] {
+      return bool(run(Grower, "grow-table"sv, 2000));
+    });
+    int Written = 0, Missed = 0;
+    for (int I = 0; I < 50 && (I < 5 || !isReady(Grow)); ++I) {
+      const auto Dump = trapAndTake(Trapper, State.Dir);
+      if (!Dump) {
+        ++Missed;
+        continue;
+      }
+      ++Written;
+      const auto Refs = readTable(*Dump);
+      EXPECT_GE(Refs.size(), 1U);
+      EXPECT_LE(Refs.size(), 2001U);
+      for (const auto &Ref : Refs) {
+        EXPECT_TRUE(Ref[0] == Coredump::kRefNull ||
+                    Ref[0] == Coredump::kRefMissing);
+      }
+    }
+    EXPECT_TRUE(Grow.get());
+    EXPECT_EQ(Host.Table->getSize(), 2001U);
+    EXPECT_GT(Written, 0);
+    std::cout << "[          ] " << Missed << " of " << Written + Missed
+              << " dumps wrote no file\n";
   });
-  int Written = 0, Missed = 0;
-  for (int I = 0; I < 50 && (I < 5 || !isReady(Grow)); ++I) {
-    const auto Dump = trapAndTake(Trapper, State.Dir);
-    if (!Dump) {
-      ++Missed;
-      continue;
-    }
-    ++Written;
-    const auto Refs = readTable(*Dump);
-    EXPECT_GE(Refs.size(), 1U);
-    EXPECT_LE(Refs.size(), 2001U);
-    for (const auto &Ref : Refs) {
-      EXPECT_TRUE(Ref[0] == Coredump::kRefNull ||
-                  Ref[0] == Coredump::kRefMissing);
-    }
-  }
-  EXPECT_TRUE(Grow.get());
-  EXPECT_EQ(Host.Table->getSize(), 2001U);
-  EXPECT_GT(Written, 0);
-  std::cout << "[          ] " << Missed << " of " << Written + Missed
-            << " dumps wrote no file\n";
 }
 
 TEST(CoredumpTest, DumpRacesSharedMemory) {
@@ -4694,38 +4752,40 @@ TEST(CoredumpTest, DumpRacesHostWriters) {
   // Test automatic dumps while a host thread writes a reference global and a
   // table entry of the dumps in a loop. Each dumped reference is the old or the
   // new one, and ThreadSanitizer finds no race. Best-effort race: no seam.
-  CoredumpState State;
-  RaceHost Host;
-  Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
-  const ScopedWorkingDirectory Cwd(State.Dir);
-  const auto Func = RefVariant::makeFunc(Trapper.get()->findFuncExports("f"));
-  std::atomic<bool> Stop{false};
-  auto Write = std::async(std::launch::async, [&] {
-    bool Written = true;
-    for (uint32_t I = 0; !Stop; ++I) {
-      const GC::MutatorScope Scope;
-      const auto Value = I % 2 ? Func : RefVariant();
-      Written = Written && Host.Table->setRefAddr(0, Value);
-      Host.Global->setValue(Value);
+  Subprocess::runWithPendingModules([] {
+    CoredumpState State;
+    RaceHost Host;
+    Guest Trapper(State.Conf, RacerWasm, &Host.Mod);
+    const ScopedWorkingDirectory Cwd(State.Dir);
+    const auto Func = RefVariant::makeFunc(Trapper.get()->findFuncExports("f"));
+    std::atomic<bool> Stop{false};
+    auto Write = std::async(std::launch::async, [&] {
+      bool Written = true;
+      for (uint32_t I = 0; !Stop; ++I) {
+        const GC::MutatorScope Scope;
+        const auto Value = I % 2 ? Func : RefVariant();
+        Written = Written && Host.Table->setRefAddr(0, Value);
+        Host.Global->setValue(Value);
+      }
+      return Written;
+    });
+    const auto IsOldOrNew = [](const std::array<uint32_t, 3> &Ref) {
+      return Ref == std::array<uint32_t, 3>{Coredump::kRefNull, 0, 0} ||
+             Ref == std::array<uint32_t, 3>{Coredump::kRefFunction, 0, 0};
+    };
+    for (int I = 0; I < 20; ++I) {
+      ASSERT_TRUE(traps(Trapper));
+      const auto Dump = takeDump(State.Dir);
+      ASSERT_TRUE(Dump);
+      const auto Refs = readTable(*Dump);
+      ASSERT_EQ(Refs.size(), 1U);
+      EXPECT_TRUE(IsOldOrNew(Refs[0]));
+      EXPECT_TRUE(IsOldOrNew(
+          readGlobal(*Dump, AST::GlobalType(TypeCode::FuncRef, ValMut::Var))));
     }
-    return Written;
+    Stop = true;
+    EXPECT_TRUE(Write.get());
   });
-  const auto IsOldOrNew = [](const std::array<uint32_t, 3> &Ref) {
-    return Ref == std::array<uint32_t, 3>{Coredump::kRefNull, 0, 0} ||
-           Ref == std::array<uint32_t, 3>{Coredump::kRefFunction, 0, 0};
-  };
-  for (int I = 0; I < 20; ++I) {
-    ASSERT_TRUE(traps(Trapper));
-    const auto Dump = takeDump(State.Dir);
-    ASSERT_TRUE(Dump);
-    const auto Refs = readTable(*Dump);
-    ASSERT_EQ(Refs.size(), 1U);
-    EXPECT_TRUE(IsOldOrNew(Refs[0]));
-    EXPECT_TRUE(IsOldOrNew(
-        readGlobal(*Dump, AST::GlobalType(TypeCode::FuncRef, ValMut::Var))));
-  }
-  Stop = true;
-  EXPECT_TRUE(Write.get());
 }
 
 TEST(CoredumpTest, DumpKeepsNoRoot) {

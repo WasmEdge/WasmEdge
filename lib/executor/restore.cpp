@@ -7,6 +7,7 @@
 #include "gc/controller.h"
 #include "loader/filemgr.h"
 #include "loader/loader.h"
+#include "runtime/escape.h"
 #include "runtime/matcher.h"
 
 #include <algorithm>
@@ -639,7 +640,9 @@ template <typename T> Expect<void> mergeAliases(std::vector<T> &Entries) {
 }
 
 /// Root each reference of the plan, and register each container that gets its
-/// first heap reference, because a window allows neither.
+/// first heap reference, because a window allows neither. The escape check runs
+/// here too, so a restore that fails later can leave a module escaped, which
+/// only delays its delete.
 Expect<void> rootReferences(RestorePlan &Plan, GC::Controller &Ctrl) {
   uint64_t Count = Plan.Globals.size();
   for (const auto &Table : Plan.Tables) {
@@ -660,6 +663,7 @@ Expect<void> rootReferences(RestorePlan &Plan, GC::Controller &Ctrl) {
                        Span<const RefVariant> Refs) {
     assuming(Record.getController() == &Ctrl);
     for (const auto &Ref : Refs) {
+      Runtime::markEscaped(Ref, Record.getOwner());
       Roots.set(Next++, Ref);
     }
     Record.prepareStore(Refs);

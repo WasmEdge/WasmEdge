@@ -74,7 +74,7 @@ public:
         RawMod->terminate();
       }
     }
-    cleanupModInstContainer(RegModInsts);
+    cleanupModInstContainer(Registrations);
     cleanupModInstContainer(BuiltInModInsts);
     cleanupModInstContainer(PlugInModInsts);
   }
@@ -112,7 +112,19 @@ public:
     return unsafeRegisterModule(Name, ModInst);
   }
 
-  /// Unregister a named module instance.
+  /// Remove the newest registration that this VM made under `Name`, and end the
+  /// module if a `registerModule` of this VM instantiated it. An entry of the
+  /// store that another party made under the name stays. Fails with
+  /// WrongVMWorkflow if the VM has no registration of the name.
+  ///
+  /// If another party removed the entry of a module that this VM instantiated,
+  /// and the VM registered the name again, then a later call for the name can
+  /// succeed again.
+  ///
+  /// The module stays in memory while another module imports from it or a call
+  /// by name runs it. A built-in or plug-in module loses only its name. It
+  /// lives until the cleanup or the end of the VM. A module of the embedder is
+  /// not read, so it can be gone already.
   Expect<void> unregisterModule(std::string_view Name) {
     const WriteLock Lock(Mutex);
     return unsafeUnregisterModule(Name);
@@ -284,7 +296,8 @@ public:
   /// ======= Functions which are stageless. =======
   /// Clean up VM status. Waits for the end of each async call and does not stop
   /// them. A launch on another thread waits meanwhile. Then it ends the modules
-  /// of the VM, whose finalizers can use the VM.
+  /// of the VM, whose finalizers can use the VM. In a store that the VM does
+  /// not own, it removes only the registrations that this VM made.
   ///
   /// Not supported in the finalizer of a module, in a host function that this
   /// VM runs, also through another VM, and in a host function that another VM
@@ -331,8 +344,8 @@ public:
   // take no lock of the VM, and the reset by `cleanup` releases nothing. See
   // the functions of `Executor` for the rules.
 
-  /// Release one retention of the struct or the array of `Ref`. Returns whether
-  /// there was one.
+  /// Release one retention of the reference `Ref`. Returns whether there was
+  /// one.
   bool releaseRef(const RefVariant &Ref) noexcept {
     return ExecutorEngine.releaseRef(Ref);
   }
@@ -364,6 +377,15 @@ private:
   using ModuleList =
       std::vector<std::unique_ptr<Runtime::Instance::ModuleInstance>>;
 
+  /// Record of a registration that the VM made. The store can have lost the
+  /// entry since then, or have another one under the name.
+  struct Registration {
+    std::string Name;
+    Runtime::RegistrationId Id = 0;
+    /// Null for a module of the embedder and for a host module of the VM.
+    std::unique_ptr<Runtime::Instance::ModuleInstance> Owned;
+  };
+
   /// Modules that a cleanup took out of the VM, or did not put into it. The end
   /// of the object terminates them, so the caller holds no lock of the VM then.
   struct RetiredModules {
@@ -380,7 +402,7 @@ private:
     }
 
     std::unique_ptr<Runtime::Instance::ModuleInstance> Active;
-    ModuleList Registered;
+    std::vector<Registration> Registered;
     BuiltInModules BuiltIn;
     ModuleList PlugIn;
   };
@@ -397,6 +419,9 @@ private:
                         typename ContainerT::value_type,
                         std::unique_ptr<Runtime::Instance::ModuleInstance>>) {
         ModInst = Item.release();
+      } else if constexpr (std::is_same_v<typename ContainerT::value_type,
+                                          Registration>) {
+        ModInst = Item.Owned.release();
       } else {
         ModInst = Item.second.release();
       }
@@ -418,6 +443,17 @@ private:
   Expect<void>
   unsafeRegisterModule(std::string_view Name,
                        const Runtime::Instance::ModuleInstance &ModInst);
+
+  /// Register a module instance that the VM does not own in the store.
+  Expect<void>
+  unsafeRegisterInstance(std::string_view Name,
+                         const Runtime::Instance::ModuleInstance &ModInst);
+
+  /// Add a record for `Name`, and call `Func` with it to make the
+  /// registration. A failure of `Func`, also an exception, leaves no new
+  /// record.
+  template <typename FuncT>
+  Expect<void> unsafeAddRegistration(std::string_view Name, FuncT &&Func);
 
   Expect<void> unsafeUnregisterModule(std::string_view Name);
 
@@ -551,8 +587,8 @@ private:
   std::shared_ptr<AST::Module> Mod;
   /// Active module instance.
   std::unique_ptr<Runtime::Instance::ModuleInstance> ActiveModInst;
-  /// Registered module instances by user.
-  ModuleList RegModInsts;
+  /// Registrations of this VM, the newest one last.
+  std::vector<Registration> Registrations;
   /// Built-in module instances mapped to the configurations. For WASI.
   BuiltInModules BuiltInModInsts;
   /// Loaded module instances from plug-ins.

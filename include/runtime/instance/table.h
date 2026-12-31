@@ -19,6 +19,7 @@
 #include "common/errinfo.h"
 #include "common/spdlog.h"
 #include "runtime/containerrecord.h"
+#include "runtime/escape.h"
 #include "runtime/refslot.h"
 
 #include <algorithm>
@@ -55,6 +56,7 @@ public:
   TableInstance(const AST::TableType &TType, const RefVariant &InitVal,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
       : TableInstance(Unpublished(), TType, InitVal, SizeLim) {
+    markEscaped(InitVal, nullptr);
     Record.publish(TType.getRefType(), nullptr);
   }
   /// Constructor for a table instance defined by a module.
@@ -62,6 +64,7 @@ public:
                 const RefVariant &InitVal,
                 uint64_t SizeLim = getMaxAddress(AddressType::I64)) noexcept
       : TableInstance(Unpublished(), TType, InitVal, SizeLim) {
+    markEscaped(InitVal, Mod);
     Record.publish(TType.getRefType(), Mod);
   }
   TableInstance(const TableInstance &) = delete;
@@ -202,8 +205,8 @@ public:
                                        uint64_t NewSize) noexcept;
 
   /// Write the entries from the first one on for a restore, with no barrier.
-  /// `Held` is a window of the controller of this table. A table that can hold
-  /// an object is registered, or no new entry is a heap reference.
+  /// `Held` is a window of the controller of this table. A table of a reference
+  /// type is registered, or no new entry is a heap reference.
   void setRefRestore([[maybe_unused]] const GC::ExclusiveWindow &Held,
                      Span<const RefVariant> Refs) noexcept {
     assuming(Refs.size() <= getSize());
@@ -243,8 +246,12 @@ public:
   /// this table, also overlapping. The calling thread is a running mutator. If
   /// it holds the entry lock of an element segment, it called `prepareImport`
   /// of this table before.
+  ///
+  /// `From` is the owner of the container of the slice, or null. The escape
+  /// check runs on each stored reference, except for a copy inside one module.
   Expect<void> setRefs(Span<const RefVariant> Slice, const uint64_t Dst,
-                       const uint64_t Src, const uint64_t Length) noexcept {
+                       const uint64_t Src, const uint64_t Length,
+                       const ModuleInstance *From) noexcept {
     // Check the accessing boundary.
     if (!checkAccessBound(Dst, Length)) {
       spdlog::error(ErrCode::Value::TableOutOfBounds);
@@ -262,7 +269,7 @@ public:
 
     if (likely(Length > 0)) {
       Record.prepareImport();
-      Record.copyRefs(DataPtr + Dst, Slice.data() + Src, Length);
+      Record.copyRefs(DataPtr + Dst, Slice.data() + Src, Length, From);
     }
     return {};
   }
@@ -280,6 +287,7 @@ public:
 
     if (likely(Length > 0)) {
       Record.prepareStore(Span<const RefVariant>(&Val, 1));
+      markEscaped(Val, Record.getOwner());
       Record.fillRefs(DataPtr + Offset, Val, Length);
     }
     return {};

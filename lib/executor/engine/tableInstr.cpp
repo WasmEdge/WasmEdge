@@ -63,7 +63,8 @@ Executor::tableInit(Runtime::Instance::TableInstance &TabInst,
     if (!DstFits || Src > Size || Count > Size - Src) {
       return false;
     }
-    const auto Res = TabInst.setRefs(Seg, Dst, Src, Count);
+    const auto Res = TabInst.setRefs(Seg, Dst, Src, Count,
+                                     ElemInst.getContainerRecord().getOwner());
     assuming(Res);
     return Res.has_value();
   });
@@ -126,7 +127,8 @@ Executor::runTableCopyOp(Runtime::StackManager &StackMgr,
     return E;
   };
   EXPECTED_TRY(auto Refs, TabInstSrc.getRefs(Src, Len).map_error(LogError));
-  return TabInstDst.setRefs(Refs, Dst, 0, Len).map_error(LogError);
+  return TabInstDst.setRefs(Refs, Dst, 0, Len, TabInstSrc.getModule())
+      .map_error(LogError);
 }
 
 Expect<void>

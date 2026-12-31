@@ -15,6 +15,7 @@
 
 #include "ast/type.h"
 #include "runtime/containerrecord.h"
+#include "runtime/escape.h"
 #include "runtime/refslot.h"
 
 namespace WasmEdge {
@@ -41,6 +42,9 @@ public:
     assuming(GType.getValType().isNumType() ||
              GType.getValType().isNullableRefType() ||
              !Val.get<RefVariant>().isNull());
+    if (GType.getValType().isRefType()) {
+      markEscaped(Val.get<RefVariant>(), Mod);
+    }
     Record.publish(GType.getValType(), Mod);
   }
   GlobalInstance(const GlobalInstance &) = delete;
@@ -76,6 +80,7 @@ public:
     if (GlobType.getValType().isRefType()) {
       const auto &Ref = Val.get<RefVariant>();
       Record.prepareStore(Span<const RefVariant>(&Ref, 1));
+      markEscaped(Ref, Record.getOwner());
       Record.storeRef(RefSlot::word(Value.get<RefVariant>()), Ref);
     } else {
       Value = Val;
@@ -83,8 +88,8 @@ public:
   }
 
   /// Write the value for a restore, with no barrier. `Held` is a window of the
-  /// controller of this global. A global that can hold an object is registered,
-  /// or the new value is no heap reference.
+  /// controller of this global. A global of a reference type is registered, or
+  /// the new value is no heap reference.
   void setValueRestore([[maybe_unused]] const GC::ExclusiveWindow &Held,
                        const ValVariant &Val) noexcept {
     if (GlobType.getValType().isRefType()) {

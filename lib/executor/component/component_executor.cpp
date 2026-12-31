@@ -130,9 +130,19 @@ ComponentExecutor::invoke(
                      nullptr, nullptr));
     // The embedder thread pumps until the activation resolves, by any of
     // its threads; an async callback loop lives on after it returned.
-    return pump(
+    T->addDependent();
+    auto Res = pump(
         Root, [T]() { return T->isResolved() || T->isAborted(); },
         T->isFuncTypeAsync() ? nullptr : T->getImplicitThread(), nullptr);
+    // An entry that ends first lets go of the task: its callbacks name this
+    // frame.
+    if (!T->isResolved() && !T->isAborted()) {
+      if (auto *Gated = T->onCallerAbort()) {
+        Gated->onReady();
+      }
+    }
+    T->releaseDependent();
+    return Res;
   }));
 
   std::vector<std::pair<ComponentValVariant, ComponentValType>> Returns;
@@ -150,6 +160,21 @@ ComponentExecutor::invoke(
     }
   }
   return Returns;
+}
+
+// Run the tasks left in a store. See "include/executor/component/executor.h".
+Expect<void>
+ComponentExecutor::runTasks(const Runtime::Instance::ComponentInstance &Inst,
+                            const std::function<bool()> &Done) {
+  auto &Root = *Inst.getRoot();
+  return runEntry(Root, /*IsInstantiate=*/false, [&]() -> Expect<void> {
+    // A trapped instance tree rejects every further entry.
+    if (Root.isPoisoned()) {
+      spdlog::error(ErrCode::Value::ComponentCannotEnter);
+      return Unexpect(ErrCode::Value::ComponentCannotEnter);
+    }
+    return pump(Root, Done, nullptr, nullptr);
+  });
 }
 
 // Run one embedder entry. See "include/executor/component/executor.h".
@@ -175,7 +200,17 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
   }
   Root.EntryStores = std::move(Stores);
   Root.Instantiating = IsInstantiate;
+  Root.ReclaimMark = 0;
   InEntry = true;
+  // A store a trap poisoned outside the entry that held it is locked down
+  // now, before anything runs.
+  Root.Aborting = true;
+  for (auto *Store : Root.EntryStores) {
+    if (Store->isPoisoned()) {
+      Store->abortTasks(/*IsPoisoning=*/true);
+    }
+  }
+  Root.Aborting = false;
   auto Res = Body();
   Root.Instantiating = false;
   const auto Roots = Root.EntryStores;
@@ -188,15 +223,28 @@ ComponentExecutor::runEntry(Runtime::Instance::ComponentInstance &Root,
                })) {
       resumeThread(*Next);
     }
+    // So do the host ends a copy body runs and the host steps, once.
+    static_cast<void>(pollWaiting(
+        Roots, [](const Runtime::Component::Thread &) { return false; },
+        false));
+    runReadyCopyBodies(Roots);
+    runReadySteps(Roots);
   }
   // A store that trapped is torn down; an orderly termination poisons none.
   const std::optional<ErrCode> Trap = getTrap(Roots);
-  for (auto *Store : Roots) {
-    if (Store->Trap.has_value()) {
-      Store->abortTasks(Store->Trap->getEnum() != ErrCode::Value::Terminated);
-      Store->Trap.reset();
+  // No copy body runs meanwhile, and a trap the teardown latches goes too.
+  Root.Aborting = true;
+  for (bool IsAborting = Trap.has_value(); IsAborting;) {
+    IsAborting = false;
+    for (auto *Store : Roots) {
+      if (Store->Trap.has_value()) {
+        Store->abortTasks(Store->Trap->getEnum() != ErrCode::Value::Terminated);
+        Store->Trap.reset();
+        IsAborting = true;
+      }
     }
   }
+  Root.Aborting = false;
   for (auto *Store : Roots) {
     Store->drainEndedTasks();
     Store->drainClosedStreams();
@@ -219,7 +267,14 @@ Runtime::Component::Thread *ComponentExecutor::newRootThread(
         InEntry = true;
         Runtime::Component::Thread *Cur = getCurrentThread(Store);
         assuming(Cur != nullptr);
-        Run(*Cur);
+        // What a body throws traps its store.
+        try {
+          Run(*Cur);
+        } catch (...) {
+          spdlog::error(ErrCode::Value::ComponentTrap);
+          spdlog::error("    an exception left the body of a task"sv);
+          setTrap(ErrCode::Value::ComponentTrap, Store);
+        }
       });
   // A thread that is ended at birth got no stack from the host.
   return Stack->isEnded() ? nullptr : Stack;
@@ -230,6 +285,23 @@ Runtime::Component::Thread *ComponentExecutor::newRootThread(
 Expect<std::vector<ValVariant>>
 ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
                               Span<const ValVariant> Args) {
+  if (unlikely(isStackLow())) {
+    spdlog::error(ErrCode::Value::CallStackExhausted);
+    return Unexpect(ErrCode::Value::CallStackExhausted);
+  }
+  EXPECTED_TRY(auto Rets,
+               Core.invoke(Func, Args, Func->getFuncType().getParamTypes()));
+  std::vector<ValVariant> Vals;
+  Vals.reserve(Rets.size());
+  for (auto &[Val, Type] : Rets) {
+    Vals.push_back(Val);
+  }
+  return Vals;
+}
+
+// Whether the native stack is nearly used up. See
+// "include/executor/component/executor.h".
+bool ComponentExecutor::isStackLow() const noexcept {
   // A nested call adds frames to the native stack of its caller: the last
   // quarter of it, and at least StackMargin, stays free for the trap.
   static constexpr const uintptr_t StackMargin = UINT64_C(64) << 10;
@@ -245,19 +317,7 @@ ComponentExecutor::invokeCore(const Runtime::Instance::FunctionInstance *Func,
 #endif
   const auto [Low, High] = getThreadStackBounds();
   const bool OnThreadStack = Low < SP && SP <= High;
-  if (unlikely(OnThreadStack &&
-               SP - Low < std::max(StackMargin, (High - Low) / 4))) {
-    spdlog::error(ErrCode::Value::CallStackExhausted);
-    return Unexpect(ErrCode::Value::CallStackExhausted);
-  }
-  EXPECTED_TRY(auto Rets,
-               Core.invoke(Func, Args, Func->getFuncType().getParamTypes()));
-  std::vector<ValVariant> Vals;
-  Vals.reserve(Rets.size());
-  for (auto &[Val, Type] : Rets) {
-    Vals.push_back(Val);
-  }
-  return Vals;
+  return OnThreadStack && SP - Low < std::max(StackMargin, (High - Low) / 4);
 }
 
 // Latch a trap. See "include/executor/component/executor.h".

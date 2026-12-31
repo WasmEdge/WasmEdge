@@ -18,9 +18,12 @@
 #include "common/errcode.h"
 #include "common/span.h"
 #include "runtime/component/wit.h"
+#include "system/poll.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -30,10 +33,42 @@
 #include <vector>
 
 namespace WasmEdge {
+namespace Executor {
+class ComponentExecutor;
+} // namespace Executor
+
 namespace Runtime {
 namespace Component {
 
 class CallingFrame;
+
+/// What a host step that gave no result waits for: OS handles and a time.
+struct HostWait {
+  std::vector<PollEntry> Interests;
+  std::optional<std::chrono::steady_clock::time_point> Deadline;
+};
+
+/// The result of a host body that cannot wait: the value now, or a step the
+/// executor asks on no thread once its wait came, until it gives the value.
+template <typename R> struct Later {
+  using Step = std::function<Expect<std::optional<R>>(
+      Executor::ComponentExecutor &, HostWait &, bool IsCancelled)>;
+  Later(R Result) noexcept : Value(std::move(Result)) {}
+  Later(HostWait First, Step Body) noexcept
+      : Next(std::move(Body)), Wait(std::move(First)) {}
+  std::optional<R> Value;
+  Step Next;
+  HostWait Wait;
+};
+template <> struct Later<void> {
+  using Step = std::function<Expect<bool>(Executor::ComponentExecutor &,
+                                          HostWait &, bool IsCancelled)>;
+  Later() noexcept = default;
+  Later(HostWait First, Step Body) noexcept
+      : Next(std::move(Body)), Wait(std::move(First)) {}
+  Step Next;
+  HostWait Wait;
+};
 
 /// A host-implemented component function over component-level values.
 class HostFunctionBase {
@@ -54,15 +89,21 @@ public:
     return DeclType;
   }
 
+  /// Whether the body can wait; one that cannot needs no stack of its own.
+  bool canWait() const noexcept { return CanWait; }
+
 protected:
   AST::Component::FuncType DeclType;
+  bool CanWait = true;
 };
 
 /// A host function over a typed body `Expect<R> T::body(CallingFrame &, A...)`.
-/// T names the parameters in `static constexpr const char *ParamNames[]`.
+/// T names its parameters in `ParamNames`; a body on a const frame cannot wait.
 template <typename T> class HostFunction : public HostFunctionBase {
 public:
-  explicit HostFunction(bool Async = false) noexcept : IsAsync(Async) {}
+  explicit HostFunction(bool Async = false) noexcept : IsAsync(Async) {
+    CanWait = FuncTraits<decltype(&T::body)>::CanWait;
+  }
 
   Expect<void> run(CallingFrame &Frame, Span<const ComponentValVariant> Args,
                    Span<ComponentValVariant> Rets) override {
@@ -103,6 +144,8 @@ private:
     static inline constexpr const std::size_t ArgsN = sizeof...(A);
     static inline constexpr const std::size_t RetsN = 1;
     static inline constexpr const bool HasResult = true;
+    static inline constexpr const bool CanWait = true;
+    static inline constexpr const bool IsLater = false;
   };
   template <typename C, typename... A>
   struct FuncTraits<Expect<void> (C::*)(CallingFrame &, A...)> {
@@ -111,32 +154,106 @@ private:
     static inline constexpr const std::size_t ArgsN = sizeof...(A);
     static inline constexpr const std::size_t RetsN = 0;
     static inline constexpr const bool HasResult = false;
+    static inline constexpr const bool CanWait = true;
+    static inline constexpr const bool IsLater = false;
+  };
+  template <typename R, typename C, typename... A>
+  struct FuncTraits<Expect<R> (C::*)(const CallingFrame &, A...)> {
+    using ArgsT = std::tuple<A...>;
+    using RetT = R;
+    static inline constexpr const std::size_t ArgsN = sizeof...(A);
+    static inline constexpr const std::size_t RetsN = 1;
+    static inline constexpr const bool HasResult = true;
+    static inline constexpr const bool CanWait = false;
+    static inline constexpr const bool IsLater = false;
+  };
+  template <typename C, typename... A>
+  struct FuncTraits<Expect<void> (C::*)(const CallingFrame &, A...)> {
+    using ArgsT = std::tuple<A...>;
+    using RetT = void;
+    static inline constexpr const std::size_t ArgsN = sizeof...(A);
+    static inline constexpr const std::size_t RetsN = 0;
+    static inline constexpr const bool HasResult = false;
+    static inline constexpr const bool CanWait = false;
+    static inline constexpr const bool IsLater = false;
   };
 
-  template <typename SpanA, typename SpanR>
-  Expect<void> invoke(CallingFrame &Frame, SpanA &&Args, SpanR &&Rets) {
+  template <typename R, typename C, typename... A>
+  struct FuncTraits<Expect<Later<R>> (C::*)(const CallingFrame &, A...)> {
+    using ArgsT = std::tuple<A...>;
+    using RetT = R;
+    static inline constexpr const std::size_t ArgsN = sizeof...(A);
+    static inline constexpr const std::size_t RetsN = 1;
+    static inline constexpr const bool HasResult = true;
+    static inline constexpr const bool CanWait = false;
+    static inline constexpr const bool IsLater = true;
+  };
+  template <typename C, typename... A>
+  struct FuncTraits<Expect<Later<void>> (C::*)(const CallingFrame &, A...)> {
+    using ArgsT = std::tuple<A...>;
+    using RetT = void;
+    static inline constexpr const std::size_t ArgsN = sizeof...(A);
+    static inline constexpr const std::size_t RetsN = 0;
+    static inline constexpr const bool HasResult = false;
+    static inline constexpr const bool CanWait = false;
+    static inline constexpr const bool IsLater = true;
+  };
+
+  template <typename FrameT, typename SpanA, typename SpanR>
+  Expect<void> invoke(FrameT &Frame, SpanA &&Args, SpanR &&Rets) {
     using F = FuncTraits<decltype(&T::body)>;
     using ArgsT = typename F::ArgsT;
 
-    auto GeneralArguments = std::tie(*static_cast<T *>(this), Frame);
-    auto ArgTuple = toTuple<ArgsT>(std::forward<SpanA>(Args),
-                                   std::make_index_sequence<F::ArgsN>());
-    auto FuncArgTuple =
-        std::tuple_cat(std::move(GeneralArguments), std::move(ArgTuple));
-    if constexpr (F::HasResult) {
-      EXPECTED_TRY(auto Ret, std::apply(&T::body, std::move(FuncArgTuple)));
+    if constexpr (F::IsLater) {
+      EXPECTED_TRY(auto Ret,
+                   callBody<ArgsT>(Frame, std::forward<SpanA>(Args),
+                                   std::make_index_sequence<F::ArgsN>()));
+      // A step gives the results later.
+      if (Ret.Next) {
+        Frame.setStep(
+            std::move(Ret.Wait),
+            [Next = std::move(Ret.Next)](Executor::ComponentExecutor &Exec,
+                                         HostWait &Wait, bool IsCancelled)
+                -> Expect<std::optional<std::vector<ComponentValVariant>>> {
+              EXPECTED_TRY(auto Result, Next(Exec, Wait, IsCancelled));
+              std::optional<std::vector<ComponentValVariant>> Vals;
+              if constexpr (F::HasResult) {
+                if (Result.has_value()) {
+                  Vals.emplace();
+                  Vals->push_back(
+                      Wit<typename F::RetT>::into(std::move(*Result)));
+                }
+              } else if (Result) {
+                Vals.emplace();
+              }
+              return Vals;
+            });
+        return {};
+      }
+      if constexpr (F::HasResult) {
+        std::forward<SpanR>(Rets)[0] =
+            Wit<typename F::RetT>::into(std::move(*Ret.Value));
+      }
+    } else if constexpr (F::HasResult) {
+      EXPECTED_TRY(auto Ret,
+                   callBody<ArgsT>(Frame, std::forward<SpanA>(Args),
+                                   std::make_index_sequence<F::ArgsN>()));
       std::forward<SpanR>(Rets)[0] =
           Wit<typename F::RetT>::into(std::move(Ret));
     } else {
-      EXPECTED_TRY(std::apply(&T::body, std::move(FuncArgTuple)));
+      EXPECTED_TRY(callBody<ArgsT>(Frame, std::forward<SpanA>(Args),
+                                   std::make_index_sequence<F::ArgsN>()));
     }
     return {};
   }
 
+  // Call the body with each argument lifted from its value in Args.
   template <typename Tuple, typename SpanT, std::size_t... Indices>
-  static Tuple toTuple(SpanT &&Args, std::index_sequence<Indices...>) {
-    return Tuple(Wit<std::tuple_element_t<Indices, Tuple>>::from(
-        std::forward<SpanT>(Args)[Indices])...);
+  auto callBody(CallingFrame &Frame, SpanT &&Args,
+                std::index_sequence<Indices...>) {
+    return static_cast<T *>(this)->body(
+        Frame, Wit<std::tuple_element_t<Indices, Tuple>>::from(
+                   std::forward<SpanT>(Args)[Indices])...);
   }
 
   template <typename Tuple, std::size_t... Indices>

@@ -5,6 +5,8 @@
 
 #include "common/spdlog.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -142,49 +144,6 @@ ComponentExecutor::liftHostValue(Runtime::Instance::ComponentInstance &HostRoot,
       });
 }
 
-// Write bytes as the writer. See
-// "include/executor/component/executor.h".
-Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-ComponentExecutor::writeStream(Runtime::Component::CallingFrame &Frame,
-                               uint32_t HandleIdx, Span<const uint8_t> Data) {
-  EXPECTED_TRY(auto *Stream,
-               getHostStream(
-                   Frame, HandleIdx,
-                   Runtime::Instance::Component::StreamInstance::Role::Writer));
-  Runtime::Instance::Component::StreamInstance &S = *Stream;
-  auto &Buffer =
-      S.getBuffer(Runtime::Instance::Component::StreamInstance::Role::Writer);
-  Buffer.HostBytes.assign(Data.begin(), Data.end());
-  Buffer.HostVals.clear();
-  return writeHostBuffer(Frame, HandleIdx, S,
-                         static_cast<uint32_t>(Data.size()));
-}
-
-// Write values as the writer. See
-// "include/executor/component/executor.h".
-Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-ComponentExecutor::writeStream(Runtime::Component::CallingFrame &Frame,
-                               uint32_t HandleIdx,
-                               std::vector<ComponentValVariant> Vals) {
-  EXPECTED_TRY(auto *Stream,
-               getHostStream(
-                   Frame, HandleIdx,
-                   Runtime::Instance::Component::StreamInstance::Role::Writer));
-  Runtime::Instance::Component::StreamInstance &S = *Stream;
-  auto &Buffer =
-      S.getBuffer(Runtime::Instance::Component::StreamInstance::Role::Writer);
-  for (auto &Val : Vals) {
-    if (S.getElemType().has_value() && S.getElemTypeInst() != nullptr) {
-      EXPECTED_TRY(checkHostValue(*S.getElemTypeInst(), *S.getElemType(), Val));
-    }
-    EXPECTED_TRY(liftHostValue(*Frame.getInstance()->getRoot(), Val));
-  }
-  Buffer.HostVals = std::move(Vals);
-  Buffer.HostBytes.clear();
-  return writeHostBuffer(Frame, HandleIdx, S,
-                         static_cast<uint32_t>(Buffer.HostVals.size()));
-}
-
 // Read bytes as the reader. See
 // "include/executor/component/executor.h".
 Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
@@ -244,53 +203,323 @@ ComponentExecutor::readStream(Runtime::Component::CallingFrame &Frame,
 // Drop a handle the host holds. See
 // "include/executor/component/executor.h".
 void ComponentExecutor::dropStreamHandle(
-    const Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx) {
-  auto *Root = Frame.getInstance()->getRoot();
-  if (const auto *Slot = Root->findHostStreamHandle(HandleIdx);
-      Slot != nullptr) {
-    const auto Role = Slot->Role;
-    Root->removeHostStreamHandle(HandleIdx)->onDrop(Role);
+    Runtime::Instance::ComponentInstance &Host, uint32_t HandleIdx) {
+  auto *Root = Host.getRoot();
+  const auto *Slot = Root->findHostStreamHandle(HandleIdx);
+  if (Slot == nullptr) {
+    return;
+  }
+  const auto Role = Slot->Role;
+  auto *S = Root->removeHostStreamHandle(HandleIdx);
+  auto *Peer = S->getPeer(Role);
+  S->onDrop(Role);
+  // A peer that a copy body runs learns of the drop at once, in the entry
+  // that runs its store; outside one, or while it aborts, at the next turn.
+  const auto PeerRole =
+      Runtime::Instance::Component::StreamInstance::getPeerRole(Role);
+  const auto *Entry = Root->EntryRoot;
+  if (Entry != nullptr && !Entry->Aborting && Peer != nullptr &&
+      Peer->hasCopyBody(PeerRole) &&
+      Peer->getHolder(PeerRole)->getRoot()->EntryRoot == Entry) {
+    static_cast<void>(runCopyBody(*Peer, PeerRole));
   }
 }
 
-// Write one value from a detached task. See
+// Drop a handle after a last value. See
 // "include/executor/component/executor.h".
-void ComponentExecutor::spawnStreamWrite(
-    Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-    ComponentValVariant Val) {
-  Frame.spawn(
-      [HandleIdx, Written = std::move(Val)](
-          Runtime::Component::CallingFrame &Spawned) mutable -> Expect<void> {
-        auto &Exec = Spawned.getExecutor();
-        auto Res = Exec.writeStream(
-            Spawned, HandleIdx,
-            std::vector<ComponentValVariant>{std::move(Written)});
-        Exec.dropStreamHandle(Spawned, HandleIdx);
-        EXPECTED_TRY(Res);
-        return {};
-      });
+Expect<void>
+ComponentExecutor::dropStreamHandle(Runtime::Instance::ComponentInstance &Host,
+                                    uint32_t HandleIdx,
+                                    ComponentValVariant Last) {
+  auto *Root = Host.getRoot();
+  const auto *Slot = Root->findHostStreamHandle(HandleIdx);
+  if (Slot == nullptr ||
+      Slot->Role !=
+          Runtime::Instance::Component::StreamInstance::Role::Writer) {
+    spdlog::error(ErrCode::Value::ComponentUnknownHandle);
+    spdlog::error("    unknown host stream handle {}"sv, HandleIdx);
+    return Unexpect(ErrCode::Value::ComponentUnknownHandle);
+  }
+  Runtime::Instance::Component::StreamInstance &S = *Slot->Stream;
+  assuming(Root->EntryRoot != nullptr && !S.isCopying(Slot->Role));
+  if (S.getElemType().has_value() && S.getElemTypeInst() != nullptr) {
+    EXPECTED_TRY(checkHostValue(*S.getElemTypeInst(), *S.getElemType(), Last));
+  }
+  EXPECTED_TRY(liftHostValue(*Root, Last));
+  auto &Buffer =
+      S.getBuffer(Runtime::Instance::Component::StreamInstance::Role::Writer);
+  Buffer.HostVals.clear();
+  Buffer.HostVals.push_back(std::move(Last));
+  Buffer.HostBytes.clear();
+  loadHostBuffer(S, Runtime::Instance::Component::StreamInstance::Role::Writer,
+                 1);
+  // The end leaves the table: it goes by itself once the value is taken. A
+  // reader that waits takes it now, and a failure of its buffer is its own.
+  Root->removeHostStreamHandle(HandleIdx);
+  const auto *Reader =
+      S.getPeer(Runtime::Instance::Component::StreamInstance::Role::Writer);
+  const auto *Waiter =
+      Reader != nullptr &&
+              Reader->isPending(
+                  Runtime::Instance::Component::StreamInstance::Role::Reader)
+          ? Reader->getHolder(
+                Runtime::Instance::Component::StreamInstance::Role::Reader)
+          : nullptr;
+  auto Res = startStreamCopy(
+      S, Runtime::Instance::Component::StreamInstance::Role::Writer);
+  S.onDetach(Runtime::Instance::Component::StreamInstance::Role::Writer);
+  if (!Res && Waiter != nullptr) {
+    setTrap(Res.error(), *Waiter);
+    return {};
+  }
+  return Res;
 }
 
-// Drain the guest writes of a stream. See
+// Hand a host end to a copy body. See
 // "include/executor/component/executor.h".
-Expect<bool> ComponentExecutor::drainStream(
-    Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-    const std::function<bool(Span<const uint8_t>)> &Consume) {
-  std::vector<uint8_t> Chunk;
-  while (true) {
-    EXPECTED_TRY(const auto Outcome,
-                 readStream(Frame, HandleIdx, Chunk, SinkChunkSize));
-    const bool Stopped = (!Chunk.empty() && !Consume(Chunk)) ||
-                         Outcome == Runtime::Instance::Component::
-                                        StreamInstance::CopyResult::Cancelled ||
-                         Frame.isCancelled();
-    if (Stopped ||
-        Outcome ==
-            Runtime::Instance::Component::StreamInstance::CopyResult::Dropped) {
-      dropStreamHandle(Frame, HandleIdx);
-      return Stopped;
+Expect<void> ComponentExecutor::setCopyBody(
+    Runtime::Instance::ComponentInstance &Host, uint32_t HandleIdx,
+    Runtime::Instance::Component::StreamInstance::CopyBody Body) {
+  auto *Root = Host.getRoot();
+  const auto *Slot = Root->findHostStreamHandle(HandleIdx);
+  if (Slot == nullptr) {
+    spdlog::error(ErrCode::Value::ComponentUnknownHandle);
+    spdlog::error("    unknown host stream handle {}"sv, HandleIdx);
+    return Unexpect(ErrCode::Value::ComponentUnknownHandle);
+  }
+  Runtime::Instance::Component::StreamInstance &S = *Slot->Stream;
+  const auto Role = Slot->Role;
+  assuming(!S.isCopying(Role));
+  // The end leaves the table for the host ends of the root.
+  Root->removeHostStreamHandle(HandleIdx);
+  Host.addHostEnd(S, Role);
+  S.setCopyBody(Role, std::move(Body));
+  // A peer that waits already, or went, is answered now; outside an entry,
+  // at the next turn of the store of the host.
+  const auto PeerRole =
+      Runtime::Instance::Component::StreamInstance::getPeerRole(Role);
+  const auto *Peer = S.getPeer(Role);
+  if (Peer == nullptr || Peer->isPending(PeerRole)) {
+    if (Root->EntryRoot == nullptr || Root->EntryRoot->Aborting) {
+      S.getBuffer(Role).Deadline = std::chrono::steady_clock::now();
+      return {};
+    }
+    // A failure of the buffer of the waiting peer is its own.
+    const auto *Waiter = Peer != nullptr ? Peer->getHolder(PeerRole) : nullptr;
+    if (auto Res = runCopyBody(S, Role); !Res) {
+      setTrap(Res.error(), Waiter != nullptr ? *Waiter : Host);
+    }
+  } else if (Peer->hasCopyBody(PeerRole)) {
+    // A copy body runs the other end too: the writer loads at the next turn.
+    const bool IsWriter =
+        Role == Runtime::Instance::Component::StreamInstance::Role::Writer;
+    (IsWriter ? S.getBuffer(Role) : S.getPeer(Role)->getBuffer(PeerRole))
+        .Deadline = std::chrono::steady_clock::now();
+  }
+  return {};
+}
+
+// Ask the copy body of a host end. See
+// "include/executor/component/executor.h".
+Expect<void> ComponentExecutor::runCopyBody(
+    Runtime::Instance::Component::StreamInstance &S,
+    Runtime::Instance::Component::StreamInstance::Role Role) {
+  const bool IsWriter =
+      Role == Runtime::Instance::Component::StreamInstance::Role::Writer;
+  const auto PeerRole =
+      Runtime::Instance::Component::StreamInstance::getPeerRole(Role);
+  auto &Buffer = S.getBuffer(Role);
+  auto *Host = S.getHolder(Role);
+  Buffer.Interests.clear();
+  Buffer.Deadline.reset();
+  // A host of a store that trapped runs no more.
+  if (Host->getRoot()->isPoisoned()) {
+    return {};
+  }
+  // What the peer took of the last copy of a writer end is settled first:
+  // the rest waits again.
+  while (IsWriter && S.isCopying(Role) && S.hasEvent(Role)) {
+    EXPECTED_TRY(collectHostEnd(S));
+  }
+  auto *Peer = S.getPeer(Role);
+  const bool IsPeerGone = Peer == nullptr;
+  // A peer that is there asks only while its copy waits; a reader that a
+  // copy body runs takes what a writer end has at any time.
+  const bool IsPiped = IsWriter && !IsPeerGone && Peer->hasCopyBody(PeerRole);
+  if (!IsPeerGone &&
+      (S.isCopying(Role) || (!Peer->isPending(PeerRole) && !IsPiped))) {
+    return {};
+  }
+  // The bytes a writer offers are shown before they move; other elements
+  // move at once. A failure of this part is one of the peer's buffer.
+  bool IsByte = false;
+  if (S.getElemType().has_value()) {
+    if (S.getElemType()->isPrimValType()) {
+      IsByte = S.getElemType()->getPrimValType() == PrimValType::U8;
+    } else if (S.getElemTypeInst() != nullptr) {
+      EXPECTED_TRY(IsByte, isByteType(*S.getElemTypeInst(), *S.getElemType()));
     }
   }
+  Buffer.HostBytes.clear();
+  Buffer.HostVals.clear();
+  loadHostBuffer(S, Role, 0);
+  uint32_t Offered = 0;
+  if (!IsPeerGone) {
+    auto &Theirs = Peer->getBuffer(PeerRole);
+    if (IsPiped) {
+      Buffer.Length = S.isFuture() ? 1 : CopyBodyChunkSize;
+    } else if (IsWriter) {
+      Buffer.Length = Theirs.getRemaining();
+    } else if (IsByte) {
+      Offered = std::min(Theirs.getRemaining(), CopyBodyChunkSize);
+      EXPECTED_TRY(moveElements(Theirs, Buffer, Offered));
+      Buffer.Length = Offered;
+    } else if (Theirs.getRemaining() > 0) {
+      loadHostBuffer(S, Role,
+                     std::min(Theirs.getRemaining(), CopyBodyChunkSize));
+      Buffer.HostVals.assign(Buffer.Length, ComponentValVariant{});
+      EXPECTED_TRY(startStreamCopy(S, Role));
+      Offered = S.onCollect(Role).second;
+      Buffer.HostVals.resize(Offered);
+      for (auto &Val : Buffer.HostVals) {
+        EXPECTED_TRY(lowerHostValue(*Host->getRoot(), Val));
+      }
+      Buffer.Length = Offered;
+    }
+  }
+
+  // The body is out of its end while it runs, so nothing asks it twice. Its
+  // failure, and a value it gives that does not fit, latch on its store.
+  auto Body = S.takeCopyBody(Role);
+  const auto Alive = Body(*this, Buffer, IsPeerGone);
+  bool IsOver = IsPeerGone || !Alive || !*Alive;
+  Expect<void> Fitting;
+  if (!Alive) {
+    Fitting = Unexpect(Alive);
+  }
+  for (auto &Val : Buffer.HostVals) {
+    if (Fitting && IsWriter && !IsPeerGone && S.getElemType().has_value() &&
+        S.getElemTypeInst() != nullptr) {
+      Fitting = checkHostValue(*S.getElemTypeInst(), *S.getElemType(), Val);
+    }
+    if (Fitting && IsWriter && !IsPeerGone) {
+      Fitting = liftHostValue(*Host->getRoot(), Val);
+    }
+  }
+  if (!Fitting) {
+    setTrap(Fitting.error(), *Host);
+    IsOver = true;
+  }
+  // What the body moved reaches the peer, and a failure there is one of the
+  // peer's buffer; an end whose peer starts no copy names its next turn here.
+  const bool IsWaiting =
+      !Buffer.Interests.empty() || Buffer.Deadline.has_value();
+  Expect<void> Moved;
+  if (Fitting && !IsPeerGone && IsWriter) {
+    const uint32_t Count = static_cast<uint32_t>(
+        IsByte ? Buffer.HostBytes.size() : Buffer.HostVals.size());
+    if (Count > 0) {
+      loadHostBuffer(S, Role, Count);
+      Moved = startStreamCopy(S, Role);
+      while (Moved && S.isCopying(Role) && S.hasEvent(Role)) {
+        Moved = collectHostEnd(S);
+      }
+      // The reader took it all: the writer loads again at the next turn.
+      if (IsPiped && !IsOver && !IsWaiting && !S.isCopying(Role)) {
+        Buffer.Deadline = std::chrono::steady_clock::now();
+      }
+    } else if (!IsOver && !IsPiped && !IsWaiting && Buffer.Length == 0) {
+      // The reader only asked whether elements are there, and they are.
+      S.onReady(Role);
+    }
+  } else if (Fitting && !IsPeerGone) {
+    // The writer may have gone while the body ran: nothing leaves it then.
+    const uint32_t Taken = IsByte && S.getPeer(Role) != nullptr
+                               ? std::min(Buffer.Progress, Offered)
+                               : 0;
+    if (Taken > 0) {
+      // What the body took leaves the writer.
+      loadHostBuffer(S, Role, Taken);
+      S.onCopy(Role);
+      S.onMove(Role, Taken);
+      S.onCollect(Role);
+    } else if (!IsOver && !IsWaiting && Offered == 0) {
+      // The writer only asked whether elements are taken, and they are.
+      S.onReady(Role);
+    }
+    // A writer end a copy body runs settles its copy at the next turn; of
+    // another one that still waits, this end asks for the rest.
+    auto *Writer = S.getPeer(Role);
+    if (Writer != nullptr && (Taken > 0 || (!IsByte && Offered > 0))) {
+      if (Writer->hasCopyBody(PeerRole)) {
+        Writer->getBuffer(PeerRole).Deadline = std::chrono::steady_clock::now();
+      } else if (!IsOver && !IsWaiting && Writer->isPending(PeerRole)) {
+        Buffer.Deadline = std::chrono::steady_clock::now();
+      }
+    }
+  }
+  // The one value of a future ends its end. An end whose peer went while
+  // the elements moved stays: its body is told at the next turn.
+  IsOver = IsOver || (S.isDone(Role) && !S.isDoneByDrop(Role));
+  if (!IsOver) {
+    S.setCopyBody(Role, std::move(Body));
+    return Moved;
+  }
+  // The end is over: what it still holds waits for a reader, and the end
+  // goes after it.
+  Host->removeHostEnd(S, Role);
+  if (IsWriter && S.isPending(Role)) {
+    S.onDetach(Role);
+  } else {
+    S.onDrop(Role);
+  }
+  return Moved;
+}
+
+// A copy started against a host end. See
+// "include/executor/component/executor.h".
+Expect<void> ComponentExecutor::runPeerCopyBody(
+    Runtime::Instance::Component::StreamInstance &S,
+    Runtime::Instance::Component::StreamInstance::Role Role) {
+  const auto PeerRole =
+      Runtime::Instance::Component::StreamInstance::getPeerRole(Role);
+  auto *Peer = S.getPeer(Role);
+  if (Peer == nullptr || !Peer->hasCopyBody(PeerRole)) {
+    return {};
+  }
+  // Only the entry that runs the store of the host asks its copy bodies:
+  // another one, or none, leaves the copy to the next turn of that store.
+  const auto *Holder = S.getHolder(Role);
+  const auto *Entry =
+      Holder != nullptr ? Holder->getRoot()->EntryRoot : nullptr;
+  if (Entry == nullptr || Entry->Aborting ||
+      Peer->getHolder(PeerRole)->getRoot()->EntryRoot != Entry) {
+    Peer->getBuffer(PeerRole).Deadline = std::chrono::steady_clock::now();
+    return {};
+  }
+  if (S.isPending(Role)) {
+    return runCopyBody(*Peer, PeerRole);
+  }
+  return {};
+}
+
+// Collect the copy of a host end. See
+// "include/executor/component/executor.h".
+Expect<void> ComponentExecutor::collectHostEnd(
+    Runtime::Instance::Component::StreamInstance &S) {
+  const auto Role = Runtime::Instance::Component::StreamInstance::Role::Writer;
+  auto &Buffer = S.getBuffer(Role);
+  const uint32_t Left = Buffer.getRemaining();
+  const uint32_t Base = Buffer.HostBase + Buffer.Progress;
+  const auto Outcome = S.onCollect(Role).first;
+  if (Left == 0 || S.isDone(Role) ||
+      Outcome !=
+          Runtime::Instance::Component::StreamInstance::CopyResult::Completed) {
+    return {};
+  }
+  loadHostBuffer(S, Role, Left);
+  Buffer.HostBase = Base;
+  return startStreamCopy(S, Role);
 }
 
 // Load host storage for a copy. See "include/executor/component/executor.h".
@@ -332,32 +561,6 @@ ComponentExecutor::copyHostBuffer(
   }
   const auto [Outcome, Moved] = S.onCollect(Role);
   return std::make_pair(Outcome, Moved);
-}
-
-// Write everything loaded. See "include/executor/component/executor.h".
-Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-ComponentExecutor::writeHostBuffer(
-    Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-    Runtime::Instance::Component::StreamInstance &S, uint32_t Total) {
-  uint32_t Moved = 0;
-  while (true) {
-    loadHostBuffer(S,
-                   Runtime::Instance::Component::StreamInstance::Role::Writer,
-                   Total - Moved);
-    S.getBuffer(Runtime::Instance::Component::StreamInstance::Role::Writer)
-        .HostBase = Moved;
-    EXPECTED_TRY(
-        auto Outcome,
-        copyHostBuffer(
-            Frame, HandleIdx, S,
-            Runtime::Instance::Component::StreamInstance::Role::Writer));
-    Moved += Outcome.second;
-    if (Outcome.first != Runtime::Instance::Component::StreamInstance::
-                             CopyResult::Completed ||
-        Moved >= Total || Outcome.second == 0) {
-      return Outcome.first;
-    }
-  }
 }
 
 } // namespace Executor

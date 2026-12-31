@@ -44,6 +44,10 @@ bool setLoggingLevelFromString(std::string_view Level);
 void setLoggingCallback(
     std::function<void(const spdlog::details::log_msg &)> Callback);
 
+/// Let the default logger write to the standard error what it wrote to the
+/// standard output; its other sinks and its level stay.
+void setLoggingToStderr();
+
 } // namespace Log
 } // namespace WasmEdge
 

@@ -65,7 +65,7 @@ struct WaitableEvent {
 
 } // namespace Component
 
-/// The component-model executor.
+/// The component-model executor. It outlives every stack it started.
 class ComponentExecutor {
 public:
   explicit ComponentExecutor(Executor &CoreExec) noexcept : Core(CoreExec) {}
@@ -94,12 +94,22 @@ public:
          Span<const ComponentValVariant> Params,
          Span<const ComponentValType> ParamTypes);
 
+  /// Run the tasks earlier invocations left in the store of Inst until Done().
+  Expect<void> runTasks(const Runtime::Instance::ComponentInstance &Inst,
+                        const std::function<bool()> &Done);
+
   /// Run a canonical built-in; the canonical function calls back here.
   Expect<void> runCanon(const Component::CanonFunction &Canon,
                         Span<const ValVariant> Args, Span<ValVariant> Rets);
 
   /// Whether a string is well-formed UTF-8, as a string of a host must be.
   bool isValidUTF8(std::string_view Str) const noexcept;
+
+  /// Whether Func has the function type Ty, read in TypeInst.
+  Expect<bool>
+  matchFuncType(const Runtime::Instance::ComponentInstance &TypeInst,
+                const AST::Component::FuncType &Ty,
+                const Runtime::Instance::ComponentFunctionInstance &Func);
 
   /// \name Host operations on streams and futures.
   /// @{
@@ -108,13 +118,6 @@ public:
   std::pair<uint32_t, uint32_t>
   newHostStream(const Runtime::Component::CallingFrame &Frame, bool IsFuture,
                 std::optional<ComponentValType> Elem);
-  /// Write Data as the writer, blocking until it is all read or dropped.
-  Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-  writeStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-              Span<const uint8_t> Data);
-  Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-  writeStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-              std::vector<ComponentValVariant> Vals);
   /// Read up to Max elements into Out as the reader, blocking until written
   /// or dropped.
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
@@ -123,17 +126,38 @@ public:
   Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
   readStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
              std::vector<ComponentValVariant> &Out, uint32_t Max);
-  /// Drop the end behind a handle.
+  /// Drop the end behind a handle of the host of Frame, or of Host for a copy
+  /// body, which has no frame.
   void dropStreamHandle(const Runtime::Component::CallingFrame &Frame,
+                        uint32_t HandleIdx) {
+    dropStreamHandle(*Frame.getInstance(), HandleIdx);
+  }
+  void dropStreamHandle(Runtime::Instance::ComponentInstance &Host,
                         uint32_t HandleIdx);
-  /// Write one value from a detached host task, then drop the writer handle.
-  void spawnStreamWrite(Runtime::Component::CallingFrame &Frame,
-                        uint32_t HandleIdx, ComponentValVariant Val);
-  /// Read as the reader until Consume fails or the writer drops, then drop
-  /// the reader handle; true when it stopped before the writer dropped.
-  Expect<bool>
-  drainStream(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-              const std::function<bool(Span<const uint8_t>)> &Consume);
+  /// Drop the writer end behind a handle once the reader took Last: no task
+  /// waits for it. Only inside an entry, on an end with no copy in flight.
+  Expect<void> dropStreamHandle(const Runtime::Component::CallingFrame &Frame,
+                                uint32_t HandleIdx, ComponentValVariant Last) {
+    return dropStreamHandle(*Frame.getInstance(), HandleIdx, std::move(Last));
+  }
+  Expect<void> dropStreamHandle(Runtime::Instance::ComponentInstance &Host,
+                                uint32_t HandleIdx, ComponentValVariant Last);
+  /// @}
+
+  /// \name Host ends run by a copy body.
+  /// A copy body runs a host end when its peer waits or went: it moves elements
+  /// (a reader sets `Progress`), or names handles or a time; false ends it.
+  /// @{
+  /// Hand the end behind a handle of the host of Frame to Body, or of Host
+  /// for a copy body or the embedder, which have no frame.
+  Expect<void>
+  setCopyBody(const Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
+              Runtime::Instance::Component::StreamInstance::CopyBody Body) {
+    return setCopyBody(*Frame.getInstance(), HandleIdx, std::move(Body));
+  }
+  Expect<void>
+  setCopyBody(Runtime::Instance::ComponentInstance &Host, uint32_t HandleIdx,
+              Runtime::Instance::Component::StreamInstance::CopyBody Body);
   /// @}
 
 private:
@@ -147,8 +171,8 @@ private:
   static inline constexpr const uint32_t MaxCopyLength = (1U << 28) - 1;
   /// What an asynchronous built-in returns in place of a block.
   static inline constexpr const uint32_t CopyBlocked = 0xffffffffU;
-  /// The bytes a sink takes per read.
-  static inline constexpr const uint32_t SinkChunkSize = 65536;
+  /// The most elements one turn of a copy body moves.
+  static inline constexpr const uint32_t CopyBodyChunkSize = 65536;
 
   /// What a callback asks for next: the low 4 bits of its packed result.
   enum class CallbackCode : uint32_t {
@@ -289,11 +313,6 @@ private:
       Span<const std::pair<const AST::Component::InstanceType *,
                            const Runtime::Instance::ComponentInstance *>>
           Outer);
-  /// Whether Func has the function type Ty, read in TypeInst.
-  Expect<bool>
-  matchFuncType(const Runtime::Instance::ComponentInstance &TypeInst,
-                const AST::Component::FuncType &Ty,
-                const Runtime::Instance::ComponentFunctionInstance &Func);
 
   /// The canonical options of a canon section entry, resolved in CompInst.
   Expect<Runtime::Component::CanonOptions>
@@ -698,6 +717,10 @@ private:
   /// Run the body of a host task on the thread Cur.
   Expect<void> runHostTask(Runtime::Component::Task &T,
                            Runtime::Component::Thread &Cur);
+  /// Check and lift the results of the host task T, and return them unless it
+  /// resolved already.
+  Expect<void> returnHostResults(Runtime::Component::Task &T,
+                                 std::vector<ComponentValVariant> Rets);
   /// Run the body of a detached host task the host spawned.
   Expect<void> runSpawnedTask(Runtime::Component::Task &T,
                               Runtime::Component::Thread &Cur,
@@ -734,6 +757,8 @@ private:
   Expect<std::vector<ValVariant>>
   invokeCore(const Runtime::Instance::FunctionInstance *Func,
              Span<const ValVariant> Args);
+  /// Whether this OS thread lacks native stack for another nested call.
+  bool isStackLow() const noexcept;
 
   /// The innermost thread on the stack the store of Inst runs; null on the
   /// embedder thread.
@@ -788,11 +813,29 @@ private:
   copyHostBuffer(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
                  Runtime::Instance::Component::StreamInstance &S,
                  Runtime::Instance::Component::StreamInstance::Role Role);
-  /// Copy the loaded host buffer until Total elements moved.
-  Expect<Runtime::Instance::Component::StreamInstance::CopyResult>
-  writeHostBuffer(Runtime::Component::CallingFrame &Frame, uint32_t HandleIdx,
-                  Runtime::Instance::Component::StreamInstance &S,
-                  uint32_t Total);
+  /// @}
+
+  /// \name The host ends a copy body runs.
+  /// @{
+  /// Ask the copy body of the end Role of S; a failure of the host latches
+  /// on its store, one of the buffer of the peer is returned.
+  Expect<void>
+  runCopyBody(Runtime::Instance::Component::StreamInstance &S,
+              Runtime::Instance::Component::StreamInstance::Role Role);
+  /// The end Role of S started a copy that waits: a peer that a copy body
+  /// runs is asked at once, or at the next turn of its own store.
+  Expect<void>
+  runPeerCopyBody(Runtime::Instance::Component::StreamInstance &S,
+                  Runtime::Instance::Component::StreamInstance::Role Role);
+  /// Collect the copy of the writer end of S that a copy body runs; the
+  /// elements its peer left are loaded again and wait.
+  Expect<void> collectHostEnd(Runtime::Instance::Component::StreamInstance &S);
+  /// Run the copy bodies of the host ends of Roots that are due: the peer
+  /// went, a handle turned ready or the time came; true when one ran.
+  bool
+  runReadyCopyBodies(Span<Runtime::Instance::ComponentInstance *const> Roots);
+  /// Ask the host steps of Roots that are due; true when one ran.
+  bool runReadySteps(Span<Runtime::Instance::ComponentInstance *const> Roots);
   /// @}
 
   /// \name The scheduler.
@@ -800,16 +843,15 @@ private:
   /// Take a turn from Target, following its named switches; the non-async-typed
   /// guest call a stack parks in takes the rest of the turn over with its loop.
   void resumeThread(Runtime::Component::Thread &Target);
-  /// Resume First, then the ready threads of the store of Root and of its
-  /// providers until Done(); a sync call on Pin limits them to its instance.
+  /// Resume First, then the due host ends and the ready threads of the stores
+  /// of Root and its providers until Done(); a sync call on Pin limits threads.
   Expect<void> pump(Runtime::Instance::ComponentInstance &Root,
                     const std::function<bool()> &Done,
                     Runtime::Component::Thread *Pin,
                     Runtime::Component::Thread *First);
-  /// Mark the waiting threads of Roots that Eligible accepts whose OS handle
-  /// turned ready. Blocking waits for one or for the earliest sleep; false
-  /// when none waits on either.
-  bool pollWaiting(
+  /// Mark the handles the waiting host ends, steps and Eligible threads of
+  /// Roots see ready; Blocking waits for one or a time. False when none waits.
+  Expect<bool> pollWaiting(
       Span<Runtime::Instance::ComponentInstance *const> Roots,
       const std::function<bool(const Runtime::Component::Thread &)> &Eligible,
       bool Block);

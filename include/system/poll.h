@@ -31,7 +31,8 @@ struct PollEntry {
 class Poll {
 public:
   /// Wait until an entry is ready or Deadline passes; a past one does not wait.
-  static void
+  /// False when the system refused the wait.
+  static bool
   wait(Span<PollEntry> Entries,
        std::optional<std::chrono::steady_clock::time_point> Deadline) noexcept;
 };

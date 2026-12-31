@@ -40,9 +40,11 @@ using callback_sink_mt = callback_sink<std::mutex>;
 #ifdef _WIN32
 #include <spdlog/sinks/wincolor_sink.h>
 using color_sink_t = spdlog::sinks::wincolor_stdout_sink_mt;
+using stderr_color_sink_t = spdlog::sinks::wincolor_stderr_sink_mt;
 #else
 #include <spdlog/sinks/ansicolor_sink.h>
 using color_sink_t = spdlog::sinks::ansicolor_stdout_sink_mt;
+using stderr_color_sink_t = spdlog::sinks::ansicolor_stderr_sink_mt;
 #endif
 
 using namespace std::literals;
@@ -106,6 +108,16 @@ void setLoggingCallback(
   } else {
     spdlog::set_default_logger(std::make_shared<spdlog::logger>(
         "WasmEdge"s, std::make_shared<color_sink_t>()));
+  }
+}
+
+void setLoggingToStderr() {
+  if (auto Logger = spdlog::default_logger()) {
+    for (auto &Sink : Logger->sinks()) {
+      if (std::dynamic_pointer_cast<color_sink_t>(Sink) != nullptr) {
+        Sink = std::make_shared<stderr_color_sink_t>();
+      }
+    }
   }
 }
 

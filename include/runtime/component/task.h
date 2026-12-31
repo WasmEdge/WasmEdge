@@ -56,6 +56,10 @@ public:
       std::optional<std::vector<ComponentValVariant>>)>;
   /// The body of a detached host activation the host asks for.
   using SpawnBody = std::function<Expect<void>(CallingFrame &)>;
+  /// The step of a host task: its results, or none yet.
+  using StepBody =
+      std::function<Expect<std::optional<std::vector<ComponentValVariant>>>(
+          Executor::ComponentExecutor &, HostWait &, bool IsCancelled)>;
 
   /// The activation of a `canon lift` of Func, called from Caller.
   Task(const Instance::ComponentFunctionInstance &Func,
@@ -99,6 +103,11 @@ public:
     return TypeInst;
   }
   bool isFuncTypeAsync() const noexcept { return FuncTypeAsync; }
+  /// Whether its call may run on the stack of the caller: every callee that
+  /// is not async-typed, and a host one that cannot wait.
+  bool canNest() const noexcept {
+    return !FuncTypeAsync || (HostFunc != nullptr && !HostFunc->canWait());
+  }
   Instance::FunctionInstance *getCoreFunction() const noexcept {
     return CoreFunc;
   }
@@ -225,14 +234,17 @@ public:
   /// the exclusive slot back and forget the threads, instance and callbacks.
   void onAbort() noexcept;
 
-  /// The caller is gone: forget its lenders and callbacks and unpin it.
-  /// Returns the gated thread to make ready of a callee cancelled unstarted.
+  /// The caller is gone: forget its lenders and callbacks, unpin it, and
+  /// cancel an unstarted or host callee; returns a gated thread to make ready.
   Thread *onCallerAbort() noexcept {
     // The lent handles went with the caller.
     Lenders.clear();
     releaseCaller();
-    return SubtaskStatus == SubtaskState::Starting ? onCancelRequest()
-                                                   : nullptr;
+    if (SubtaskStatus == SubtaskState::Starting ||
+        (SubtaskStatus == SubtaskState::Started && isHost())) {
+      return onCancelRequest();
+    }
+    return nullptr;
   }
   /// @}
 
@@ -365,6 +377,19 @@ public:
   void releaseLenders() noexcept;
   /// @}
 
+  /// \name The step of a host task.
+  /// @{
+  bool hasStep() const noexcept { return static_cast<bool>(Step); }
+  void setStep(StepBody Body) noexcept { Step = std::move(Body); }
+  StepBody takeStep() noexcept { return std::exchange(Step, nullptr); }
+  /// What the step waits for.
+  HostWait &getStepWait() noexcept { return StepWait; }
+  /// A cancellation waits for its delivery.
+  bool hasPendingCancel() const noexcept {
+    return Status == TaskState::PendingCancel;
+  }
+  /// @}
+
   /// \name Requests to the scheduler.
   /// @{
   void postSpawn(SpawnBody Body) noexcept { Spawns.push_back(std::move(Body)); }
@@ -492,6 +517,9 @@ private:
   std::vector<Instance::Component::ResourceHandle *> Lenders;
   /// The requests to the scheduler.
   std::vector<SpawnBody> Spawns;
+  /// The step of a host task, and what it waits for.
+  StepBody Step;
+  HostWait StepWait;
   /// @}
 };
 

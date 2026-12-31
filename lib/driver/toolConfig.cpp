@@ -4,11 +4,15 @@
 #include "common/configure.h"
 #include "common/filesystem.h"
 #include "common/spdlog.h"
+#include "common/utf8.h"
 #include "driver/options.h"
 #include "driver/tool.h"
+#include "host/wasi/component/hosts.h"
 #include "vm/component_vm.h"
 #include "vm/vm.h"
 
+#include <algorithm>
+#include <csignal>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -150,9 +154,6 @@ Configure createConfigure(const struct DriverToolOptions &Opt) noexcept {
   if (Opt.PropAll.value()) {
     Conf.addProposal(Proposal::Component);
   }
-  if (Conf.hasProposal(Proposal::Component)) {
-    spdlog::warn("component model is enabled, this is experimental."sv);
-  }
   if (Opt.EnableWAT.value()) {
     Conf.setEnableWAT(true);
 #ifdef WASMEDGE_BUILD_WAT
@@ -250,6 +251,58 @@ bool registerLinkedModules(const struct DriverToolOptions &Opt,
                     u8string(*Path));
       return false;
     }
+  }
+  return true;
+}
+
+PipeSignalScope::PipeSignalScope() noexcept {
+#ifdef SIGPIPE
+  Saved = std::signal(SIGPIPE, SIG_IGN);
+#endif
+}
+
+PipeSignalScope::~PipeSignalScope() noexcept {
+#ifdef SIGPIPE
+  std::signal(SIGPIPE, Saved);
+#endif
+}
+
+Host::WasiComponent::WasiHosts *getWasiHosts(VM::ComponentVM &VM) noexcept {
+  return dynamic_cast<Host::WasiComponent::WasiHosts *>(
+      VM.getImportComponent(HostRegistration::Wasi));
+}
+
+bool initWasiHosts(const struct DriverToolOptions &Opt, VM::ComponentVM &VM,
+                   const std::filesystem::path &InputPath,
+                   Span<const std::string> Args) noexcept {
+  auto *Hosts = getWasiHosts(VM);
+  if (Hosts == nullptr) {
+    return true;
+  }
+  const std::string ProgramName =
+      u8string(InputPath.filename().replace_extension(u8path("wasm"sv)));
+  auto &Env = Hosts->getEnv();
+  Env.init(Opt.Dir.value(), ProgramName, Args, Opt.Env.value());
+  // A component reads its arguments, its environment and the names of its
+  // directories as strings.
+  auto IsUTF8 = [](const std::string &Text) noexcept {
+    return isValidUTF8(Text);
+  };
+  bool AreUTF8 = std::all_of(Env.getArguments().begin(),
+                             Env.getArguments().end(), IsUTF8) &&
+                 std::all_of(Env.getEnvironVariables().begin(),
+                             Env.getEnvironVariables().end(), IsUTF8);
+  for (__wasi_fd_t Fd = 3; AreUTF8; ++Fd) {
+    auto Node = Env.getNodeOrNull(Fd);
+    if (!Node) {
+      break;
+    }
+    AreUTF8 = IsUTF8(Node->name());
+  }
+  if (!AreUTF8) {
+    spdlog::error("The arguments, the environment variables and the "
+                  "directory names of a component must be UTF-8."sv);
+    return false;
   }
   return true;
 }

@@ -80,8 +80,14 @@ public:
   }
 
   /// Start a detached host task of the same instance at the next turn.
-  void spawn(Task::SpawnBody Body) noexcept {
+  void spawn(Task::SpawnBody Body) const noexcept {
     HostTask.postSpawn(std::move(Body));
+  }
+
+  /// Leave the results to Body, which the executor asks once First came.
+  void setStep(HostWait First, Task::StepBody Body) noexcept {
+    HostTask.getStepWait() = std::move(First);
+    HostTask.setStep(std::move(Body));
   }
 
 private:

@@ -127,11 +127,13 @@ public:
         }
       }
       Threads.clear();
+      releaseHostEnds();
       releaseHandles();
       drainEndedTasks();
       releaseStreams();
     } else if (!Root->Terminating) {
       Root->abortTasks(/*IsPoisoning=*/true);
+      Root->releaseHostEnds();
       releaseHandles();
       for (auto &S : Root->OwnedStreamInsts) {
         if (S->getElemTypeInst() == this) {
@@ -725,6 +727,40 @@ protected:
     FreeHostStreamHandles.push_back(Idx);
     return S;
   }
+  /// Drop the end behind the handle Idx of the hosts of this root, for a
+  /// host with no executor at hand; a handle that holds no stream is skipped.
+  void dropHostStreamHandle(uint32_t Idx) noexcept {
+    if (const auto *Slot = Root->findHostStreamHandle(Idx)) {
+      const auto Role = Slot->Role;
+      Root->removeHostStreamHandle(Idx)->onDrop(Role);
+    }
+  }
+
+  /// The end of the role Role of S joins the host ends a copy body runs for
+  /// this instance; the root keeps them.
+  void addHostEnd(Component::StreamInstance &S,
+                  Component::StreamInstance::Role Role) noexcept {
+    S.setHolder(Role, this);
+    Root->HostEnds.push_back(Component::StreamHandle{&S, Role});
+  }
+  /// The end leaves the host ends of the root.
+  void removeHostEnd(const Component::StreamInstance &S,
+                     Component::StreamInstance::Role Role) noexcept {
+    auto &Ends = Root->HostEnds;
+    Ends.erase(std::remove_if(Ends.begin(), Ends.end(),
+                              [&S, Role](const Component::StreamHandle &End) {
+                                return End.Stream == &S && End.Role == Role;
+                              }),
+               Ends.end());
+  }
+  /// The host task T joins, or leaves, the steps the root asks.
+  void addHostStep(Runtime::Component::Task &T) noexcept {
+    Root->HostSteps.push_back(&T);
+  }
+  void removeHostStep(const Runtime::Component::Task &T) noexcept {
+    auto &Steps = Root->HostSteps;
+    Steps.erase(std::remove(Steps.begin(), Steps.end(), &T), Steps.end());
+  }
 
   uint32_t addWaitableSet() noexcept {
     return addSlot(HandleSlot{std::vector<uint32_t>{}});
@@ -839,7 +875,8 @@ protected:
   }
 
   /// Abort the tasks of this tree, those sharing a stack with them and their
-  /// callers; IsPoisoning poisons the guest trees that lose a task.
+  /// callers; IsPoisoning poisons the guest trees that lose a task and locks
+  /// down those the entry holds, aborting their other tasks too.
   void abortTasks(bool IsPoisoning) noexcept {
     // A task found stays while the stacks unwind.
     std::unordered_set<Runtime::Component::Task *> Aborted;
@@ -867,8 +904,20 @@ protected:
       }
       return All;
     };
+    // A guest task is lost unless it resolved and its threads ended.
+    auto IsLost = [IsPoisoning](const Runtime::Component::Task &T) {
+      return IsPoisoning && !T.isHost() &&
+             !(T.isResolved() && T.getThreads().empty());
+    };
     // The unwinding of one stack can end the threads of other tasks, so the
     // scan restarts until nothing changes.
+    std::unordered_set<ComponentInstance *> LockedDown;
+    auto IsHeld = [this](const ComponentInstance *Tree) {
+      return EntryRoot != nullptr &&
+             std::find(EntryRoot->EntryStores.begin(),
+                       EntryRoot->EntryStores.end(),
+                       Tree) != EntryRoot->EntryStores.end();
+    };
     bool Progress = true;
     while (Progress) {
       Progress = false;
@@ -878,6 +927,17 @@ protected:
         if (T->getCaller() != nullptr && !T->getCaller()->isAborted() &&
             AddAborted(*T->getCaller())) {
           Progress = true;
+        }
+        // A guest tree that loses a task runs no more, as a store the spec
+        // locks down: its other tasks go too, if the entry holds its lock.
+        if (auto *Inst = T->getInstance();
+            IsLost(*T) && Inst != nullptr && IsHeld(Inst->Root) &&
+            LockedDown.insert(Inst->Root).second) {
+          for (auto &Other : Inst->Root->OwnedTasks) {
+            if (!Other->isAborted() && AddAborted(*Other)) {
+              Progress = true;
+            }
+          }
         }
         for (auto *Thread : GetThreads(*T)) {
           for (auto *Sharing : Thread->getStackThreads()) {
@@ -950,15 +1010,31 @@ protected:
         }
       }
     }
+    std::vector<ComponentInstance *> Poisoning;
     for (auto *T : Aborted) {
       // A guest tree that lost a task in the middle of a call is unusable.
       if (auto *Inst = T->getInstance(); Inst != nullptr) {
-        if (IsPoisoning && !T->isHost()) {
+        if (IsLost(*T) && !Inst->Root->Poisoned) {
           Inst->Root->Poisoned = true;
+          Poisoning.push_back(Inst->Root);
+        }
+        // An aborted step is not asked again.
+        if (T->hasStep()) {
+          Inst->removeHostStep(*T);
+          T->takeStep();
         }
       }
       T->onAbort();
       T->releaseDependent();
+    }
+    // The stream ends of a poisoned tree go now; their peers see them go.
+    for (auto *Tree : LockedDown) {
+      Tree->dropStreamHandles();
+    }
+    for (auto *Tree : Poisoning) {
+      if (LockedDown.count(Tree) == 0) {
+        Tree->dropStreamHandles();
+      }
     }
     // A stack of this root that is going carried threads of other stores.
     if (Terminating) {
@@ -1068,6 +1144,51 @@ protected:
     FreeHostStreamHandles.clear();
     for (auto &Nested : OwnedCompInsts) {
       Nested->releaseHandles();
+    }
+  }
+
+  /// Drop the stream ends the tables of this tree hold, freeing their slots.
+  void dropStreamHandles() noexcept {
+    for (uint32_t Idx = 1; Idx < Handles.size(); ++Idx) {
+      auto *End = std::get_if<Component::StreamHandle>(&Handles[Idx]);
+      if (End == nullptr) {
+        continue;
+      }
+      // A stream that a thread still waits on in a copy, on a stack that
+      // could not unwind, stays as it is: the predicate of the thread names it.
+      const auto PeerRole = Component::StreamInstance::getPeerRole(End->Role);
+      const auto *Peer = End->Stream->getPeer(End->Role);
+      const auto *PeerHolder =
+          Peer != nullptr ? Peer->getHolder(PeerRole) : nullptr;
+      if (End->Stream->isSyncWaiter(End->Role) ||
+          (PeerHolder != nullptr && PeerHolder->Root->Poisoned &&
+           Peer->isSyncWaiter(PeerRole))) {
+        continue;
+      }
+      // An end leaves its waitable set first, as at `stream.drop`.
+      if (const uint32_t SetIdx = End->Stream->getSetIdx(End->Role);
+          SetIdx != 0) {
+        if (auto *Members = findWaitableSet(SetIdx)) {
+          Members->erase(std::remove(Members->begin(), Members->end(), Idx),
+                         Members->end());
+        }
+        End->Stream->setSetIdx(End->Role, 0);
+      }
+      End->Stream->onDrop(End->Role);
+      removeSlot(Idx);
+    }
+    for (auto &Nested : OwnedCompInsts) {
+      Nested->dropStreamHandles();
+    }
+  }
+
+  /// Drop the host ends of this root, and with them their copy bodies.
+  void releaseHostEnds() noexcept {
+    // A drop may end a body that names other ends: the list is taken first.
+    const auto Ends = std::move(HostEnds);
+    HostEnds.clear();
+    for (const auto &End : Ends) {
+      End.Stream->onDrop(End.Role);
     }
   }
 
@@ -1223,6 +1344,10 @@ private:
   /// On a root, the stream and future ends its hosts and the embedder hold.
   std::vector<Component::StreamHandle> HostStreamHandles;
   std::vector<uint32_t> FreeHostStreamHandles;
+  /// On a root, the stream and future ends a copy body runs for its hosts.
+  std::vector<Component::StreamHandle> HostEnds;
+  /// On a root, the host tasks that resolve by a step.
+  std::vector<Runtime::Component::Task *> HostSteps;
 
   /// The concurrency state.
   bool MayLeave = true;
@@ -1249,8 +1374,15 @@ private:
   std::vector<ComponentInstance *> EntryStores;
   /// On the entry root, whether the entry instantiates it.
   bool Instantiating = false;
+  /// On the entry root, whether its exit aborts stores; no copy body runs then.
+  bool Aborting = false;
+  /// On the entry root, the running pumps and the size after the last reclaim.
+  uint32_t PumpDepth = 0;
+  size_t ReclaimMark = 0;
+  /// On the entry root, the context of a realloc that runs on no thread.
+  uint64_t ReallocStorage[2] = {0, 0};
   /// Held by an entry over every store it runs. An instance is never
-  /// destroyed while it or a store importing from it is entered.
+  /// destroyed while it or a store linked to it by an import is entered.
   std::mutex EntryMutex;
   std::optional<ErrCode> Trap;
   bool Terminating = false;

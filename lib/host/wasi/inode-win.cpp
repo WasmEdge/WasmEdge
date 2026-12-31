@@ -1679,6 +1679,8 @@ WasiExpect<void> INode::sockBind(__wasi_address_family_t AddressFamily,
     ServerAddr6.sin6_port = htons(Port);
     assuming(Address.size() >= sizeof(in6_addr));
     std::memcpy(&ServerAddr6.sin6_addr, Address.data(), sizeof(in6_addr));
+  } else if (AddressFamily == __WASI_ADDRESS_FAMILY_AF_UNIX) {
+    return WasiUnexpect(__WASI_ERRNO_NOSYS);
   } else {
     assumingUnreachable();
   }
@@ -1747,6 +1749,8 @@ WasiExpect<void> INode::sockConnect(__wasi_address_family_t AddressFamily,
     ClientAddr6.sin6_port = htons(Port);
     assuming(Address.size() >= sizeof(in6_addr));
     std::memcpy(&ClientAddr6.sin6_addr, Address.data(), sizeof(in6_addr));
+  } else if (AddressFamily == __WASI_ADDRESS_FAMILY_AF_UNIX) {
+    return WasiUnexpect(__WASI_ERRNO_NOSYS);
   } else {
     assumingUnreachable();
   }
@@ -1960,6 +1964,8 @@ WasiExpect<void> INode::sockSendTo(Span<Span<const uint8_t>> SiData,
     ClientAddr6.sin6_port = htons(Port);
     assuming(Address.size() >= sizeof(in6_addr));
     std::memcpy(&ClientAddr6.sin6_addr, Address.data(), sizeof(in6_addr));
+  } else if (AddressFamily == __WASI_ADDRESS_FAMILY_AF_UNIX) {
+    return WasiUnexpect(__WASI_ERRNO_NOSYS);
   }
 
   const int SysSiFlags = 0;

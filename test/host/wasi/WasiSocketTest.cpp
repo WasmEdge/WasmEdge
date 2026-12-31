@@ -622,6 +622,10 @@ TEST(WasiSocketTest, SocketUDP4V2) {
     auto *Addr = MemInst.getPointer<__wasi_address_t *>(AddrPtr);
 
     std::fill_n(AddrBuf.data(), AddrBuf.size(), 0x00);
+    *MemInst.getPointer<uint16_t *>(AddrBufPtr) =
+        WasmEdge::EndianValue(
+            static_cast<uint16_t>(__WASI_ADDRESS_FAMILY_INET4))
+            .le();
     Addr->buf = WasmEdge::EndianValue(AddrBufPtr).le();
     Addr->buf_len = WasmEdge::EndianValue(AddrBuflen).le();
 
@@ -2100,3 +2104,85 @@ TEST(WasiSocketTest, UnixSocket) {
   }
 }
 #endif
+
+TEST(WasiSocketTest, RejectsInvalidAddressFamily) {
+  WasmEdge::Host::WASI::Environ Env;
+  WasmEdge::Runtime::Instance::ModuleInstance Mod("");
+  Mod.addHostMemory(
+      "memory", std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+                    WasmEdge::AST::MemoryType(1)));
+  auto *MemInstPtr = Mod.findMemoryExports("memory");
+  ASSERT_NE(MemInstPtr, nullptr);
+  auto &MemInst = *MemInstPtr;
+  WasmEdge::Runtime::CallingFrame CallFrame(nullptr, &Mod);
+
+  WasmEdge::Host::WasiSockOpenV2 WasiSockOpen(Env);
+  WasmEdge::Host::WasiSockBindV2 WasiSockBind(Env);
+  WasmEdge::Host::WasiSockConnectV2 WasiSockConnect(Env);
+  WasmEdge::Host::WasiSockSendToV2 WasiSockSendTo(Env);
+  WasmEdge::Host::WasiFdClose WasiFdClose(Env);
+
+  std::array<WasmEdge::ValVariant, 1> Errno;
+
+  constexpr uint32_t FdPtr = 0;
+  constexpr uint32_t SendtoRetPtr = 8;
+  constexpr uint32_t AddrPtr = 100;
+  constexpr uint32_t AddrBufPtr = 200;
+  constexpr uint32_t AddrBuflen = 128;
+  constexpr uint32_t MsgInPackPtr = 900;
+  constexpr uint32_t MsgInPtr = 1000;
+  constexpr uint32_t Port = 12345;
+
+  WasiSockOpen.run(
+      CallFrame,
+      std::array<WasmEdge::ValVariant, 3>{
+          static_cast<uint32_t>(__WASI_ADDRESS_FAMILY_INET4),
+          static_cast<uint32_t>(__WASI_SOCK_TYPE_SOCK_DGRAM), FdPtr},
+      Errno);
+  ASSERT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+  const int32_t Fd =
+      WasmEdge::EndianValue(*MemInst.getPointer<const int32_t *>(FdPtr)).le();
+
+  auto AddrBuf = MemInst.getSpan<uint8_t>(AddrBufPtr, AddrBuflen);
+  std::fill_n(AddrBuf.data(), AddrBuf.size(), uint8_t{0});
+  auto *Addr = MemInst.getPointer<__wasi_address_t *>(AddrPtr);
+  Addr->buf = WasmEdge::EndianValue(AddrBufPtr).le();
+  Addr->buf_len = WasmEdge::EndianValue(AddrBuflen).le();
+
+  *MemInst.getPointer<uint8_t *>(MsgInPtr) = 'x';
+  auto *MsgInPack = MemInst.getPointer<__wasi_ciovec_t *>(MsgInPackPtr);
+  MsgInPack->buf = WasmEdge::EndianValue(MsgInPtr).le();
+  MsgInPack->buf_len = WasmEdge::EndianValue(UINT32_C(1)).le();
+
+  constexpr std::array<uint16_t, 5> InvalidFamilies = {
+      __WASI_ADDRESS_FAMILY_UNSPEC, 4, 99, 0x0101, 0xFFFF};
+  for (uint16_t Family : InvalidFamilies) {
+    *MemInst.getPointer<uint16_t *>(AddrBufPtr) =
+        WasmEdge::EndianValue(Family).le();
+
+    WasiSockBind.run(CallFrame,
+                     std::array<WasmEdge::ValVariant, 3>{Fd, AddrPtr, Port},
+                     Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL)
+        << "sock_bind family=" << Family;
+
+    WasiSockConnect.run(CallFrame,
+                        std::array<WasmEdge::ValVariant, 3>{Fd, AddrPtr, Port},
+                        Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL)
+        << "sock_connect family=" << Family;
+
+    WasiSockSendTo.run(
+        CallFrame,
+        std::array<WasmEdge::ValVariant, 7>{
+            Fd, MsgInPackPtr, UINT32_C(1), AddrPtr, static_cast<int32_t>(Port),
+            UINT32_C(0), SendtoRetPtr},
+        Errno);
+    EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_INVAL)
+        << "sock_send_to family=" << Family;
+  }
+
+  WasiFdClose.run(CallFrame, std::array<WasmEdge::ValVariant, 1>{Fd}, Errno);
+  EXPECT_EQ(Errno[0].get<int32_t>(), __WASI_ERRNO_SUCCESS);
+  Env.fini();
+}

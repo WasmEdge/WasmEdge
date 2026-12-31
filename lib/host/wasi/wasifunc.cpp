@@ -374,6 +374,15 @@ bool AllowAFUNIX(const Runtime::CallingFrame &Frame,
   return true;
 }
 
+WASI::WasiExpect<__wasi_address_family_t>
+readAddressFamily(const WASI::WasiAddrStorage &Storage) noexcept {
+  const uint16_t RawFamily = EndianValue(Storage.AddressFamily).le();
+  if (unlikely(RawFamily > UINT8_MAX)) {
+    return WASI::WasiUnexpect(__WASI_ERRNO_INVAL);
+  }
+  return cast<__wasi_address_family_t>(RawFamily);
+}
+
 template <typename T> inline bool isMisaligned(uint32_t Ptr) noexcept {
   return (Ptr & (alignof(T) - 1)) != 0;
 }
@@ -2740,7 +2749,11 @@ Expect<uint32_t> WasiSockBindV2::body(const Runtime::CallingFrame &Frame,
   case 128: {
     auto &Storage =
         *reinterpret_cast<const WASI::WasiAddrStorage *>(Address.data());
-    WasiAddressFamily = Storage.getAddressFamily();
+    if (auto Res = readAddressFamily(Storage); unlikely(!Res)) {
+      return Res.error();
+    } else {
+      WasiAddressFamily = *Res;
+    }
     Address = Storage.getAddress();
     break;
   }
@@ -2800,7 +2813,11 @@ Expect<uint32_t> WasiSockConnectV2::body(const Runtime::CallingFrame &Frame,
   case 128: {
     auto &Storage =
         *reinterpret_cast<const WASI::WasiAddrStorage *>(Address.data());
-    WasiAddressFamily = Storage.getAddressFamily();
+    if (auto Res = readAddressFamily(Storage); unlikely(!Res)) {
+      return Res.error();
+    } else {
+      WasiAddressFamily = *Res;
+    }
     Address = Storage.getAddress();
     break;
   }
@@ -3139,7 +3156,11 @@ Expect<uint32_t> WasiSockSendToV2::body(const Runtime::CallingFrame &Frame,
   case 128: {
     auto &Storage =
         *reinterpret_cast<const WASI::WasiAddrStorage *>(Address.data());
-    WasiAddressFamily = Storage.getAddressFamily();
+    if (auto Res = readAddressFamily(Storage); unlikely(!Res)) {
+      return Res.error();
+    } else {
+      WasiAddressFamily = *Res;
+    }
     Address = Storage.getAddress();
     break;
   }

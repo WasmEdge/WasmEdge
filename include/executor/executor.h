@@ -39,6 +39,7 @@
 #include <shared_mutex>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -221,10 +222,49 @@ public:
               Span<const ValVariant> Params, Span<const ValType> ParamTypes);
 
   /// Stop execution
-  void stop() noexcept {
-    StopToken.store(1, std::memory_order_relaxed);
-    atomicNotifyAll();
-  }
+  void stop() noexcept;
+
+  class RunningScope;
+
+  /// Counts one execution as running, for stop(). An asynchronous execution
+  /// holds it from its creation until its thread enters the scope.
+  class RunningCount {
+  public:
+    explicit RunningCount(Executor &Ex) noexcept;
+    RunningCount(RunningCount &&Other) noexcept
+        : Exec(std::exchange(Other.Exec, nullptr)) {}
+    RunningCount(const RunningCount &) = delete;
+    RunningCount &operator=(const RunningCount &) = delete;
+    RunningCount &operator=(RunningCount &&) = delete;
+    ~RunningCount() noexcept;
+
+    /// Hand the count over to the current thread.
+    RunningScope enter() && noexcept;
+
+  private:
+    friend class RunningScope;
+    Executor *Exec;
+  };
+
+  /// Marks the current thread as running for an executor. Scopes of the same
+  /// executor nested on a thread count once.
+  class RunningScope {
+  public:
+    explicit RunningScope(Executor &Ex) noexcept;
+    explicit RunningScope(RunningCount &&C) noexcept;
+    RunningScope(const RunningScope &) = delete;
+    RunningScope &operator=(const RunningScope &) = delete;
+    ~RunningScope() noexcept;
+
+  private:
+    const Executor *Exec;
+    std::optional<RunningCount> Count;
+    const RunningScope *Outer;
+    static thread_local const RunningScope *Innermost;
+  };
+
+  /// Count an asynchronous execution that is about to be created.
+  RunningCount countAsync() noexcept { return RunningCount(*this); }
 
 private:
   /// Run Wasm bytecode expression for initialization.
@@ -405,7 +445,6 @@ private:
                               int64_t Timeout) noexcept;
   Expect<uint64_t> atomicNotify(Runtime::Instance::MemoryInstance &MemInst,
                                 uint64_t Address, uint64_t Count) noexcept;
-  void atomicNotifyAll() noexcept;
   /// @}
 
   /// \name Helper Functions for getting instances or types.
@@ -1181,8 +1220,13 @@ private:
   Statistics::Statistics *Stat;
   /// Stop execution
   std::atomic_uint32_t StopToken = 0;
-  /// Memory instance this Executor is currently waiting on (for stop()).
-  std::atomic<Runtime::Instance::MemoryInstance *> WaitingMemory = nullptr;
+  /// Waiters of the threads of this Executor (for stop()). The mutex is taken
+  /// after the one of a waiter map and before the one of a waiter.
+  std::mutex WaitersMutex;
+  std::unordered_set<Runtime::Instance::MemoryInstance::Waiter *> Waiters;
+  /// Number of the executions that are running, without the ones that wait.
+  /// Guarded by WaitersMutex.
+  uint32_t RunningNum = 0;
   /// Executor Host Function Handler
   HostFuncHandler HostFuncHelper = {};
   /// Callback for lazy function compilation

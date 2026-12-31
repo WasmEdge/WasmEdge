@@ -29,11 +29,15 @@ public:
       : StopFunc([&TargetInst]() { TargetInst.stop(); }) {
     std::promise<T> Promise;
     Future = Promise.get_future();
-    Thread =
-        std::thread([FPtr, P = std::move(Promise),
-                     Tuple = std::tuple(
-                         &TargetInst, std::forward<ArgsT>(Args)...)]() mutable {
-          P.set_value(std::apply(FPtr, Tuple));
+    Thread = std::thread(
+        [FPtr, P = std::move(Promise), Count = TargetInst.countAsync(),
+         Tuple =
+             std::tuple(&TargetInst, std::forward<ArgsT>(Args)...)]() mutable {
+          // The target may be gone once the result is set.
+          P.set_value([&]() {
+            const auto Scope = std::move(Count).enter();
+            return std::apply(FPtr, Tuple);
+          }());
         });
     Thread.detach();
   }

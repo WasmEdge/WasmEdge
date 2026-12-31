@@ -409,6 +409,8 @@ public:
     std::mutex Mutex;
     std::condition_variable Cond;
     bool Notified = false;
+    /// Set with Notified when the execution of the waiting thread is stopped.
+    bool Cancelled = false;
     Waiter() noexcept = default;
   };
 
@@ -418,15 +420,15 @@ public:
     return WaiterMap;
   }
 
-  /// Wake all waiters on this memory instance (used by Executor::stop()).
+  /// Wake all waiters on this memory instance to check their state again.
   void notifyAllWaiters() noexcept {
     std::unique_lock<std::mutex> Locker(WaiterMapMutex);
     for (auto &[Addr, W] : WaiterMap) {
       // Lock the Waiter mutex and notify while holding it. This pairs with
-      // the wait loop which checks StopToken under this same mutex before
+      // the wait loop which checks Notified under this same mutex before
       // entering Cond.wait(). The lock ensures we either:
       // (a) block until the waiter enters Cond.wait() — then wake it, or
-      // (b) run before the waiter checks StopToken — it will see it set.
+      // (b) run before the waiter checks Notified — it will see it set.
       std::unique_lock<std::mutex> WaiterLocker(W.Mutex);
       W.Cond.notify_all();
     }

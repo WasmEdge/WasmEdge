@@ -16,6 +16,7 @@
 #include "common/span.h"
 #include "common/types.h"
 #include "driver/options.h"
+#include "driver/tool.h"
 #include "po/argument_parser.h"
 #include <array>
 #include <filesystem>
@@ -104,6 +105,15 @@ struct DriverCompilerOptions : public DriverProposalOptions,
     addProposalOptions(Parser);
     Parser.add_option("optimize"sv, PropOptimizationLevel)
         .add_option("enable-wat"sv, EnableWAT);
+  }
+
+  /// Take the options given before the subcommand.
+  void inheritGlobalOptions(const DriverToolOptions &Parent) noexcept {
+    inheritLoggingOptions(Parent);
+    inheritProposalOptions(Parent);
+    inheritStatisticsOptions(Parent);
+    ConfDebugInfo.value() |= Parent.ConfDebugInfo.value();
+    EnableWAT.value() |= Parent.EnableWAT.value();
   }
 };
 

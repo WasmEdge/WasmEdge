@@ -2280,7 +2280,8 @@ TEST(DriverToolTest, UniTool) {
   //
   //   1.  Fallback to run.
   //   2.  Global flags before subcommand.
-  //   3.  Invalid log level.
+  //   3.  Proposal and format flags before subcommand.
+  //   4.  Invalid log level.
 
   // Fallback to run.
   EXPECT_EQ(
@@ -2317,6 +2318,30 @@ TEST(DriverToolTest, UniTool) {
     EXPECT_EQ(spdlog::get_level(), spdlog::level::off);
     std::filesystem::remove(OutPath);
     spdlog::set_level(spdlog::level::info);
+  }
+
+  // Proposal and format flags before subcommand.
+  {
+    // (module (func (param i32) (result i32)
+    //   (i32.extend8_s (local.get 0))))
+    std::array<uint8_t, 29> SignExtWasm{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06,
+        0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x03, 0x02, 0x01, 0x00,
+        0x0A, 0x07, 0x01, 0x05, 0x00, 0x20, 0x00, 0xC0, 0x0B};
+    std::string PathStr = writeWasmToFile(SignExtWasm.data(),
+                                          SignExtWasm.size(), "sign_ext.wasm");
+    const char *Path = PathStr.c_str();
+    const char *Disable = "--disable-sign-extension-operators";
+    std::string OutPath = TestDataPath + "/sign_ext_out.wasm";
+
+    EXPECT_EQ(callUniToolAll({"validate", Path}), EXIT_SUCCESS);
+    EXPECT_NE(callUniToolAll({Disable, "parse", Path}), EXIT_SUCCESS);
+    EXPECT_NE(callUniToolAll({Disable, "validate", Path}), EXIT_SUCCESS);
+    EXPECT_NE(callUniToolAll({Disable, "instantiate", Path}), EXIT_SUCCESS);
+    EXPECT_NE(callUniToolAll({Disable, "compile", Path, OutPath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(OutPath);
+    std::filesystem::remove(PathStr);
   }
 
   // Invalid log level.

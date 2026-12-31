@@ -114,7 +114,7 @@ int UniTool(int Argc, const char *Argv[], const ToolType ToolSelect) noexcept {
   }
   switch (Selected) {
   case ToolType::Compiler:
-    CompilerOptions.inheritLoggingOptions(ToolOptions);
+    CompilerOptions.inheritGlobalOptions(ToolOptions);
     return Compiler(CompilerOptions);
   case ToolType::Parse:
     ParseOptions.inheritGlobalOptions(ToolOptions);

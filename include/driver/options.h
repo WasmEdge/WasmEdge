@@ -109,6 +109,33 @@ struct DriverProposalOptions {
         .add_option("enable-wide-arithmetic"sv, PropWideArithmetic)
         .add_option("enable-all"sv, PropAll);
   }
+
+  /// Take the proposal flags given before the subcommand.
+  void inheritProposalOptions(const DriverProposalOptions &Parent) noexcept {
+    for (auto Member : {&DriverProposalOptions::PropWASM1,
+                        &DriverProposalOptions::PropWASM2,
+                        &DriverProposalOptions::PropWASM3,
+                        &DriverProposalOptions::PropMutGlobals,
+                        &DriverProposalOptions::PropNonTrapF2IConvs,
+                        &DriverProposalOptions::PropSignExtendOps,
+                        &DriverProposalOptions::PropMultiValue,
+                        &DriverProposalOptions::PropBulkMemOps,
+                        &DriverProposalOptions::PropRefTypes,
+                        &DriverProposalOptions::PropSIMD,
+                        &DriverProposalOptions::PropTailCall,
+                        &DriverProposalOptions::PropExtendConst,
+                        &DriverProposalOptions::PropFunctionReference,
+                        &DriverProposalOptions::PropGC,
+                        &DriverProposalOptions::PropMultiMem,
+                        &DriverProposalOptions::PropRelaxedSIMD,
+                        &DriverProposalOptions::PropExceptionHandling,
+                        &DriverProposalOptions::PropMemory64,
+                        &DriverProposalOptions::PropThreads,
+                        &DriverProposalOptions::PropWideArithmetic,
+                        &DriverProposalOptions::PropAll}) {
+      (this->*Member).value() |= (Parent.*Member).value();
+    }
+  }
 };
 
 struct DriverStatisticsOptions {
@@ -134,6 +161,16 @@ struct DriverStatisticsOptions {
         .add_option("enable-gas-measuring"sv, ConfEnableGasMeasuring)
         .add_option("enable-time-measuring"sv, ConfEnableTimeMeasuring)
         .add_option("enable-all-statistics"sv, ConfEnableAllStatistics);
+  }
+
+  /// Take the statistics flags given before the subcommand.
+  void
+  inheritStatisticsOptions(const DriverStatisticsOptions &Parent) noexcept {
+    ConfEnableInstructionCounting.value() |=
+        Parent.ConfEnableInstructionCounting.value();
+    ConfEnableGasMeasuring.value() |= Parent.ConfEnableGasMeasuring.value();
+    ConfEnableTimeMeasuring.value() |= Parent.ConfEnableTimeMeasuring.value();
+    ConfEnableAllStatistics.value() |= Parent.ConfEnableAllStatistics.value();
   }
 };
 

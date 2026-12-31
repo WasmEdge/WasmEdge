@@ -163,12 +163,23 @@ private:
   }
 
 public:
-  /// Take the global options given before the subcommand.
+  /// Take the options given before the subcommand.
   void inheritGlobalOptions(const DriverToolOptions &Parent) noexcept {
     inheritLoggingOptions(Parent);
-    ForbiddenPlugins.value().insert(ForbiddenPlugins.value().begin(),
-                                    Parent.ForbiddenPlugins.value().begin(),
-                                    Parent.ForbiddenPlugins.value().end());
+    inheritProposalOptions(Parent);
+    PropComponent.value() |= Parent.PropComponent.value();
+    EnableWAT.value() |= Parent.EnableWAT.value();
+    // Parent values go first, so the subcommand ones take precedence.
+    auto Prepend = [](auto &List, const auto &ParentList) {
+      List.value().insert(List.value().begin(), ParentList.value().begin(),
+                          ParentList.value().end());
+    };
+    Prepend(ForbiddenPlugins, Parent.ForbiddenPlugins);
+    Prepend(Dir, Parent.Dir);
+    Prepend(Env, Parent.Env);
+    Prepend(LinkedModules, Parent.LinkedModules);
+    Prepend(MemLim, Parent.MemLim);
+    Prepend(TabLim, Parent.TabLim);
   }
 
   void addParserOptions(PO::ArgumentParser &Parser) noexcept {

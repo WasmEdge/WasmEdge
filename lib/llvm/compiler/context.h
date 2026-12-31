@@ -129,7 +129,10 @@ struct Compiler::CompileContext {
                                                LLContext.getInt64(Index)));
     VPtr.setMetadata(LLContext, LLVM::Core::InvariantGroup,
                      LLVM::Metadata(LLContext, {}));
-    return Builder.createLoad(Int64Ty, VPtr);
+    auto Size = Builder.createLoad(Int64Ty, VPtr);
+    Size.setAlignment(8);
+    Size.setOrdering(LLVMAtomicOrderingSequentiallyConsistent);
+    return Size;
   }
   LLVM::Value getTable(LLVM::Builder &Builder, LLVM::Value ModCtx,
                        uint32_t Index) noexcept {

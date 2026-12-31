@@ -26,7 +26,9 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -41,6 +43,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -814,5 +817,212 @@ TEST(ThreadTest, FaultHandler) {
   EXPECT_EQ(Stack.ss_flags & SS_ONSTACK, 0);
 }
 #endif
+
+TEST(ThreadTest, ConcurrentMemoryGrow) {
+  // Test concurrent memory.grow and memory.size on a shared memory.
+  //
+  //   1.  Two growths return distinct old sizes and sum to the final size.
+  //   2.  Two growths beyond the maximum succeed for exactly one caller.
+  //   3.  Stores to newly grown pages are not lost across concurrent growths.
+  //   4.  Multiple growers with concurrent memory.size and memory.grow(0).
+
+  // (module
+  //   (import "env" "memory" (memory 2 32 shared))
+  //   (func (export "grow") (param i32) (result i32)
+  //     (memory.grow (local.get 0)))
+  //   (func (export "size") (result i32)
+  //     (memory.size))
+  //   (func (export "growStore") (param i32) (result i32)
+  //     (local i32)
+  //     (local.set 1 (memory.grow (i32.const 1)))
+  //     (i32.store
+  //       (i32.add (i32.shl (local.get 1) (i32.const 16))
+  //                (i32.shl (local.get 0) (i32.const 2)))
+  //       (i32.add (local.get 0) (i32.const 1)))
+  //     (local.get 1))
+  //   (func (export "load") (param i32) (result i32)
+  //     (i32.load (local.get 0))))
+  std::array<WasmEdge::Byte, 136> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60,
+      0x01, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x02, 0x10, 0x01, 0x03,
+      0x65, 0x6e, 0x76, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x03,
+      0x02, 0x20, 0x03, 0x05, 0x04, 0x00, 0x01, 0x00, 0x00, 0x07, 0x22, 0x04,
+      0x04, 0x67, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x04, 0x73, 0x69, 0x7a, 0x65,
+      0x00, 0x01, 0x09, 0x67, 0x72, 0x6f, 0x77, 0x53, 0x74, 0x6f, 0x72, 0x65,
+      0x00, 0x02, 0x04, 0x6c, 0x6f, 0x61, 0x64, 0x00, 0x03, 0x0a, 0x35, 0x04,
+      0x06, 0x00, 0x20, 0x00, 0x40, 0x00, 0x0b, 0x04, 0x00, 0x3f, 0x00, 0x0b,
+      0x1f, 0x01, 0x01, 0x7f, 0x41, 0x01, 0x40, 0x00, 0x21, 0x01, 0x20, 0x01,
+      0x41, 0x10, 0x74, 0x20, 0x00, 0x41, 0x02, 0x74, 0x6a, 0x20, 0x00, 0x41,
+      0x01, 0x6a, 0x36, 0x02, 0x00, 0x20, 0x01, 0x0b, 0x07, 0x00, 0x20, 0x00,
+      0x28, 0x02, 0x00, 0x0b};
+
+  const WasmEdge::ValType I32(WasmEdge::TypeCode::I32);
+  auto MakeEnv = [](uint32_t Min, uint32_t Max) {
+    auto Env =
+        std::make_unique<WasmEdge::Runtime::Instance::ModuleInstance>("env"sv);
+    EXPECT_TRUE(Env->addHostMemory(
+        "memory"sv,
+        std::make_unique<WasmEdge::Runtime::Instance::MemoryInstance>(
+            WasmEdge::AST::MemoryType(Min, Max, true))));
+    return Env;
+  };
+  auto MakeVM = [&](WasmEdge::RunMode Mode,
+                    WasmEdge::Runtime::Instance::ModuleInstance *Env) {
+    WasmEdge::Configure Conf;
+    Conf.addProposal(WasmEdge::Proposal::Threads);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    auto VM = std::make_unique<WasmEdge::VM::VM>(Conf);
+    EXPECT_TRUE(VM->registerModule(*Env));
+    EXPECT_TRUE(VM->loadWasm(Wasm));
+    EXPECT_TRUE(VM->validate());
+    EXPECT_TRUE(VM->instantiate());
+    return VM;
+  };
+  auto CallI32 = [&](WasmEdge::VM::VM &VM, std::string_view Name,
+                     uint32_t Arg) -> int32_t {
+    auto Res = VM.execute(Name, {WasmEdge::ValVariant(Arg)}, {I32});
+    EXPECT_TRUE(Res);
+    return static_cast<int32_t>((*Res)[0].first.get<uint32_t>());
+  };
+  auto CallSize = [&](WasmEdge::VM::VM &VM) -> int32_t {
+    auto Res = VM.execute("size"sv);
+    EXPECT_TRUE(Res);
+    return static_cast<int32_t>((*Res)[0].first.get<uint32_t>());
+  };
+  auto RunBarrier = [](std::atomic<int> &Ready, int Count) {
+    Ready.fetch_add(1, std::memory_order_acq_rel);
+    while (Ready.load(std::memory_order_acquire) < Count) {
+    }
+  };
+
+  std::vector<WasmEdge::RunMode> Modes{WasmEdge::RunMode::Interpreter};
+#ifdef WASMEDGE_USE_LLVM
+  Modes.push_back(WasmEdge::RunMode::JIT);
+#endif
+  for (const auto Mode : Modes) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+
+    // Two growths return distinct old sizes and sum to the final size.
+    for (int Trial = 0; Trial < 100; ++Trial) {
+      auto Env = MakeEnv(2, 16);
+      auto VMA = MakeVM(Mode, Env.get());
+      auto VMB = MakeVM(Mode, Env.get());
+      std::atomic<int> Ready{0};
+      int32_t ResA = 0, ResB = 0;
+      std::thread ThreadA([&] {
+        RunBarrier(Ready, 2);
+        ResA = CallI32(*VMA, "grow"sv, 4);
+      });
+      std::thread ThreadB([&] {
+        RunBarrier(Ready, 2);
+        ResB = CallI32(*VMB, "grow"sv, 3);
+      });
+      ThreadA.join();
+      ThreadB.join();
+      EXPECT_EQ(CallSize(*VMA), 9);
+      EXPECT_TRUE((ResA == 2 && ResB == 6) || (ResA == 5 && ResB == 2));
+    }
+
+    // Two growths beyond the maximum succeed for exactly one caller.
+    for (int Trial = 0; Trial < 100; ++Trial) {
+      auto Env = MakeEnv(2, 16);
+      auto VMA = MakeVM(Mode, Env.get());
+      auto VMB = MakeVM(Mode, Env.get());
+      std::atomic<int> Ready{0};
+      int32_t ResA = 0, ResB = 0;
+      std::thread ThreadA([&] {
+        RunBarrier(Ready, 2);
+        ResA = CallI32(*VMA, "grow"sv, 8);
+      });
+      std::thread ThreadB([&] {
+        RunBarrier(Ready, 2);
+        ResB = CallI32(*VMB, "grow"sv, 8);
+      });
+      ThreadA.join();
+      ThreadB.join();
+      EXPECT_EQ(CallSize(*VMA), 10);
+      EXPECT_TRUE((ResA == 2 && ResB == -1) || (ResA == -1 && ResB == 2));
+    }
+
+    // Stores to newly grown pages are not lost across concurrent growths.
+    for (int Trial = 0; Trial < 100; ++Trial) {
+      auto Env = MakeEnv(2, 16);
+      auto VMA = MakeVM(Mode, Env.get());
+      auto VMB = MakeVM(Mode, Env.get());
+      std::atomic<int> Ready{0};
+      int32_t OldA = -1, OldB = -1;
+      std::thread ThreadA([&] {
+        RunBarrier(Ready, 2);
+        OldA = CallI32(*VMA, "growStore"sv, 0);
+      });
+      std::thread ThreadB([&] {
+        RunBarrier(Ready, 2);
+        OldB = CallI32(*VMB, "growStore"sv, 1);
+      });
+      ThreadA.join();
+      ThreadB.join();
+      ASSERT_TRUE((OldA == 2 && OldB == 3) || (OldA == 3 && OldB == 2));
+      EXPECT_EQ(CallI32(*VMA, "load"sv, static_cast<uint32_t>(OldA) * 65536U),
+                1);
+      EXPECT_EQ(
+          CallI32(*VMA, "load"sv, static_cast<uint32_t>(OldB) * 65536U + 4U),
+          2);
+    }
+
+    // Multiple growers with concurrent memory.size and memory.grow(0).
+    {
+      constexpr int NumGrowers = 4;
+      constexpr int StepsPerGrower = 4;
+      constexpr int32_t InitPages = 2;
+      constexpr int32_t FinalPages = InitPages + NumGrowers * StepsPerGrower;
+      auto Env = MakeEnv(InitPages, FinalPages);
+      std::vector<std::unique_ptr<WasmEdge::VM::VM>> VMs;
+      for (int I = 0; I < NumGrowers + 1; ++I) {
+        VMs.push_back(MakeVM(Mode, Env.get()));
+      }
+      std::atomic<int> Ready{0};
+      std::atomic<bool> Done{false};
+      std::array<std::array<int32_t, StepsPerGrower>, NumGrowers> OldSizes{};
+      bool ReaderOk = true;
+      std::vector<std::thread> Threads;
+      for (int G = 0; G < NumGrowers; ++G) {
+        Threads.emplace_back([&, G] {
+          RunBarrier(Ready, NumGrowers + 1);
+          for (int S = 0; S < StepsPerGrower; ++S) {
+            OldSizes[G][S] = CallI32(*VMs[G], "grow"sv, 1);
+          }
+        });
+      }
+      Threads.emplace_back([&] {
+        RunBarrier(Ready, NumGrowers + 1);
+        int32_t Last = InitPages;
+        while (!Done.load(std::memory_order_acquire)) {
+          const int32_t Curr = CallSize(*VMs[NumGrowers]);
+          const int32_t Zero = CallI32(*VMs[NumGrowers], "grow"sv, 0);
+          if (Curr < Last || Curr > FinalPages || Zero < Curr ||
+              Zero > FinalPages) {
+            ReaderOk = false;
+          }
+          Last = Zero;
+        }
+      });
+      for (int G = 0; G < NumGrowers; ++G) {
+        Threads[G].join();
+      }
+      Done.store(true, std::memory_order_release);
+      Threads.back().join();
+      EXPECT_TRUE(ReaderOk);
+      EXPECT_EQ(CallSize(*VMs[0]), FinalPages);
+      std::vector<int32_t> AllOld;
+      for (const auto &Row : OldSizes) {
+        AllOld.insert(AllOld.end(), Row.begin(), Row.end());
+      }
+      std::sort(AllOld.begin(), AllOld.end());
+      for (size_t I = 0; I < AllOld.size(); ++I) {
+        EXPECT_EQ(AllOld[I], InitPages + static_cast<int32_t>(I));
+      }
+    }
+  }
+}
 
 } // namespace

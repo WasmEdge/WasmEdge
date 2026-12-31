@@ -487,8 +487,8 @@ Executor::proxyMemGrow(Runtime::StackManager &,
   auto *MemInst = getMemInstByIdx(ModInst, MemIdx);
   assuming(MemInst);
   const auto AddrType = MemInst->getMemoryType().getLimit().getAddrType();
-  const uint64_t CurrPageSize = MemInst->getPageSize();
-  if (MemInst->growPage(NewSize)) {
+  uint64_t CurrPageSize = 0;
+  if (MemInst->growPage(NewSize, &CurrPageSize)) {
     return CurrPageSize;
   } else {
     switch (AddrType) {

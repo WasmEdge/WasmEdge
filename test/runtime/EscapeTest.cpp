@@ -145,7 +145,7 @@ TEST(EscapeTest, MarkEscaped) {
   // An exnref sets the flag of the module of its tag, not of its maker.
   {
     const AST::SubType TagFunc{AST::FunctionType()};
-    for (const int Target : {0, 1, 2}) {
+    for (const size_t Target : {0U, 1U, 2U}) {
       SCOPED_TRACE(Target);
       TestModule A("a");
       TestModule B("b");
@@ -665,7 +665,7 @@ TEST(EscapeTest, ContainerStores) {
   // A container of B or of no module sets the flag, and one of A does not.
   for (const auto &[Name, Run] : Stores) {
     SCOPED_TRACE(Name);
-    for (const int Case : {0, 1, 2}) {
+    for (const size_t Case : {0U, 1U, 2U}) {
       SCOPED_TRACE(Case);
       ModuleInstance A("a");
       ModuleInstance B("b");

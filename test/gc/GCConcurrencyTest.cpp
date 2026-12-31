@@ -63,9 +63,9 @@ public:
   explicit CycleLoop(
       std::chrono::milliseconds Pause = std::chrono::milliseconds(1),
       std::vector<GC::CycleKind> Kinds = {GC::CycleKind::Object})
-      : Thread([this, Pause, Kinds = std::move(Kinds)] {
+      : Thread([this, Pause, List = std::move(Kinds)] {
           while (!Stop.load()) {
-            const auto Kind = Kinds[Cycles.load() % Kinds.size()];
+            const auto Kind = List[Cycles.load() % List.size()];
             EXPECT_TRUE(getProcessController().collect(Kind));
             Cycles.fetch_add(1);
             std::this_thread::sleep_for(Pause);

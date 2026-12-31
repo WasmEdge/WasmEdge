@@ -28,9 +28,8 @@
 #include <vector>
 
 #include "../common/allocfail.h"
-#if !WASMEDGE_OS_WINDOWS
 #include "../common/subprocess.h"
-
+#if !WASMEDGE_OS_WINDOWS
 #include <chrono>
 #include <unistd.h>
 #endif

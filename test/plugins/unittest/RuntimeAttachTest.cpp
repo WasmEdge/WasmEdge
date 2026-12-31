@@ -917,7 +917,8 @@ void openPage(int Signal, siginfo_t *Info, void *) {
   const auto Address = reinterpret_cast<uintptr_t>(Info->si_addr);
   TestAddress = Address;
   if (Signal == SIGBUS && BusFile != -1) {
-    static_cast<void>(::ftruncate(BusFile, static_cast<off_t>(PageSize)));
+    [[maybe_unused]] const int Res =
+        ::ftruncate(BusFile, static_cast<off_t>(PageSize));
   } else {
     ::mprotect(reinterpret_cast<void *>(Address & ~(PageSize - 1)), PageSize,
                PROT_READ);

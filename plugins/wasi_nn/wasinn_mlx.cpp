@@ -486,9 +486,13 @@ AnswerSataus answerSataus(std::string Text, std::string End) {
   return GO;
 }
 
-Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
-                           Span<const Span<uint8_t>> Builders,
-                           WASINN::Device) noexcept {
+namespace {
+// The steps of load. MLX, the tokenizers and the model code report errors
+// such as an unreadable checkpoint or a weight of the wrong shape with
+// exceptions, which load turns into an error number.
+Expect<WASINN::ErrNo> loadGraph(WASINN::WasiNNEnvironment &Env,
+                                WASINN::Graph &G,
+                                Span<const Span<uint8_t>> Builders) {
   auto &GraphRef = G.get<Graph>();
   if (GraphRef.EnableDebugLog) {
     spdlog::info("[WASI-NN] MLX backend: Load."sv);
@@ -749,6 +753,18 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
   }
 
   return WASINN::ErrNo::Success;
+}
+} // namespace
+
+Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
+                           Span<const Span<uint8_t>> Builders,
+                           WASINN::Device) noexcept {
+  try {
+    return loadGraph(Env, G, Builders);
+  } catch (const std::exception &E) {
+    spdlog::error("[WASI-NN] MLX backend: Load failed: {}"sv, E.what());
+    return ErrNo::InvalidArgument;
+  }
 }
 
 Expect<WASINN::ErrNo> initExecCtx(WasiNNEnvironment &, WASINN::Graph &G,

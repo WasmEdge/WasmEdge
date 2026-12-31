@@ -913,6 +913,12 @@ TEST(WasiNNMLXTest, Qwen3TTS) {
     EXPECT_EQ(Load({Other.bytes(), Metadata(Speaker)}).first,
               static_cast<int32_t>(ErrNo::InvalidArgument));
   }
+  // Test: load -- a checkpoint that MLX cannot read is an error, not an
+  // exception through the noexcept load.
+  EXPECT_EQ(Load({Bytes("not a safetensors file"), SpeechTokenizer,
+                  Metadata(Speaker)})
+                .first,
+            static_cast<int32_t>(ErrNo::InvalidArgument));
   // Test: load -- the speech tokenizer checkpoint is missing.
   EXPECT_EQ(Load({Talker, Metadata(Speaker)}).first,
             static_cast<int32_t>(ErrNo::InvalidArgument));

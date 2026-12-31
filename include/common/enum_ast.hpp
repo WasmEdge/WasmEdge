@@ -87,6 +87,32 @@ static inline constexpr const auto OpCodeStr = []() constexpr {
   return SpareEnumMap(Array);
 }();
 
+/// Instruction opcode enumeration binary encoding mapping.
+/// The prefix byte is in the upper 16 bits, and the extended opcode is in the
+/// lower 16 bits. The single-byte opcodes have no prefix.
+static inline constexpr const auto OpCodeEncoding = []() constexpr {
+  std::pair<OpCode, uint32_t> Array[] = {
+#define UseOpCode
+#define Line(NAME, STRING, PREFIX) {OpCode::NAME, UINT32_C(PREFIX)},
+#define Line_FB(NAME, STRING, PREFIX, EXTEND)                                  \
+  {OpCode::NAME, (UINT32_C(PREFIX) << 16) | UINT32_C(EXTEND)},
+#define Line_FC(NAME, STRING, PREFIX, EXTEND)                                  \
+  {OpCode::NAME, (UINT32_C(PREFIX) << 16) | UINT32_C(EXTEND)},
+#define Line_FD(NAME, STRING, PREFIX, EXTEND)                                  \
+  {OpCode::NAME, (UINT32_C(PREFIX) << 16) | UINT32_C(EXTEND)},
+#define Line_FE(NAME, STRING, PREFIX, EXTEND)                                  \
+  {OpCode::NAME, (UINT32_C(PREFIX) << 16) | UINT32_C(EXTEND)},
+#include "enum.inc"
+#undef Line
+#undef Line_FB
+#undef Line_FC
+#undef Line_FD
+#undef Line_FE
+#undef UseOpCode
+  };
+  return SpareEnumMap(Array);
+}();
+
 /// Component Model Value opcode C++ enumeration class.
 enum class ComponentCanonOpCode : uint8_t {
 #define UseComponentCanonOpCode

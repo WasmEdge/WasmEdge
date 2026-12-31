@@ -59,6 +59,11 @@ foreach(BACKEND ${WASMEDGE_PLUGIN_WASI_NN_BACKEND})
       MLX/model/whisper/tokenizer.cpp
       MLX/model/whisper/decoding.cpp
       MLX/model/whisper_transcribe.cpp
+      MLX/model/qwen3_tts/config.cpp
+      MLX/model/qwen3_tts/qwen3_tts.cpp
+      MLX/model/qwen3_tts/speech_tokenizer.cpp
+      MLX/model/qwen3_tts/talker.cpp
+      MLX/model/qwen3_tts/tokenizer.cpp
       MLX/mlx/base.cpp
       MLX/mlx/linear.cpp
       MLX/mlx/convolution.cpp

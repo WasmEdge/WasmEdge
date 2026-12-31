@@ -11,16 +11,26 @@
 #include "MLX/model/gemma3/gemma3.h"
 #include "MLX/model/llm/registry.h"
 #include "MLX/model/llm/transformer.h"
+#include "MLX/model/qwen3_tts/qwen3_tts.h"
+#include "MLX/model/qwen3_tts/tokenizer.h"
 #include "MLX/model/utils.h"
 #include "MLX/model/whisper/whisper.h"
 #include "MLX/model/whisper_transcribe.h"
 #include "MLX/prompt/prompt.h"
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mlx/array.h>
+#include <mlx/random.h>
+#include <optional>
+#include <string_view>
+#include <type_traits>
 
 #include <simdjson.h>
 
+#include "common/utf8.h"
 #include "host/filesystem.h"
 #endif
 
@@ -250,6 +260,214 @@ std::vector<uint8_t> toBytes(const mx::array &Arr) {
   return Result;
 }
 
+namespace {
+
+// Reads the optional member Key of Obj into Value. Returns false, after
+// logging the reason, if the member is present with another type.
+template <typename T>
+bool getOption(const simdjson::dom::object &Obj, std::string_view Key,
+               std::optional<T> &Value) noexcept {
+  simdjson::dom::element Element;
+  if (Obj.at_key(Key).get(Element)) {
+    return true;
+  }
+  if constexpr (std::is_same_v<T, std::string>) {
+    std::string_view View;
+    if (!Element.get<std::string_view>().get(View)) {
+      Value = std::string(View);
+      return true;
+    }
+  } else {
+    T Result;
+    if (!Element.get<T>().get(Result)) {
+      Value = std::move(Result);
+      return true;
+    }
+  }
+  spdlog::error("[WASI-NN] MLX backend: Unable to retrieve the {} option."sv,
+                Key);
+  return false;
+}
+
+constexpr uint32_t WavHeaderSize = 44;
+
+// Encodes mono float samples in [-1, 1] as 16-bit PCM, inside a WAV file
+// unless Wav is false. Returns an empty vector if the audio exceeds what a
+// WAV file can describe.
+std::vector<uint8_t> encodePcm16(const std::vector<float> &Samples,
+                                 uint32_t SampleRate, bool Wav) {
+  std::vector<uint8_t> Out;
+  constexpr size_t MaxSamples =
+      (std::numeric_limits<uint32_t>::max() - WavHeaderSize) / sizeof(int16_t);
+  if (Samples.size() > MaxSamples) {
+    return Out;
+  }
+  const auto DataSize = static_cast<uint32_t>(Samples.size() * sizeof(int16_t));
+  auto PushU32 = [&Out](uint32_t Val) {
+    for (int Shift = 0; Shift < 32; Shift += 8) {
+      Out.push_back(static_cast<uint8_t>((Val >> Shift) & 0xFF));
+    }
+  };
+  auto PushU16 = [&Out](uint16_t Val) {
+    Out.push_back(static_cast<uint8_t>(Val & 0xFF));
+    Out.push_back(static_cast<uint8_t>((Val >> 8) & 0xFF));
+  };
+  auto PushTag = [&Out](std::string_view Tag) {
+    Out.insert(Out.end(), Tag.begin(), Tag.end());
+  };
+  Out.reserve((Wav ? WavHeaderSize : 0) + DataSize);
+  if (Wav) {
+    PushTag("RIFF"sv);
+    PushU32(WavHeaderSize - 8 + DataSize);
+    PushTag("WAVE"sv);
+    PushTag("fmt "sv);
+    PushU32(16);             // fmt chunk size
+    PushU16(1);              // PCM
+    PushU16(1);              // mono
+    PushU32(SampleRate);     // sample rate
+    PushU32(SampleRate * 2); // byte rate
+    PushU16(2);              // block align
+    PushU16(16);             // bits per sample
+    PushTag("data"sv);
+    PushU32(DataSize);
+  }
+  for (float Sample : Samples) {
+    const float Clamped =
+        std::isfinite(Sample) ? std::clamp(Sample, -1.0f, 1.0f) : 0.0f;
+    const auto Value = static_cast<int16_t>(std::nearbyint(Clamped * 32767.0f));
+    PushU16(static_cast<uint16_t>(Value));
+  }
+  return Out;
+}
+
+// Reads the text-to-speech options of the metadata: the sampling options
+// (generation_config, overridden by the top-level temperature, top_k, top_p,
+// repetition_penalty and max_token), the default voice (speaker, language
+// and instruct), output_type and seed.
+bool parseTTSOptions(const simdjson::dom::object &Obj, Graph &GraphRef,
+                     qwen3_tts::GenerationConfig &Generation,
+                     qwen3_tts::Voice &Voice) noexcept {
+  std::optional<simdjson::dom::object> GenerationObj;
+  if (!getOption(Obj, "generation_config"sv, GenerationObj)) {
+    return false;
+  }
+  if (GenerationObj) {
+    try {
+      Generation = qwen3_tts::GenerationConfig::fromDict(*GenerationObj);
+    } catch (const std::exception &E) {
+      spdlog::error("[WASI-NN] MLX backend: generation_config: {}"sv, E.what());
+      return false;
+    }
+  }
+  // The top-level options override generation_config; the result is checked
+  // as a whole, so a bad value is rejected wherever it comes from.
+  std::optional<double> Temperature, TopP, RepetitionPenalty;
+  std::optional<uint64_t> TopK;
+  if (!getOption(Obj, "temperature"sv, Temperature) ||
+      !getOption(Obj, "top_k"sv, TopK) || !getOption(Obj, "top_p"sv, TopP) ||
+      !getOption(Obj, "repetition_penalty"sv, RepetitionPenalty)) {
+    return false;
+  }
+  if (Temperature) {
+    Generation.Temperature = static_cast<float>(*Temperature);
+  }
+  if (TopK) {
+    if (*TopK > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: The top_k option is out of range."sv);
+      return false;
+    }
+    Generation.TopK = static_cast<int>(*TopK);
+  }
+  if (TopP) {
+    Generation.TopP = static_cast<float>(*TopP);
+  }
+  if (RepetitionPenalty) {
+    Generation.RepetitionPenalty = static_cast<float>(*RepetitionPenalty);
+  }
+  // max_token is the number of generated 80 ms frames.
+  if (Obj.at_key("max_token").error() == simdjson::SUCCESS) {
+    if (GraphRef.MaxToken == 0 ||
+        GraphRef.MaxToken > static_cast<uint64_t>(INT32_MAX)) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: The max_token option is out of range."sv);
+      return false;
+    }
+    Generation.MaxNewTokens = static_cast<int>(GraphRef.MaxToken);
+  }
+  // The repetition penalty divides the scores, so it must be positive.
+  const struct {
+    std::string_view Key;
+    bool Valid;
+  } Checks[] = {
+      {"temperature"sv,
+       Generation.Temperature >= 0.0f && Generation.Temperature <= 100.0f},
+      {"top_k"sv, Generation.TopK >= 0},
+      {"top_p"sv, Generation.TopP >= 0.0f && Generation.TopP <= 1.0f},
+      {"repetition_penalty"sv, Generation.RepetitionPenalty > 0.0f &&
+                                   Generation.RepetitionPenalty <= 100.0f},
+      {"max_new_tokens"sv, Generation.MaxNewTokens > 0},
+  };
+  for (const auto &Check : Checks) {
+    if (!Check.Valid) {
+      spdlog::error("[WASI-NN] MLX backend: The {} option is out of range."sv,
+                    Check.Key);
+      return false;
+    }
+  }
+
+  std::optional<std::string> Speaker, Language, Instruct, OutputType;
+  if (!getOption(Obj, "speaker"sv, Speaker) ||
+      !getOption(Obj, "language"sv, Language) ||
+      !getOption(Obj, "instruct"sv, Instruct) ||
+      !getOption(Obj, "output_type"sv, OutputType) ||
+      !getOption(Obj, "seed"sv, GraphRef.Seed)) {
+    return false;
+  }
+  Voice.Speaker = Speaker.value_or(Voice.Speaker);
+  Voice.Language = Language.value_or(Voice.Language);
+  Voice.Instruct = Instruct.value_or(Voice.Instruct);
+  if (OutputType && *OutputType != "wav"sv && *OutputType != "raw"sv) {
+    spdlog::error(
+        "[WASI-NN] MLX backend: The output_type option has an unknown value {}."sv,
+        *OutputType);
+    return false;
+  }
+  GraphRef.RawAudio = OutputType && *OutputType == "raw"sv;
+  return true;
+}
+
+// Reads the voice options of one text-to-speech request, a JSON object with
+// the optional string members speaker, language and instruct.
+ErrNo parseVoiceOptions(std::string_view Json,
+                        qwen3_tts::Request &Req) noexcept {
+  simdjson::dom::parser Parser;
+  simdjson::dom::element Doc;
+  if (Parser.parse(std::string(Json)).get(Doc)) {
+    spdlog::error(
+        "[WASI-NN] MLX backend: The voice options are not valid JSON."sv);
+    return ErrNo::InvalidEncoding;
+  }
+  simdjson::dom::object Obj;
+  if (Doc.get_object().get(Obj)) {
+    spdlog::error(
+        "[WASI-NN] MLX backend: The voice options must be a JSON object."sv);
+    return ErrNo::InvalidArgument;
+  }
+  qwen3_tts::Request Options;
+  if (!getOption(Obj, "speaker"sv, Options.Speaker) ||
+      !getOption(Obj, "language"sv, Options.Language) ||
+      !getOption(Obj, "instruct"sv, Options.Instruct)) {
+    return ErrNo::InvalidArgument;
+  }
+  Req.Speaker = std::move(Options.Speaker);
+  Req.Language = std::move(Options.Language);
+  Req.Instruct = std::move(Options.Instruct);
+  return ErrNo::Success;
+}
+
+} // namespace
+
 enum AnswerSataus {
   STOP,
   WAIT,
@@ -291,83 +509,51 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     spdlog::error("[WASI-NN] MLX backend: Parse metadata error"sv);
     return ErrNo::InvalidEncoding;
   }
-  if (Doc.at_key("model_type").error() == simdjson::SUCCESS) {
-    std::string_view ModelType;
-    auto Err = Doc["model_type"].get<std::string_view>().get(ModelType);
-    if (Err) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the model_type option."sv);
-      return ErrNo::InvalidArgument;
-    }
-    GraphRef.ModelType = ModelType;
-  } else {
+  simdjson::dom::object Root;
+  if (Doc.get_object().get(Root)) {
+    spdlog::error(
+        "[WASI-NN] MLX backend: The metadata must be a JSON object."sv);
+    return ErrNo::InvalidArgument;
+  }
+  std::optional<std::string> ModelType, Tokenizer;
+  std::optional<bool> EnableDebugLog, IsQuantized;
+  std::optional<uint64_t> MaxToken, QBits, GroupSize;
+  std::optional<simdjson::dom::object> Quantization;
+  if (!getOption(Root, "model_type"sv, ModelType) ||
+      !getOption(Root, "enable_debug_log"sv, EnableDebugLog) ||
+      !getOption(Root, "tokenizer"sv, Tokenizer) ||
+      !getOption(Root, "max_token"sv, MaxToken) ||
+      !getOption(Root, "q_bits"sv, QBits) ||
+      !getOption(Root, "group_size"sv, GroupSize) ||
+      !getOption(Root, "is_quantized"sv, IsQuantized) ||
+      !getOption(Root, "quantization"sv, Quantization)) {
+    return ErrNo::InvalidArgument;
+  }
+  if (!ModelType) {
     spdlog::error(
         "[WASI-NN] MLX backend: Unable to retrieve the model_type option."sv);
     return ErrNo::InvalidArgument;
   }
-  if (Doc.at_key("enable_debug_log").error() == simdjson::SUCCESS) {
-    bool EnableDebugLog;
-    auto Err = Doc["enable_debug_log"].get<bool>().get(EnableDebugLog);
-    if (Err) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the enable_debug_log option."sv);
-      return ErrNo::InvalidArgument;
-    }
-    GraphRef.EnableDebugLog = EnableDebugLog;
+  GraphRef.ModelType = *ModelType;
+  GraphRef.EnableDebugLog = EnableDebugLog.value_or(GraphRef.EnableDebugLog);
+  TokenizerPath = Tokenizer.value_or(TokenizerPath);
+  GraphRef.MaxToken = MaxToken.value_or(GraphRef.MaxToken);
+  if (QBits && GroupSize && IsQuantized) {
+    GraphRef.IsQuantized = *IsQuantized;
+    GraphRef.QBits = *QBits;
+    GraphRef.GroupSize = *GroupSize;
   }
-  if (Doc.at_key("tokenizer").error() == simdjson::SUCCESS) {
-    std::string_view TokenizerPathView;
-    auto Err = Doc["tokenizer"].get<std::string_view>().get(TokenizerPathView);
-    if (Err) {
+  if (Quantization) {
+    // Not the top-level group_size: quantization needs its own.
+    std::optional<uint64_t> QuantGroupSize, Bits;
+    if (!getOption(*Quantization, "group_size"sv, QuantGroupSize) ||
+        !getOption(*Quantization, "bits"sv, Bits) || !QuantGroupSize || !Bits) {
       spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the tokenizer option."sv);
+          "[WASI-NN] MLX backend: The quantization option needs group_size and bits."sv);
       return ErrNo::InvalidArgument;
     }
-    TokenizerPath = TokenizerPathView;
-  }
-  if (Doc.at_key("max_token").error() == simdjson::SUCCESS) {
-    uint64_t MaxToken;
-    auto Err = Doc["max_token"].get<uint64_t>().get(MaxToken);
-    if (Err) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the max_token option."sv);
-      return ErrNo::InvalidArgument;
-    }
-    GraphRef.MaxToken = MaxToken;
-  }
-  if (Doc.at_key("q_bits").error() == simdjson::SUCCESS &&
-      Doc.at_key("group_size").error() == simdjson::SUCCESS &&
-      Doc.at_key("is_quantized").error() == simdjson::SUCCESS) {
-    uint64_t QBits;
-    uint64_t GroupSize;
-    bool IsQuantized;
-    auto ErrQBits = Doc["q_bits"].get<uint64_t>().get(QBits);
-    auto ErrGroupSize = Doc["group_size"].get<uint64_t>().get(GroupSize);
-    auto ErrIsQuantized = Doc["is_quantized"].get<bool>().get(IsQuantized);
-    if (ErrQBits || ErrGroupSize || ErrIsQuantized) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the q_bits or group_size option."sv);
-      return ErrNo::InvalidArgument;
-    }
-    GraphRef.IsQuantized = IsQuantized;
-    GraphRef.QBits = QBits;
-    GraphRef.GroupSize = GroupSize;
-  }
-  if (Doc.at_key("quantization").error() == simdjson::SUCCESS) {
-    auto QuantResult = Doc["quantization"].get_object();
-    auto Err = QuantResult.value()["group_size"].get<uint64_t>().get(
-        GraphRef.GroupSize);
-    if (Err) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the group size from quantization option."sv);
-      return ErrNo::InvalidArgument;
-    }
-    Err = QuantResult.value()["bits"].get<uint64_t>().get(GraphRef.QBits);
-    if (Err) {
-      spdlog::error(
-          "[WASI-NN] MLX backend: Unable to retrieve the group size from quantization option."sv);
-      return ErrNo::InvalidArgument;
-    }
+    GraphRef.GroupSize = *QuantGroupSize;
+    GraphRef.QBits = *Bits;
     GraphRef.IsQuantized = true;
   }
 
@@ -420,6 +606,9 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     } else if (GraphRef.ModelType == "whisper") {
       auto Weight = mx::load_safetensors(ModelFilePath);
       Weights.insert(Weight.first.begin(), Weight.first.end());
+    } else if (GraphRef.ModelType == "qwen3_tts") {
+      auto Weight = mx::load_safetensors(ModelFilePath);
+      Weights.insert(Weight.first.begin(), Weight.first.end());
     } else {
       spdlog::error("[WASI-NN] MLX backend: Model type {} not supported."sv,
                     GraphRef.ModelType);
@@ -440,19 +629,18 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
     GraphRef.Prmopt = LLaMA2Prompt();
     GraphRef.ModelArch = "llm";
   } else if (GraphRef.ModelType == "gemma3") {
-    auto Obj = Doc.get_object();
-    gemma3::ModelConfig ModelConfigObj =
-        gemma3::ModelConfig::fromDict(Obj.value());
+    std::optional<simdjson::dom::object> VisionConfig, TextConfig;
+    if (!getOption(Root, "vision_config"sv, VisionConfig) ||
+        !getOption(Root, "text_config"sv, TextConfig)) {
+      return ErrNo::InvalidArgument;
+    }
+    gemma3::ModelConfig ModelConfigObj = gemma3::ModelConfig::fromDict(Root);
     ModelConfigObj.VisionConfig =
-        (Obj.at_key("vision_config").error() == simdjson::SUCCESS)
-            ? gemma3::VisionConfig::fromDict(
-                  Obj["vision_config"].get_object().value())
-            : gemma3::VisionConfig();
-    ModelConfigObj.TextConfig =
-        (Obj.at_key("text_config").error() == simdjson::SUCCESS)
-            ? gemma3::TextConfig::fromDict(
-                  Obj["text_config"].get_object().value())
-            : gemma3::TextConfig();
+        VisionConfig ? gemma3::VisionConfig::fromDict(*VisionConfig)
+                     : gemma3::VisionConfig();
+    ModelConfigObj.TextConfig = TextConfig
+                                    ? gemma3::TextConfig::fromDict(*TextConfig)
+                                    : gemma3::TextConfig();
     GraphRef.Model = std::dynamic_pointer_cast<nn::Module>(
         std::make_shared<gemma3::Model>(gemma3::Model(ModelConfigObj)));
     Weights = std::dynamic_pointer_cast<gemma3::Model>(GraphRef.Model)
@@ -461,12 +649,54 @@ Expect<WASINN::ErrNo> load(WASINN::WasiNNEnvironment &Env, WASINN::Graph &G,
         gemma3::VisionModel(ModelConfigObj.VisionConfig).sanitize(Weights);
     GraphRef.ModelArch = "vlm";
   } else if (GraphRef.ModelType == "whisper") {
-    auto Obj = Doc.get_object();
     whisper::ModelDimensions DefaultDims =
-        whisper::ModelDimensions::fromDict(Obj.value());
+        whisper::ModelDimensions::fromDict(Root);
     GraphRef.Model = std::dynamic_pointer_cast<nn::Module>(
         std::make_shared<whisper::Whisper>(DefaultDims));
     GraphRef.ModelArch = "whisper";
+  } else if (GraphRef.ModelType == "qwen3_tts") {
+    // The model takes its weights and tokenizer in one step, so it skips the
+    // shared steps below.
+    // Any quantization option, even an incomplete one, is rejected.
+    if (GraphRef.IsQuantized || GraphRef.QBits != 0 || QBits || GroupSize ||
+        IsQuantized.value_or(false)) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: Quantization is not supported for qwen3_tts."sv);
+      return ErrNo::InvalidArgument;
+    }
+    std::optional<simdjson::dom::object> TokenizerConfig;
+    if (!getOption(Root, "speech_tokenizer_config"sv, TokenizerConfig)) {
+      return ErrNo::InvalidArgument;
+    }
+    if (!TokenizerConfig || TokenizerPath.empty()) {
+      spdlog::error(
+          "[WASI-NN] MLX backend: qwen3_tts needs the speech_tokenizer_config "
+          "(speech_tokenizer/config.json) and tokenizer options."sv);
+      return ErrNo::InvalidArgument;
+    }
+    qwen3_tts::GenerationConfig Generation;
+    qwen3_tts::Voice Voice;
+    if (!parseTTSOptions(Root, GraphRef, Generation, Voice)) {
+      return ErrNo::InvalidArgument;
+    }
+    std::shared_ptr<qwen3_tts::Qwen3TTS> Model;
+    try {
+      Model = qwen3_tts::Qwen3TTS::create(
+          qwen3_tts::ModelConfig::fromDict(Root),
+          qwen3_tts::SpeechTokenizerConfig::fromDict(*TokenizerConfig),
+          Generation, std::move(Weights),
+          qwen3_tts::loadQwen2Tokenizer(TokenizerPath, Env.getFileSystem()));
+    } catch (const std::exception &E) {
+      spdlog::error("[WASI-NN] MLX backend: Load qwen3_tts failed: {}"sv,
+                    E.what());
+      return ErrNo::InvalidArgument;
+    }
+    if (!Model || !Model->setDefaultVoice(std::move(Voice))) {
+      return ErrNo::InvalidArgument;
+    }
+    GraphRef.Model = std::move(Model);
+    GraphRef.ModelArch = "tts";
+    return ErrNo::Success;
   } else {
     spdlog::error("[WASI-NN] MLX backend: Model type {} not supported."sv,
                   GraphRef.ModelType);
@@ -531,6 +761,8 @@ Expect<WASINN::ErrNo> initExecCtx(WasiNNEnvironment &, WASINN::Graph &G,
     CxtRef.Inputs = VLMInput();
   } else if (GraphRef.ModelArch == "whisper") {
     CxtRef.Inputs = WhisperInput();
+  } else if (GraphRef.ModelArch == "tts") {
+    CxtRef.Inputs = qwen3_tts::Request();
   } else {
     spdlog::error(
         "[WASI-NN] MLX backend: Model architecture {} not supported."sv,
@@ -549,10 +781,19 @@ Expect<WASINN::ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
     spdlog::info("[WASI-NN] MLX backend: setInput"sv);
   }
 
+  const std::string_view Text(
+      reinterpret_cast<const char *>(Tensor.Tensor.data()),
+      Tensor.Tensor.size());
+  // The tokenizers abort the process on malformed UTF-8, so text from the
+  // guest is checked before it reaches them.
+  if ((GraphRef.ModelArch == "llm" || GraphRef.ModelArch == "tts") &&
+      !WasmEdge::isValidUTF8(Text)) {
+    spdlog::error("[WASI-NN] MLX backend: Input {} is not valid UTF-8."sv,
+                  Index);
+    return ErrNo::InvalidEncoding;
+  }
   if (GraphRef.ModelArch == "llm") {
-    std::get<LLMInput>(CxtRef.Inputs).Prompt =
-        std::string(reinterpret_cast<const char *>(Tensor.Tensor.data()),
-                    Tensor.Tensor.size());
+    std::get<LLMInput>(CxtRef.Inputs).Prompt = std::string(Text);
   } else if (GraphRef.ModelArch == "vlm") {
     if (Index == 0) {
       std::get<VLMInput>(CxtRef.Inputs).Prompt = fromBytes(Tensor.Tensor);
@@ -575,6 +816,18 @@ Expect<WASINN::ErrNo> setInput(WasiNNEnvironment &, WASINN::Graph &G,
     std::memcpy(Samples.data(), Tensor.Tensor.data(), Tensor.Tensor.size());
     std::get<WhisperInput>(CxtRef.Inputs).Audio = mx::array(
         Samples.data(), {static_cast<int>(Samples.size())}, mx::float32);
+  } else if (GraphRef.ModelArch == "tts") {
+    auto &Input = std::get<qwen3_tts::Request>(CxtRef.Inputs);
+    if (Index == 0) {
+      // The text to read.
+      Input.Text = Text;
+    } else if (Index == 1) {
+      // Optional JSON object overriding speaker, language and instruct.
+      return parseVoiceOptions(Text, Input);
+    } else {
+      spdlog::error("[WASI-NN] MLX backend: Index out of range."sv);
+      return ErrNo::InvalidArgument;
+    }
   } else {
     spdlog::error(
         "[WASI-NN] MLX backend: Model architecture {} not supported."sv,
@@ -641,7 +894,20 @@ Expect<WASINN::ErrNo> getOutput(WasiNNEnvironment &, WASINN::Graph &G,
       spdlog::error("[WASI-NN] MLX backend: No output found."sv);
       return ErrNo::InvalidArgument;
     }
-
+  } else if (GraphRef.ModelArch == "tts") {
+    auto *Output = std::get_if<AudioOutput>(&CxtRef.Outputs);
+    if (Output == nullptr) {
+      spdlog::error("[WASI-NN] MLX backend: No output found."sv);
+      return ErrNo::InvalidArgument;
+    }
+    BytesWritten = static_cast<uint32_t>(Output->Audio.size());
+    if (OutBuffer.size() < Output->Audio.size()) {
+      spdlog::error("[WASI-NN] MLX backend: output buffer too small, "
+                    "need {} bytes but got {}."sv,
+                    Output->Audio.size(), OutBuffer.size());
+      return ErrNo::TooLarge;
+    }
+    std::copy_n(Output->Audio.data(), Output->Audio.size(), OutBuffer.data());
   } else {
     spdlog::error(
         "[WASI-NN] MLX backend: Model architecture {} not supported."sv,
@@ -696,6 +962,48 @@ Expect<WASINN::ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
     CxtRef.Outputs = whisper::transcribe(
         std::get<WhisperInput>(CxtRef.Inputs).Audio,
         std::dynamic_pointer_cast<whisper::Whisper>(GraphRef.Model), false);
+  } else if (GraphRef.ModelArch == "tts") {
+    // A failed compute must not leave the audio of the previous one.
+    CxtRef.Outputs = std::monostate{};
+    auto Model = std::dynamic_pointer_cast<qwen3_tts::Qwen3TTS>(GraphRef.Model);
+    const auto &Input = std::get<qwen3_tts::Request>(CxtRef.Inputs);
+    if (Input.Text.empty()) {
+      spdlog::error("[WASI-NN] MLX backend: The input text is empty."sv);
+      return ErrNo::InvalidArgument;
+    }
+    std::vector<float> Samples;
+    try {
+      if (GraphRef.Seed) {
+        mx::random::seed(*GraphRef.Seed);
+      }
+      mx::array Wave = Model->synthesize(Input);
+      mx::eval(Wave);
+      if (Wave.ndim() != 1 || Wave.size() == 0) {
+        // synthesize() has logged the reason.
+        return ErrNo::InvalidArgument;
+      }
+      Wave = mx::contiguous(mx::astype(Wave, mx::float32));
+      mx::eval(Wave);
+      Samples.assign(Wave.data<float>(), Wave.data<float>() + Wave.size());
+    } catch (const std::exception &E) {
+      spdlog::error("[WASI-NN] MLX backend: Speech generation failed: {}"sv,
+                    E.what());
+      return ErrNo::RuntimeError;
+    }
+    AudioOutput Output;
+    Output.Audio =
+        encodePcm16(Samples, static_cast<uint32_t>(Model->sampleRate()),
+                    !GraphRef.RawAudio);
+    if (Output.Audio.empty()) {
+      spdlog::error("[WASI-NN] MLX backend: The generated audio exceeds the "
+                    "maximum output size."sv);
+      return ErrNo::TooLarge;
+    }
+    if (GraphRef.EnableDebugLog) {
+      spdlog::info("[WASI-NN] MLX backend: Generated {} s of audio."sv,
+                   static_cast<double>(Samples.size()) / Model->sampleRate());
+    }
+    CxtRef.Outputs = std::move(Output);
   } else {
     spdlog::error(
         "[WASI-NN] MLX backend: Model architecture {} not supported."sv,
@@ -704,7 +1012,8 @@ Expect<WASINN::ErrNo> compute(WasiNNEnvironment &, WASINN::Graph &G,
   }
   const auto End{std::chrono::steady_clock::now()};
   const std::chrono::duration<double> ElapsedSeconds{End - Start};
-  if (GraphRef.EnableDebugLog) {
+  // Text-to-speech reports the generated audio length instead of tokens.
+  if (GraphRef.EnableDebugLog && GraphRef.ModelArch != "tts") {
     spdlog::info("[WASI-NN] MLX backend: Generate {} tokens."sv, TokenListSize);
     spdlog::info("Elapsed time: {} s. TPS: {}."sv, ElapsedSeconds.count(),
                  TokenListSize / ElapsedSeconds.count());

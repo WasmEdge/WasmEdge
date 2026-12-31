@@ -100,6 +100,15 @@ using namespace WasmEdge::LLVM::Linker;
 
 using namespace WasmEdge::LLVM::Test;
 
+// An LLVM context that ends with its scope, after the modules in it.
+class ScopedContext : public WasmEdge::LLVM::Context {
+public:
+  ScopedContext() : Context(create()) {}
+  ~ScopedContext() { LLVMContextDispose(unwrap()); }
+  ScopedContext(const ScopedContext &) = delete;
+  ScopedContext &operator=(const ScopedContext &) = delete;
+};
+
 class ScopedLoggingCallback {
 public:
   explicit ScopedLoggingCallback(std::string &Message)
@@ -242,7 +251,7 @@ TEST(RuntimeLibcallsTest, ARMHelperIntegerIR) {
 
   // Use only integer operations that need no library call.
   {
-    auto Context = WasmEdge::LLVM::Context::create();
+    ScopedContext Context;
     WasmEdge::LLVM::Module Module(Context, "arm-runtime-libcalls-ir");
     const ARMRuntimeLibcallProfile Profile{true, true, true,
                                            true, true, ARMFloatABI::SoftFP};
@@ -280,7 +289,7 @@ TEST(RuntimeLibcallsTest, ARMHelperIntegerIR) {
 
   // Use only integer arithmetic in the scalar wrappers.
   {
-    auto Context = WasmEdge::LLVM::Context::create();
+    ScopedContext Context;
     WasmEdge::LLVM::Module Module(Context, "arm-runtime-scalar-ir");
     const ARMRuntimeLibcallProfile Profile{true, true, true,
                                            true, true, ARMFloatABI::SoftFP};
@@ -321,7 +330,7 @@ TEST(RuntimeLibcallsTest, ARMHelperSignature) {
 
   // Define conversions with the base AAPCS.
   {
-    auto Context = WasmEdge::LLVM::Context::create();
+    ScopedContext Context;
     WasmEdge::LLVM::Module Module(Context, "arm-runtime-libcalls-conversions");
     const ARMRuntimeLibcallProfile Profile{true, true, true,
                                            true, true, ARMFloatABI::Hard};
@@ -356,7 +365,7 @@ TEST(RuntimeLibcallsTest, ARMHelperSignature) {
         "ceil",      "ceilf",      "floor", "floorf", "trunc", "truncf",
         "roundeven", "roundevenf", "fmin",  "fminf",  "fmax",  "fmaxf"};
     for (const ARMFloatABI ABI : {ARMFloatABI::SoftFP, ARMFloatABI::Hard}) {
-      auto Context = WasmEdge::LLVM::Context::create();
+      ScopedContext Context;
       WasmEdge::LLVM::Module Module(Context, "arm-runtime-scalar-pcs");
       const ARMRuntimeLibcallProfile Profile{true, true, true, true, true, ABI};
       ASSERT_TRUE(WasmEdge::LLVM::addARMRuntimeLibcalls(Module, Profile));
@@ -387,7 +396,7 @@ TEST(RuntimeLibcallsTest, ARMHelperSignature) {
                                              true, true, FloatABI};
       EXPECT_TRUE(WasmEdge::LLVM::supportsARMRuntimeLibcalls(Profile));
 
-      auto Context = WasmEdge::LLVM::Context::create();
+      ScopedContext Context;
       WasmEdge::LLVM::Module Module(Context, "arm-runtime-libcalls-profile");
       EXPECT_TRUE(WasmEdge::LLVM::addARMRuntimeLibcalls(Module, Profile));
       auto *LLModule = reinterpret_cast<llvm::Module *>(Module.unwrap());
@@ -979,7 +988,7 @@ TEST(RuntimeLibcallsTest, ARMProfile) {
     std::string Message;
     {
       ScopedLoggingCallback Capture(Message);
-      auto Context = WasmEdge::LLVM::Context::create();
+      ScopedContext Context;
       WasmEdge::LLVM::Module Module(Context, "arm-runtime-libcalls-profile");
       const std::string Before = printModuleIR(Module);
       const auto HelperResult =
@@ -1013,7 +1022,7 @@ TEST(RuntimeLibcallsTest, ARMProfile) {
 
     for (const auto &Profile : Profiles) {
       EXPECT_FALSE(WasmEdge::LLVM::supportsARMRuntimeLibcalls(Profile));
-      auto Context = WasmEdge::LLVM::Context::create();
+      ScopedContext Context;
       WasmEdge::LLVM::Module Module(Context, "arm-runtime-libcalls-profile");
       const std::string Before = printModuleIR(Module);
       EXPECT_TRUE(WasmEdge::LLVM::addARMRuntimeLibcalls(Module, Profile));

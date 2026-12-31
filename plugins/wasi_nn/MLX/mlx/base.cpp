@@ -4,6 +4,8 @@
 #include "mlx/base.h"
 #include "model/utils.h"
 
+#include <algorithm>
+#include <cctype>
 #include <mlx/array.h>
 
 namespace WasmEdge::Host::WASINN::MLX {
@@ -57,6 +59,13 @@ void Module::apply(std::string Key, const mx::array &Value) {
     std::string LayerName = SplitKey[0];
     SplitKey.erase(SplitKey.begin());
     if (LayerName == "layers" || LayerName == "blocks") {
+      LayerName += "." + SplitKey[0];
+      SplitKey.erase(SplitKey.begin());
+    }
+    // Module lists are registered as "<name>.<index>", possibly nested.
+    while (Submodules.find(LayerName) == Submodules.end() &&
+           SplitKey.size() > 1 && !SplitKey[0].empty() &&
+           std::all_of(SplitKey[0].begin(), SplitKey[0].end(), ::isdigit)) {
       LayerName += "." + SplitKey[0];
       SplitKey.erase(SplitKey.begin());
     }

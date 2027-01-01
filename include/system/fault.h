@@ -64,6 +64,9 @@ public:
 
   std::jmp_buf &buffer() noexcept { return Buffer; }
 
+  /// The code of the error that jumped to this target.
+  uint32_t getCode() const noexcept { return Code; }
+
   /// Install the fault handlers of this runtime copy, once for the process.
   /// Retries the signals whose install failed before. If `keepHandlers` ran
   /// before the install, each call also installs the handlers again that the
@@ -98,13 +101,15 @@ private:
   sigset_t ResumeMask;
   bool HasResumeMask = false;
 #endif
+  /// Written between the `setjmp` and the jump, so volatile.
+  volatile uint32_t Code = 0;
   std::jmp_buf Buffer;
 };
 
 } // namespace WasmEdge
 
 #if WASMEDGE_OS_WINDOWS
-#define PREPARE_FAULT(f) (static_cast<uint32_t>(setjmp((f).buffer())))
+#define PREPARE_FAULT(f) (setjmp((f).buffer()) == 0 ? 0U : (f).getCode())
 #else
-#define PREPARE_FAULT(f) (static_cast<uint32_t>(_setjmp((f).buffer())))
+#define PREPARE_FAULT(f) (_setjmp((f).buffer()) == 0 ? 0U : (f).getCode())
 #endif

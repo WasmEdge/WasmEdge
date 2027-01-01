@@ -37,15 +37,17 @@ namespace WasmEdge {
 /// Access of the handlers to the private members of a target.
 struct FaultAccess {
   [[noreturn]] static void jump(Fault &Target, ErrCode Error) noexcept {
-    const auto Code = static_cast<int>(Error.operator uint32_t());
+    // The checked longjmp of glibc on ARM loses its value when it leaves an
+    // alternate stack, so the target keeps the code.
+    Target.Code = Error.operator uint32_t();
 #if WASMEDGE_OS_WINDOWS
     // With a frame, longjmp unwinds each frame that it skips, and the unwind
     // ends the process at a noexcept function. Without one it only jumps, as
     // _longjmp does.
     reinterpret_cast<_JUMP_BUFFER *>(&Target.Buffer)->Frame = 0;
-    longjmp(Target.Buffer, Code);
+    longjmp(Target.Buffer, 1);
 #else
-    _longjmp(Target.Buffer, Code);
+    _longjmp(Target.Buffer, 1);
 #endif
   }
 

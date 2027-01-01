@@ -340,6 +340,9 @@ inline void testSegmentDropDuringAllocation(const AST::Module &Mod) {
     for (int Round = 0; Round < 20; ++Round) {
       {
         Instance I(Mod);
+        // A cycle during the round changes the count. The next one that the
+        // timer starts is an interval away.
+        ASSERT_TRUE(Alloc.getController().collect());
         const uint64_t Start = Alloc.getLiveBytes();
         expectValue(I.read(R, 0, 4), 10);
         const uint64_t WholeSize = Alloc.getLiveBytes() - Start;

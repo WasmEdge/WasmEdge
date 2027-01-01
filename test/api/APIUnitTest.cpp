@@ -8088,8 +8088,9 @@ TEST(APIUnitTest, UnsupportedDelete) {
     WasmEdge_ExecutorDelete(Cxts.Ex);
     WasmEdge_ModuleInstanceDelete(Host);
   };
-  const auto Expect = [&](void (*Call)(Contexts &), bool InFinalizer,
-                          bool OnVM) {
+  const auto Expect = [&]([[maybe_unused]] void (*Call)(Contexts &),
+                          [[maybe_unused]] bool InFinalizer,
+                          [[maybe_unused]] bool OnVM) {
 #ifdef NDEBUG
     Run(Call, InFinalizer, OnVM);
 #elif !WASMEDGE_OS_WINDOWS

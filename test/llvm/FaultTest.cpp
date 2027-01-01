@@ -1582,7 +1582,8 @@ TEST(FaultTest, TraceComesFromShadowCopy) {
   //   2.  A fault in a runtime helper, in an entry nested in a call with a
   //       shadow record: the trace has that record, and no symbol for the
   //       program counter in the helper. Only the stack walk of Windows finds
-  //       the function that called the helper.
+  //       the function that called the helper. On ARM, the walk stops at the
+  //       compiled code, which has no unwind table there.
   //   3.  A compiled callee of another module faults after a call_indirect
   //       with no live reference: the trace has no record, and its program
   //       counter names neither the callee, which no executor frame keeps
@@ -1620,6 +1621,11 @@ TEST(FaultTest, TraceComesFromShadowCopy) {
     EXPECT_EQ(InnerCode, kOutOfBounds);
     EXPECT_FALSE(Trace.PCOnly);
     EXPECT_EQ(Trace.Count, 1U);
+#if defined(__arm__)
+    EXPECT_EQ(Trace.PC, 0U);
+    ASSERT_EQ(Recorded.size(), 1U);
+    EXPECT_EQ(Recorded[0].Module, nullptr);
+#else
     ASSERT_EQ(Recorded.size(), 2U);
 #if WASMEDGE_OS_WINDOWS
     EXPECT_EQ(Recorded[0].Module, Inner.getInstance());
@@ -1628,6 +1634,7 @@ TEST(FaultTest, TraceComesFromShadowCopy) {
     EXPECT_EQ(Recorded[0].Module, nullptr);
 #endif
     EXPECT_EQ(Recorded[1].Module, nullptr);
+#endif
   }
 
   // 3.

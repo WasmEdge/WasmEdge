@@ -72,7 +72,8 @@ QUICK_TESTS="
 # --- Group 3: Expected-to-fail under QEMU (disabled) ---
 # wasmedgeVMTests, wasmedgeHostWasiTests
 
-# These tests start a child process, which QEMU user mode cannot run.
+# These tests limit the address space of a child process, which does not stop
+# the heap under QEMU.
 test_filter() {
   case "$1" in
     wasmedgeRuntimeTests) echo "-RefHeapTest.GlobalUnderAddressLimit:RefHeapTest.StartupFailureIsRetried:ModuleInstanceTest.ModuleWithoutHeapPart" ;;
@@ -100,6 +101,8 @@ run_test() {
     ( cd "${test_dir}" && timeout "$TIMEOUT" qemu-riscv64-static \
       -L /usr/riscv64-linux-gnu \
       -E LD_LIBRARY_PATH="/usr/lib/riscv64-linux-gnu:${rel_lib}" \
+      -E QEMU_LD_PREFIX=/usr/riscv64-linux-gnu \
+      -E WASMEDGE_TEST_EMULATOR="$(command -v qemu-riscv64-static)" \
       -E GTEST_FILTER="$(test_filter "${test_name}")" \
       "./${test_name}" "$@" )
   else

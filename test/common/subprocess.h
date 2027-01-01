@@ -30,10 +30,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <fcntl.h>
@@ -110,6 +112,10 @@ namespace Detail {
 /// Environment variable of a child: the number of its call in the test, and the
 /// file descriptor that tells the parent that the body runs.
 inline constexpr const char kChildVar[] = "WASMEDGE_TEST_CHILD";
+
+/// Environment variable with the path of the emulator that runs this binary.
+/// A host that cannot start the binary itself sets it.
+inline constexpr const char kEmulatorVar[] = "WASMEDGE_TEST_EMULATOR";
 
 inline bool lowerLimit(decltype(RLIMIT_AS) Resource, uint64_t Value) noexcept {
   rlimit Limit{};
@@ -258,19 +264,31 @@ inline ChildResult runChild(const std::function<int()> &Body,
   }
   fcntl(Out.Ends[1], F_SETFD, FD_CLOEXEC);
 
+  std::vector<std::string> Args;
 #if WASMEDGE_OS_LINUX
-  const std::string Image = "/proc/self/exe";
+  std::string Image = "/proc/self/exe";
+  if (const char *Emulator = std::getenv(Detail::kEmulatorVar)) {
+    // For the emulator, the link names the emulator and not this binary.
+    std::error_code Code;
+    const auto Binary = std::filesystem::read_symlink(Image, Code);
+    if (Code) {
+      Res.Output = Code.message();
+      return Res;
+    }
+    Image = Emulator;
+    Args = {Image, Binary.string()};
+  } else {
+    Args = {Image};
+  }
 #else
-  const std::string Image = testing::internal::GetArgvs().front();
+  std::string Image = testing::internal::GetArgvs().front();
+  Args = {Image};
 #endif
-  std::vector<std::string> Args{
-      Image,
-      "--gtest_filter=" + std::string(Info->test_suite_name()) + "." +
-          Info->name(),
-      "--gtest_also_run_disabled_tests",
-      "--gtest_repeat=1",
-      "--gtest_output=",
-      "--gtest_color=no"};
+  Args.insert(Args.end(),
+              {"--gtest_filter=" + std::string(Info->test_suite_name()) + "." +
+                   Info->name(),
+               "--gtest_also_run_disabled_tests", "--gtest_repeat=1",
+               "--gtest_output=", "--gtest_color=no"});
   std::vector<std::string> Vars;
   for (char **Var = environ; *Var != nullptr; ++Var) {
     const std::string_view Entry = *Var;

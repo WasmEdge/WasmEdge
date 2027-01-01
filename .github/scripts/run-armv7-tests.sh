@@ -57,12 +57,15 @@ fi
 #
 # Under QEMU, the address space limit of
 # RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
-# process, so that test runs only natively. The tests that start a child
-# process also run only natively. So do three tests of GCShadowTest, which
-# compile a module 12 times and need about 40 minutes each under QEMU, and the
-# tests of CoredumpTest that read the system call of a thread from procfs,
-# which has the number of the host there. FaultTest.FreshThreadStackOverflow
-# measures the address space of the process, in which QEMU grows too.
+# process, so that test runs only natively, as the other tests with such a
+# limit do. Three tests of GCShadowTest compile a module 12 times and need
+# about 40 minutes each under QEMU. Some tests of CoredumpTest read the system
+# call of a thread from procfs, which has the number of the host there.
+# FaultTest.FreshThreadStackOverflow measures the address space of the process,
+# in which QEMU grows too. All these tests also run only natively.
+#
+# WASMEDGE_TEST_EMULATOR lets a test start its child process through QEMU,
+# because the host cannot start an ARM program itself.
 #
 # Tests that are unreliable under QEMU user-mode emulation stay disabled:
 # wasmedgeVMTests, wasmedgeHostWasiTests.
@@ -134,6 +137,7 @@ run_bin() {
       -L "${SYSROOT}" \
       -E LD_LIBRARY_PATH="${rel_lib}:/usr/lib/arm-linux-gnueabihf" \
       -E QEMU_LD_PREFIX="${SYSROOT}" \
+      -E WASMEDGE_TEST_EMULATOR="$(command -v qemu-arm-static)" \
       -E GTEST_FILTER="${filter}" \
       "./${test_name}" "$@" )
   else

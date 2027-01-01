@@ -92,7 +92,9 @@ if(MSVC)
   set_source_files_properties(${WASMEDGE_LLVM_LINKER_SOURCES}
     PROPERTIES COMPILE_OPTIONS /EHsc)
 else()
-  set_source_files_properties(${WASMEDGE_LLVM_LINKER_SOURCES}
+  # The package of LLVM adds -fno-exceptions. LTO can keep the templates of this
+  # library for the whole program, and then no caller can catch std::bad_alloc.
+  set_source_files_properties(${WASMEDGE_LLVM_SOURCES}
     PROPERTIES COMPILE_OPTIONS -fexceptions)
 endif()
 

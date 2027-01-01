@@ -58,7 +58,11 @@ fi
 # Under QEMU, the address space limit of
 # RefHeapTest.GlobalUnderAddressLimit does not stop the heap of the emulated
 # process, so that test runs only natively. The tests that start a child
-# process also run only natively.
+# process also run only natively. So do three tests of GCShadowTest, which
+# compile a module 12 times and need about 40 minutes each under QEMU, and the
+# tests of CoredumpTest that read the system call of a thread from procfs,
+# which has the number of the host there. FaultTest.FreshThreadStackOverflow
+# measures the address space of the process, in which QEMU grows too.
 #
 # Tests that are unreliable under QEMU user-mode emulation stay disabled:
 # wasmedgeVMTests, wasmedgeHostWasiTests.
@@ -82,14 +86,21 @@ test_filter() {
   case "$1" in
     wasmedgeRuntimeTests)
       if [ "$USE_QEMU" -eq 1 ]; then
-        echo "-RefHeapTest.GlobalPluginAttach:RefHeapTest.GlobalUnderAddressLimit:RefHeapTest.StartupFailureIsRetried"
+        echo "-RefHeapTest.GlobalUnderAddressLimit:RefHeapTest.StartupFailureIsRetried:ModuleInstanceTest.ModuleWithoutHeapPart"
       else
         echo "*"
       fi
       ;;
     wasmedgeGCTests)
       if [ "$USE_QEMU" -eq 1 ]; then
-        echo "-GCControllerTest.WorkerStartUnderLimitRollsBack:GCControllerTest.PartialWorkerStartRollsBack"
+        echo "-GCControllerTest.WorkerStartUnderLimitRollsBack:GCControllerTest.PartialWorkerStartRollsBack:GCShadowTest.PollKeepsReferences:GCShadowTest.RuntimeCallKeepsReferences:GCShadowTest.HostCallKeepsReferences"
+      else
+        echo "*"
+      fi
+      ;;
+    wasmedgeExecutorTests)
+      if [ "$USE_QEMU" -eq 1 ]; then
+        echo "-CoredumpTest.RestoreUnderAddressLimit:CoredumpTest.SnapshotWriteStallsNobody:CoredumpTest.DumpWriteStallsNobody:CoredumpTest.DumpSurvivesModuleRelease:CoredumpTest.DumpKeepsNoRoot"
       else
         echo "*"
       fi
@@ -104,7 +115,7 @@ test_filter() {
     wasmedgeLLVMTests)
       local llvm="LLVMReferenceTest.*:AOTVersionTest.*:LLVMInterruptTest.*:LLVMRegressionTest.CrossModule*:LLVMRegressionTest.TmpValues*:LLVMRegressionTest.ReferenceInstruction:LLVMRegressionTest.MemoryInstruction:LLVMRegressionTest.SIMDInstruction:LLVMRegressionTest.AtomicInstruction:LLVMRegressionTest.SharedLibraryRequiresAOTMode:LLVMRegressionTest.EmittedIntrinsicWireTypes:LLVMRegressionTest.ReferenceSlotsUseAtomics:FaultTest.*"
       if [ "$USE_QEMU" -eq 1 ]; then
-        echo "${llvm}-FaultTest.EmbedderAltStackAtMinimum:FaultTest.EmbedderHandlerChains:FaultTest.FaultAfterNestedReturn:FaultTest.FaultWithoutTarget:FaultTest.HandlerAllocatesNothing:FaultTest.HostFaultForwards:FaultTest.HostRecursionEndsProcess:FaultTest.InstallFailureIsRetried:FaultTest.InterpreterSurvivesInstallFailure:FaultTest.LostInstallRaceIsLogged:FaultTest.SentSignalsAreForwarded"
+        echo "${llvm}-FaultTest.EmbedderAltStackAtMinimum:FaultTest.EmbedderHandlerChains:FaultTest.FaultAfterNestedReturn:FaultTest.FaultWithoutTarget:FaultTest.FreshThreadStackOverflow:FaultTest.HandlerAllocatesNothing:FaultTest.HostFaultForwards:FaultTest.HostRecursionEndsProcess:FaultTest.InstallFailureIsRetried:FaultTest.InterpreterSurvivesInstallFailure:FaultTest.LostInstallRaceIsLogged:FaultTest.SentSignalsAreForwarded"
       else
         echo "${llvm}"
       fi

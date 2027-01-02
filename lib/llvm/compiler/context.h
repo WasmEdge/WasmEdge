@@ -88,6 +88,7 @@ struct Compiler::CompileContext {
   uint32_t ImportedMemoryCount = 0;
   uint32_t ImportedGlobalCount = 0;
   std::vector<LLVM::Type> MemoryAddrTypes;
+  std::vector<bool> MemoryShared;
   std::vector<LLVM::Type> TableAddrTypes;
   std::vector<LLVM::Type> Globals;
   std::vector<uint32_t> Tags;
@@ -131,7 +132,9 @@ struct Compiler::CompileContext {
                      LLVM::Metadata(LLContext, {}));
     auto Size = Builder.createLoad(Int64Ty, VPtr);
     Size.setAlignment(8);
-    Size.setOrdering(LLVMAtomicOrderingSequentiallyConsistent);
+    Size.setOrdering(MemoryShared[Index]
+                         ? LLVMAtomicOrderingSequentiallyConsistent
+                         : LLVMAtomicOrderingUnordered);
     return Size;
   }
   LLVM::Value getTable(LLVM::Builder &Builder, LLVM::Value ModCtx,

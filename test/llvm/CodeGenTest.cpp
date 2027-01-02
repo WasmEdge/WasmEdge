@@ -21,6 +21,10 @@
 #include "llvm/codegen.h"
 #include "llvm/compiler.h"
 
+#include "data.h"
+
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/Module.h>
 #include <llvm/Support/Program.h>
 
 #include <gtest/gtest.h>
@@ -33,6 +37,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -87,6 +92,17 @@ R callExport(VM::VM &VM, std::string_view Name, Args... Arguments) {
   }
   return (*Result)[0].first.template get<R>();
 }
+
+class GrowCallerMemory : public Runtime::HostFunction<GrowCallerMemory> {
+public:
+  Expect<void> body(const Runtime::CallingFrame &Frame) {
+    auto *Memory = Frame.getMemoryByIndex(0);
+    if (Memory == nullptr || !Memory->growPage(1)) {
+      return Unexpect(ErrCode::Value::HostFuncError);
+    }
+    return {};
+  }
+};
 
 class CodeGenTest : public testing::Test {
 protected:
@@ -431,6 +447,133 @@ TEST_F(CodeGenTest, LeafFunction) {
       0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
   checkLibcallArtifacts(Wasm, false,
                         [](VM::VM &VM) { EXPECT_TRUE(VM.execute("f"sv)); });
+}
+
+TEST_F(CodeGenTest, MemorySizeOrdering) {
+  // Test memory.size ordering.
+  // 1. Imported and defined shared and non-shared memory32 and memory64.
+  // 2. Unoptimized and optimized IR.
+  // (module
+  //   (import "m" "0" (memory 1 2))
+  //   (import "m" "1" (memory i64 1 2 shared))
+  //   (import "m" "2" (memory 1 2 shared))
+  //   (import "m" "3" (memory i64 1 2))
+  //   (memory i64 1 2 shared) (memory 1 2)
+  //   (memory i64 1 2) (memory 1 2 shared)
+  //   (func (export "s0") (result i32) (memory.size 0))
+  //   (func (export "s1") (result i64) (memory.size 1))
+  //   (func (export "s2") (result i32) (memory.size 2))
+  //   (func (export "s3") (result i64) (memory.size 3))
+  //   (func (export "s4") (result i64) (memory.size 4))
+  //   (func (export "s5") (result i32) (memory.size 5))
+  //   (func (export "s6") (result i64) (memory.size 6))
+  //   (func (export "s7") (result i32) (memory.size 7)))
+  const std::array<Byte, 166> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60,
+      0x00, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7e, 0x02, 0x21, 0x04, 0x01, 0x6d,
+      0x01, 0x30, 0x02, 0x01, 0x01, 0x02, 0x01, 0x6d, 0x01, 0x31, 0x02, 0x07,
+      0x01, 0x02, 0x01, 0x6d, 0x01, 0x32, 0x02, 0x03, 0x01, 0x02, 0x01, 0x6d,
+      0x01, 0x33, 0x02, 0x05, 0x01, 0x02, 0x03, 0x09, 0x08, 0x00, 0x01, 0x00,
+      0x01, 0x01, 0x00, 0x01, 0x00, 0x05, 0x0d, 0x04, 0x07, 0x01, 0x02, 0x01,
+      0x01, 0x02, 0x05, 0x01, 0x02, 0x03, 0x01, 0x02, 0x07, 0x29, 0x08, 0x02,
+      0x73, 0x30, 0x00, 0x00, 0x02, 0x73, 0x31, 0x00, 0x01, 0x02, 0x73, 0x32,
+      0x00, 0x02, 0x02, 0x73, 0x33, 0x00, 0x03, 0x02, 0x73, 0x34, 0x00, 0x04,
+      0x02, 0x73, 0x35, 0x00, 0x05, 0x02, 0x73, 0x36, 0x00, 0x06, 0x02, 0x73,
+      0x37, 0x00, 0x07, 0x0a, 0x29, 0x08, 0x04, 0x00, 0x3f, 0x00, 0x0b, 0x04,
+      0x00, 0x3f, 0x01, 0x0b, 0x04, 0x00, 0x3f, 0x02, 0x0b, 0x04, 0x00, 0x3f,
+      0x03, 0x0b, 0x04, 0x00, 0x3f, 0x04, 0x0b, 0x04, 0x00, 0x3f, 0x05, 0x0b,
+      0x04, 0x00, 0x3f, 0x06, 0x0b, 0x04, 0x00, 0x3f, 0x07, 0x0b};
+  const std::array<bool, 8> Shared{false, true,  true,  false,
+                                   true,  false, false, true};
+  for (const auto Level : {CompilerConfigure::OptimizationLevel::O0,
+                           CompilerConfigure::OptimizationLevel::O3}) {
+    Configure Conf;
+    Conf.addProposal(Proposal::Threads);
+    Conf.addProposal(Proposal::Memory64);
+    Conf.addProposal(Proposal::MultiMemories);
+    Conf.getCompilerConfigure().setOptimizationLevel(Level);
+    Loader::Loader LoaderEngine(Conf);
+    Validator::Validator ValidatorEngine(Conf);
+    LLVM::Compiler Compiler(Conf);
+    auto Module = LoaderEngine.parseModule(Wasm);
+    ASSERT_TRUE(Module);
+    ASSERT_TRUE(ValidatorEngine.validate(**Module));
+    ASSERT_TRUE(Compiler.checkConfigure());
+    auto Data = Compiler.compile(**Module, LLVM::Compiler::Consumer::CodeGen);
+    ASSERT_TRUE(Data);
+    for (size_t I = 0; I < Shared.size(); ++I) {
+      SCOPED_TRACE(I);
+      const auto *Function = llvm::unwrap(Data->extract().LLModule.unwrap())
+                                 ->getFunction("f" + std::to_string(I));
+      ASSERT_NE(Function, nullptr);
+      unsigned Loads = 0;
+      for (const auto &Block : *Function) {
+        for (const auto &Instruction : Block) {
+          const auto *Load = llvm::dyn_cast<llvm::LoadInst>(&Instruction);
+          if (Load != nullptr && Load->isAtomic()) {
+            ++Loads;
+            EXPECT_EQ(Load->getOrdering(),
+                      Shared[I] ? llvm::AtomicOrdering::SequentiallyConsistent
+                                : llvm::AtomicOrdering::Unordered);
+          }
+        }
+      }
+      EXPECT_EQ(Loads, 1U);
+    }
+  }
+}
+
+TEST_F(CodeGenTest, MemorySizeAfterGrow) {
+  // Test memory.size and memory64 bounds after growth.
+  // 1. An imported non-shared memory grows in wasm and a host callback.
+  // 2. Interpreter, JIT, and AOT observe both changes and the new page.
+  // (module
+  //   (import "host" "grow" (func $grow))
+  //   (import "host" "mem" (memory i64 1 3))
+  //   (func (export "run") (result i64) (local $old i64)
+  //     (local.set $old (memory.size))
+  //     (drop (memory.grow (i64.const 1)))
+  //     (call $grow)
+  //     (i64.add (i64.sub (memory.size) (local.get $old))
+  //              (i64.load (i64.const 131072)))))
+  const std::array<Byte, 91> Wasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x60,
+      0x00, 0x00, 0x60, 0x00, 0x01, 0x7e, 0x02, 0x1a, 0x02, 0x04, 0x68, 0x6f,
+      0x73, 0x74, 0x04, 0x67, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x04, 0x68, 0x6f,
+      0x73, 0x74, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x05, 0x01, 0x03, 0x03, 0x02,
+      0x01, 0x01, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+      0x1e, 0x01, 0x1c, 0x01, 0x01, 0x7e, 0x3f, 0x00, 0x21, 0x00, 0x42, 0x01,
+      0x40, 0x00, 0x1a, 0x10, 0x00, 0x3f, 0x00, 0x20, 0x00, 0x7d, 0x42, 0x80,
+      0x80, 0x08, 0x29, 0x03, 0x00, 0x7c, 0x0b};
+  for (const auto Mode : {RunMode::Interpreter, RunMode::JIT, RunMode::AOT}) {
+    SCOPED_TRACE(static_cast<unsigned>(Mode));
+    Configure Conf;
+    Conf.addProposal(Proposal::Memory64);
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    Conf.getCompilerConfigure().setOptimizationLevel(
+        CompilerConfigure::OptimizationLevel::O3);
+    Runtime::Instance::ModuleInstance Host("host");
+    Host.addHostFunc("grow", std::make_unique<GrowCallerMemory>());
+    ASSERT_TRUE(Host.addHostMemory(
+        "mem", std::make_unique<Runtime::Instance::MemoryInstance>(
+                   AST::MemoryType(AST::Limit(1, 3, true)))));
+    VM::VM VM(Conf);
+    ASSERT_TRUE(VM.registerModule(Host));
+    if (Mode == RunMode::AOT) {
+      const auto Artifact =
+          getOutputPath("grow", CompilerConfigure::OutputFormat::Wasm);
+      ASSERT_TRUE(codegen(Conf, Wasm, Artifact));
+      ASSERT_TRUE(VM.loadWasm(Artifact));
+    } else {
+      ASSERT_TRUE(VM.loadWasm(Wasm));
+    }
+    ASSERT_TRUE(VM.validate());
+    ASSERT_TRUE(VM.instantiate());
+    if (Mode != RunMode::Interpreter) {
+      ASSERT_NO_FATAL_FAILURE(expectCompiledExports(VM));
+    }
+    EXPECT_EQ(callExport<uint64_t>(VM, "run"sv), 2U);
+  }
 }
 
 TEST_F(CodeGenTest, NativeLinkerFollowsBuildAndConfigure) {

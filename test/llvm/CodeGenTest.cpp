@@ -136,17 +136,18 @@ protected:
       if (!ObjCopy) {
         GTEST_SKIP() << "objcopy is not installed";
       }
+      // Copy an object that LLVM wrote to see if objcopy knows the host format.
+      // The return value is negative if objcopy does not run.
+      ASSERT_TRUE(dump());
+      const std::string Object = (Path / "wasm.o").u8string();
+      const std::string Probe = (Path / "probe.o").u8string();
+      const llvm::StringRef ProbeArgs[] = {*ObjCopy, Object, Probe};
       std::string Error;
-      // Copy one section of this test binary to see if objcopy knows the
-      // format of the host.
-      const std::string Self =
-          std::filesystem::read_symlink("/proc/self/exe").u8string();
-      const std::string Probe = (Path / "probe").u8string();
-      const llvm::StringRef ProbeArgs[] = {*ObjCopy, "-j", ".interp", Self,
-                                           Probe};
-      if (llvm::sys::ExecuteAndWait(*ObjCopy, ProbeArgs, {}, {}, 0, 0,
-                                    &Error) != 0) {
-        GTEST_SKIP() << *ObjCopy << " does not support the host format";
+      const int Status =
+          llvm::sys::ExecuteAndWait(*ObjCopy, ProbeArgs, {}, {}, 0, 0, &Error);
+      ASSERT_GE(Status, 0) << Error;
+      if (Status != 0) {
+        GTEST_SKIP() << *ObjCopy << " cannot copy an object for the host";
       }
       auto Stripped = getOutputPath("stripped", Format);
       const std::string Input = OutputPath.u8string();

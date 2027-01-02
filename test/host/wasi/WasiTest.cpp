@@ -5579,6 +5579,31 @@ TEST(WasiTest, FdFilestatSetTimesDir) {
   EXPECT_EQ(WasmEdge::EndianValue(Filestat.atim).le(), ATim);
   EXPECT_EQ(WasmEdge::EndianValue(Filestat.mtim).le(), MTim);
 
+#if WASMEDGE_OS_LINUX
+  // fd_filestat_set_times also succeeds when the directory grants the owner no
+  // search permission, so looking up "." relative to the fd fails.
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permissions";
+  }
+  if (!std::filesystem::exists("/proc/self/fd")) {
+    GTEST_SKIP() << "/proc is not mounted";
+  }
+  const auto DirPath = Root.Path / "dir";
+  const auto DirPerms = std::filesystem::status(DirPath).permissions();
+  ASSERT_EQ(::chmod(DirPath.c_str(), 0600), 0);
+  constexpr __wasi_timestamp_t NoSearchATim = UINT64_C(1672531200000000000);
+  constexpr __wasi_timestamp_t NoSearchMTim = UINT64_C(1704067200000000000);
+  const auto NoSearchResult =
+      Env.fdFilestatSetTimes(DirFd, NoSearchATim, NoSearchMTim,
+                             __WASI_FSTFLAGS_ATIM | __WASI_FSTFLAGS_MTIM);
+  // Restore the permissions so the test directory can be cleaned up.
+  EXPECT_EQ(::chmod(DirPath.c_str(), static_cast<mode_t>(DirPerms)), 0);
+  EXPECT_TRUE(NoSearchResult);
+  ASSERT_TRUE(Env.fdFilestatGet(DirFd, Filestat));
+  EXPECT_EQ(WasmEdge::EndianValue(Filestat.atim).le(), NoSearchATim);
+  EXPECT_EQ(WasmEdge::EndianValue(Filestat.mtim).le(), NoSearchMTim);
+#endif
+
   EXPECT_TRUE(Env.fdClose(DirFd));
   Env.fini();
 }

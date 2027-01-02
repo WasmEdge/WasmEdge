@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -330,7 +331,18 @@ INode::fdFilestatSetTimes(__wasi_timestamp_t ATim, __wasi_timestamp_t MTim,
     return WasiUnexpect(fromErrNo(errno));
   } else if ((FdFlags & O_PATH) != 0) {
     if (auto Res = ::utimensat(Fd, ".", SysTimespec, 0); unlikely(Res != 0)) {
-      return WasiUnexpect(fromErrNo(errno));
+      const int ErrNo = errno;
+      if (ErrNo == EACCES) {
+        // Looking up "." needs search permission on the directory itself.
+        // /proc/self/fd/<n> refers to the same inode without that lookup.
+        char ProcPath[32];
+        std::snprintf(ProcPath, sizeof(ProcPath), "/proc/self/fd/%d", Fd);
+        if (auto ProcRes = ::utimensat(AT_FDCWD, ProcPath, SysTimespec, 0);
+            likely(ProcRes == 0)) {
+          return {};
+        }
+      }
+      return WasiUnexpect(fromErrNo(ErrNo));
     }
     return {};
   }

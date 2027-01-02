@@ -4138,6 +4138,18 @@ TEST(APIUnitTest, ModuleInstance) {
   }
 #endif
   WasmEdge_ModuleInstanceDelete(HostMod);
+
+  // WASI creation fails if any standard file descriptor is invalid.
+  EXPECT_EQ(WasmEdge_ModuleInstanceCreateWASIWithFds(nullptr, 0, nullptr, 0,
+                                                     nullptr, 0, -1, 1, 2),
+            nullptr);
+  EXPECT_EQ(WasmEdge_ModuleInstanceCreateWASIWithFds(nullptr, 0, nullptr, 0,
+                                                     nullptr, 0, 0, -1, 2),
+            nullptr);
+  EXPECT_EQ(WasmEdge_ModuleInstanceCreateWASIWithFds(nullptr, 0, nullptr, 0,
+                                                     nullptr, 0, 0, 1, -1),
+            nullptr);
+
   // Initializing a null module or a module other than WASI does nothing.
   WasmEdge_ModuleInstanceInitWASIWithFds(nullptr, Args, 2, Envs, 3, Preopens, 5,
                                          0, 1, 2);

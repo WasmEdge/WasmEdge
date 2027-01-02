@@ -553,6 +553,41 @@ private:
   void *Data;
 };
 
+bool initWASIWithFds(Host::WasiModule &WasiMod, const char *const *Args,
+                     const uint32_t ArgLen, const char *const *Envs,
+                     const uint32_t EnvLen, const char *const *Preopens,
+                     const uint32_t PreopenLen, const int32_t StdInFd,
+                     const int32_t StdOutFd, const int32_t StdErrFd) {
+  std::vector<std::string> ArgVec, EnvVec, DirVec;
+  std::string ProgName;
+  if (Args) {
+    if (ArgLen > 0) {
+      ProgName = Args[0];
+    }
+    for (uint32_t I = 1; I < ArgLen; I++) {
+      ArgVec.emplace_back(Args[I]);
+    }
+  }
+  if (Envs) {
+    for (uint32_t I = 0; I < EnvLen; I++) {
+      EnvVec.emplace_back(Envs[I]);
+    }
+  }
+  if (Preopens) {
+    for (uint32_t I = 0; I < PreopenLen; I++) {
+      DirVec.emplace_back(Preopens[I]);
+    }
+  }
+  auto Result = WasiMod.initWithFds(DirVec, ProgName, ArgVec, EnvVec, StdInFd,
+                                    StdOutFd, StdErrFd);
+  if (!Result) {
+    spdlog::error("    Failed to initialize WASI environment: {}"sv,
+                  Result.error());
+    return false;
+  }
+  return true;
+}
+
 #ifdef WASMEDGE_USE_LLVM
 // Compile the module bytes Data into the file OutputPath. The file entry point
 // and the buffer entry point share these stages: the parse, the validation,
@@ -2458,9 +2493,10 @@ WasmEdge_ModuleInstanceCreateWASIWithFds(
       spdlog::error(*Err);
       return nullptr;
     }
-    WasmEdge_ModuleInstanceInitWASIWithFds(
-        toModCxt(WasiMod.get()), Args, ArgLen, Envs, EnvLen, Preopens,
-        PreopenLen, StdInFd, StdOutFd, StdErrFd);
+    if (!initWASIWithFds(*WasiMod, Args, ArgLen, Envs, EnvLen, Preopens,
+                         PreopenLen, StdInFd, StdOutFd, StdErrFd)) {
+      return nullptr;
+    }
     return toModCxt(WasiMod.release());
   } catch (...) {
     handleCAPIError();
@@ -2555,32 +2591,8 @@ WASMEDGE_CAPI_EXPORT void WasmEdge_ModuleInstanceInitWASIWithFds(
     return;
   }
   try {
-    std::vector<std::string> ArgVec, EnvVec, DirVec;
-    std::string ProgName;
-    if (Args) {
-      if (ArgLen > 0) {
-        ProgName = Args[0];
-      }
-      for (uint32_t I = 1; I < ArgLen; I++) {
-        ArgVec.emplace_back(Args[I]);
-      }
-    }
-    if (Envs) {
-      for (uint32_t I = 0; I < EnvLen; I++) {
-        EnvVec.emplace_back(Envs[I]);
-      }
-    }
-    if (Preopens) {
-      for (uint32_t I = 0; I < PreopenLen; I++) {
-        DirVec.emplace_back(Preopens[I]);
-      }
-    }
-    auto Result = WasiMod->initWithFds(DirVec, ProgName, ArgVec, EnvVec,
-                                       StdInFd, StdOutFd, StdErrFd);
-    if (!Result) {
-      spdlog::error("    Failed to initialize WASI environment: {}"sv,
-                    Result.error());
-    }
+    initWASIWithFds(*WasiMod, Args, ArgLen, Envs, EnvLen, Preopens, PreopenLen,
+                    StdInFd, StdOutFd, StdErrFd);
   } catch (...) {
     handleCAPIError();
   }

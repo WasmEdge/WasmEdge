@@ -169,6 +169,13 @@ jobs:
             cd -
           fi
         shell: bash
+      - if: ${{ failure() && contains(inputs.asset_tag, 'x86_64') }}
+        name: Print a backtrace of the failed test
+        timeout-minutes: 30
+        working-directory: ${{ env.test_dir }}
+        run: |
+          lldb --batch -o run -k 'thread backtrace all' -k 'register read' \
+            -k 'disassemble --pc' -- ./${target}
       - if: ${{ !inputs.release }}
         name: Upload artifact ${{ matrix.plugin }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

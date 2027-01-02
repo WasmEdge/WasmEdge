@@ -11,7 +11,7 @@ const corePlatforms = [
 ];
 
 const pluginPlatforms = [
-  'macos_arm64', 'manylinux_2_28_x86_64', 'manylinux_2_28_aarch64',
+  'macos_x86_64', 'macos_arm64', 'manylinux_2_28_x86_64', 'manylinux_2_28_aarch64',
   'ubuntu2004_x86_64', 'ubuntu2004_cuda11', 'ubuntu2004_cuda12', 'ubuntu_latest',
 ];
 

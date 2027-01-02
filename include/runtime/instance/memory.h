@@ -22,6 +22,7 @@
 #include "system/allocator.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -47,7 +48,7 @@ public:
   MemoryInstance() = delete;
   MemoryInstance(MemoryInstance &&Inst) noexcept
       : MemType(Inst.MemType), DataPtr(Inst.DataPtr), PageLimit(Inst.PageLimit),
-        LivePageCount(Inst.LivePageCount) {
+        LivePageCount(Inst.LivePageCount.load(std::memory_order_relaxed)) {
     Inst.DataPtr = nullptr;
   }
   MemoryInstance(const AST::MemoryType &MType,
@@ -86,14 +87,16 @@ public:
   /// Get page size of memory.data
   uint64_t getPageSize() const noexcept {
     // The memory page size is bound to the limit in the memory type.
-    return MemType.getLimit().getMin();
+    return LivePageCount.load(std::memory_order_seq_cst);
   }
 
   /// Get the page limit from the configuration.
   uint64_t getPageLimit() const noexcept { return PageLimit; }
 
   /// Get a stable pointer to the live page-count field for compiled code.
-  const uint64_t *getPageSizePtr() const noexcept { return &LivePageCount; }
+  const std::atomic<uint64_t> *getPageSizePtr() const noexcept {
+    return &LivePageCount;
+  }
 
   /// Get the stable reference to the live data buffer for compiled code.
   uint8_t *const &getDataPtr() const noexcept { return DataPtr; }
@@ -102,7 +105,7 @@ public:
   /// Get memory size of memory.data
   uint64_t getSize() const noexcept {
     // The memory page size is bound to the limit in the memory type.
-    return MemType.getLimit().getMin() * kPageSize;
+    return getPageSize() * kPageSize;
   }
 
   /// Getter for memory type.
@@ -114,17 +117,22 @@ public:
     // Due to applying the Memory64 proposal, we should avoid the overflow issue
     // of the following code:
     //   return Offset + Length <= Limit;
-    const uint64_t Limit = MemType.getLimit().getMin() * kPageSize;
+    const uint64_t Limit = getSize();
     return std::numeric_limits<uint64_t>::max() - Offset >= Length &&
            Offset + Length <= Limit;
   }
 
   /// Grow page
-  bool growPage(const uint64_t Count) noexcept {
+  bool growPage(const uint64_t Count,
+                uint64_t *OldPageCount = nullptr) noexcept {
     using namespace std::literals;
     if (Count == 0) {
+      if (OldPageCount != nullptr) {
+        *OldPageCount = getPageSize();
+      }
       return true;
     }
+    std::lock_guard<std::mutex> Locker(GrowMutex);
     uint64_t MaxPageCaped =
         MemType.getLimit().is32() ? kPageLimit32 : kPageLimit64;
     const uint64_t Min = MemType.getLimit().getMin();
@@ -146,10 +154,13 @@ public:
     if (auto NewPtr = Allocator::resize(DataPtr, Min, Min + Count);
         NewPtr == nullptr) {
       return false;
-    } else {
+    } else if (NewPtr != DataPtr) {
       DataPtr = NewPtr;
     }
     setLivePageCount(Min + Count);
+    if (OldPageCount != nullptr) {
+      *OldPageCount = Min;
+    }
     return true;
   }
 
@@ -158,7 +169,8 @@ public:
     if (Count == 0) {
       return true;
     }
-    const auto Old = getPageSize();
+    std::lock_guard<std::mutex> Locker(GrowMutex);
+    const auto Old = MemType.getLimit().getMin();
     if (isShared() || Count > Old) {
       return false;
     }
@@ -166,7 +178,9 @@ public:
     if (NewPtr == nullptr) {
       return false;
     }
-    DataPtr = NewPtr;
+    if (NewPtr != DataPtr) {
+      DataPtr = NewPtr;
+    }
     setLivePageCount(Old - Count);
     return true;
   }
@@ -436,7 +450,7 @@ private:
   /// Update the page count in the limit and its live mirror synchronously.
   void setLivePageCount(const uint64_t Count) noexcept {
     MemType.getLimit().setMin(Count);
-    LivePageCount = Count;
+    LivePageCount.store(Count, std::memory_order_seq_cst);
   }
 
   /// \name Data of memory instance.
@@ -444,7 +458,8 @@ private:
   AST::MemoryType MemType;
   uint8_t *DataPtr = nullptr;
   uint64_t PageLimit;
-  uint64_t LivePageCount;
+  std::atomic<uint64_t> LivePageCount;
+  std::mutex GrowMutex;
   std::mutex WaiterMapMutex;
   std::unordered_multimap<uint64_t, Waiter> WaiterMap;
   /// @}

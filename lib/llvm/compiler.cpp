@@ -603,6 +603,7 @@ void Compiler::compile(const AST::ImportSection &ImportSec) noexcept {
       const auto AddrType = MemType.getLimit().getAddrType();
       auto Type = toLLVMType(Context->LLContext, AddrType);
       Context->MemoryAddrTypes.push_back(Type);
+      Context->MemoryShared.push_back(MemType.getLimit().isShared());
       Context->ImportedMemoryCount++;
       break;
     }
@@ -645,6 +646,7 @@ void Compiler::compile(const AST::MemorySection &MemorySec,
     const auto AddrType = MemType.getLimit().getAddrType();
     auto Type = toLLVMType(Context->LLContext, AddrType);
     Context->MemoryAddrTypes.push_back(Type);
+    Context->MemoryShared.push_back(MemType.getLimit().isShared());
   }
 }
 

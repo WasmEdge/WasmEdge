@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -218,6 +220,171 @@ TEST(MemInstanceTest, LimitPages) {
   MemInst Inst6(WasmEdge::AST::MemoryType(1),
                 Conf.getRuntimeConfigure().getMaxMemoryPage());
   ASSERT_FALSE(Inst6.growPage(0xFFFFFFFF));
+}
+
+TEST(MemInstanceTest, ConcurrentGrow) {
+  // Test concurrent MemoryInstance::growPage operations.
+  //
+  //   1.  Two growths report distinct previous page counts and final sum.
+  //   2.  Zero-page growth succeeds concurrently and reports a valid size.
+  //   3.  Concurrent growths obey the maximum page limit.
+  //   4.  Allocation failure leaves the page count and output unchanged.
+  //   5.  Multiple growers and concurrent readers observe consistent sizes.
+
+  auto RunBarrier = [](std::atomic<int> &Ready, int Count) {
+    Ready.fetch_add(1, std::memory_order_acq_rel);
+    while (Ready.load(std::memory_order_acquire) < Count) {
+    }
+  };
+
+  // Two growths report distinct previous page counts and final sum.
+  for (int Trial = 0; Trial < 200; ++Trial) {
+    Runtime::Instance::MemoryInstance Mem(AST::MemoryType(2, 16, true));
+    std::atomic<int> Ready{0};
+    uint64_t PrevA = 0, PrevB = 0;
+    bool OkA = false, OkB = false;
+    std::thread ThreadA([&] {
+      RunBarrier(Ready, 2);
+      OkA = Mem.growPage(4, &PrevA);
+    });
+    std::thread ThreadB([&] {
+      RunBarrier(Ready, 2);
+      OkB = Mem.growPage(3, &PrevB);
+    });
+    ThreadA.join();
+    ThreadB.join();
+    ASSERT_TRUE(OkA);
+    ASSERT_TRUE(OkB);
+    EXPECT_EQ(Mem.getPageSize(), 9U);
+    EXPECT_TRUE((PrevA == 2U && PrevB == 6U) || (PrevA == 5U && PrevB == 2U));
+  }
+
+  // Zero-page growth succeeds concurrently and reports a valid size.
+  for (int Trial = 0; Trial < 200; ++Trial) {
+    Runtime::Instance::MemoryInstance Mem(AST::MemoryType(2, 16, true));
+    std::atomic<int> Ready{0};
+    uint64_t PrevGrow = 0, PrevZero = 0;
+    bool OkGrow = false, OkZero = false;
+    std::thread ThreadA([&] {
+      RunBarrier(Ready, 2);
+      OkGrow = Mem.growPage(2, &PrevGrow);
+    });
+    std::thread ThreadB([&] {
+      RunBarrier(Ready, 2);
+      OkZero = Mem.growPage(0, &PrevZero);
+    });
+    ThreadA.join();
+    ThreadB.join();
+    ASSERT_TRUE(OkGrow);
+    ASSERT_TRUE(OkZero);
+    EXPECT_EQ(PrevGrow, 2U);
+    EXPECT_TRUE(PrevZero == 2U || PrevZero == 4U);
+    EXPECT_EQ(Mem.getPageSize(), 4U);
+  }
+
+  // Concurrent growths obey the maximum page limit.
+  for (int Trial = 0; Trial < 200; ++Trial) {
+    Runtime::Instance::MemoryInstance Mem(AST::MemoryType(2, 16, true));
+    std::atomic<int> Ready{0};
+    constexpr uint64_t Sentinel = UINT64_MAX;
+    uint64_t PrevA = Sentinel, PrevB = Sentinel;
+    bool OkA = false, OkB = false;
+    std::thread ThreadA([&] {
+      RunBarrier(Ready, 2);
+      OkA = Mem.growPage(8, &PrevA);
+    });
+    std::thread ThreadB([&] {
+      RunBarrier(Ready, 2);
+      OkB = Mem.growPage(8, &PrevB);
+    });
+    ThreadA.join();
+    ThreadB.join();
+    EXPECT_EQ(Mem.getPageSize(), 10U);
+    EXPECT_TRUE((OkA && !OkB && PrevA == 2U && PrevB == Sentinel) ||
+                (!OkA && OkB && PrevA == Sentinel && PrevB == 2U));
+  }
+
+#if WASMEDGE_OS_WINDOWS ||                                                     \
+    (defined(HAVE_MMAP) &&                                                     \
+     (defined(__x86_64__) || defined(__aarch64__) ||                           \
+      (defined(__riscv) && __riscv_xlen == 64) || defined(__s390x__)))
+  // Allocation failure leaves the page count and output unchanged.
+  {
+    constexpr uint64_t MaxPageCount =
+        UINT64_C(0x200000000) / Runtime::Instance::MemoryInstance::kPageSize;
+    Runtime::Instance::MemoryInstance Mem(AST::MemoryType(AST::Limit(1, true)));
+    std::atomic<int> Ready{0};
+    constexpr uint64_t Sentinel = UINT64_MAX;
+    uint64_t PrevFail = Sentinel, PrevOk = Sentinel;
+    bool OkFail = true, OkGrow = false;
+    std::thread ThreadA([&] {
+      RunBarrier(Ready, 2);
+      OkFail = Mem.growPage(MaxPageCount, &PrevFail);
+    });
+    std::thread ThreadB([&] {
+      RunBarrier(Ready, 2);
+      OkGrow = Mem.growPage(1, &PrevOk);
+    });
+    ThreadA.join();
+    ThreadB.join();
+    EXPECT_FALSE(OkFail);
+    EXPECT_EQ(PrevFail, Sentinel);
+    EXPECT_TRUE(OkGrow);
+    EXPECT_EQ(PrevOk, 1U);
+    EXPECT_EQ(Mem.getPageSize(), 2U);
+  }
+#endif
+
+  // Multiple growers and concurrent readers observe consistent sizes.
+  {
+    constexpr int NumGrowers = 4;
+    constexpr int StepsPerGrower = 8;
+    constexpr uint64_t InitPages = 2;
+    constexpr uint64_t FinalPages = InitPages + NumGrowers * StepsPerGrower;
+    Runtime::Instance::MemoryInstance Mem(
+        AST::MemoryType(InitPages, FinalPages, true));
+    std::atomic<int> Ready{0};
+    std::atomic<bool> Done{false};
+    std::vector<std::thread> Threads;
+    std::array<std::array<uint64_t, StepsPerGrower>, NumGrowers> PrevPages{};
+    bool ReaderOk = true;
+    for (int G = 0; G < NumGrowers; ++G) {
+      Threads.emplace_back([&, G] {
+        RunBarrier(Ready, NumGrowers + 1);
+        for (int S = 0; S < StepsPerGrower; ++S) {
+          ASSERT_TRUE(Mem.growPage(1, &PrevPages[G][S]));
+        }
+      });
+    }
+    Threads.emplace_back([&] {
+      RunBarrier(Ready, NumGrowers + 1);
+      uint64_t Last = InitPages;
+      while (!Done.load(std::memory_order_acquire)) {
+        const uint64_t Curr = Mem.getPageSize();
+        if (Curr < Last || Curr > FinalPages ||
+            Mem.getSize() < Curr * Mem.kPageSize ||
+            !Mem.checkAccessBound(Curr * Mem.kPageSize - 1, 1)) {
+          ReaderOk = false;
+        }
+        Last = Curr;
+      }
+    });
+    for (int G = 0; G < NumGrowers; ++G) {
+      Threads[G].join();
+    }
+    Done.store(true, std::memory_order_release);
+    Threads.back().join();
+    EXPECT_TRUE(ReaderOk);
+    EXPECT_EQ(Mem.getPageSize(), FinalPages);
+    std::vector<uint64_t> AllPrev;
+    for (const auto &Row : PrevPages) {
+      AllPrev.insert(AllPrev.end(), Row.begin(), Row.end());
+    }
+    std::sort(AllPrev.begin(), AllPrev.end());
+    for (size_t I = 0; I < AllPrev.size(); ++I) {
+      EXPECT_EQ(AllPrev[I], InitPages + I);
+    }
+  }
 }
 
 // memory.copy must behave as memmove for overlapping, adjacent, disjoint, and

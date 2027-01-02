@@ -23,8 +23,8 @@ Executor::runMemoryGrowOp(Runtime::StackManager &StackMgr,
   uint64_t N = extractAddr(StackMgr.pop(), AddrType);
 
   // Grow the page and push the result.
-  const uint64_t CurrPageSize = MemInst.getPageSize();
-  if (MemInst.growPage(N)) {
+  uint64_t CurrPageSize = 0;
+  if (MemInst.growPage(N, &CurrPageSize)) {
     StackMgr.push(emplaceAddr(CurrPageSize, AddrType));
   } else {
     StackMgr.push(emplaceAddr(static_cast<uint64_t>(-1), AddrType));

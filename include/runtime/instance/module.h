@@ -862,7 +862,7 @@ protected:
 #else
   std::vector<uint8_t **> MemoryPtrs;
 #endif
-  std::vector<const uint64_t *> MemorySizePtrs;
+  std::vector<const std::atomic<uint64_t> *> MemorySizePtrs;
   std::vector<const uint64_t *> TableSizePtrs;
   std::vector<RefVariant **> TableRefPtrs;
   std::vector<ValVariant *> GlobalPtrs;
@@ -874,7 +874,7 @@ protected:
 #else
     uint8_t **const *Memories;
 #endif
-    const uint64_t *const *MemorySizes;
+    const std::atomic<uint64_t> *const *MemorySizes;
     RefVariant **const *TableRefs;
     const uint64_t *const *TableSizes;
     ValVariant *const *Globals;

@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      macos_x86_64: ${{ steps.readfile.outputs.macos_x86_64 }}
       macos_arm64: ${{ steps.readfile.outputs.macos_arm64 }}
       manylinux_2_28_x86_64: ${{ steps.readfile.outputs.manylinux_2_28_x86_64 }}
       manylinux_2_28_aarch64: ${{ steps.readfile.outputs.manylinux_2_28_aarch64 }}
@@ -115,13 +116,17 @@ jobs:
   build_on_macos:
     needs: prepare
     if: >-
-      ${{ needs.prepare.outputs.macos_arm64 != '[]' }}
+      ${{ needs.prepare.outputs.macos_x86_64 != '[]'
+       || needs.prepare.outputs.macos_arm64 != '[]' }}
     permissions:
       contents: write # Required by reusable-build-extensions-on-macos.yml
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: 'macos-15-intel'
+            asset_tag: 'darwin_24-x86_64'
+            plugins: ${{ needs.prepare.outputs.macos_x86_64 }}
           - runner: 'macos-15'
             asset_tag: 'darwin_24-arm64'
             plugins: ${{ needs.prepare.outputs.macos_arm64 }}

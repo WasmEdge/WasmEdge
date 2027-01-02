@@ -125,6 +125,11 @@ private:
   void collectTypeUse(Cursor &C, AST::Module &Mod, ParamIds Ids);
   void finalizeModule(AST::Module &Mod);
 
+  // Custom section annotations
+  /// Collect the (@custom ...) annotations that are siblings of the module
+  /// fields, and add them to Mod as custom sections.
+  Expect<void> collectCustomAnnotations(Node Root, AST::Module &Mod);
+
   // Type conversions
   Expect<void> convertTypedef(Node N, AST::Module &Mod);
   Expect<void> convertRecType(Node N, AST::Module &Mod);
